@@ -33,22 +33,22 @@ mod tests {
     #[test]
     fn session_readers_are_read_only_independent_and_refresh_committed_snapshots() {
         let private = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/gate-6/session-metadata-poll-tests");
+            .join("../../.local/gate-6/session-metadata-reader-tests");
         std::fs::create_dir_all(&private).unwrap();
         let directory = tempfile::tempdir_in(private).unwrap();
         let store =
             Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
         let writer = store.connection().unwrap();
         writer.execute_batch("CREATE TABLE fixture_revision(value INTEGER); INSERT INTO fixture_revision VALUES(1)").unwrap();
-        let mut reconnect = store.session_readers.reconnect().unwrap();
+        let mut lifecycle = store.session_readers.lifecycle().unwrap();
         assert_eq!(
-            store.session_readers.reconnect().unwrap_err().code,
+            store.session_readers.lifecycle().unwrap_err().code,
             "authority-busy"
         );
-        assert!(reconnect
+        assert!(lifecycle
             .execute("UPDATE fixture_revision SET value=100", [])
             .is_err());
-        let transaction = reconnect.transaction().unwrap();
+        let transaction = lifecycle.transaction().unwrap();
         let value = |c: &Connection| {
             c.query_row("SELECT value FROM fixture_revision", [], |r| {
                 r.get::<_, i64>(0)
@@ -65,19 +65,19 @@ mod tests {
             "one page keeps its committed snapshot"
         );
         assert_eq!(
-            value(&store.session_readers.lifecycle().unwrap()),
+            value(&store.snapshot_reader.take(None).unwrap()),
             2,
-            "the other poller owns an independent fresh snapshot"
+            "the control reader owns an independent fresh snapshot"
         );
         drop(transaction);
         assert_eq!(
-            value(&reconnect),
+            value(&lifecycle),
             2,
             "later pages cannot reuse the old snapshot"
         );
         writer.execute_batch("CREATE TABLE fixture_new_schema(value INTEGER); INSERT INTO fixture_new_schema VALUES(3)").unwrap();
         assert_eq!(
-            reconnect
+            lifecycle
                 .query_row("SELECT value FROM fixture_new_schema", [], |r| r
                     .get::<_, i64>(0))
                 .unwrap(),

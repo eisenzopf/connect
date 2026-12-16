@@ -10,7 +10,7 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
     let path = db("reinvited");
     let d = open(&path);
     let f = Context::new(&d, 4).await;
-    let first = exercise(&d, &f.open(), 8).await;
+    let first = exercise(&d, &f.open(), 2).await;
     let mut pending = targets(&first);
     let old = pending.remove(0);
     let decline = f.request(
@@ -22,7 +22,7 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
             reason: reason(486, "busy"),
         },
     );
-    exercise(&d, &decline, 9).await;
+    exercise(&d, &decline, 2).await;
     let reissue = f.request(
         "reinvite",
         2,
@@ -47,7 +47,7 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
         }
         refused(&d, &changed).await;
     }
-    let second = exercise(&d, &reissue, 10).await;
+    let second = exercise(&d, &reissue, 2).await;
     assert_eq!(second.revision, 2);
     let fresh = targets(&second).remove(0);
     assert_eq!(fresh.member, old.member);
@@ -72,7 +72,7 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
     // The later issuer still has their own pending original.
     assert_eq!(pending[1].source.invitation_id, "sinv_original");
     let current = f.cancel(2, pending);
-    let original = exercise(&d, &current, 9).await;
+    let original = exercise(&d, &current, 2).await;
     d.close();
     let d = open(&path);
     assert_eq!(read(&d, &current).await.unwrap(), Some(original.clone()));
@@ -92,7 +92,7 @@ async fn same_epoch_reissue_uses_only_the_later_source_and_cannot_change_the_off
         Err(Error::Conflict(_))
     ));
     assert_eq!(read(&d, &current).await.unwrap(), Some(original));
-    assert_eq!(count(&path, "durable_journal_events_p1"), 4);
+    assert_eq!(invitation_facts(&path), 4);
 }
 
 #[tokio::test]
@@ -101,7 +101,7 @@ async fn transaction_abort_after_the_last_delivery_leaves_no_stale_decision_or_r
     let d = open(&path);
     let f = Context::new(&d, 3).await;
     let first = f.open();
-    let pending = targets(&exercise(&d, &first, 8).await);
+    let pending = targets(&exercise(&d, &first, 2).await);
     let request = f.cancel(0, pending);
     let copy = request.clone();
     let rolled_back = d
@@ -113,9 +113,9 @@ async fn transaction_abort_after_the_last_delivery_leaves_no_stale_decision_or_r
         .await;
     assert!(rolled_back.is_err());
     assert!(read(&d, &request).await.unwrap().is_none());
-    assert_eq!(count(&path, "durable_operations"), 1);
-    assert_eq!(count(&path, "durable_journal_events_p1"), 1);
-    assert_eq!(count(&path, "durable_journal_deliveries_p1"), 3);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    assert_eq!(invitation_facts(&path), 1);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 3);
     let mut swallowed = request.clone();
     swallowed.audience.pop();
     assert!(d
@@ -125,12 +125,12 @@ async fn transaction_abort_after_the_last_delivery_leaves_no_stale_decision_or_r
         })
         .await
         .is_err());
-    assert_eq!(count(&path, "durable_operations"), 1);
+    assert_eq!(count(&path, "durable_operations"), 0);
     d.close();
     let d = open(&path);
-    let final_record = exercise(&d, &request, 9).await;
+    let final_record = exercise(&d, &request, 2).await;
     assert!(final_record.ended);
-    assert_eq!(count(&path, "durable_journal_deliveries_p1"), 6);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 6);
     let mut late = request.clone();
     late.original.operation_id = b"late".to_vec();
     late.base_revision = Some(1);
@@ -148,7 +148,7 @@ async fn rejects_changed_tenant_actor_source_audience_and_revision_without_parti
         .await
         .unwrap()
         .value;
-    let pending = targets(&exercise(&d, &f.open(), 8).await);
+    let pending = targets(&exercise(&d, &f.open(), 2).await);
     let cancel = f.cancel(0, pending);
     for field in 0..10 {
         let mut bad = cancel.clone();
@@ -178,8 +178,8 @@ async fn rejects_changed_tenant_actor_source_audience_and_revision_without_parti
         }
         refused(&d, &bad).await;
     }
-    assert_eq!(count(&path, "durable_operations"), 1);
-    exercise(&d, &cancel, 9).await;
+    assert_eq!(count(&path, "durable_operations"), 0);
+    exercise(&d, &cancel, 2).await;
     let mut other_request = cancel.clone();
     other_request.original.session = other;
     assert!(read(&d, &other_request).await.is_err());
@@ -195,30 +195,30 @@ async fn a_maximum_audience_is_one_delivery_batch_and_one_target_batch() {
         member.participant = format!("{:x>256}", member.participant);
     }
     let first = submit(&d, &f.open()).await.unwrap();
-    assert_eq!(first.cost.data_statements(), 8);
+    assert_eq!(first.cost.data_statements(), 2);
     assert!(first.cost.vm_steps <= 28_000, "{:?}", first.cost);
     let close = f.cancel(0, targets(&first.value));
     let selected = lookup::key(&f, &targets(&first.value)[253]);
     let offered = lookup::fetch(&d, &selected).await.unwrap();
-    assert_eq!(offered.cost.data_statements(), 1);
+    assert_eq!(offered.cost.data_statements(), 0);
     assert!(offered.cost.vm_steps < 1000, "{:?}", offered.cost);
     assert!(offered.value.unwrap().decision.is_none());
     let result = submit(&d, &close).await.unwrap();
     let withdrawn = lookup::fetch(&d, &selected).await.unwrap();
-    assert_eq!(withdrawn.cost.data_statements(), 1);
+    assert_eq!(withdrawn.cost.data_statements(), 0);
     assert!(withdrawn.cost.vm_steps < 1000, "{:?}", withdrawn.cost);
     assert_eq!(
         withdrawn.value.unwrap().decision.unwrap().command,
         Command::SessionCancel
     );
     println!("R2 256 issue={:?}, cancel={:?}", first.cost, result.cost);
-    assert_eq!(result.cost.data_statements(), 9);
+    assert_eq!(result.cost.data_statements(), 2);
     assert!(result.cost.vm_steps <= 65_000, "{:?}", result.cost);
     assert_eq!(
         read(&d, &close).await.unwrap().as_ref(),
         Some(&result.value)
     );
     assert!(result.value.operation.outcome.unwrap().len() < 16_384);
-    assert_eq!(count(&path, "durable_session_invitees"), 256);
-    assert_eq!(count(&path, "durable_journal_deliveries_p1"), 512);
+    assert_eq!(invitation_facts(&path), 2);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 512);
 }

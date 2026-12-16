@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 pub(super) struct Signals {
     changed: Notify,
     rtc_released: CancellationToken,
+    published: CancellationToken,
 }
 
 impl Signals {
@@ -27,7 +28,16 @@ impl Signals {
 
 impl PreparedReplacement {
     pub(crate) fn observation_changed(&self) {
+        if self.handle.is_committed() {
+            self.wake.published.cancel()
+        }
         self.wake.changed();
+    }
+    pub(super) fn publication(&self) -> CancellationToken {
+        if self.handle.is_committed() {
+            self.wake.published.cancel()
+        }
+        self.wake.published.clone()
     }
 }
 

@@ -188,9 +188,12 @@ impl Runtime {
         p.own_bridge_journal_observation(root, observation)?;
         // Existing metadata retry owns no native grant or coordinator. The
         // same original feeding row must commit before the writer is opened.
-        super::super::capture_recording::retry_captured_metadata(&self.stop, until, true, || {
-            self.record_pre_cut_public_video_bridge_feeding(root)
-        })
+        super::super::capture_recording::retry_captured_metadata(
+            &self.stop,
+            until,
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
+            || self.record_pre_cut_public_video_bridge_feeding(root),
+        )
         .await?;
         tracing::debug!(target: "connect_service::canonical_replacement",
             boundary = "public-video-bridge", stage = "feeding-recorded",

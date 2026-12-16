@@ -28,6 +28,37 @@ CODEC = json.loads(Path(__file__).with_name('codec_reconciliation.json').read_te
 
 
 class TypedPythonSessions(PythonSdkFixture):
+    def test_every_session_snapshot_field_has_a_type_counterexample(self):
+        from connect_sdk.sdk_sessions import _snapshot
+        original = dict(id='session',conversationId='room',state='active',media=['audio'],
+                        intent=None,capabilitiesOffer=None,codecPreferences=[],isMain=True,
+                        revision=2,topologyRevision=3,createdAt=1,updatedAt=2,endedReason=None)
+        self.assertEqual(_snapshot(original, 'room', 'session').id, 'session')
+        for name in original:
+            with self.subTest(field=name):
+                with self.assertRaises(ValueError):
+                    _snapshot({**original,name:1 if name=='isMain' else False},'room','session')
+                with self.assertRaises(ValueError):
+                    _snapshot({k:v for k,v in original.items() if k!=name},'room','session')
+        with self.assertRaises(ValueError):
+            _snapshot({**original,'participants':[]},'room','session')
+
+    async def test_restored_unknown_requires_the_original_record_after_helper_restart(self):
+        for command in ("session.invite", "conversation.close", "message.read"):
+            saved = reference() if command == "session.invite" else reference(command, {"conversation_id":"room"})
+            kind = command.replace(".", "_")
+            client = self.client({"state":"unknown","mode":"anonymous-status"})
+            op = client.operations.restore(saved, getattr(client.operation_kinds, kind))
+            with self.assertRaises(SdkError) as caught:
+                await op.status(OPTIONS)
+            self.assertEqual((caught.exception.kind, caught.exception.certainty), ("protocol", "read-only"))
+            self.assertEqual([c["request"]["action"]["action"]["type"] for c in self.calls()], ["status"])
+            await client.close(OPTIONS)
+            fresh = self.client({"state":"unknown"})
+            restored = fresh.operations.restore(saved, getattr(fresh.operation_kinds, kind))
+            observed = await restored.status(OPTIONS)
+            self.assertEqual((observed.state, observed.record_id), ("unknown", "record-original"))
+
     async def test_codec_policy_receipt_and_independent_operation_across_helpers(self):
         client=self.client({'codec':CODEC})
         session=client.conversations.by_id('room').sessions.by_id('session')
@@ -58,7 +89,7 @@ class TypedPythonSessions(PythonSdkFixture):
         saved=CODEC['saved']
         context=saved['continuation']
         result=CODEC['result']
-        for continuation in (None,{},dict(context,record_id=''),dict(context,policy_revision=True),
+        for continuation in (None,{},*({**context,k:None} for k in context),dict(context,record_id=''),dict(context,policy_revision=True),
                              dict(context,policy_operation_id='aggregate'),dict(context,extra=True)):
             with self.assertRaises(SdkError):
                 client.operations.restore(dict(saved,continuation=continuation),client.operation_kinds.session_codec_reconcile)

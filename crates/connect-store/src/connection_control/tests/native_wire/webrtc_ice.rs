@@ -12,63 +12,11 @@ fn local(version: u64, tag: &str) -> String {
         .replace("SAME-IDENTITY", "SAME-LOCAL-IDENTITY")
         .replace("setup:actpass", "setup:active")
 }
-fn fixture() -> (Fixture, PeerAuthorityRequest, String) {
+fn fixture() -> (std::sync::Arc<Fixture>, PeerAuthorityRequest, String) {
     fixture_offer(&offer(1, "old"))
 }
-fn fixture_offer(original: &str) -> (Fixture, PeerAuthorityRequest, String) {
-    let mut f = Fixture::new();
-    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-    let mut scope = Scope::collaboration(vec!["*".into()]);
-    for operation in ["connection.update", "operation.cancel"] {
-        if !scope.operations.iter().any(|v| v == operation) {
-            scope.operations.push(operation.into());
-        }
-    }
-    f.keys[0] = f
-        .store
-        .issue(&identity, scope, crate::now() + 600)
-        .unwrap()
-        .id;
-    let endpoint = extra_endpoint_for_transport(&f, EndpointTransport::Webrtc);
-    verify_web_rtc(&f, &endpoint);
-    let mut request = web_rtc_request(&f);
-    let PeerCommand::NativeConnectionOffer(wire) = &mut request.command else {
-        panic!()
-    };
-    wire.offer["substrate_setup"]["sdp"] = json!(original);
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(&f.keys[0], &proof, Some(EndpointTransport::Webrtc))
-        .unwrap();
-    let (parent, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[0], &proof)
-        .unwrap()
-        .unwrap();
-    let record = parent.record_id().to_owned();
-    // This is controlled source metadata, matching the existing native stream
-    // custody fixtures. No runtime readiness or completion method is claimed.
-    drop(proof);
-    let writer = f.controlled_conversation_writer(0);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [parent.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1",params![parent.connection_id(),f.store.runtime_epoch(),crate::now(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-        [parent.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![parent.record_id(),parent.connection_id(),f.store.runtime_epoch(),parent.generation()]).unwrap();
-    tx.commit().unwrap();
-    drop(c);
-    drop(writer);
+fn fixture_offer(original: &str) -> (std::sync::Arc<Fixture>, PeerAuthorityRequest, String) {
+    let (f, mut request, record) = Fixture::ice_room(original);
     let PeerCommand::NativeConnectionOffer(wire) = &request.command else {
         panic!()
     };
@@ -97,14 +45,12 @@ fn begin(f: &Fixture, request: &PeerAuthorityRequest) -> NativeStreamLease {
 }
 fn counter(f: &Fixture, parent: &str) -> u64 {
     f.store
-        .connection()
+        .ice_vault()
         .unwrap()
-        .query_row(
-            "SELECT ice_generation FROM native_webrtc_ice_state WHERE parent_record_id=?1",
-            [parent],
-            |r| r.get(0),
-        )
+        .ice
+        .head(parent)
         .unwrap()
+        .map_or(0, |r| r.source.binding.expected + 1)
 }
 fn prepare(
     f: &Fixture,
@@ -353,16 +299,33 @@ fn sql_cannot_replace_original_sdp_or_claim_an_unconfirmed_generation() {
     let (f, request, parent) = fixture();
     let lease = begin(&f, &request);
     let c = f.store.connection().unwrap();
-    for sql in [
-        "UPDATE native_webrtc_ice_operations SET proposed_remote_offer=previous_remote_offer",
-        "UPDATE native_webrtc_ice_operations SET committed=1",
-        "DELETE FROM native_webrtc_ice_operations",
-        "DELETE FROM native_webrtc_ice_state",
-        "UPDATE native_webrtc_ice_state SET ice_generation=1",
-    ] {
-        assert!(c.execute(sql, []).is_err(), "{sql}");
-    }
+    assert_eq!(
+        c.query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=18",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    assert_eq!(
+        c.query_row(
+            "SELECT count(*) FROM operations WHERE operation_id='ice-first'",
+            [],
+            |r| r.get::<_, u64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(c.query_row("SELECT count(*) FROM durable_journal_deliveries d JOIN durable_journal_facts f USING(seq) WHERE subject_kind=18",[],|r|r.get::<_,u64>(0)).unwrap(),0);
     drop(c);
+    let backup_dir = tempfile::tempdir().unwrap();
+    let backup = backup_dir.path().join("changed.sqlite3");
+    f.store.backup(&backup).unwrap();
+    let db = rusqlite::Connection::open(&backup).unwrap();
+    let ids = f.signal_writer.as_ref().unwrap().ids();
+    assert_eq!(db.execute("UPDATE durable_journal_facts SET body=zeroblob(length(body)) WHERE subject_kind=18 AND kind=4",[]).unwrap(),1);
+    assert!(Store::protected_sdp_snapshot(&backup, Some(ids), None).is_err());
     assert_eq!(counter(&f, &parent), 0);
     assert!(lease.ice_committed(1).is_err());
 }
@@ -399,7 +362,7 @@ fn backup_digest_covers_private_original_negotiation_bytes() {
     let saved = f.store.backup(&backup).unwrap();
     assert_eq!(saved.schema, crate::SCHEMA_VERSION);
     assert_eq!(saved, Store::inspect_snapshot(&backup).unwrap());
-    // This supported capture changes only the original ICE answer column.
+    // This capture appends an observation containing the protected answer reference.
     f.store
         .capture_native_ice_answer(&mut lease, &local(2, "next"))
         .unwrap();
@@ -420,12 +383,11 @@ fn current_membership_withdrawal_waits_for_the_reader_then_refuses_the_retained_
         &local(2, "next"),
     );
     let proof = f.admit(&request);
-    assert!(
-        f.store
-            .native_ice_answer_with_peer(&f.keys[0], &proof)
-            .unwrap()
-            .is_some()
-    );
+    assert!(f
+        .store
+        .native_ice_answer_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .is_some());
     let origin = f
         .store
         .native_ice_origin_with_peer(&f.keys[0], &proof, &lease)
@@ -434,27 +396,23 @@ fn current_membership_withdrawal_waits_for_the_reader_then_refuses_the_retained_
     let attempted = f.store.try_acquire_authority(&[writer]);
     assert_eq!(attempted.err().unwrap().code, "authority-busy");
     drop(proof);
-    f.change_fixture()
-        .execute(
-            "UPDATE participants SET active=0 WHERE participant_id=?1",
-            [&f.pids[0]],
+    let PeerCommand::NativeStream(wire) = &request.command else {
+        panic!()
+    };
+    f.store.withdraw_runtime_roster(&wire.session_id).unwrap();
+    assert!(f
+        .store
+        .resume_native_ice_authority(
+            &f.keys[0],
+            &origin,
+            &lease,
+            &AuthorityWait::new(Duration::from_secs(1)),
         )
-        .unwrap();
-    assert!(
-        f.store
-            .resume_native_ice_authority(
-                &f.keys[0],
-                &origin,
-                &lease,
-                &AuthorityWait::new(Duration::from_secs(1)),
-            )
-            .is_err()
-    );
-    assert!(
-        f.store
-            .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
-            .is_err()
-    );
+        .is_err());
+    assert!(f
+        .store
+        .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
+        .is_err());
 }
 #[test]
 fn a_restored_runtime_recovers_original_unknown_metadata_without_a_new_attempt() {
@@ -471,6 +429,7 @@ fn a_restored_runtime_recovers_original_unknown_metadata_without_a_new_attempt()
     let backup = directory.path().join("restored.sqlite3");
     f.store.backup(&backup).unwrap();
     let restored = Store::open(&backup, Limits::default()).unwrap();
+    let _runtime = f.restore_ice(&restored);
     assert_ne!(restored.runtime_epoch(), f.store.runtime_epoch());
     let proof = restored
         .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
@@ -495,7 +454,7 @@ fn a_restored_runtime_recovers_original_unknown_metadata_without_a_new_attempt()
     let c = restored.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT COUNT(*) FROM operation_effects WHERE provider='native-stream'",
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=18 AND kind=4",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -628,12 +587,10 @@ fn continuation_denies_membership_withdrawal_and_an_unknown_attempt() {
         .native_ice_origin_with_peer(&f.keys[0], &proof, &lease)
         .unwrap();
     drop(proof);
-    f.change_fixture()
-        .execute(
-            "UPDATE participants SET active=0 WHERE participant_id=?1",
-            [&f.pids[0]],
-        )
-        .unwrap();
+    let PeerCommand::NativeStream(wire) = &request.command else {
+        panic!()
+    };
+    f.store.withdraw_runtime_roster(&wire.session_id).unwrap();
     assert!(f
         .store
         .resume_native_ice_authority(
@@ -678,4 +635,49 @@ fn continuation_cannot_cross_original_effects_or_installation_runtimes() {
             &AuthorityWait::new(Duration::from_secs(1))
         )
         .is_err());
+}
+
+#[test]
+fn cancellation_of_a_started_restart_fences_io_and_late_confirmation_uses_only_that_attempt() {
+    let (f, request, parent) = fixture();
+    let mut lease = begin(&f, &request);
+    prepare(
+        &f,
+        &mut lease,
+        &local(1, "first"),
+        &offer(1, "old"),
+        &local(2, "next"),
+    );
+    let cancel = OperationAction::Cancel {
+        operation_id: "cancel-ice".into(),
+        target_operation_id: "ice-first".into(),
+        reason: None,
+    };
+    let decision = f
+        .store
+        .execute_operation_action(&f.keys[0], cancel.clone())
+        .unwrap();
+    let proof = f.admit(&request);
+    assert!(f
+        .store
+        .validate_native_stream_attempt(&f.keys[0], &proof, &lease)
+        .is_err());
+    let status = f
+        .store
+        .native_stream_record_with_peer(&f.keys[0], &proof)
+        .unwrap()
+        .unwrap();
+    assert!(status.cancel_requested);
+    assert_eq!(status.state, OperationState::Unknown);
+    assert_eq!(counter(&f, &parent), 0);
+    drop(proof);
+    let outcome = lease.ice_committed(1).unwrap();
+    f.store.complete_native_stream(&outcome).unwrap();
+    assert_eq!(counter(&f, &parent), 1);
+    assert_eq!(
+        f.store
+            .execute_operation_action(&f.keys[0], cancel)
+            .unwrap(),
+        decision
+    );
 }

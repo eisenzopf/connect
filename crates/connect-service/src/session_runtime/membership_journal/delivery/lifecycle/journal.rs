@@ -135,12 +135,46 @@ pub(super) fn decode(
                     if movement.issuer.identity != movement.effect.issuer {
                         return Err(Error::storage());
                     }
-                    return recipient.changed(
-                        writer,
-                        movement.effect.session,
-                        revision,
-                        &movement.issuer.identity,
-                    );
+                    let sid = movement.effect.session;
+                    match (movement.effect.control, movement.receipt) {
+                        (Some(control), Some(snapshot)) => {
+                            if snapshot.id != sid
+                                || snapshot.conversation_id != movement.effect.conversation
+                                || snapshot.topology_revision != revision
+                            {
+                                return Err(Error::storage());
+                            }
+                            let live = writer.views.session(&sid).ok_or_else(unpublished)?;
+                            if live.topology_revision < revision
+                                || live.revision < snapshot.revision
+                            {
+                                return Err(unpublished());
+                            }
+                            if !recipient.current(writer, &sid, &snapshot.conversation_id)?
+                                || !actor.permits_recipient(&movement.issuer.identity)
+                            {
+                                return Ok(None);
+                            }
+                            let own = movement.issuer.identity == actor.identity_id
+                                && movement.issuer.participant == participant
+                                && movement.issuer.epoch == epoch
+                                && actor.permits(&control.action);
+                            return Ok(Some((
+                                sid,
+                                JournalData::SessionControl(snapshot),
+                                own.then_some(control.operation),
+                            )));
+                        }
+                        (None, None) => {
+                            return recipient.changed(
+                                writer,
+                                sid,
+                                revision,
+                                &movement.issuer.identity,
+                            )
+                        }
+                        _ => return Err(Error::storage()),
+                    }
                 }
             };
             let Some((snapshot, operation)) =

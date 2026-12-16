@@ -72,6 +72,16 @@ impl AssistantProviderUpdateExport {
 }
 fn bind(c: &Connection, update: &AssistantProviderUpdate) -> Result<()> {
     bound(c, &update.context)?;
+    if let Some(row) = journal::get(c, &update.delivery)? {
+        return if row.seed.parent.as_ref() == Some(&update.context.delivery)
+            && row.seed.attempt == update.attempt
+            && row.reference.as_ref() == Some(&update.reference)
+        {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        };
+    }
     let same:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN native_assistant_providers p ON p.delivery_id=u.instance_delivery_id WHERE u.delivery_id=?1 AND u.attempt_id=?2 AND u.instance_delivery_id=?3 AND p.provider_ref=?4)",params![update.delivery,update.attempt,update.context.delivery,update.reference],|r|r.get(0)).map_err(|_|Error::storage())?;
     if same {
         Ok(())
@@ -117,21 +127,38 @@ pub(super) fn validate_rows(
     context: &AssistantProviderContext,
     allow: Option<&str>,
 ) -> Result<Option<String>> {
-    let mut q=c.prepare("SELECT u.delivery_id,d.selection_json,u.export_started,u.delivered_at IS NOT NULL,u.rejected_at IS NOT NULL,u.uncertain FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 ORDER BY u.ordinal LIMIT 17").map_err(|_|Error::storage())?;
-    let rows = q
-        .query_map([&context.delivery], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, bool>(2)?,
-                r.get::<_, bool>(3)?,
-                r.get::<_, bool>(4)?,
-                r.get::<_, bool>(5)?,
-            ))
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
+    let rows = if journal::get(c, &context.delivery)?.is_some() {
+        journal::updates(c, &context.delivery)?
+            .iter()
+            .map(|r| {
+                (
+                    r.id.clone(),
+                    r.seed.selection.clone(),
+                    r.exporting.is_some(),
+                    r.delivered,
+                    r.rejected,
+                    r.uncertain,
+                )
+            })
+            .collect::<Vec<_>>()
+    } else {
+        let mut q=c.prepare("SELECT u.delivery_id,d.selection_json,u.export_started,u.delivered_at IS NOT NULL,u.rejected_at IS NOT NULL,u.uncertain FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 ORDER BY u.ordinal LIMIT 17").map_err(|_|Error::storage())?;
+        let rows = q
+            .query_map([&context.delivery], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, bool>(3)?,
+                    r.get::<_, bool>(4)?,
+                    r.get::<_, bool>(5)?,
+                ))
+            })
+            .map_err(|_| Error::storage())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Error::storage())?;
+        rows
+    };
     if rows.len() > MAX_UPDATES {
         return Err(Error::storage());
     }
@@ -172,7 +199,11 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
-        let any:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates WHERE instance_delivery_id=?1)",[&context.delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let any: bool = if journal::get(&c, &context.delivery)?.is_some() {
+            !journal::updates(&c, &context.delivery)?.is_empty()
+        } else {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates WHERE instance_delivery_id=?1)",[&context.delivery],|r|r.get(0)).map_err(|_|Error::storage())?
+        };
         if !any && allow.is_none() {
             return Ok(None);
         }
@@ -243,7 +274,15 @@ impl Store {
         if !self.authority_covers(&held, &f.scopes) {
             return Err(Error::forbidden());
         }
-        let (owner,json,endpoint,audience):(String,String,String,String)=tx.query_row("SELECT p.owner_id,d.selection_json,p.endpoint_json,p.audience_json FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND p.provider_ref=?2 AND p.delivered_at IS NOT NULL AND p.uncertain=0 AND p.rejected_at IS NULL AND p.end_started=0 AND p.closed_at IS NULL AND d.state='delivered'",params![context.delivery,applied.reference],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
+        let root = journal::get(&tx, &context.delivery)?;
+        let (owner, json, endpoint, audience): (String, String, String, String) = if let Some(row) =
+            &root
+        {
+            let (json, endpoint, audience) = row.selection(Some(&applied.reference))?;
+            (row.seed.target.owner.clone(), json, endpoint, audience)
+        } else {
+            tx.query_row("SELECT p.owner_id,d.selection_json,p.endpoint_json,p.audience_json FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND p.provider_ref=?2 AND p.delivered_at IS NOT NULL AND p.uncertain=0 AND p.rejected_at IS NULL AND p.end_started=0 AND p.closed_at IS NULL AND d.state='delivered'",params![context.delivery,applied.reference],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?
+        };
         if endpoint != crate::provisioning::canonical_json(&f.endpoint)?
             || audience != serde_json::to_string(&f.audience).map_err(|_| Error::storage())?
         {
@@ -251,7 +290,20 @@ impl Store {
         }
         validate_saved(self, &tx, &f, context, &json)?;
         validate_rows(self, &tx, &f, context, None)?;
-        let existing:Option<(String,String,String)>=tx.query_row("SELECT delivery_id,attempt_id,instance_delivery_id FROM native_assistant_context_updates WHERE owner_id=?1 AND operation_id=?2",params![owner,operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        let existing: Option<(String, String, String)> = if let Some(row) =
+            journal::find(&tx, &owner, operation_id)?
+        {
+            Some((
+                row.id.clone(),
+                row.seed.attempt.clone(),
+                row.seed
+                    .parent
+                    .clone()
+                    .ok_or_else(|| Error::new("conflict", "Logical operation already reserved"))?,
+            ))
+        } else {
+            tx.query_row("SELECT delivery_id,attempt_id,instance_delivery_id FROM native_assistant_context_updates WHERE owner_id=?1 AND operation_id=?2",params![owner,operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?
+        };
         if let Some((delivery, attempt, parent)) = existing {
             if parent != context.delivery {
                 return Err(Error::new(
@@ -273,7 +325,11 @@ impl Store {
                 "Another context operation is already reserved",
             ));
         }
-        let count:u64=tx.query_row("SELECT COUNT(*) FROM native_assistant_context_updates WHERE instance_delivery_id=?1",[&context.delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let count: u64 = if root.is_some() {
+            journal::updates(&tx, &context.delivery)?.len() as u64
+        } else {
+            tx.query_row("SELECT COUNT(*) FROM native_assistant_context_updates WHERE instance_delivery_id=?1",[&context.delivery],|r|r.get(0)).map_err(|_|Error::storage())?
+        };
         if count >= MAX_UPDATES as u64 {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -305,6 +361,21 @@ impl Store {
             attempt: format!("aua_{}", uuid::Uuid::new_v4()),
             reference: applied.reference.clone(),
         };
+        if let Some(row) = root {
+            let seed = journal::Seed {
+                target: row.seed.target.clone(),
+                operation: operation_id.into(),
+                attempt: update.attempt.clone(),
+                expires: f.expires,
+                selection: json,
+                watermark: view.watermark,
+                parent: Some(context.delivery.clone()),
+            };
+            journal::prepare(self, tx, &update.delivery, seed, || {
+                f.view.session_lifetime.current()
+            })?;
+            return Ok(update);
+        }
         tx.execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,provider_ref,created_at,updated_at,sequence,owner_id) VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?7,?7,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?8)",params![update.delivery,context.origin.conversation_id(),context.origin.session_id(),view.watermark,json,update.reference,crate::now(),owner]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO native_assistant_context_updates(delivery_id,instance_delivery_id,owner_id,operation_id,attempt_id,ordinal,prepared_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![update.delivery,context.delivery,owner,operation_id,update.attempt,count+1,f.expires]).map_err(|_|Error::storage())?;
         for (_, pid, epoch) in &f.audience {
@@ -321,6 +392,12 @@ impl Store {
         original_runtime(self, &update.context)?;
         let c = self.assistant_connection()?;
         bind(&c, update)?;
+        if let Some(row) = journal::get(&c, &update.delivery)? {
+            return Ok(AssistantProviderUpdateStatus {
+                state: row.state().into(),
+                export_started: row.exporting.is_some(),
+            });
+        }
         c.query_row("SELECT d.state,u.export_started FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.delivery_id=?1",[&update.delivery],|r|Ok(AssistantProviderUpdateStatus{state:r.get(0)?,export_started:r.get(1)?})).map_err(|_|Error::storage())
     }
     pub fn try_native_assistant_update_read(
@@ -337,7 +414,11 @@ impl Store {
         {
             let c = self.assistant_connection()?;
             bind(&c, update)?;
-            let fresh:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.delivery_id=?1 AND u.export_started=0 AND u.rejected_at IS NULL AND u.uncertain=0 AND d.state='pending')",[&update.delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let fresh: bool = if let Some(row) = journal::get(&c, &update.delivery)? {
+                row.exporting.is_none() && row.state() == "pending"
+            } else {
+                c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.delivery_id=?1 AND u.export_started=0 AND u.rejected_at IS NULL AND u.uncertain=0 AND d.state='pending')",[&update.delivery],|r|r.get(0)).map_err(|_|Error::storage())?
+            };
             if !fresh {
                 return Err(Error::new(
                     "reconciliation-required",
@@ -418,10 +499,16 @@ impl Store {
         if !self.authority_covers(&held, &facts.scopes) {
             return Err(Error::forbidden());
         }
-        let (root_json, endpoint, audience): (String, String, String) = tx.query_row(
+        let (root_json, endpoint, audience): (String, String, String) = if let Some(row) =
+            journal::get(&tx, &update.context.delivery)?
+        {
+            row.selection(Some(&update.reference))?
+        } else {
+            tx.query_row(
             "SELECT d.selection_json,p.endpoint_json,p.audience_json FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND p.provider_ref=?2 AND p.delivered_at IS NOT NULL AND p.uncertain=0 AND p.rejected_at IS NULL AND p.end_started=0 AND p.closed_at IS NULL AND d.state='delivered'",
             params![update.context.delivery, update.reference], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        ).map_err(|_| Error::forbidden())?;
+        ).map_err(|_| Error::forbidden())?
+        };
         if endpoint != crate::provisioning::canonical_json(&facts.endpoint)?
             || audience != serde_json::to_string(&facts.audience).map_err(|_| Error::storage())?
         {
@@ -436,6 +523,23 @@ impl Store {
         let expires_at = original_until.min(facts.expires);
         if crate::now() >= expires_at {
             return Err(Error::forbidden());
+        }
+        if journal::get(&tx, &update.delivery)?.is_some() {
+            journal::commit(
+                self,
+                tx,
+                &update.delivery,
+                Change::Export {
+                    reference: update.reference.clone(),
+                    until: expires_at,
+                },
+                || crate::now() < expires_at && facts.view.session_lifetime.current(),
+            )?;
+            return Ok(AssistantProviderUpdateExport {
+                update: update.clone(),
+                json,
+                expires_at,
+            });
         }
         if tx.execute("UPDATE native_assistant_context_updates SET export_started=1,export_expires_at=?2 WHERE delivery_id=?1 AND export_started=0 AND delivered_at IS NULL AND rejected_at IS NULL AND uncertain=0 AND EXISTS(SELECT 1 FROM native_assistant_providers p WHERE p.delivery_id=instance_delivery_id AND p.provider_ref=?3 AND p.delivered_at IS NOT NULL AND p.uncertain=0 AND p.end_started=0 AND p.closed_at IS NULL)",params![update.delivery,expires_at,update.reference]).map_err(|_|Error::storage())?!=1{return Err(Error::new("reconciliation-required","Context update was already attempted"));}
         if crate::now() >= expires_at {
@@ -468,10 +572,16 @@ impl Store {
         )?;
         let c = self.assistant_connection()?;
         bind(&c, update)?;
-        let exact: bool = c.query_row(
+        let exact: bool = if let Some(row) = journal::get(&c, &update.delivery)? {
+            row.exporting == Some(export.expires_at)
+                && row.seed.selection == export.json
+                && row.state() == "pending"
+        } else {
+            c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.delivery_id=?1 AND u.export_started=1 AND u.export_expires_at=?2 AND u.delivered_at IS NULL AND u.rejected_at IS NULL AND u.uncertain=0 AND d.state='pending' AND d.selection_json=?3)",
             params![update.delivery, export.expires_at, export.json], |r| r.get(0),
-        ).map_err(|_| Error::storage())?;
+        ).map_err(|_| Error::storage())?
+        };
         if !exact {
             return Err(Error::forbidden());
         }
@@ -499,6 +609,17 @@ impl Store {
         let (_held, mut c) = self.try_assistant_recording_connection(&update.context)?;
         let tx = self.assistant_recording_transaction(&mut c)?;
         bind(&tx, update)?;
+        if journal::get(&tx, &update.delivery)?.is_some() {
+            return journal::commit(
+                self,
+                tx,
+                &update.delivery,
+                Change::Delivered {
+                    reference: update.reference.clone(),
+                },
+                || true,
+            );
+        }
         let delivered:Option<i64>=tx.query_row("SELECT delivered_at FROM native_assistant_context_updates WHERE delivery_id=?1 AND export_started=1 AND rejected_at IS NULL",[&update.delivery],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if delivered.is_some() {
             return Ok(());
@@ -521,6 +642,19 @@ impl Store {
         let (_held, mut c) = self.try_assistant_recording_connection(&update.context)?;
         let tx = self.assistant_recording_transaction(&mut c)?;
         bind(&tx, update)?;
+        if journal::get(&tx, &update.delivery)?.is_some() {
+            return journal::commit(
+                self,
+                tx,
+                &update.delivery,
+                Change::Reject {
+                    reference: Some(update.reference.clone()),
+                    export: rejected.export,
+                    problem: rejected.problem.as_str().into(),
+                },
+                || true,
+            );
+        }
         let (at,problem):(Option<i64>,Option<String>)=tx.query_row("SELECT rejected_at,problem FROM native_assistant_context_updates WHERE delivery_id=?1 AND export_started=?2 AND delivered_at IS NULL",params![update.delivery,rejected.export],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::forbidden())?;
         if at.is_some() {
             return if problem.as_deref() == Some(rejected.problem.as_str()) {
@@ -556,6 +690,17 @@ impl Store {
         let (_held, mut c) = self.try_assistant_recording_connection(&update.context)?;
         let tx = self.assistant_recording_transaction(&mut c)?;
         bind(&tx, update)?;
+        if journal::get(&tx, &update.delivery)?.is_some() {
+            return journal::commit(
+                self,
+                tx,
+                &update.delivery,
+                Change::Unknown {
+                    problem: problem.into(),
+                },
+                || true,
+            );
+        }
         let before:bool=tx.query_row("SELECT uncertain FROM native_assistant_context_updates WHERE delivery_id=?1 AND export_started=1 AND delivered_at IS NULL AND rejected_at IS NULL",[&update.delivery],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if before {
             return Ok(());

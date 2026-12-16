@@ -1,6 +1,6 @@
-//! Signed admission reads one current row per credential, including the
-//! enrollment key and delegated-issuer presence. If a child exists, validate
-//! it before releasing the row, inside the same SQLite snapshot.
+//! Signed admission uses the installed grant and exact current key. Before
+//! installation, read each credential and any enrolled or delegated authority
+//! inside the same SQLite snapshot.
 use super::*;
 
 macro_rules! query {
@@ -30,13 +30,30 @@ pub(crate) fn signed_credential(
     key_id: &str,
     algorithm: &str,
 ) -> Result<(CredentialMetadata, PeerSigningKey)> {
+    if let Some((meta, key)) = crate::identity::direct::Directory::signed(
+        c,
+        credential_id,
+        key_id,
+        algorithm,
+        Some(device),
+    )? {
+        if previous.is_some_and(|p| {
+            p.actor.identity_id != meta.actor.identity_id
+                || p.tenant_id != meta.tenant_id
+                || p.installation_id != meta.installation_id
+        }) {
+            return Err(Error::forbidden());
+        }
+        return Ok((meta, key));
+    }
     const SQL: &str = query!(
         "id",
         ", d.id IS NOT NULL,
            k.identity_id,k.device_id,k.algorithm,k.public_key,k.not_before,k.expires_at,
-           c.issued_at,c.expires_at,d.kind,d.platform",
+           c.issued_at,c.expires_at,d.kind,d.platform,
+           EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='durable_journal_facts') AS journal_present",
         "
-         LEFT JOIN credential_signing_keys b ON b.credential_id=c.id AND b.key_id=?2
+         LEFT JOIN issued_signing_bindings b ON b.credential_id=c.id AND b.key_id=?2
          LEFT JOIN peer_signing_keys k ON k.key_id=b.key_id AND k.identity_id=c.identity_id
               AND k.tenant_id=i.tenant_id AND k.algorithm=?3 AND k.revoked=0
               AND NOT EXISTS(SELECT 1 FROM client_enrollments x WHERE x.credential_id=c.id AND x.key_id!=?2)
@@ -51,7 +68,10 @@ pub(crate) fn signed_credential(
         .next()
         .map_err(|_| Error::storage())?
         .ok_or_else(Error::unauthorized)?;
-    let meta = metadata(c, row)?;
+    // The signed bootstrap read already holds the full authority snapshot.
+    // Include the journal boundary in this row instead of probing once more.
+    let journal = row.get("journal_present").map_err(|_| Error::storage())?;
+    let meta = metadata(c, row, Some(journal))?;
     if previous.is_some_and(|prior| {
         prior.actor.identity_id != meta.actor.identity_id
             || prior.tenant_id != meta.tenant_id
@@ -67,6 +87,9 @@ pub(crate) fn credential_metadata(
     c: &Connection,
     credential_id: &str,
 ) -> Result<CredentialMetadata> {
+    if let Some(grant) = crate::identity::direct::Directory::metadata(c, credential_id, now())? {
+        return Ok(grant);
+    }
     read(c, query!("id"), credential_id)
 }
 pub(crate) fn metadata_for_verifier(c: &Connection, digest: &str) -> Result<CredentialMetadata> {
@@ -79,12 +102,17 @@ fn read(c: &Connection, sql: &str, key: &str) -> Result<CredentialMetadata> {
         .next()
         .map_err(|_| Error::storage())?
         .ok_or_else(Error::unauthorized)?;
-    metadata(c, row)
+    metadata(c, row, None)
 }
 
-fn metadata(c: &Connection, row: &rusqlite::Row<'_>) -> Result<CredentialMetadata> {
+fn metadata(
+    c: &Connection,
+    row: &rusqlite::Row<'_>,
+    journal_present: Option<bool>,
+) -> Result<CredentialMetadata> {
     let at = now();
     let actor = crate::identity::lookup::actor(row, at)?;
+    crate::identity::grants::require_bootstrap_live(c, &actor, journal_present)?;
     let issued_at: i64 = row.get(5).map_err(|_| Error::storage())?;
     if issued_at <= 0 || issued_at > at || issued_at >= actor.expires_at {
         return Err(Error::unauthorized());

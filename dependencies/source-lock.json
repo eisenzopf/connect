@@ -4124,6 +4124,12 @@
       "path": "patches/rvoip/connect-core-indexed-subscriber-cleanup.patch",
       "sha256": "9f88c5e4fe50b1f9717b4eaf926baea14a0a4dad2f2f1f9bd1adf0d165f18984",
       "source": "Index listener and publisher memberships during subscription mutation. Release direct capacity on the last charged route and close only affected physical slots."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-ice-transport-progress.patch",
+      "sha256": "68d3178c3856f3b1a912f46874b7c289f2b9a6f1ac90757e8c0143826ffc80ef",
+      "source": "Expose a per-original-peer watch for ICE and transport callbacks. Await a single fair control permit under the original deadline, then recheck the invocation and generation."
     }
   ]
 }

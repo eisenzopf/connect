@@ -101,6 +101,13 @@ impl Context<'_> {
                 {
                     return Err(Error::forbidden());
                 }
+                if record.command_type == "close" && record.session_id.is_none() {
+                    return self.directory.authorize_close_status(
+                        &meta.actor,
+                        claim,
+                        &record.operation_id,
+                    );
+                }
                 if record.command_type == "session.codec-reconcile" {
                     if matches!(&claim.action,OperationAction::Cancel { target_operation_id, .. } if target_operation_id == &record.operation_id)
                     {
@@ -217,11 +224,8 @@ impl Store {
             status,
             resolved: gateway.as_ref().map(|g| &g.request),
         };
-        let db = self.try_connection_with_wait(wait)?;
-        let (metadata, key, expires_at, witness) = crate::authority_facts::steady(&db, |c| {
-            admission::session_credentials(self, c, request, &context, &owner, &guard)
-        })?;
-        drop(db);
+        let (metadata, key, expires_at, witness) =
+            admission::session_credentials(self, wait, request, &context, &owner, &guard)?;
         wait.check()?;
         let scope = context.scope.take().ok_or_else(Error::forbidden)?;
         let (guard, enrollment) = if closing
@@ -252,6 +256,7 @@ impl Store {
         });
         let expires_at = expires_at.min(admission.expires_at);
         let proof = PeerAuthorityGuard {
+            controller_pair: None,
             session_admission: Some(Box::new(Signed {
                 admission,
                 session,
@@ -288,6 +293,17 @@ impl Store {
         sid: &str,
         matches: impl FnOnce(&PeerCommand) -> bool,
     ) -> Result<RuntimeSessionAdmission> {
+        self.held_runtime_scope(credential, proof, cid, Some(sid), matches)
+    }
+
+    pub(crate) fn held_runtime_scope(
+        &self,
+        credential: &str,
+        proof: &PeerAuthorityGuard,
+        cid: &str,
+        sid: Option<&str>,
+        matches: impl FnOnce(&PeerCommand) -> bool,
+    ) -> Result<RuntimeSessionAdmission> {
         let signed = proof
             .session_admission
             .as_ref()
@@ -298,7 +314,7 @@ impl Store {
             || proof.request.credentials.last().map(String::as_str) != Some(credential)
             || signed.admission.actor.credential_id != credential
             || signed.admission.conversation != cid
-            || signed.session.as_deref() != Some(sid)
+            || signed.session.as_deref() != sid
         {
             return Err(Error::forbidden());
         }

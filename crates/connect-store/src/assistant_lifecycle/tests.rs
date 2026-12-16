@@ -1,0 +1,196 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use Change::*;
+
+fn target() -> Target {
+    Target {
+        owner: "owner".into(),
+        runtime: "first".into(),
+        conversation: "room".into(),
+        session: "voice".into(),
+        credential: "key".into(),
+        connection: "link".into(),
+        generation: 2,
+        participant: "speaker".into(),
+        epoch: 9,
+        delegate: "assistant".into(),
+        endpoint: "device".into(),
+        endpoint_json: "{}".into(),
+        initialization: false,
+        ready_record: Some("original".into()),
+        ready_sequence: 5,
+        audience: vec![
+            ("assistant".into(), "speaker".into(), 9),
+            ("owner".into(), "participant".into(), 2),
+        ],
+    }
+}
+fn prepare(target: Target, child: bool) -> Change {
+    let seed = Seed {
+        target,
+        operation: if child { "update" } else { "start" }.into(),
+        attempt: "attempt".into(),
+        expires: 200,
+        selection:
+            serde_json::json!({"conversation_id":"room","watermark":42,"items":[],"omitted":0})
+                .to_string(),
+        watermark: 42,
+        parent: child.then(|| "original".into()),
+    };
+    Prepare {
+        admission: Box::new(Admission {
+            seed,
+            principals: vec![4, 3],
+            anchor: 12,
+        }),
+    }
+}
+fn apply(rows: &mut Rows, id: &str, runtime: &str, change: Change) -> Result<Option<bool>> {
+    let old = rows.by_id.get(id);
+    let version = old.map_or(1, |r| r.version + 1);
+    let d = Decision {
+        installation: "fixture".into(),
+        seq: version + if id == "original" { 0 } else { 20 },
+        id: id.into(),
+        version,
+        at: 100 + version,
+        runtime: runtime.into(),
+        tenant: 1,
+        actor: 3,
+        room: 2,
+        previous: old.map(|r| r.digest),
+        change,
+    };
+    let Some((mut next, event)) = rows.apply(&d)? else {
+        return Ok(None);
+    };
+    next.digest = Sha256::digest(serde_json::to_vec(&d).unwrap()).into();
+    rows.publish(next, d.seq, d.at, event);
+    Ok(Some(event))
+}
+fn original(rows: &mut Rows, change: Change) -> Result<Option<bool>> {
+    apply(rows, "original", "first", change)
+}
+
+#[test]
+fn interrupted_creation_holds_the_exact_provider_and_never_admits_a_second_call() {
+    let mut rows = Rows::default();
+    assert_eq!(
+        original(&mut rows, prepare(target(), false)).unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        original(&mut rows, Create { until: 120 }).unwrap(),
+        Some(false)
+    );
+    assert!(original(&mut rows, Create { until: 121 }).is_err());
+    assert_eq!(original(&mut rows, Interrupt).unwrap(), None);
+    assert_eq!(
+        apply(&mut rows, "original", "restart", Interrupt).unwrap(),
+        Some(true)
+    );
+    assert_eq!(
+        apply(&mut rows, "original", "restart", Interrupt).unwrap(),
+        None
+    );
+    assert!(apply(&mut rows, "original", "restart", Create { until: 140 }).is_err());
+    let r = &rows.by_id["original"];
+    assert_eq!(r.state(), "uncertain");
+    assert!(r.held());
+    assert_eq!(
+        r.deliveries()
+            .unwrap()
+            .iter()
+            .map(|d| (d.recipient_k, d.membership_epoch))
+            .collect::<Vec<_>>(),
+        vec![(3, Some(2)), (4, Some(9))]
+    );
+    assert!(rows.deadlines.is_empty());
+    assert_eq!(rows.notices.len(), 2);
+}
+
+#[test]
+fn exact_initialization_and_child_export_use_the_frozen_attempt_and_only_closed_releases() {
+    let mut rows = Rows::default();
+    let mut t = target();
+    t.initialization = true;
+    original(&mut rows, prepare(t.clone(), false)).unwrap();
+    original(&mut rows, Create { until: 140 }).unwrap();
+    let created = || Created {
+        reference: "provider".into(),
+    };
+    original(&mut rows, created()).unwrap();
+    assert_eq!(original(&mut rows, created()).unwrap(), None);
+    assert_eq!(rows.by_id["original"].exporting, Some(140));
+    assert!(original(
+        &mut rows,
+        Delivered {
+            reference: "substitute".into()
+        }
+    )
+    .is_err());
+    original(
+        &mut rows,
+        Delivered {
+            reference: "provider".into(),
+        },
+    )
+    .unwrap();
+    let mut crossed = t.clone();
+    crossed.generation += 1;
+    assert!(apply(&mut rows, "child", "first", prepare(crossed, true)).is_err());
+    apply(&mut rows, "child", "first", prepare(t, true)).unwrap();
+    let export = || Export {
+        reference: "provider".into(),
+        until: 141,
+    };
+    apply(&mut rows, "child", "first", export()).unwrap();
+    assert!(apply(&mut rows, "child", "first", export()).is_err());
+    apply(&mut rows, "child", "restart", Interrupt).unwrap();
+    assert_eq!(rows.by_id["child"].state(), "uncertain");
+    let end = || End {
+        reference: "provider".into(),
+        until: 142,
+    };
+    original(&mut rows, end()).unwrap();
+    assert!(original(&mut rows, end()).is_err());
+    assert!(rows.by_id["original"].held());
+    assert!(original(
+        &mut rows,
+        Closed {
+            reference: "other".into()
+        }
+    )
+    .is_err());
+    original(
+        &mut rows,
+        Closed {
+            reference: "provider".into(),
+        },
+    )
+    .unwrap();
+    assert!(!rows.by_id["original"].held());
+    assert!(rows.pending.is_empty());
+}
+
+#[test]
+fn definitive_non_submission_releases_without_accepting_a_later_success() {
+    let mut rows = Rows::default();
+    original(&mut rows, prepare(target(), false)).unwrap();
+    original(&mut rows, Create { until: 120 }).unwrap();
+    let rejection = || Reject {
+        reference: None,
+        export: false,
+        problem: "incomplete".into(),
+    };
+    original(&mut rows, rejection()).unwrap();
+    assert_eq!(original(&mut rows, rejection()).unwrap(), None);
+    assert!(original(
+        &mut rows,
+        Created {
+            reference: "provider".into()
+        }
+    )
+    .is_err());
+    assert!(!rows.by_id["original"].held());
+}

@@ -356,7 +356,7 @@ fn visible(c: &Connection, actor: &Actor, cid: &str, item: &SnapshotItem) -> Res
             let Some(connection) = &value.connection_id else {
                 return Ok(false);
             };
-            let parent:Option<ConnectionState>=c.query_row("SELECT v.id,v.session_id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,v.readiness_json,v.observed_runtime_id FROM connections v JOIN endpoints e ON e.id=v.endpoint_id WHERE v.id=?1",[connection],|r|Ok(ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).optional().map_err(|_|Error::storage())?;
+            let parent:Option<ConnectionState>=c.query_row("SELECT v.id,v.session_id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,json_set(v.readiness_json,'$.stream_revision',connect_observed_stream_v1(v.id,v.generation,v.observed_runtime_id,json_extract(v.readiness_json,'$.stream_revision'))),v.observed_runtime_id FROM connections v JOIN endpoints e ON e.id=v.endpoint_id WHERE v.id=?1",[connection],|r|Ok(ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).optional().map_err(|_|Error::storage())?;
             let Some(parent) = parent else {
                 return Ok(false);
             };
@@ -432,6 +432,7 @@ pub(super) fn read_sources(
             }
         }
     }
+    let revision = crate::membership::journal::revision(c, cid, revision)?;
     let (revision, closed) = match crate::session_media::conversation_close(c, cid)? {
         Some(crate::RuntimeConversationClose::Closed { revision: at, .. }) => {
             (crate::session_media::closed_revision(revision, at)?, true)
@@ -472,7 +473,7 @@ pub(super) fn read_sources(
                 SnapshotItem::SessionParticipant(appearance),
             )?;
         }
-        let connections = crate::authority_facts::all(c, "SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,v.readiness_json,v.observed_runtime_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints e ON e.id=v.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.session_id=?1 AND e.verification_state='verified' ORDER BY v.id", params![id], |r| {
+        let connections = crate::authority_facts::all(c, "SELECT v.id,v.participant_id,v.membership_epoch,v.endpoint_id,e.device_id,v.generation,v.revision,v.state,v.replaces,json_set(v.readiness_json,'$.stream_revision',connect_observed_stream_v1(v.id,v.generation,v.observed_runtime_id,json_extract(v.readiness_json,'$.stream_revision'))),v.observed_runtime_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints e ON e.id=v.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE v.session_id=?1 AND e.verification_state='verified' ORDER BY v.id", params![id], |r| {
                     Ok(ConnectionState {
                         connection_id: r.get(0)?,
                         session_id: id.clone(),
@@ -525,8 +526,25 @@ pub(super) fn visit_sources(
         visit(item)
     })?;
     if actor.permits("operation.get") {
-        let rows = crate::authority_facts::all(c, "SELECT record_id FROM operations WHERE owner_id=?1 AND conversation_id=?2 AND tombstoned=0 ORDER BY created_at,record_id", params![actor.identity_id, cid], |r| r.get::<_, String>(0))?;
-        for id in rows {
+        // Preserve the same total order across all three original owners.
+        // Discovery provides IDs only. The shared renderer below rechecks
+        // current access, charges the byte budget and captures dependencies.
+        let mut rows = crate::authority_facts::all(c, "SELECT created_at,record_id FROM operations WHERE owner_id=?1 AND conversation_id=?2 AND tombstoned=0 ORDER BY created_at,record_id", params![actor.identity_id, cid], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?;
+        let original_len = rows.len();
+        rows.extend(crate::operations::application::snapshot_ids(c, actor, cid)?);
+        rows.extend(crate::transitions::native_command::snapshot_ids(
+            c, actor, cid,
+        )?);
+        rows.extend(crate::transitions::private_execution::sip::snapshot_ids(
+            c, actor, cid,
+        )?);
+        rows.extend(
+            crate::runtime_membership::topology::attempts::control::snapshot_ids(c, actor, cid)?,
+        );
+        if rows.len() != original_len {
+            rows.sort_unstable();
+        }
+        for (_, id) in rows {
             if let Some((record, dependencies)) =
                 crate::transitions::snapshot_source(c, actor, cid, &id)?
             {
@@ -617,7 +635,10 @@ fn read_topology(
     // Record discovery is independent of session_get. record_get authorizes
     // this bounded metadata hint, never other topology or private sources.
     if actor.permits("record_get") {
-        let sessions = crate::authority_facts::all(c, "SELECT session_id FROM session_record_intents WHERE conversation_id=?1 ORDER BY session_id", params![cid], |r| r.get::<_, String>(0))?;
+        let mut sessions = crate::authority_facts::all(c, "SELECT session_id FROM session_record_intents WHERE conversation_id=?1 ORDER BY session_id", params![cid], |r| r.get::<_, String>(0))?;
+        sessions.extend(crate::records::objects::sessions(c, cid)?);
+        sessions.sort_unstable();
+        sessions.dedup();
         for sid in sessions {
             if let Some(value) = crate::records::read::availability(c, actor, cid, &sid)? {
                 visit(SnapshotItem::Record(value))?;

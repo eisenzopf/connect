@@ -52,10 +52,10 @@ pub(in super::super) fn capture_observation(
     for (connection, generation, before, after) in revisions {
         let readiness: Option<String> = c
             .query_row(
-                "SELECT json_set(readiness_json,'$.stream_revision',?4) FROM connections
+                "SELECT json_set(readiness_json,'$.stream_revision',?4) FROM current_native_connections
                  WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active')
-                 AND json_extract(readiness_json,'$.stream_revision')=?5
-                 AND EXISTS(SELECT 1 FROM native_connection_lifetimes l
+                 AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?5
+                 AND EXISTS(SELECT 1 FROM current_native_lifetimes l
                      WHERE l.connection_id=connections.id AND l.generation=connections.generation
                        AND l.runtime_epoch=?3 AND l.retired=0)",
                 rusqlite::params![connection, generation, key.runtime, after, before],
@@ -152,7 +152,7 @@ pub(in super::super) fn capture_publication(
     rows.push(Transition::new(c, None, Some(&offer))?);
     let native_record: Option<String> = c
         .query_row(
-            "SELECT operation_record_id FROM native_connection_lifetimes WHERE connection_id=?1",
+            "SELECT operation_record_id FROM current_native_lifetimes WHERE connection_id=?1",
             [&snapshot.source_connection_id],
             |r| r.get(0),
         )

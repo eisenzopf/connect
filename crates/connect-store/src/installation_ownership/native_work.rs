@@ -165,6 +165,36 @@ impl NativeWorkCursor {
 }
 
 impl Store {
+    /// Sample before reading the candidate or the original. No SQL scan or
+    /// guard is needed. The cursor survives changes before the first await.
+    pub fn movement_cursor(&self) -> Result<NativeWorkCursor> {
+        Ok(self.require_runtime_owner()?.movement_work.listen())
+    }
+
+    /// Only use after dropping the failed metadata reader and all partial
+    /// grants. A command's own guard releases cannot wake its own retry.
+    pub fn movement_released(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let sql = self.sql_released.listen();
+        let authority = self.authority.native_recovery_release();
+        async move {
+            use std::{
+                future::{poll_fn, Future},
+                pin::pin,
+                task::Poll,
+            };
+            let mut sql = pin!(sql);
+            let mut authority = pin!(authority);
+            poll_fn(|cx| {
+                if sql.as_mut().poll(cx).is_ready() || authority.as_mut().poll(cx).is_ready() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await
+        }
+    }
+
     pub fn native_work_cursor(&self) -> Result<NativeWorkCursor> {
         let owner = self.require_runtime_owner()?;
         // Listen before the initial read. This is installed once with the

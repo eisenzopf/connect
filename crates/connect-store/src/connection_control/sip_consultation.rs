@@ -73,7 +73,7 @@ impl SipConsultationReservation {
         self.owner(store)?;
         self.matched(c)?;
         let (binding, scopes, _) = facts(store, c, &self.origin, &self.binding.policy)?;
-        let unused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND generation=1 AND ((state='preparing' AND observed_runtime_id IS NULL AND readiness_json IS NULL) OR (?2 AND state IN ('ready','active') AND observed_runtime_id=?3 AND readiness_json IS NOT NULL)))",params![self.connection_id(),admitted,store.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let unused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND generation=1 AND ((state='preparing' AND observed_runtime_id IS NULL AND readiness_json IS NULL) OR (?2 AND state IN ('ready','active') AND observed_runtime_id=?3 AND readiness_json IS NOT NULL)))",params![self.connection_id(),admitted,store.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if binding != self.binding || !unused {
             return Err(Error::forbidden());
         }
@@ -95,7 +95,7 @@ impl SipConsultationReservation {
         connection: &str,
         admitted: bool,
     ) -> Result<Self> {
-        let (record,credential,digest,runtime,policy):(String,String,String,String,String)=c.query_row("SELECT operation_record_id,credential_id,original_digest,runtime_epoch,policy_json FROM sip_consultation_reservations WHERE connection_id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let (record,credential,digest,runtime,policy):(String,String,String,String,String)=c.query_row("SELECT operation_record_id,credential_id,original_digest,runtime_epoch,policy_json FROM issued_sip_consultation_reservations WHERE connection_id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         let origin = NativeConsultationOrigin::from_private_leg(
             store, c, record, credential, digest, runtime,
         )?;
@@ -124,12 +124,12 @@ impl SipConsultationReservation {
         Ok(())
     }
     fn matched(&self, c: &Connection) -> Result<()> {
-        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM sip_consultation_reservations WHERE connection_id=?1 AND operation_record_id=?2 AND credential_id=?3 AND original_digest=?4 AND runtime_epoch=?5 AND primary_connection_id=?6 AND endpoint_id=?7 AND endpoint_revision=?8 AND device_id=?9 AND participant_id=?10 AND membership_epoch=?11 AND audience_json=?12 AND policy_json=?13)",params![self.connection,self.origin.record,self.origin.credential,self.origin.digest,self.origin.runtime,self.origin.request.connection_id,self.binding.policy.endpoint_id,self.binding.endpoint_revision,self.binding.device_id,self.binding.participant_id,self.binding.membership_epoch,serde_json::to_string(&self.binding.audience).map_err(|_|Error::storage())?,serde_json::to_string(&self.binding.policy).map_err(|_|Error::storage())?],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_sip_consultation_reservations WHERE connection_id=?1 AND operation_record_id=?2 AND credential_id=?3 AND original_digest=?4 AND runtime_epoch=?5 AND primary_connection_id=?6 AND endpoint_id=?7 AND endpoint_revision=?8 AND device_id=?9 AND participant_id=?10 AND membership_epoch=?11 AND audience_json=?12 AND policy_json=?13)",params![self.connection,self.origin.record,self.origin.credential,self.origin.digest,self.origin.runtime,self.origin.request.connection_id,self.binding.policy.endpoint_id,self.binding.endpoint_revision,self.binding.device_id,self.binding.participant_id,self.binding.membership_epoch,serde_json::to_string(&self.binding.audience).map_err(|_|Error::storage())?,serde_json::to_string(&self.binding.policy).map_err(|_|Error::storage())?],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::forbidden());
         }
         let canonical: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM connections c JOIN sip_consultation_reservations s ON s.connection_id=c.id JOIN operations o ON o.record_id=s.operation_record_id WHERE c.id=?1 AND c.session_id=o.session_id AND c.tenant_id=o.tenant_id AND c.endpoint_id=s.endpoint_id AND c.participant_id=s.participant_id AND c.membership_epoch=s.membership_epoch AND EXISTS(SELECT 1 FROM json_each(s.audience_json) a WHERE json_extract(a.value,'$[0]')=c.identity_id AND json_extract(a.value,'$[1]')=c.participant_id AND json_extract(a.value,'$[2]')=c.membership_epoch))",
+            "SELECT EXISTS(SELECT 1 FROM current_native_connections c JOIN issued_sip_consultation_reservations s ON s.connection_id=c.id JOIN private_execution_operations o ON o.record_id=s.operation_record_id WHERE c.id=?1 AND c.session_id=o.session_id AND c.tenant_id=o.tenant_id AND c.endpoint_id=s.endpoint_id AND c.participant_id=s.participant_id AND c.membership_epoch=s.membership_epoch AND EXISTS(SELECT 1 FROM json_each(s.audience_json) a WHERE json_extract(a.value,'$[0]')=c.identity_id AND json_extract(a.value,'$[1]')=c.participant_id AND json_extract(a.value,'$[2]')=c.membership_epoch))",
             [self.connection_id()], |r| r.get(0),
         ).map_err(|_|Error::storage())?;
         if !canonical {
@@ -166,7 +166,7 @@ fn facts(
         .ok_or_else(Error::forbidden)?;
     let primary_pid: String = c
         .query_row(
-            "SELECT participant_id FROM connections WHERE id=?1",
+            "SELECT participant_id FROM current_native_connections WHERE id=?1",
             [primary],
             |r| r.get(0),
         )
@@ -190,7 +190,38 @@ fn facts(
     {
         return Err(Error::forbidden());
     }
-    let (revision,device,address,caps,transport,secret,owner):(u64,String,String,String,String,Option<String>,String)=c.query_row("SELECT e.revision,e.device_id,e.address,e.capabilities_json,e.transport,e.secret_ref,e.route_owner_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.tenant_id=?3 AND e.verification_state='verified' AND e.transport IN ('sip','telephone')",params![policy.endpoint_id,ep.identity_id,tenant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let (revision, device, address, caps, transport, secret, owner): (
+        u64,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+    ) = if let Some(e) = crate::operations::application::installed(c)
+        .map(|o| o.resources.endpoint(&policy.endpoint_id))
+        .transpose()?
+        .flatten()
+    {
+        if !e.verified()
+            || e.device.identity != ep.identity_id
+            || e.device.tenant != tenant
+            || !matches!(e.transport.as_str(), "sip" | "telephone")
+        {
+            return Err(Error::forbidden());
+        }
+        (
+            e.revision,
+            e.device.spec.id,
+            e.address,
+            serde_json::to_string(&e.capabilities).map_err(|_| Error::storage())?,
+            e.transport.as_str().to_owned(),
+            e.secret_ref,
+            e.route_owner,
+        )
+    } else {
+        c.query_row("SELECT e.revision,e.device_id,e.address,e.capabilities_json,e.transport,e.secret_ref,e.route_owner_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.tenant_id=?3 AND e.verification_state='verified' AND e.transport IN ('sip','telephone')",params![policy.endpoint_id,ep.identity_id,tenant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
+    };
     let caps: Vec<String> = serde_json::from_str(&caps).map_err(|_| Error::storage())?;
     if !caps.iter().any(|m| m == "audio")
         || secret.as_deref() != Some(policy.route_reference.as_str())
@@ -212,7 +243,7 @@ fn facts(
     }
     let mut audience = vec![];
     for pid in private_participants {
-        let (identity,epoch):(String,u64)=c.query_row("SELECT identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record,pid],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+        let (identity,epoch):(String,u64)=c.query_row("SELECT identity_id,membership_epoch FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record,pid],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
         let current = crate::audience::member(c, &identity, &origin.request.conversation_id, true)?;
         let present = crate::runtime_membership::adapters::present(
             c,
@@ -274,7 +305,7 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let (binding, _, tenant) = facts(self, &tx, origin, &policy)?;
-        let old:Option<String>=tx.query_row("SELECT connection_id FROM sip_consultation_reservations WHERE operation_record_id=?1",[origin.record_id()],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        let old:Option<String>=tx.query_row("SELECT connection_id FROM issued_sip_consultation_reservations WHERE operation_record_id=?1",[origin.record_id()],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
         if let Some(connection) = old {
             let reservation = SipConsultationReservation {
                 origin: origin.clone(),
@@ -285,7 +316,7 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(reservation);
         }
-        let unclaimed:bool=tx.query_row("SELECT state='accepted' AND lease_owner IS NULL AND cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE operation_record_id=?1) AND NOT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1) FROM operations WHERE record_id=?1",[origin.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let unclaimed:bool=tx.query_row("SELECT state='accepted' AND lease_owner IS NULL AND cancel_requested=0 AND NOT EXISTS(SELECT 1 FROM issued_consultation_effects WHERE operation_record_id=?1) AND NOT EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?1) FROM private_execution_operations WHERE record_id=?1",[origin.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
         let primary = origin
             .request
             .connection_id
@@ -294,7 +325,7 @@ impl Store {
         if !unclaimed || super::private_consultation::private_partner(&tx, primary)?.is_some() {
             return Err(conflict());
         }
-        let used:u64=tx.query_row("SELECT count(*) FROM connections WHERE state NOT IN ('retired','failed','interrupted')",[],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let used:u64=tx.query_row("SELECT count(*) FROM current_native_connections WHERE state NOT IN ('retired','failed','interrupted')",[],|r|r.get(0)).map_err(|_|Error::storage())?;
         if used >= self.limits().connections as u64 {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -303,7 +334,7 @@ impl Store {
         }
         let unknown: bool = tx
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM connections WHERE session_id=?1 AND state='unknown')",
+                "SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE session_id=?1 AND state='unknown')",
                 [&origin.request.session_id],
                 |r| r.get(0),
             )
@@ -323,6 +354,35 @@ impl Store {
             .0
             .clone();
         self.require_unclaimed_name(&tx, &connection)?;
+        if crate::runtime_membership::topology::attempts::control::admission(
+            &tx,
+            origin.record_id(),
+        )?
+        .is_some()
+        {
+            use crate::transitions::private_execution::links::{self, Candidate, Link};
+            let leg = Candidate {
+                connection: connection.clone(),
+                tenant: Some(tenant.clone()),
+                credential: origin.credential.clone(),
+                primary: primary.to_owned(),
+                endpoint: policy.endpoint_id.clone(),
+                revision: binding.endpoint_revision,
+                device: binding.device_id.clone(),
+                participant: binding.participant_id.clone(),
+                epoch: binding.membership_epoch,
+                audience: serde_json::to_string(&binding.audience).map_err(|_| Error::storage())?,
+                offer: None,
+                sip_policy: Some(serde_json::to_string(&policy).map_err(|_| Error::storage())?),
+            };
+            let pending = links::stage(self, &tx, origin.record_id(), Link::Candidate(leg))?;
+            links::commit(tx, Some(pending))?;
+            return Ok(SipConsultationReservation {
+                origin: origin.clone(),
+                connection,
+                binding,
+            });
+        }
         tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')",params![connection,origin.request.session_id,binding.participant_id,binding.membership_epoch,identity,tenant,policy.endpoint_id]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO sip_consultation_reservations VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![connection,origin.record,origin.credential,origin.digest,origin.runtime,primary,policy.endpoint_id,binding.endpoint_revision,binding.device_id,binding.participant_id,binding.membership_epoch,serde_json::to_string(&binding.audience).map_err(|_|Error::storage())?,serde_json::to_string(&policy).map_err(|_|Error::storage())?]).map_err(|_|Error::storage())?;
         tx.commit().map_err(|_| Error::storage())?;
@@ -352,7 +412,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let unused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND generation=1 AND state='preparing' AND observed_runtime_id IS NULL AND readiness_json IS NULL)",[reservation.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let unused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND generation=1 AND state='preparing' AND observed_runtime_id IS NULL AND readiness_json IS NULL)",[reservation.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !unused {
             return Err(Error::forbidden());
         }
@@ -377,13 +437,23 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         reservation.matched(&tx)?;
-        let linked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM initial_telephone_operations i JOIN operations o ON o.record_id=i.operation_record_id WHERE o.connection_id=?1)",[reservation.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let linked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations i JOIN private_execution_operations o ON o.record_id=i.operation_record_id WHERE o.connection_id=?1)",[reservation.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if linked {
             return Err(Error::forbidden());
         }
-        let state:String=tx.query_row("SELECT state FROM connections WHERE id=?1 AND generation=1 AND observed_runtime_id IS NULL AND readiness_json IS NULL",[reservation.connection_id()],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+        let state:String=tx.query_row("SELECT state FROM current_native_connections WHERE id=?1 AND generation=1 AND observed_runtime_id IS NULL AND readiness_json IS NULL",[reservation.connection_id()],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if !matches!(state.as_str(), "preparing" | "retired") {
             return Err(Error::forbidden());
+        }
+        if crate::transitions::private_execution::sip::installed(
+            &tx,
+            reservation.origin.record_id(),
+        )? {
+            use crate::transitions::private_execution::sip::{self, Action};
+            if state == "retired" {
+                return Ok(());
+            }
+            return sip::commit(self, tx, reservation.origin.record_id(), Action::Discard);
         }
         tx.execute("UPDATE connections SET state='retired',revision=revision+1 WHERE id=?1 AND state='preparing'",[reservation.connection_id()]).map_err(|_|Error::storage())?;
         tx.commit().map_err(|_| Error::storage())

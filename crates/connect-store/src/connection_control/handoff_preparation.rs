@@ -44,7 +44,7 @@ pub(crate) fn current(c: &Connection, actor: &Actor, intent: &OfferIntent) -> Re
 /// Connection metadata only. Original preparation events still have their own
 /// target-only recipients; a captured handoff never republishes those events.
 pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result<bool> {
-    let sid: Option<String> = crate::authority_facts::row(c, "SELECT v.session_id FROM connections v JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND json_extract(m.offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'", rusqlite::params![connection], |r|r.get(0))?;
+    let sid: Option<String> = crate::authority_facts::row(c, "SELECT v.session_id FROM current_native_connections v JOIN current_native_offers m ON m.connection_id=v.id WHERE v.id=?1 AND json_extract(m.offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'", rusqlite::params![connection], |r|r.get(0))?;
     let Some(sid) = sid else {
         return Ok(true);
     };
@@ -77,12 +77,12 @@ pub(crate) fn observation_audience(
     c: &Connection,
     connection: &str,
 ) -> Result<Option<Vec<(String, u64)>>> {
-    let own: Option<(String,u64,String)> = c.query_row("SELECT v.participant_id,v.membership_epoch,m.runtime_connection_id FROM connections v JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND json_extract(m.offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'", [connection], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+    let own: Option<(String,u64,String)> = c.query_row("SELECT v.participant_id,v.membership_epoch,m.runtime_connection_id FROM current_native_connections v JOIN current_native_offers m ON m.connection_id=v.id WHERE v.id=?1 AND json_extract(m.offer_json,'$.handoff_preparation.profile')='connect-handoff-preparation-v1'", [connection], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
     let Some((pid, epoch, runtime)) = own else {
         return Ok(None);
     };
     let mut allowed = vec![(pid, epoch)];
-    let applied: Option<(String,String,String)> = c.query_row("SELECT n.plan_json,n.selection_json,o.record_id FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(n.plan_json,'$.receivers') receiver WHERE receiver.key=?1) ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1", [&runtime], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+    let applied: Option<(String,String,String)> = c.query_row("SELECT n.plan_json,n.selection_json,o.record_id FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(n.plan_json,'$.receivers') receiver WHERE receiver.key=?1) ORDER BY json_extract(n.applied_json,'$.audience_revision') DESC,o.created_at DESC,o.record_id DESC LIMIT 1", [&runtime], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
     if let Some((plan, slots, record)) = applied {
         let plan: Value = serde_json::from_str(&plan).map_err(|_| Error::storage())?;
         let slots: Value = serde_json::from_str(&slots).map_err(|_| Error::storage())?;
@@ -104,7 +104,7 @@ pub(crate) fn observation_audience(
                 ));
             }
         }
-        let owner: Option<(String,u64)> = c.query_row("SELECT m.participant_id,m.membership_epoch FROM operations o JOIN operation_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id WHERE o.record_id=?1", [&record], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let owner: Option<(String,u64)> = c.query_row("SELECT m.participant_id,m.membership_epoch FROM current_native_operations o JOIN current_native_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id WHERE o.record_id=?1", [&record], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
         allowed.extend(owner);
     }
     Ok(Some(allowed))

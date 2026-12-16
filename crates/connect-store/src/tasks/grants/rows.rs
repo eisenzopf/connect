@@ -6,7 +6,9 @@ use connect_protocol::{
 use rusqlite::{Connection, OptionalExtension, Row};
 use serde::de::DeserializeOwned;
 
-pub(super) struct GrantRow {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GrantRow {
     pub grant: InvocationGrant,
     pub credential_id: String,
     pub nonce: String,
@@ -49,7 +51,41 @@ fn row(r: &Row<'_>) -> rusqlite::Result<GrantRow> {
     })
 }
 const COLUMNS: &str="id,task_id,credential_id,adapter,binding_kind,external_id,operations_json,expires_at,nonce,issuance_digest,verifier,revoked";
-pub(super) fn get(c: &Connection, id: &str) -> Result<GrantRow> {
+/// One cold import of pre-cutover grants. Live lookups and revocations
+/// share the journal owner's index, including historical grant ids.
+pub(super) fn import(
+    c: &Connection,
+    mut add: impl FnMut(String, String, GrantRow) -> Result<()>,
+) -> Result<()> {
+    let mut q = c
+        .prepare(&format!(
+            "SELECT {COLUMNS},issuance_actor,issuance_request_id FROM task_grants"
+        ))
+        .map_err(|_| Error::storage())?;
+    let mut rows = q.query([]).map_err(|_| Error::storage())?;
+    while let Some(r) = rows.next().map_err(|_| Error::storage())? {
+        add(
+            r.get(12).map_err(|_| Error::storage())?,
+            r.get(13).map_err(|_| Error::storage())?,
+            row(r).map_err(|_| Error::storage())?,
+        )?;
+    }
+    Ok(())
+}
+pub(crate) fn get(c: &Connection, id: &str) -> Result<GrantRow> {
+    let mut row = for_invocation(c, id)?;
+    if super::journal::index(c).is_some() {
+        let task = super::storage::load(c, &row.grant.task_id)?;
+        row.grant.revoked |= task.record.state.is_terminal();
+    }
+    Ok(row)
+}
+/// Invocation code checks task terminality in current_with_origin after
+/// proving the opaque secret. Do not load a task twice per admission.
+pub(super) fn for_invocation(c: &Connection, id: &str) -> Result<GrantRow> {
+    if let Some(index) = super::journal::index(c) {
+        return index.get(id)?.ok_or_else(Error::unauthorized);
+    }
     c.query_row(
         &format!("SELECT {COLUMNS} FROM task_grants WHERE id=?1"),
         [id],
@@ -60,6 +96,9 @@ pub(super) fn get(c: &Connection, id: &str) -> Result<GrantRow> {
     .ok_or_else(Error::unauthorized)
 }
 pub(super) fn issuance(c: &Connection, actor: &str, request: &str) -> Result<Option<GrantRow>> {
+    if let Some(index) = super::journal::index(c) {
+        return index.original(actor, request);
+    }
     c.query_row(
         &format!(
             "SELECT {COLUMNS} FROM task_grants WHERE issuance_actor=?1 AND issuance_request_id=?2"

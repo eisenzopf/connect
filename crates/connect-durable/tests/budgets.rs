@@ -29,11 +29,13 @@ fn exact(name: &str, cost: Cost, data: u64, vm_steps: u64) {
 /// VM-step ceilings: the steps measured December 13, 2026 (debug build,
 /// BEGIN and COMMIT included) plus about 25 percent.
 mod steps {
+    // All directory changes use the same immutable fact INSERT. Measured
+    // December 15 at 111 VM steps with BEGIN and COMMIT. Previous membership
+    // budgets measured writes to tables retired by migration 017.
+    pub const DIRECTORY_FACT: u64 = 112;
     pub const TENANT_PROVISION: u64 = 37;
     pub const PRINCIPAL_PROVISION: u64 = 40;
     pub const BLOCK_RESERVE: u64 = 34;
-    pub const CONVERSATION_NEW: u64 = 30;
-    pub const SESSION_NEW: u64 = 28;
     pub const ACCEPT: u64 = 92;
     pub const ACCEPT_DUPLICATE: u64 = 109;
     pub const FINISH: u64 = 159;
@@ -49,13 +51,6 @@ mod steps {
     pub const APPEND_256: u64 = 5512;
     pub const CALL_ANSWERED: u64 = 47;
     pub const CALL_ENDED: u64 = 30;
-    pub const MEMBER_READMIT: u64 = 102;
-    pub const MEMBER_ADMIT: u64 = 74;
-    pub const MEMBER_DEPART: u64 = 83;
-    pub const MEMBER_ROLE: u64 = 83;
-    pub const INVITATION_ISSUE: u64 = 77;
-    pub const INVITATION_CLOSE: u64 = 85;
-    pub const LOAD: u64 = 55;
     pub const PURGE_2_BATCHES: u64 = 4889;
     pub const PERIOD_CLOSE: u64 = 583;
     pub const PERIOD_DROP: u64 = 373;
@@ -180,12 +175,12 @@ async fn every_write_has_a_measured_budget() {
         let key = fx.new_conversation_key();
         let (conversation, c) = cost(&durable, move |tx| tx.new_conversation(fx.tenant, key)).await;
         if last {
-            exact("conversation.new", c, 1, steps::CONVERSATION_NEW);
+            exact("conversation.new", c, 1, steps::DIRECTORY_FACT);
         }
         let key = fx.new_session_key();
         let (_, c) = cost(&durable, move |tx| tx.new_session(conversation, key)).await;
         if last {
-            exact("session.new (SessionOpened)", c, 1, steps::SESSION_NEW);
+            exact("session.new (SessionOpened)", c, 1, steps::DIRECTORY_FACT);
         }
 
         // Operations.
@@ -340,8 +335,8 @@ async fn every_write_has_a_measured_budget() {
             exact("call.ended", c, 1, steps::CALL_ENDED);
         }
 
-        // Membership: conditional revision UPDATE, then the record. Two
-        // statements on every path; no cache, no read.
+        // The live directory checks revision in Rust. Only the journal
+        // fact is durable, and snapshot reads never enter SQLite.
         let member_p = members[round as usize];
         let w = move |base| MemberWrite {
             conversation,
@@ -350,25 +345,25 @@ async fn every_write_has_a_measured_budget() {
         };
         let (rev, c) = cost(&durable, move |tx| tx.member_admit(w(0), Role::Member, 1)).await;
         if last {
-            exact("member.admit", c, 2, steps::MEMBER_ADMIT);
+            exact("member.admit", c, 1, steps::DIRECTORY_FACT);
         }
         let load = durable.load_conversation(conversation).await.expect("load");
         if last {
             report("conversation.load_snapshot", load.cost);
-            assert_eq!(load.cost.data_statements(), 3);
-            assert!(load.cost.vm_steps <= steps::LOAD, "{:?}", load.cost);
+            assert_eq!(load.cost.statements, 0);
+            assert_eq!(load.cost.vm_steps, 0);
         }
         let (rev, c) = cost(&durable, move |tx| tx.member_role(w(rev), Role::Moderator)).await;
         if last {
-            exact("member.role", c, 2, steps::MEMBER_ROLE);
+            exact("member.role", c, 1, steps::DIRECTORY_FACT);
         }
         let (rev, c) = cost(&durable, move |tx| tx.member_depart(w(rev))).await;
         if last {
-            exact("member.depart", c, 2, steps::MEMBER_DEPART);
+            exact("member.depart", c, 1, steps::DIRECTORY_FACT);
         }
         let (rev, c) = cost(&durable, move |tx| tx.member_admit(w(rev), Role::Member, 2)).await;
         if last {
-            exact("member.readmit", c, 2, steps::MEMBER_READMIT);
+            exact("member.readmit", c, 1, steps::DIRECTORY_FACT);
         }
         let expires = 4_000_000_000_000;
         let ((invite, rev), c) = cost(&durable, move |tx| {
@@ -376,14 +371,14 @@ async fn every_write_has_a_measured_budget() {
         })
         .await;
         if last {
-            exact("invitation.issue", c, 2, steps::INVITATION_ISSUE);
+            exact("invitation.issue", c, 1, steps::DIRECTORY_FACT);
         }
         let (_, c) = cost(&durable, move |tx| {
             tx.invitation_close(invite, w(rev), InvitationState::Accepted)
         })
         .await;
         if last {
-            exact("invitation.close", c, 2, steps::INVITATION_CLOSE);
+            exact("invitation.close", c, 1, steps::DIRECTORY_FACT);
         }
     }
 }

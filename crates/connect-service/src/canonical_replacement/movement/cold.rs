@@ -37,7 +37,7 @@ impl Runtime {
         } else {
             let video = replacement_video(&root.plan)?;
             let cancel = root.handle.cancellation();
-            super::cold_metadata::select_native_plan(until, [&self.stop, &cancel], || {
+            super::cold_metadata::select_native_plan(until,crate::canonical_consultation::MovementWait::new(&self.media.store), [&self.stop, &cancel], || {
                 self
                     .core
                     .plan_staged_device_replacement(&root.handle, video.clone())
@@ -77,6 +77,9 @@ impl Runtime {
         let mut metadata: Option<Arc<connect_store::NativeReplacementCommitPreparation>> = None;
         let mut route_resource = None;
         let planning_began = tokio::time::Instant::now();
+        let mut movement_events =
+            crate::canonical_consultation::MovementWait::new(&self.media.store);
+        movement_events.arm()?;
         loop {
             let cancel = root.handle.cancellation();
             if self.stop.is_cancelled()
@@ -89,7 +92,7 @@ impl Runtime {
             let original_metadata = metadata.clone();
             let mut turns = 0_u64;
             let (mut i, roles, prepared) = super::cold_metadata::read(
-                until,
+                until,crate::canonical_consultation::MovementWait::new(&self.media.store),
                 [&self.stop, &cancel],
                 || {
                     turns += 1;
@@ -202,13 +205,15 @@ impl Runtime {
                     let retry = failure.is_busy();
                     failure.finish();
                     if retry {
-                        self.managed_cut_metadata_pause(until, &cancel).await?;
+                        self.managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                            .await?;
                         continue;
                     }
                     return Err(Error::forbidden());
                 }
                 Ok(Err(error)) if busy(&error) => {
-                    self.managed_cut_metadata_pause(until, &cancel).await?;
+                    self.managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                        .await?;
                     continue;
                 }
                 Ok(Err(error)) => {

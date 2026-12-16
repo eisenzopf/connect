@@ -1,6 +1,6 @@
 //! Serialization-only Core bridge. These snapshots are data, never a lease or
 //! authorization for provider delivery or later opaque-memory reuse.
-use super::{RecordBytes, RecordHandle, RecordScope, RecordViewer};
+use super::{objects, RecordBytes, RecordHandle, RecordScope, RecordViewer};
 use connect_protocol::Result;
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -63,7 +63,19 @@ pub(crate) fn select(
     use connect_protocol::{membership::ContentKind, ContextRecord, ContextRecordState};
     actor.require("record_get")?;
     crate::audience::require(c, actor, cid, ContentKind::Record, id)?;
-    let (tenant,sid,owner):(String,String,String)=c.query_row("SELECT i.tenant_id,i.session_id,r.owner_id FROM session_record_intents i JOIN audience_resources r ON r.kind='record' AND r.id=i.uuid AND r.conversation_id=i.conversation_id WHERE i.uuid=?1 AND i.conversation_id=?2 AND i.state='ready'",params![id,cid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::forbidden())?;
+    let managed = objects::current(c, id)?;
+    let (tenant, sid, owner): (String, String, String) = if let Some(d) = &managed {
+        if d.scope.conversation_id != cid || d.epochs.is_none() {
+            return Err(Error::forbidden());
+        }
+        (
+            d.scope.tenant_id.clone(),
+            d.scope.session_id.clone(),
+            d.owner.clone(),
+        )
+    } else {
+        c.query_row("SELECT i.tenant_id,i.session_id,r.owner_id FROM session_record_intents i JOIN audience_resources r ON r.kind='record' AND r.id=i.uuid AND r.conversation_id=i.conversation_id WHERE i.uuid=?1 AND i.conversation_id=?2 AND i.state='ready'",params![id,cid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::forbidden())?
+    };
     let intent = RecordFetchIntent {
         conversation_id: cid.into(),
         session_id: sid.clone(),
@@ -76,7 +88,11 @@ pub(crate) fn select(
         conversation_id: cid.into(),
         session_id: sid.clone(),
     };
-    let input_size:usize=c.query_row("SELECT COALESCE(length(body),0)+COALESCE(length(manifest),0) FROM session_records WHERE uuid=?1 AND tenant_id=?2 AND conversation_id=?3 AND session_id=?4",params![id,scope.tenant_id,scope.conversation_id,scope.session_id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+    let input_size: usize = if let Some(d) = &managed {
+        d.size()
+    } else {
+        c.query_row("SELECT COALESCE(length(body),0)+COALESCE(length(manifest),0) FROM session_records WHERE uuid=?1 AND tenant_id=?2 AND conversation_id=?3 AND session_id=?4",params![id,scope.tenant_id,scope.conversation_id,scope.session_id],|r|r.get(0)).map_err(|_|Error::forbidden())?
+    };
     if input_size > *remaining {
         return Err(Error::new(
             "capacity-exceeded",

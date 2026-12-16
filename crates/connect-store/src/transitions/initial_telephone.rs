@@ -216,7 +216,7 @@ impl InitialTelephoneAttempt {
     }
     fn require(&self, store: &Store, c: &Connection) -> Result<()> {
         self.origin.current(store, c)?;
-        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM initial_telephone_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.attempt_runtime=?3 AND n.allocation_started=1 AND o.state='preparing' AND o.lease_owner=?2 AND o.worker_runtime=?4 AND o.lease_expires_at>?5)",params![self.origin.record,self.attempt,self.origin.runtime,store.transition_runtime,crate::now()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n JOIN private_execution_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.attempt_runtime=?3 AND n.allocation_started=1 AND o.state='preparing' AND o.lease_owner=?2 AND o.worker_runtime=?4 AND o.lease_expires_at>?5)",params![self.origin.record,self.attempt,self.origin.runtime,store.transition_runtime,crate::now()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::forbidden());
         }
@@ -274,7 +274,7 @@ fn source(
     let own = crate::audience::member(c, &caller.identity_id, &request.conversation_id, true)?;
     let identity: String = c
         .query_row(
-            "SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2",
+            "SELECT identity_id FROM connect_current_participants_v161 WHERE participant_id=?1 AND conversation_id=?2",
             params![target, request.conversation_id],
             |r| r.get(0),
         )
@@ -336,7 +336,41 @@ fn source(
         connect_protocol::membership::ContentKind::Session,
         &request.session_id,
     )?;
-    let (revision,device,kind,platform,address,owner,secret,caps,transport):(u64,String,String,String,String,String,Option<String>,String,String)=c.query_row("SELECT e.revision,e.device_id,d.kind,d.platform,e.address,e.route_owner_id,e.secret_ref,e.capabilities_json,e.transport FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND e.transport IN ('telephone','sip')",params![policy.endpoint_id,identity],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).map_err(|_|Error::forbidden())?;
+    let (revision, device, kind, platform, address, owner, secret, caps, transport): (
+        u64,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+    ) = if let Some(e) = crate::operations::application::installed(c)
+        .map(|o| o.resources.endpoint(&policy.endpoint_id))
+        .transpose()?
+        .flatten()
+    {
+        if !e.verified()
+            || e.device.identity != identity
+            || !matches!(e.transport.as_str(), "telephone" | "sip")
+        {
+            return Err(Error::forbidden());
+        }
+        (
+            e.revision,
+            e.device.spec.id,
+            e.device.spec.kind,
+            e.device.spec.platform,
+            e.address,
+            e.route_owner,
+            e.secret_ref,
+            serde_json::to_string(&e.capabilities).map_err(|_| Error::storage())?,
+            e.transport.as_str().to_owned(),
+        )
+    } else {
+        c.query_row("SELECT e.revision,e.device_id,d.kind,d.platform,e.address,e.route_owner_id,e.secret_ref,e.capabilities_json,e.transport FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND e.transport IN ('telephone','sip')",params![policy.endpoint_id,identity],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).map_err(|_|Error::forbidden())?
+    };
     let capabilities: Vec<String> = serde_json::from_str(&caps).map_err(|_| Error::storage())?;
     if owner != route.identity_id
         || secret.as_deref() != Some(&policy.route_reference)
@@ -390,13 +424,13 @@ fn scopes(source: &InitialTelephoneSource, write: bool) -> Result<Vec<AuthorityS
     Ok(result)
 }
 pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
-    let (parent, kind):(String,String)=c.query_row("SELECT parent_record_id,parent_kind FROM initial_telephone_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+    let (parent, kind):(String,String)=c.query_row("SELECT parent_record_id,parent_kind FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
     if kind == "consultation" {
         return authority::read(c, actor, &rows::by_record(c, &parent)?);
     }
     let raw: String = crate::authority_facts::one(
         c,
-        "SELECT source_json FROM initial_telephone_operations WHERE operation_record_id=?1",
+        "SELECT source_json FROM issued_initial_telephone_operations WHERE operation_record_id=?1",
         params![row.record.record_id],
         |r| r.get(0),
     )?;
@@ -465,10 +499,14 @@ impl Store {
             read(&tx, &actor, &row)?;
             row.record.record_id
         } else {
+            if super::provider_sessions::journal::reserved(&tx, source.parent.record_id(), target)?
+            {
+                return Err(conflict());
+            }
             capacity(&tx, self, 2)?;
             let used: u64 = tx
                 .query_row(
-                    "SELECT COUNT(*) FROM connections WHERE state NOT IN ('retired','failed')",
+                    "SELECT COUNT(*) FROM current_native_connections WHERE state NOT IN ('retired','failed')",
                     [],
                     |r| r.get(0),
                 )
@@ -479,7 +517,7 @@ impl Store {
                     "Initial telephone Connection capacity exhausted",
                 ));
             }
-            let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE session_id=?1 AND state='unknown')",[&request.session_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE session_id=?1 AND state='unknown')",[&request.session_id],|r|r.get(0)).map_err(|_|Error::storage())?;
             if unknown {
                 return Err(Error::new(
                     "reconciliation-required",
@@ -490,6 +528,39 @@ impl Store {
             let connection = format!("conn_{}", uuid::Uuid::new_v4());
             let expires = (crate::now() + i64::from(policy.timeout_seconds)).min(expiry);
             self.require_unclaimed_name(&tx, &connection)?;
+            if crate::runtime_membership::topology::attempts::installed(&tx) {
+                use crate::transitions::private_execution::sip::{self, Action, Start};
+                let start = Start::new(
+                    &tx,
+                    source.clone(),
+                    policy.clone(),
+                    credential.to_owned(),
+                    operation.clone(),
+                    record.clone(),
+                    hash,
+                    json,
+                    expires,
+                    self.transition_runtime.as_str().to_owned(),
+                )?
+                .on_invitation(
+                    &tx,
+                    connection.clone(),
+                    tenant,
+                    self.runtime_epoch().to_owned(),
+                )?;
+                sip::commit(self, tx, &record, Action::Prepare(Box::new(start)))?;
+                return Ok(InitialTelephoneOrigin {
+                    owner: Arc::downgrade(&self.require_runtime_owner()?),
+                    runtime: self.runtime_epoch().into(),
+                    credential: credential.to_owned(),
+                    record,
+                    operation,
+                    connection,
+                    source,
+                    policy,
+                    expires_at: expires,
+                });
+            }
             tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')",params![connection,request.session_id,target,source.target.membership_epoch,source.target.identity_id,tenant,policy.endpoint_id]).map_err(|_|Error::storage())?;
             crate::operations::namespace::insert!(
                 tx,
@@ -515,7 +586,7 @@ impl Store {
             rows::event(&tx, &record, "operation_accepted", self)?;
             record
         };
-        let (original_credential,original_source,original_policy):(String,String,String)=tx.query_row("SELECT caller_credential_id,source_json,policy_json FROM initial_telephone_operations WHERE operation_record_id=?1",[&record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
+        let (original_credential,original_source,original_policy):(String,String,String)=tx.query_row("SELECT caller_credential_id,source_json,policy_json FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[&record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
         if original_credential != credential {
             return Err(Error::forbidden());
         }

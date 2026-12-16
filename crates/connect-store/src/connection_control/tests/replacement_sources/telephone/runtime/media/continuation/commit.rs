@@ -1,8 +1,8 @@
 //! Controlled journal captures; physical movement is qualified by production fixtures.
 use super::*;
+mod return_lineage;
 mod signal;
 mod snapshots;
-mod return_lineage;
 // Ordinary controlled mutation uses actual coordinated scopes and the bound
 // SQL Unit. Extra keys name independent carrier principals; original fixture
 // keys remain included after membership/permission withdrawal. No test grant
@@ -215,9 +215,13 @@ fn attempt(
         revisions.insert(source.runtime_connection_id().into(), before + 1);
     }
     revisions.insert(read.audio().candidate.clone(), 4);
+    let mut actual = a.snapshot().expected_movement.clone();
+    assert!(actual["confirmation"]["reference"].is_string());
+    assert!(!actual.to_string().contains("42#"));
+    actual["confirmation"] = serde_json::json!({"type":"answered-dtmf","digits":"42#"});
     let capture = a
         .committed(
-            a.snapshot().expected_movement.clone(),
+            actual,
             &a.snapshot().media.stream_id,
             4,
             read.capture_commit_revisions(revisions).unwrap(),

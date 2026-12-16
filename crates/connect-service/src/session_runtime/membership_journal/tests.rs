@@ -2,6 +2,8 @@
 use super::*;
 #[path = "tests/conversation_close.rs"]
 mod conversation_close;
+#[path = "tests/invitation_delivery.rs"]
+mod invitation_delivery;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -363,6 +365,7 @@ async fn losing_the_request_future_does_not_abandon_a_writer_or_dispatch_twice()
         first(&w, &d).await;
         let (arrived, mut waiting) = tokio::sync::mpsc::unbounded_channel();
         let (release, blocked) = std::sync::mpsc::channel();
+        let blocked = std::sync::Mutex::new(blocked);
         let posts = Arc::new(AtomicUsize::new(0));
         let seen = posts.clone();
         let request = req("gone", Some(0), accept());
@@ -372,6 +375,8 @@ async fn losing_the_request_future_does_not_abandon_a_writer_or_dispatch_twice()
             move || {
                 let _ = arrived.send(());
                 blocked
+                    .lock()
+                    .unwrap()
                     .recv_timeout(std::time::Duration::from_secs(10))
                     .is_ok()
                     && authorized
@@ -1054,4 +1059,101 @@ async fn codec_plan_commits_with_policy_and_recovers_its_separate_reference() {
             .unwrap(),
         original
     );
+}
+
+#[path = "tests/end_attempt.rs"]
+mod physical_end;
+
+#[tokio::test]
+async fn session_codec_storage_failure_rolls_back_policy_targets_and_native_effect_together() {
+    use crate::canonical_session_codecs::aggregate::tests::plan;
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("codec-rollback.sqlite"));
+    let d = room();
+    first(&w, &d).await;
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let mut manager = admission(&d, 1, false);
+    let policy = Arc::new(plan());
+    let reference = policy.reference();
+    manager.codec = Some(policy);
+    let request = req(
+        "policy",
+        Some(1),
+        Action::Renegotiate {
+            codec_preferences: vec!["opus".into()],
+        },
+    );
+    let before = w.views.session("call").unwrap();
+    let rollback = w
+        .execute(
+            manager.clone(),
+            request.clone(),
+            || false,
+            |_, _| panic!("worker cannot observe a rolled back policy"),
+        )
+        .await;
+    assert!(rollback.is_err());
+    assert_eq!(w.views.session("call").unwrap(), before);
+    assert!(w.views.operation("id1", "policy").is_none());
+    assert!(w
+        .journal
+        .read(|r| r.session_recovery(2, 8))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+    let applied = w
+        .execute(manager.clone(), request.clone(), || true, |_, _| {})
+        .await
+        .unwrap();
+    let Outcome::Applied { seq, cost, .. } = applied else {
+        panic!("first policy")
+    };
+    assert_eq!(cost.data_statements(), 2);
+    let history = w
+        .journal
+        .read(|r| r.session_recovery(2, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].seq, seq);
+    assert_eq!(history[1].seq, seq + 1);
+    assert!(history[1].fact.deliveries.is_empty());
+    assert_eq!(
+        history[1].fact,
+        manager.codec.as_ref().unwrap().admission().unwrap()
+    );
+    let receipt = projection::control(&w.views.operation("id1", "policy").unwrap()).unwrap();
+    assert_eq!(receipt.codec_reconciliation, Some(reference));
+    manager.codec = None;
+    assert!(matches!(
+        w.execute(
+            manager,
+            request,
+            || true,
+            |_, _| panic!("duplicate dispatch")
+        )
+        .await
+        .unwrap(),
+        Outcome::Replay { revision: 2 }
+    ));
+    assert_eq!(
+        projection::control(&w.views.operation("id1", "policy").unwrap()).unwrap(),
+        receipt
+    );
+    assert!(w
+        .journal
+        .read(move |r| r.session_recovery(seq + 1, 8))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
 }

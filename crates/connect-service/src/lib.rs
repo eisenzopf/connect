@@ -70,7 +70,7 @@ pub use telephone_replacement::TelephoneReplacementRoute;
 mod consultation_init;
 pub use consultation_init::{ConsultationInitialization, ConsultationInitializer};
 mod session_init;
-pub use session_init::{SessionInitialization, SessionInitializer};
+pub use session_init::{HostedSessionJob, SessionInitialization, SessionInitializer};
 mod canonical_invitations;
 pub(crate) mod orchestration_owner;
 #[allow(dead_code)]

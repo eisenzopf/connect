@@ -55,6 +55,7 @@ impl Runtime {
     ) -> Result<connect_protocol::transitions::OperationRecord> {
         let deadline = Instant::now() + Duration::from_secs(1);
         let cancelled = a.invocation_cancellation();
+        let connection = intent(a.envelope())?.connection_id;
         loop {
             if self.stop.is_cancelled()
                 || cancelled.is_cancelled()
@@ -76,6 +77,9 @@ impl Runtime {
             // None alone proves that this exact intent has made no ledger or
             // engine effect. Accepted records and all errors leave the loop;
             // an uncertain effect is never submitted again here.
+            // Arm before checking the parent, including the race between
+            // observing a busy managed reconciliation and entering select.
+            let released = self.media.store.native_command_progress(&connection)?;
             if let Some(record) = self
                 .media
                 .store
@@ -89,7 +93,7 @@ impl Runtime {
                 _ = cancelled.cancelled() => return Err(Error::forbidden()),
                 _ = physical.lifetime.cancelled() => return Err(Error::forbidden()),
                 _ = tokio::time::sleep_until(deadline) => return Err(Error::new("busy", "Managed reconciliation has not settled before control admission")),
-                _ = tokio::time::sleep(Duration::from_millis(5)) => {},
+                _ = released => {},
             }
         }
     }

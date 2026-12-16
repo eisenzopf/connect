@@ -1,5 +1,6 @@
 //! Settle an observed physical result without repeating the engine action.
 use super::*;
+use crate::canonical_consultation::MovementWait;
 
 /// Original engine outcome retained by the same control worker after command
 /// readers leave. Recording these values can never invoke the engine again.
@@ -29,7 +30,7 @@ impl CapturedStreamOutcome {
         store: &connect_store::Store,
         stop: &tokio_util::sync::CancellationToken,
     ) -> bool {
-        settle_stream_recording(stop, || self.record(store)).await
+        settle_stream_recording(MovementWait::new(store), stop, || self.record(store)).await
     }
 }
 pub(crate) fn stream_recording_retryable(error: &Error) -> bool {
@@ -45,7 +46,11 @@ pub(super) async fn settle_completed_native_end(
     store: &Arc<connect_store::Store>,
     stop: &tokio_util::sync::CancellationToken,
 ) -> bool {
+    let mut events = MovementWait::new(store);
     while !stop.is_cancelled() {
+        if events.arm().is_err() {
+            return false;
+        }
         // This short fair wait is used only after the physical connection has
         // ended. Do not run it on the async media/control executor or retain
         // the initiating authorized envelope while waiting for its writer.
@@ -82,13 +87,14 @@ pub(super) async fn settle_completed_native_end(
         }
         tokio::select! {
             _ = stop.cancelled() => return false,
-            _ = tokio::time::sleep(Duration::from_millis(15)) => {},
+            _ = events.changed(true) => {},
         }
     }
     false
 }
 
 async fn settle_stream_recording<T>(
+    mut events: MovementWait<'_>,
     stop: &tokio_util::sync::CancellationToken,
     mut record: impl FnMut() -> Result<T>,
 ) -> bool {
@@ -96,7 +102,10 @@ async fn settle_stream_recording<T>(
         if stop.is_cancelled() {
             return false;
         }
-        match record() {
+        if events.arm().is_err() {
+            return false;
+        }
+        match events.turn_sync(&mut record) {
             Ok(_) => return true,
             Err(error) if stream_recording_retryable(&error) => {}
             Err(error) => {
@@ -106,7 +115,7 @@ async fn settle_stream_recording<T>(
         }
         tokio::select! { biased;
             _ = stop.cancelled() => return false,
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+            _ = events.changed(true) => {},
         }
     }
 }
@@ -131,7 +140,7 @@ mod outcome_recording_tests {
         let stop = CancellationToken::new();
         let mut calls = 0;
         assert!(
-            settle_stream_recording(&stop, || {
+            settle_stream_recording(MovementWait::Inject(true), &stop, || {
                 assert_eq!(&capture as *const Capture, original);
                 assert_eq!(dropped.load(Ordering::SeqCst), 0);
                 calls += 1;
@@ -161,7 +170,7 @@ mod outcome_recording_tests {
         let stop = CancellationToken::new();
         let mut calls = 0;
         assert!(
-            !settle_stream_recording(&stop, || -> Result<()> {
+            !settle_stream_recording(MovementWait::Inject(true), &stop, || -> Result<()> {
                 calls += 1;
                 Err(Error::new(
                     "conflict",
@@ -179,7 +188,7 @@ mod outcome_recording_tests {
             let stop = CancellationToken::new();
             let mut calls = 0;
             assert!(
-                !settle_stream_recording(&stop, || -> Result<()> {
+                !settle_stream_recording(MovementWait::Inject(true), &stop, || -> Result<()> {
                     calls += 1;
                     stop.cancel();
                     Err(Error::new(

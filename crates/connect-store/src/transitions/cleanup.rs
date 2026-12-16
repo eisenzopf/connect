@@ -275,15 +275,7 @@ impl Store {
 }
 fn capacity_after_terminal(c: &Connection, store: &Store, row: &rows::Saved) -> Result<()> {
     // The target's one receipt reserve will be released by the same transaction.
-    let used: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if !row.ledger || !crate::tasks::budget::receipts(c, store.limits.operation_receipts, used, 0)?
-    {
+    if !row.ledger || !crate::tasks::budget::receipts(c, store.limits.operation_receipts, 0)? {
         return Err(Error::new(
             "capacity-exceeded",
             "Cleanup decision capacity exceeded",

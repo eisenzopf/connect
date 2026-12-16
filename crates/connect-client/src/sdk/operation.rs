@@ -430,40 +430,25 @@ impl<T> Operation<T> {
                     .map_err(|_| Error::request(ErrorKind::Protocol, None, false))?,
             )
             .map_err(|_| Error::request(ErrorKind::Protocol, None, false))?;
-            if key.command == "session.invite"
-                && (update.command_type.as_deref() != Some("session.invite")
-                    || update.record_id.is_none())
-            {
-                // A portable reference can still receive an unidentified
-                // unknown. Signed admission or an earlier identified read
-                // binds this handle and its clones to one record.
-                let bad = || Error::request(ErrorKind::Protocol, None, false);
-                if state != OperationState::Unknown
-                    || update.record_id.is_some()
-                    || update.command_type.is_some()
-                    || !matches!(
-                        *self.history.lock().map_err(|_| bad())?,
-                        History::Record(None)
-                    )
-                {
-                    return Err(bad());
-                }
-            }
+            // A saved reference is a lookup key. An unidentified unknown is
+            // a possible wakeup, never a scoped status for this operation.
             let expected = match key.command.as_str() {
+                "session.invite" => Some("session.invite"),
                 "conversation.close" => Some("close"),
                 "message.read" => Some("message_receipt"),
                 _ => None,
             };
             if expected.is_some()
-                && state != OperationState::Unknown
-                && (update.command_type.as_deref() != expected
+                && (update.record_id.is_none()
+                    || update.command_type.as_deref() != expected
                     || frame.scope(rvoip_uctp::v2::Scope::Conversation)
                         != key
                             .scope
                             .conversation_id
                             .as_ref()
                             .map(ConversationId::as_str)
-                    || frame.scope(rvoip_uctp::v2::Scope::Session).is_some()
+                    || frame.scope(rvoip_uctp::v2::Scope::Session)
+                        != key.scope.session_id.as_ref().map(SessionId::as_str)
                     || frame.scope(rvoip_uctp::v2::Scope::Connection).is_some())
             {
                 return Err(Error::request(ErrorKind::Protocol, Some(key), false));
@@ -832,6 +817,23 @@ mod continuation_contract {
                     "{command} {value}"
                 );
             };
+            for field in contract["saved_reference"]["fields"].as_array().unwrap() {
+                let key = field.as_str().unwrap();
+                let mut missing = original.clone();
+                missing.as_object_mut().unwrap().remove(key);
+                reject(missing);
+                let mut wrong = original.clone();
+                wrong[key] = json!(false);
+                reject(wrong);
+            }
+            for field in contract["saved_reference"]["scope_fields"]
+                .as_array()
+                .unwrap()
+            {
+                let mut wrong = original.clone();
+                wrong["scope"][field.as_str().unwrap()] = json!(false);
+                reject(wrong);
+            }
             for (name, scope) in cases["scopes"].as_object().unwrap() {
                 let mut value = original.clone();
                 value["scope"] = scope.clone();

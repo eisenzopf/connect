@@ -46,6 +46,32 @@ pub(super) fn project_validated(
     {
         return Err(Error::forbidden());
     }
+    if intent.is_ice_restart()
+        || (intent.command == connect_protocol::native_streams::Command::Data
+            && crate::operations::application::installed(c).is_some())
+    {
+        if let Some(origin) = store
+            .session_origins(&intent.conversation_id, &intent.session_id)?
+            .into_iter()
+            .find(|o| o.connection_id() == intent.connection_id)
+        {
+            if origin.participant_id() != member.participant_id
+                || origin.membership_epoch() != member.membership_epoch
+            {
+                return Err(Error::forbidden());
+            }
+            let source = origin.session_signal_projection(store, actor, device, key)?;
+            let (resources, _) = source
+                .connection
+                .session_lifetime
+                .ice_parent()?
+                .ok_or_else(Error::forbidden)?;
+            if resources.iter().any(|id| !actor.permits_recipient(id)) {
+                return Err(Error::forbidden());
+            }
+            return Ok((source, resources));
+        }
+    }
     if signal {
         let origin = store
             .session_origins(&intent.conversation_id, &intent.session_id)?
@@ -71,8 +97,22 @@ pub(super) fn project_validated(
         resources: String,
         revision: u64,
     }
-    let row:Option<Parent>=c.query_row("SELECT o.record_id,o.operation_id,m.offer_json,o.expected_revision,n.endpoint_id,n.resources_json,json_extract(v.readiness_json,'$.stream_revision') FROM native_admission_sources n JOIN native_admission_sources o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN connections v ON v.id=o.connection_id JOIN connection_offers m ON m.connection_id=v.id AND m.operation_id=o.operation_id JOIN native_connection_lifetimes life ON life.operation_record_id=o.record_id AND life.connection_id=v.id WHERE o.owner_id=?1 AND o.conversation_id=?2 AND o.session_id=?3 AND o.connection_id=?4 AND o.state='completed' AND n.effect_started=1 AND e.state='confirmed' AND n.credential_id=?5 AND n.key_id=?6 AND n.device_id=?7 AND n.participant_id=?8 AND n.membership_epoch=?9 AND n.attempt_runtime=?10 AND n.source_expires_at>?11 AND v.generation=n.generation AND v.state IN ('ready','active') AND v.observed_runtime_id=?10 AND life.runtime_epoch=?10 AND life.generation=v.generation AND life.retired=0",params![actor.identity_id,intent.conversation_id,intent.session_id,intent.connection_id,actor.credential_id,key,device,member.participant_id,member.membership_epoch,store.runtime_epoch(),crate::now()],|r|Ok(Parent{record:r.get(0)?,operation:r.get(1)?,offer:r.get(2)?,expected:r.get(3)?,endpoint:r.get(4)?,resources:r.get(5)?,revision:r.get(6)?})).optional().map_err(|_|Error::storage())?;
-    let row = row.ok_or_else(Error::forbidden)?;
+    let row = if let Some(parent) = crate::transitions::native_command::parent::stream(
+        c, store, actor, &member, device, key, intent,
+    )? {
+        Parent {
+            record: parent.record,
+            operation: parent.operation,
+            offer: parent.offer,
+            expected: parent.expected,
+            endpoint: parent.endpoint,
+            resources: serde_json::to_string(&parent.resources).map_err(|_| Error::storage())?,
+            revision: parent.revision,
+        }
+    } else {
+        let row:Option<Parent>=c.query_row("SELECT o.record_id,o.operation_id,m.offer_json,o.expected_revision,n.endpoint_id,n.resources_json,connect_observed_stream_v1(v.id,v.generation,v.observed_runtime_id,json_extract(v.readiness_json,'$.stream_revision')) FROM current_native_sources n JOIN current_native_sources o ON o.record_id=n.operation_record_id JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN current_native_connections v ON v.id=o.connection_id JOIN current_native_offers m ON m.connection_id=v.id AND m.operation_id=o.operation_id JOIN current_native_lifetimes life ON life.operation_record_id=o.record_id AND life.connection_id=v.id WHERE o.owner_id=?1 AND o.conversation_id=?2 AND o.session_id=?3 AND o.connection_id=?4 AND o.state='completed' AND n.effect_started=1 AND e.state='confirmed' AND n.credential_id=?5 AND n.key_id=?6 AND n.device_id=?7 AND n.participant_id=?8 AND n.membership_epoch=?9 AND n.attempt_runtime=?10 AND n.source_expires_at>?11 AND v.generation=n.generation AND v.state IN ('ready','active') AND v.observed_runtime_id=?10 AND life.runtime_epoch=?10 AND life.generation=v.generation AND life.retired=0",params![actor.identity_id,intent.conversation_id,intent.session_id,intent.connection_id,actor.credential_id,key,device,member.participant_id,member.membership_epoch,store.runtime_epoch(),crate::now()],|r|Ok(Parent{record:r.get(0)?,operation:r.get(1)?,offer:r.get(2)?,expected:r.get(3)?,endpoint:r.get(4)?,resources:r.get(5)?,revision:r.get(6)?})).optional().map_err(|_|Error::storage())?;
+        row.ok_or_else(Error::forbidden)?
+    };
     let payload: serde_json::Value =
         serde_json::from_str(&row.offer).map_err(|_| Error::storage())?;
     let mut offer = OfferIntent {
@@ -171,6 +211,31 @@ fn retained_scopes_for_admission(
     intent: &Intent,
     recover_due: bool,
 ) -> Result<Option<Vec<AuthorityScope>>> {
+    if store.ice_candidate(&intent.operation_id)? {
+        if let Some(r) = store
+            .ice_vault()?
+            .ice
+            .find(&actor.identity_id, &intent.operation_id)?
+        {
+            let b = &r.source.binding;
+            intent.validate()?;
+            if !intent.is_ice_restart()
+                || b.connection != intent.connection_id
+                || b.session != intent.session_id
+                || b.conversation != intent.conversation_id
+                || intent
+                    .by_participant
+                    .as_ref()
+                    .is_some_and(|p| p != &r.source.participant)
+            {
+                return Err(Error::new(
+                    "conflict",
+                    "Operation belongs to another ICE request",
+                ));
+            }
+            return r.authorize(c, actor).map(|(scopes, _)| Some(scopes));
+        }
+    }
     if intent.command == connect_protocol::native_streams::Command::Dtmf {
         intent.validate()?;
         let tenant = crate::transitions::authority::tenant(c, actor)?;
@@ -234,7 +299,12 @@ pub(super) fn projected_scopes(
         &intent.conversation_id,
         AuthorityMode::Read,
     )?;
-    if intent.command == connect_protocol::native_streams::Command::Dtmf {
+    if intent.is_ice_restart() {
+        scopes.push(AuthorityScope::connection(
+            &intent.connection_id,
+            AuthorityMode::Read,
+        )?);
+    } else if intent.command == connect_protocol::native_streams::Command::Dtmf {
         let origins = store.session_origins(&intent.conversation_id, &intent.session_id)?;
         if origins.len() > store.limits.connections {
             return Err(Error::forbidden());
@@ -257,7 +327,8 @@ pub(super) fn projected_scopes(
     for recipient in resources.into_iter().chain(data_recipients) {
         scopes.push(AuthorityScope::identity(&recipient, AuthorityMode::Read)?);
     }
-    if intent.quality_interval_ms().is_none()
+    if !intent.is_ice_restart()
+        && intent.quality_interval_ms().is_none()
         && matches!(
             intent.command,
             connect_protocol::native_streams::Command::Subscribe
@@ -282,7 +353,7 @@ fn connection_dependencies(
 ) -> Result<Vec<AuthorityScope>> {
     crate::runtime_membership::adapters::ready(c, &intent.conversation_id, &intent.session_id)?;
     let mut statement = c.prepare(
-        "SELECT c.id FROM connections c WHERE c.session_id=?1 AND c.state NOT IN ('retired','failed','interrupted') ORDER BY c.id LIMIT ?2"
+        "SELECT c.id FROM current_native_connections c WHERE c.session_id=?1 AND c.state NOT IN ('retired','failed','interrupted') ORDER BY c.id LIMIT ?2"
     ).map_err(|_|Error::storage())?;
     let ids = statement
         .query_map(params![intent.session_id, limit.saturating_add(1)], |row| {

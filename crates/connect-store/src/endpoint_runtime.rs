@@ -85,7 +85,7 @@ impl AssistantEndpointHost {
         }
         let tenant: String = c
             .query_row(
-                "SELECT tenant_id FROM identities WHERE id=?1",
+                "SELECT tenant_id FROM identities WHERE id=?1 AND kind='ai' AND revoked=0",
                 [&self.identity_id],
                 |r| r.get(0),
             )
@@ -100,11 +100,33 @@ impl AssistantEndpointHost {
         if key.identity_id != self.identity_id || key.device_id != self.native_device_id {
             return Err(Error::forbidden());
         }
-        let bound:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.kind='ai' AND i.revoked=0 JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport='vapi-voice' AND e.verification_state='verified' AND e.secret_ref=?3 AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio'))",params![self.endpoint_id,self.identity_id,self.secret_ref],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let bound: bool = if let Some(e) =
+            crate::connection_control::preparation::endpoint(c, &self.endpoint_id)?
+        {
+            e.device.tenant == tenant
+                && e.device.identity == self.identity_id
+                && e.transport.as_str() == "vapi-voice"
+                && e.secret_ref.as_ref() == Some(&self.secret_ref)
+                && e.capabilities.iter().any(|cap| cap == "audio")
+        } else {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.kind='ai' AND i.revoked=0 JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport='vapi-voice' AND e.verification_state='verified' AND e.secret_ref=?3 AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio'))",params![self.endpoint_id,self.identity_id,self.secret_ref],|r|r.get(0)).map_err(|_|Error::storage())?
+        };
         if !bound {
             return Err(Error::forbidden());
         }
-        let native:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.identity_id=?1 AND e.device_id=?2 AND d.kind=?3 AND d.platform=?4 AND e.transport='quic' AND e.verification_state='verified' AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio') AND (SELECT COUNT(*) FROM endpoints n WHERE n.identity_id=e.identity_id AND n.device_id=e.device_id AND n.transport='quic' AND n.verification_state='verified')=1)",params![self.identity_id,self.native_device_id,self.native_device_kind,self.native_device_platform],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let native: bool = if let Some(index) = crate::operations::application::installed(c) {
+            index.resources.assistant_audio_device(
+                &tenant,
+                &self.identity_id,
+                &connect_protocol::provisioning::DeviceSpec {
+                    id: self.native_device_id.clone(),
+                    kind: self.native_device_kind.clone(),
+                    platform: self.native_device_platform.clone(),
+                },
+            )?
+        } else {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.identity_id=?1 AND e.device_id=?2 AND d.kind=?3 AND d.platform=?4 AND e.transport='quic' AND e.verification_state='verified' AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio') AND (SELECT COUNT(*) FROM endpoints n WHERE n.identity_id=e.identity_id AND n.device_id=e.device_id AND n.transport='quic' AND n.verification_state='verified')=1)",params![self.identity_id,self.native_device_id,self.native_device_kind,self.native_device_platform],|r|r.get(0)).map_err(|_|Error::storage())?
+        };
         if !native {
             return Err(Error::forbidden());
         }
@@ -291,15 +313,23 @@ impl EndpointRuntime {
             .find(|host| host.identity_id == identity)
             .ok_or_else(Error::forbidden)?;
         let actor = host.current_actor(c, Some(caller))?;
-        let matched: bool = c
-            .query_row(
+        let matched: bool = if let Some(e) =
+            crate::connection_control::preparation::endpoint(c, &host.endpoint_id)?
+        {
+            e.device.identity == identity
+                && e.address == assistant
+                && e.secret_ref.as_ref() == Some(&host.secret_ref)
+                && e.transport.as_str() == "vapi-voice"
+        } else {
+            c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM endpoints
                 WHERE id=?1 AND identity_id=?2 AND address=?3 AND secret_ref=?4
                 AND transport='vapi-voice' AND verification_state='verified')",
                 rusqlite::params![host.endpoint_id, identity, assistant, host.secret_ref],
                 |row| row.get(0),
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if !matched {
             return Err(Error::forbidden());
         }
@@ -493,7 +523,15 @@ impl crate::Store {
         let installation: String = c
             .query_row("SELECT id FROM installation", [], |r| r.get(0))
             .map_err(|_| Error::storage())?;
-        let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.revoked=0 JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.revision=?2 AND e.verification_state='verified')",rusqlite::params![value.endpoint_id,value.endpoint_revision],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let current: bool = if let Some(e) =
+            crate::connection_control::preparation::endpoint(&c, &value.endpoint_id)?
+        {
+            e.revision==value.endpoint_revision && c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM identities WHERE id=?1 AND tenant_id=?2 AND revoked=0)",
+                rusqlite::params![e.device.identity,e.device.tenant],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
+        } else {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.revoked=0 JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.revision=?2 AND e.verification_state='verified')",rusqlite::params![value.endpoint_id,value.endpoint_revision],|r|r.get(0)).map_err(|_|Error::storage())?
+        };
         if value.installation_id != installation
             || value.runtime_epoch != runtime.epoch()
             || !current

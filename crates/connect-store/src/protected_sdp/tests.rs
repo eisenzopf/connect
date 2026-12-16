@@ -264,23 +264,81 @@ fn committed_ice() -> (tempfile::TempDir, IdCodec, String) {
     })
 }
 
-fn assert_committed_ice(c: &Connection, vault: &Vault, record: &str) {
-    let saved = ice::evidence(c, vault, record).unwrap();
+fn assert_committed_ice(_c: &Connection, vault: &Vault, record: &str) {
+    let receipt = vault.ice.by_record(record).unwrap();
+    let saved = receipt.evidence(vault).unwrap();
     assert_eq!(saved.expected, 0);
     assert_eq!(saved.previous, description(1, "initial", false));
     assert_eq!(saved.proposed, description(2, "proposal", false));
     assert_eq!(saved.local, Some(description(1, "baseline", true)));
     assert_eq!(saved.answer, Some(description(2, "answer", true)));
-    let current: String = c
+    let head = vault
+        .ice
+        .head(&receipt.source.binding.parent)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&receipt, &head));
+    assert_eq!(
+        head.view().unwrap().state,
+        connect_protocol::transitions::OperationState::Completed
+    );
+    let current = head.source.binding.proposed.clone();
+    assert_eq!(current, saved.proposed_ref);
+}
+
+#[test]
+fn protected_offer_inventory_does_not_require_a_live_participant_projection() {
+    let original = description(1, "initial", false);
+    let (source, ids, intent) = Store::with_webrtc_custody_fixture(&original, |_, _, request| {
+        let crate::PeerCommand::NativeConnectionOffer(intent) = request.command else {
+            panic!("expected a WebRTC offer")
+        };
+        intent
+    });
+    let db = source.path().join("state.sqlite3");
+    let copy = source.path().join("backup.sqlite3");
+    Store::backup_database(&db, &copy).unwrap();
+    Store::protected_sdp_snapshot(&db, Some(&ids), Some(&copy)).unwrap();
+    Store::protected_sdp_snapshot(&copy, Some(&ids), None).unwrap();
+    let store = Store::open(&copy, connect_protocol::Limits::default()).unwrap();
+    let c = Connection::open_with_flags(&copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    c.execute_batch("CREATE TEMP VIEW participants AS SELECT * FROM main.participants WHERE 0")
+        .unwrap();
+    let vault = Vault::activate(&store, &ids, &c).unwrap();
+    let request =
+        connect_protocol::connection_control::PrepareRequest::new(intent.clone(), "lookup".into());
+    let (issuer,commitment): (String,String) = c.query_row(
+        "SELECT json_extract(CAST(body AS TEXT),'$.decision.owner'),json_extract(CAST(body AS TEXT),'$.decision.offer.substrate_setup.sdp')
+            FROM durable_journal_facts WHERE subject_kind=?1 AND mutation_id=?2",
+        rusqlite::params![connect_durable::session_journal::SUBJECT_CONNECTION_PREPARATION, request.preparation_id],
+        |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let old: bool = c
         .query_row(
-            "SELECT s.remote_offer FROM native_webrtc_ice_state s
-         JOIN native_webrtc_ice_operations i ON s.last_record_id=i.operation_record_id
-         WHERE i.operation_record_id=?1 AND i.committed=1 AND s.ice_generation=1",
-            [record],
-            |row| row.get(0),
+            "SELECT EXISTS(SELECT 1 FROM main.connections WHERE id=?1
+        UNION ALL SELECT 1 FROM main.connection_offers WHERE connection_id=?1
+        UNION ALL SELECT 1 FROM main.operations WHERE operation_id=?2)",
+            rusqlite::params![intent.connection_id, request.preparation_id],
+            |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(current, saved.proposed_ref);
+    assert!(!old);
+    let page = connect_durable::session_journal::preparation_recovery(&c, 0).unwrap();
+    let mut entry=page.into_iter().find(|e|matches!(&e.fact.phase,connect_durable::session_journal::Phase::Immediate{mutation_id,..} if mutation_id==&request.preparation_id)).unwrap();
+    assert!(!entry.fact.body.windows(8).any(|w| w == b"ice-pwd:"));
+    Store::check_connection_preparation(&entry).unwrap();
+    entry.fact.deliveries[0].membership_epoch = Some(444);
+    assert!(Store::check_connection_preparation(&entry).is_err());
+    let scope = offer_scope(
+        &issuer,
+        &intent.operation_id,
+        &intent.conversation_id,
+        &intent.session_id,
+        &intent.connection_id,
+    );
+    assert_eq!(
+        vault.parents.read(&vault, &scope, &commitment).unwrap().0,
+        original
+    );
 }
 
 #[test]
@@ -340,14 +398,10 @@ fn protected_sdp_committed_ice_rejects_crossed_and_missing_objects_before_cleanu
     assert!(Store::protected_sdp_snapshot(&db, None, None).is_err());
     let store = Store::open(&db, connect_protocol::Limits::default()).unwrap();
     let c = store.connection().unwrap();
-    let (proposal, answer): (String, String) = c
-        .query_row(
-            "SELECT proposed_remote_offer, answer_sdp FROM native_webrtc_ice_operations
-         WHERE operation_record_id=?1 AND committed=1",
-            [&record],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
+    let vault = Vault::activate(&store, &ids, &c).unwrap();
+    let receipt = vault.ice.by_record(&record).unwrap();
+    let proposal = receipt.source.binding.proposed.clone();
+    let answer = receipt.lock().unwrap().binding.answer.clone().unwrap();
     let proposal = root.join(proposal);
     let answer = root.join(answer);
     let bytes = fs::read(&answer).unwrap();
@@ -368,4 +422,21 @@ fn protected_sdp_committed_ice_rejects_crossed_and_missing_objects_before_cleanu
     assert!(!orphan.exists());
     assert_committed_ice(&c, &reopened, &record);
     Store::protected_sdp_snapshot(&db, Some(&ids), None).unwrap();
+}
+
+#[test]
+fn provider_journal_ciphertext_is_private_and_bound_to_one_installation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let v = disk(tmp.path(), 7);
+    let raw = b"https://fixture.invalid/private-control-reference";
+    let body = v.seal_provider(raw.to_vec()).unwrap();
+    assert!(!body.windows(raw.len()).any(|w| w == raw));
+    assert_eq!(v.open_provider(&mut body.clone()).unwrap(), raw);
+    assert!(disk(tmp.path(), 8)
+        .open_provider(&mut body.clone())
+        .is_err());
+    let mut altered = body.clone();
+    altered[1] ^= 1;
+    assert!(v.open_provider(&mut altered).is_err());
+    assert!(v.open_provider(&mut body[..NONCE].to_vec()).is_err());
 }

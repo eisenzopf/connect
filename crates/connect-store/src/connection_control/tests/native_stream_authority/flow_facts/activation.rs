@@ -241,57 +241,6 @@ fn session_activation_does_not_require_expired_parent_intent_or_reconstruct_an_o
 }
 
 #[test]
-fn session_activation_can_publish_observed_join_before_start_without_reviving_terminal_session() {
-    let (f, mut request, _, origin) = parent_permissions_origin(true, true, false, false, true);
-    record(&f, &origin);
-    assert_eq!(state(&f, &origin), "accepted");
-    assert!(f.store.session_started_template(&f.cid, "session").is_err());
-    let page = f.store.session_lifecycle_hint_page(0).unwrap();
-    assert_eq!(page.len(), 1);
-    let connect_protocol::events::JournalData::SessionParticipantJoined(joined) = &page[0].2 else {
-        panic!("actual joined observation")
-    };
-    request.command = PeerCommand::SessionParticipantFactRead {
-        conversation_id: f.cid.clone(),
-        session_id: "session".into(),
-        fact_id: joined.fact_id.clone(),
-    };
-    let proof = admit(&f, &request).unwrap();
-    assert!(matches!(
-        f.store
-            .session_participant_fact_with_peer(&f.keys[0], &proof)
-            .unwrap(),
-        connect_protocol::events::JournalData::SessionParticipantJoined(_)
-    ));
-    drop(proof);
-    let revision = f
-        .store
-        .session_view(&f.keys[0], &f.cid, "session")
-        .unwrap()
-        .topology_revision;
-    f.store
-        .execute(
-            &f.keys[0],
-            &Operation::SessionControl {
-                request: Request {
-                    operation_id: "end-before-all-ready".into(),
-                    conversation_id: f.cid.clone(),
-                    session_id: "session".into(),
-                    by_participant: None,
-                    expected_revision: Some(revision),
-                    action: Action::End {
-                        reason_code: 200,
-                        reason: "Activation fixture ended".into(),
-                    },
-                },
-            },
-        )
-        .unwrap();
-    assert!(admit(&f, &request).is_err());
-    assert_eq!(f.count("session_started_facts"), 0);
-}
-
-#[test]
 fn session_activation_never_reconstructs_actual_origins_from_observed_rows() {
     let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
     let peers = (1..4)

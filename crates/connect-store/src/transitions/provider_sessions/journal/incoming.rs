@@ -1,0 +1,349 @@
+//! Inbound import observes an existing physical resource. It never obtains a
+//! Start capability. A scan commits all its observations with the corresponding
+//! contact decisions, or none. The compatibility predicate sees only the exact
+//! observation being staged on this writer, never an uncommitted public call.
+use super::*;
+use connect_connector_api::InboundVoiceReceipt;
+use std::cell::RefCell;
+
+type Visible = (Weak<Index>, BTreeMap<String, String>);
+thread_local! {static WRITING:RefCell<Option<Visible>>=const{RefCell::new(None)};}
+fn description(call: &Call) -> Option<String> {
+    let request = &call.admission.source.request;
+    Some(
+        serde_json::json!({"route":call.ingress.as_ref()?,"provider":call.provider.as_ref()?,
+        "room":request.conversation_id,"session":request.session_id})
+        .to_string(),
+    )
+}
+pub(crate) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> Result<()> {
+    let weak = owner.clone();
+    c.create_scalar_function(
+        "connect_inbound_v161",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+        move |ctx| {
+            let Some(id) = ctx.get::<Option<String>>(0)? else {
+                return Ok(None::<String>);
+            };
+            let Some(owner) = weak.upgrade() else {
+                return Ok(None);
+            };
+            let Some(bound) = owner.session_writer.get() else {
+                return Ok(None);
+            };
+            if !owner.current() {
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+            crate::authority_facts::used_process_state();
+            let visible = WRITING.with(|s| {
+                let guard = s.try_borrow().ok()?;
+                let (owner, rows) = guard.as_ref()?;
+                if !Arc::ptr_eq(&owner.upgrade()?, &bound.voice) {
+                    return None;
+                }
+                rows.get(&id).cloned()
+            });
+            if visible.is_some() {
+                return Ok(visible);
+            }
+            let state = bound
+                .voice
+                .0
+                .read()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?;
+            Ok(state.by_id.get(&id).and_then(|v| description(v)))
+        },
+    )
+    .map_err(err)
+}
+
+pub(in crate::transitions::provider_sessions) struct Batch {
+    index: Option<Arc<Index>>,
+    planned: BTreeMap<String, Call>,
+    facts: Vec<Fact>,
+    order: Vec<String>,
+    resources: BTreeMap<Resource, String>,
+    head: Option<(String, i64, i64)>,
+    cursor: Option<routes::Cursor>,
+    open: u64,
+    _local: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl Drop for Batch {
+    fn drop(&mut self) {
+        if self.index.is_some() {
+            WRITING.with(|s| *s.borrow_mut() = None);
+        }
+    }
+}
+type Existing = (String, Option<String>, String);
+impl Batch {
+    pub(in crate::transitions::provider_sessions) fn new(
+        c: &Connection,
+        cursor: Option<routes::Cursor>,
+    ) -> Result<Self> {
+        let index = installed(c);
+        if let Some(ref idx) = index {
+            WRITING.with(|s| {
+                let mut slot = s.try_borrow_mut().map_err(err)?;
+                if slot.is_some() {
+                    return Err(Error::storage());
+                }
+                *slot = Some((Arc::downgrade(idx), BTreeMap::new()));
+                Ok(())
+            })?;
+        }
+        Ok(Self {
+            index,
+            cursor,
+            planned: Default::default(),
+            facts: Vec::new(),
+            order: Vec::new(),
+            resources: Default::default(),
+            head: None,
+            open: 0,
+            _local: std::marker::PhantomData,
+        })
+    }
+    pub(in crate::transitions::provider_sessions) fn enabled(&self) -> bool {
+        self.index.is_some()
+    }
+    pub(in crate::transitions::provider_sessions) fn counts(&self) -> (u64, u64) {
+        (self.planned.len() as u64, self.open)
+    }
+    pub(in crate::transitions::provider_sessions) fn origin(
+        &self,
+        c: &Connection,
+        id: &str,
+        owner: &Arc<InstallationOwnership>,
+        store: &Store,
+    ) -> Result<Option<ProviderSessionVoiceOrigin>> {
+        if let Some(call) = self.planned.get(id) {
+            return Ok(Some(call.origin(owner, store)));
+        }
+        Ok(get(c, id)?.map(|call| call.origin(owner, store)))
+    }
+    pub(in crate::transitions::provider_sessions) fn existing(
+        &self,
+        policy: &ProviderSessionVoicePolicy,
+        owner: &str,
+        id: &str,
+    ) -> Result<Option<Existing>> {
+        let Some(index) = &self.index else {
+            return Ok(None);
+        };
+        let resource = (
+            policy.provider.clone(),
+            policy.route_reference.clone(),
+            owner.into(),
+            id.into(),
+        );
+        let state = index.0.read().map_err(err)?;
+        let Some(id) = self
+            .resources
+            .get(&resource)
+            .or_else(|| state.resources.get(&resource))
+        else {
+            return Ok(None);
+        };
+        let call = self
+            .planned
+            .get(id)
+            .or_else(|| state.by_id.get(id).map(AsRef::as_ref))
+            .ok_or_else(Error::storage)?;
+        Ok(Some((
+            id.clone(),
+            call.ingress.clone(),
+            if call.ingress.is_some() {
+                "inbound".into()
+            } else {
+                "outbound".into()
+            },
+        )))
+    }
+    pub(in crate::transitions::provider_sessions) fn insert(
+        &mut self,
+        c: &Connection,
+        store: &Store,
+        id: &str,
+        origin: &ProviderSessionVoiceOrigin,
+        ingress: &str,
+        receipt: &InboundVoiceReceipt,
+    ) -> Result<()> {
+        let index = self.index.as_ref().ok_or_else(Error::storage)?;
+        if crate::transitions::private_execution::sip::reserved(
+            c,
+            &origin.source.invitation_record_id,
+            &origin.source.target.participant_id,
+        )? {
+            return Err(conflict());
+        }
+        let vault = crate::protected_sdp::vault(c)?;
+        if self.head.is_none() {
+            self.head = Some(
+                c.query_row(
+                    "SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts)
+                FROM installation WHERE singleton=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, crate::now())),
+                )
+                .map_err(err)?,
+            );
+        }
+        let (installation, first, at) = self.head.as_ref().ok_or_else(Error::storage)?;
+        let (tenant, actor, room, principals) = scope(c, &origin.source)?;
+        let admission = Box::new(Admission {
+            source: origin.source.clone(),
+            credential: origin.credential.clone(),
+            policy: origin.policy.clone(),
+            expires: origin.expires,
+            principals,
+        });
+        let call = &receipt.call;
+        let answer = Box::new(Answer {
+            action: ProviderSessionVoiceAction::Status,
+            provider: Some(call.provider_id.clone()),
+            reason: call.ended_reason.clone(),
+            control: call.control_url.clone(),
+            collision: false,
+            ticket: None,
+            observation: Observation {
+                mutation_id: id.into(),
+                external_id: Some(call.provider_id.clone()),
+                event_id: receipt.event_id.clone(),
+                state: State::Voice(receipt.state),
+                verification: receipt.verification,
+            },
+        });
+        let d = Decision {
+            installation: installation.clone(),
+            seq: first
+                .checked_add(i64::try_from(self.facts.len()).map_err(err)?)
+                .ok_or_else(Error::storage)?,
+            id: id.into(),
+            version: 1,
+            at: *at,
+            runtime: store.runtime_epoch().into(),
+            tenant,
+            actor,
+            room,
+            previous: None,
+            change: Change::Import {
+                admission,
+                ingress: ingress.into(),
+                answer,
+                cursor: self.cursor.clone().filter(|_| self.facts.is_empty()),
+            },
+        };
+        let Some((mut next, true)) = index.0.read().map_err(err)?.apply(&d)? else {
+            return Err(conflict());
+        };
+        if self.planned.contains_key(id)
+            || self
+                .resources
+                .insert(next.resource(&call.provider_id), id.into())
+                .is_some()
+        {
+            return Err(conflict());
+        }
+        let body = vault.seal_provider(serde_json::to_vec(&d).map_err(err)?)?;
+        next.digest = Sha256::digest(&body).into();
+        self.facts.push(fact(&d, body, next.deliveries()?)?);
+        if !next.closed() {
+            self.open += 1;
+        }
+        let link = description(&next).ok_or_else(Error::storage)?;
+        WRITING.with(|s| {
+            s.try_borrow_mut()
+                .map_err(err)?
+                .as_mut()
+                .ok_or_else(Error::storage)?
+                .1
+                .insert(id.into(), link);
+            Ok::<_, Error>(())
+        })?;
+        self.order.push(id.into());
+        self.planned.insert(id.into(), next);
+        Ok(())
+    }
+    pub(in crate::transitions::provider_sessions) fn commit(
+        mut self,
+        store: &Store,
+        tx: rusqlite::Transaction<'_>,
+        current: impl Fn() -> bool,
+    ) -> Result<()> {
+        if !current() {
+            return Err(Error::forbidden());
+        }
+        if self.facts.is_empty() {
+            if let Some(cursor) = self.cursor.take() {
+                return routes::scanned(store, tx, cursor, current);
+            }
+            return tx.commit().map_err(err);
+        }
+        let owner = store.require_runtime_owner()?;
+        let writer = owner.session_writer.get().ok_or_else(Error::storage)?;
+        if !Arc::ptr_eq(
+            self.index.as_ref().ok_or_else(Error::storage)?,
+            &writer.voice,
+        ) {
+            return Err(Error::storage());
+        }
+        let durable = writer.durable.upgrade().ok_or_else(Error::storage)?;
+        let mut rows = writer.voice.0.write().map_err(err)?;
+        if let Some(cursor) = &self.cursor {
+            let f = self.facts.first().ok_or_else(Error::storage)?;
+            rows.routes.require(
+                cursor,
+                (
+                    f.tenant_k,
+                    f.actor_k,
+                    f.conversation_k.ok_or_else(Error::storage)?,
+                ),
+            )?;
+        }
+        let tx = MovementTransaction::new(tx);
+        let count = self.facts.iter().map(|f| f.deliveries.len()).sum();
+        let debit = store.reserve_journal_deliveries(&tx, count)?;
+        durable
+            .append_application_group(&tx, &self.facts)
+            .map_err(err)?;
+        let mut holds = Holds(store, Vec::new());
+        for next in self.planned.values() {
+            if next.closed() {
+                continue;
+            }
+            let r = &next.admission.source.request;
+            let key = format!("voice:{}", next.id);
+            store.hold_voice_provider(&r.conversation_id, &r.session_id, key.clone())?;
+            holds
+                .1
+                .push((r.conversation_id.clone(), r.session_id.clone(), key));
+        }
+        if !current() || !owner.current() {
+            return Err(Error::forbidden());
+        }
+        holds.1.clear();
+        let mut seq = tx.commit().map_err(err)?;
+        debit.committed();
+        if let Some(cursor) = &self.cursor {
+            let f = self.facts.first().ok_or_else(Error::storage)?;
+            rows.routes
+                .publish(cursor, Sha256::digest(&f.body).into())?;
+        }
+        for (id, f) in self.order.iter().zip(&self.facts) {
+            let next = self.planned.remove(id).ok_or_else(Error::storage)?;
+            rows.publish(next, seq, f.occurred_ms / 1000, true);
+            seq += 1;
+        }
+        Ok(())
+    }
+}
+struct Holds<'a>(&'a Store, Vec<(String, String, String)>);
+impl Drop for Holds<'_> {
+    fn drop(&mut self) {
+        for (cid, sid, key) in self.1.drain(..) {
+            let _ = self.0.retire_provider_release(&cid, &sid, key);
+        }
+    }
+}

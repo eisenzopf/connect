@@ -6,6 +6,22 @@ from pathlib import PurePosixPath
 from shlex import join
 
 
+# A review with no shared SDK operation must identify the exact lower-level
+# entry points. A new SDK operation invalidates the profile-only review.
+LOWER_LEVEL_REVIEWS = {
+    'CHANGE-15': (['TX-019'], ['C123', 'WIRE-039', 'YAML-107', 'YAML-109']),
+    'CHANGE-48': (['TX-016', 'TX-017'], [
+        *[f'C124-{i}' for i in range(274, 284)],
+        'HTTP-001', 'HTTP-002', 'HTTP-003', 'HTTP-004',
+        *[f'YAML-{i:03}' for i in range(19, 29)],
+    ]),
+    'CHANGE-49': (['TX-026'], [
+        'C010', 'C011', 'C012', 'C124-249', 'C135-023', 'C135-024',
+        'C138-007', 'C138-008', 'HTTP-009', 'HTTP-010',
+    ]),
+}
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)

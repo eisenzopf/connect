@@ -20,6 +20,7 @@ pub(in crate::session_runtime::membership_journal) struct Restored {
     pub directory: Directory,
     pub recovery: Recovery,
     pub finalize: Option<Fact>,
+    pending: Option<driver::Recovered>,
     scope: Scope,
     options: CloseOptions,
     occurred_ms: i64,
@@ -28,6 +29,7 @@ pub(in crate::session_runtime::membership_journal) struct Restored {
 struct Group {
     first: Entry,
     owned: Vec<(SessionId, i64)>,
+    revisions: BTreeMap<SessionId, u64>,
     releases: Vec<Entry>,
     committed: Option<Entry>,
 }
@@ -38,6 +40,7 @@ struct Session {
     initiator: String,
     present: BTreeMap<String, Member>,
     generation: i64,
+    revision: u64,
     terminal: bool,
     through: i64,
     verified: bool,
@@ -143,11 +146,16 @@ impl Ordered {
                     return Err(invalid());
                 }
                 room.first = Some(entry.seq);
+                let revisions = owned
+                    .iter()
+                    .map(|(sid, _)| (sid.clone(), room.sessions[sid].revision))
+                    .collect();
                 self.groups.insert(
                     entry.seq,
                     Group {
                         first: entry,
                         owned,
+                        revisions,
                         releases: Vec::new(),
                         committed: None,
                     },
@@ -212,6 +220,7 @@ impl Ordered {
                     initiator: issuer.identity.clone(),
                     present: BTreeMap::from([(issuer.participant.clone(), issuer)]),
                     generation: fact.subject_k,
+                    revision: 0,
                     terminal: false,
                     through: entry.seq,
                     verified: false,
@@ -223,6 +232,10 @@ impl Ordered {
                 return Err(invalid());
             }
             session.terminal = change.terminal();
+            session.revision = fact
+                .revision
+                .and_then(|revision| u64::try_from(revision).ok())
+                .ok_or_else(invalid)?;
             match change {
                 Update::Command {
                     accepted: Some(member),
@@ -425,6 +438,11 @@ impl Group {
         let reservation = Reservation::verified(journal, first)?;
         let options = reservation.options.clone();
         let issuer = reservation.issuer.clone();
+        let joined = self
+            .releases
+            .iter()
+            .map(|row| Ok((reservation.release(first, &row.fact)?, row.seq)))
+            .collect::<Result<Vec<_>, Refusal>>()?;
         let directory = reservation.historical(cut)?;
         let checkpoint = Checkpoint {
             journal,
@@ -450,6 +468,16 @@ impl Group {
                 now_ms,
             )?
         };
+        let pending = if let Recovery::Reconcile(ticket) = &recovery {
+            Some(driver::Recovered {
+                first: self.first.clone(),
+                plan: ticket.plan().clone(),
+                joined,
+                revisions: self.revisions.clone(),
+            })
+        } else {
+            None
+        };
         Ok((
             cut,
             Restored {
@@ -462,6 +490,7 @@ impl Group {
                 directory,
                 recovery,
                 finalize,
+                pending,
             },
         ))
     }
@@ -483,7 +512,12 @@ impl Restored {
                 ),
                 None,
             ),
-            (Recovery::Reconcile(_), None) => (Status::Closing, None),
+            (Recovery::Reconcile(_), None) => (
+                Status::Closing,
+                Some(installed::Resume::Reconcile(Box::new(
+                    self.pending.ok_or(Refusal::WrongState)?,
+                ))),
+            ),
             (Recovery::Finalize(ticket), Some(fact)) => (
                 Status::Closing,
                 Some(installed::Resume::Joined(
@@ -496,6 +530,7 @@ impl Restored {
         };
         Ok(Record {
             scope: self.scope,
+            expected_revision: self.options.expected_revision,
             status,
             finalize,
         })

@@ -5,6 +5,7 @@ pub(super) fn insert(
     store: &Store,
     scan: &ProviderVoiceScan,
     receipt: &InboundVoiceReceipt,
+    batch: &mut journal::incoming::Batch,
 ) -> Result<String> {
     let actor = actor_from_connection(c, &scan.ingress.policy.assistant_credential_id)?;
     let r = &receipt.call;
@@ -30,13 +31,34 @@ pub(super) fn insert(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| Error::storage())?;
-    if total >= store.limits.operation_receipts
-        || (active >= store.limits.connections as u64 && !State::Voice(receipt.state).terminal())
+    let (retained, pending) = journal::counts(c)?;
+    if journal::get(c, &id)?.is_some() {
+        return Err(conflict());
+    }
+    let (additional, open) = batch.counts();
+    if total.saturating_add(retained).saturating_add(additional) >= store.limits.operation_receipts
+        || (active.saturating_add(pending).saturating_add(open) >= store.limits.connections as u64
+            && !State::Voice(receipt.state).terminal())
     {
         return Err(Error::new(
             "capacity-exceeded",
             "Incoming provider call budget exhausted",
         ));
+    }
+    let expires = expiry.min(crate::now() + i64::from(scan.ingress.policy.timeout_seconds));
+    if batch.enabled() {
+        let origin = ProviderSessionVoiceOrigin {
+            owner: Arc::downgrade(&scan.owner),
+            runtime: store.runtime_epoch().into(),
+            credential: actor.credential_id.clone(),
+            id: id.clone(),
+            source,
+            policy: scan.ingress.policy.clone(),
+            expires,
+            direction: ProviderCallDirection::Inbound,
+        };
+        batch.insert(c, store, &id, &origin, &scan.ingress.id, receipt)?;
+        return Ok(id);
     }
     let mut projection =
         Projection::new(id.clone(), State::Voice(VoiceState::Starting)).map_err(|_| invalid())?;
@@ -52,7 +74,6 @@ pub(super) fn insert(
             true,
         )
         .map_err(|_| invalid())?;
-    let expires = expiry.min(crate::now() + i64::from(scan.ingress.policy.timeout_seconds));
     c.execute("INSERT INTO provider_session_voice(id,invitation_record_id,caller_credential_id,target_participant_id,endpoint_id,source_json,policy_json,projection_json,expires_at,direction,ingress_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'inbound',?10)",params![id,source.invitation_record_id,actor.credential_id,source.target.participant_id,source.endpoint_id,lifecycle::encoded(&source)?,lifecycle::encoded(&scan.ingress.policy)?,lifecycle::encoded(&projection)?,expires,scan.ingress.id]).map_err(|_|Error::storage())?;
     let observed = format!("pvobserve_{id}");
     use crate::external_effects::{self, Effect, Outcome, OBSERVED};
@@ -94,7 +115,16 @@ pub(super) fn origin(
     store: &Store,
     scan: &ProviderVoiceScan,
     call_id: String,
+    batch: &journal::incoming::Batch,
 ) -> Result<ProviderSessionVoiceOrigin> {
+    if let Some(origin) = batch.origin(c, &call_id, &scan.owner, store)? {
+        if origin.direction != ProviderCallDirection::Inbound
+            || origin.policy != scan.ingress.policy
+        {
+            return Err(conflict());
+        }
+        return Ok(origin);
+    }
     let source = load_source(c, &call_id)?;
     let expires: i64 = c
         .query_row(

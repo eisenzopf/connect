@@ -9,7 +9,8 @@ pub struct RecordIntent {
     pub retention: connect_protocol::record_retention::Policy,
     pub snapshot: serde_json::Value,
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecordSourceEpoch {
     pub source_group: String,
     pub participant_id: String,
@@ -22,6 +23,9 @@ pub struct RecordIntentBatch {
     pub failed: usize,
 }
 pub(super) fn intent(c: &Connection, uuid: &str) -> Result<Option<RecordIntent>> {
+    if let Some(i) = objects::intent(c, uuid)? {
+        return Ok(Some(i));
+    }
     let value:Option<(String,String,String,String,String)>=c.query_row("SELECT tenant_id,conversation_id,session_id,policy,snapshot_json FROM session_record_intents WHERE uuid=?1 AND state='pending'",[uuid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?;
     value
         .map(
@@ -65,6 +69,10 @@ impl Store {
         }
         self.stage_terminal_records(limit)?;
         let c = self.connection()?;
+        let pending = objects::pending(&c, limit)?;
+        if !pending.is_empty() {
+            return Ok(pending);
+        }
         let mut q=c.prepare("SELECT uuid FROM session_record_intents WHERE state='pending' ORDER BY session_id LIMIT ?1").map_err(|_|Error::storage())?;
         let rows = q
             .query_map([limit], |r| r.get(0))
@@ -103,7 +111,10 @@ impl Store {
         let _held = self.record_reservation(uuid, AuthorityMode::Write)?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
         let Some(intent) = intent(&tx, uuid)? else {
             return Ok(false);
         };
@@ -120,8 +131,11 @@ impl Store {
         if bytes.uuid != intent.uuid || epochs.len() > 4096 {
             return Err(conflict());
         }
-        put(&tx, &intent.scope, &bytes, true)?;
-        for epoch in epochs {
+        let managed = objects::intent(&tx, uuid)?.is_some();
+        if !managed {
+            put(self, &tx, &intent.scope, &bytes, true)?;
+        }
+        for epoch in &epochs {
             if !valid_id(&epoch.source_group)
                 || !valid_id(&epoch.participant_id)
                 || epoch.membership_epoch == 0
@@ -129,10 +143,25 @@ impl Store {
             {
                 return Err(conflict());
             }
-            let original:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE participant_id=?1 AND conversation_id=?2 AND tenant_id=?3 AND membership_epoch>=?4)",params![epoch.participant_id,intent.scope.conversation_id,intent.scope.tenant_id,epoch.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+        }
+        if !epochs.is_empty() {
+            let original:bool=tx.query_row("SELECT NOT EXISTS(
+                SELECT 1 FROM json_each(?1) e WHERE NOT EXISTS(
+                    SELECT 1 FROM participants p WHERE p.participant_id=json_extract(e.value,'$.participant_id')
+                        AND p.conversation_id=?2 AND p.tenant_id=?3
+                        AND p.membership_epoch>=json_extract(e.value,'$.membership_epoch')))",
+                params![serde_json::to_string(&epochs).map_err(|_|Error::storage())?,intent.scope.conversation_id,intent.scope.tenant_id],|r|r.get(0))
+                .map_err(|_|Error::storage())?;
             if !original {
                 return Err(Error::forbidden());
             }
+        }
+        if managed {
+            objects::create(self, &tx, &intent.scope, bytes, Some(epochs))?;
+            tx.commit()?;
+            return Ok(true);
+        }
+        for epoch in &epochs {
             tx.execute(
                 "INSERT OR IGNORE INTO session_record_audiences VALUES(?1,?2,?3,?4)",
                 params![
@@ -193,7 +222,7 @@ impl Store {
             .collect();
         crate::journal_append::append_all(&tx, &rows)?;
         super::readiness::capture(&tx, &intent.scope, uuid)?;
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit()?;
         Ok(true)
     }
 }

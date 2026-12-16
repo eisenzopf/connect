@@ -62,13 +62,13 @@ impl RuntimeTarget {
         }
         meta.actor.require("connection.offer")?;
         let membership = original
-            .original(store, c, meta)?
+            .original(store, meta)?
             .ok_or_else(Error::forbidden)?;
         let controller = crate::peer_credentials::credential_metadata(c, &self.controller)?;
         controller.actor.require("connection.replace")?;
         let until =
             sources.include_controller(store, &controller, self.controller_witness.as_ref())?;
-        original.original(store, c, &controller)?;
+        original.original(store, &controller)?;
         if !membership.current() {
             return Err(Error::forbidden());
         }

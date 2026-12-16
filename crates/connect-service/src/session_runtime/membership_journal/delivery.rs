@@ -38,6 +38,8 @@ pub(crate) enum Resolution {
 }
 
 pub(crate) struct TargetSlot {
+    // A recovered Session has a new owner even if every wire ID is identical.
+    owner: Weak<()>,
     pub offer: Arc<Offer>,
     pub target: Member,
     result: OnceLock<Arc<Resolution>>,
@@ -57,7 +59,7 @@ impl TargetSlot {
         &self.target.identity
     }
     pub fn current(&self) -> bool {
-        self.result.get().is_none()
+        self.owner.strong_count() != 0 && self.result.get().is_none()
     }
     pub fn resolved(&self) -> Option<Arc<Resolution>> {
         self.result.get().cloned()
@@ -95,12 +97,18 @@ impl TargetSlot {
 
 #[derive(Default)]
 struct Session {
+    owner: Arc<()>,
     directory: Option<Arc<Directory>>,
     replay: lifecycle::Live,
     originals: HashMap<String, Arc<[Source]>>,
     pending: HashMap<String, Source>,
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
 impl Session {
     fn issue(&mut self, body: &Body, invited: &[(ParticipantId, u64)]) -> Result<(), Refusal> {
         let request = &body.request;
@@ -146,6 +154,7 @@ impl Session {
                 .filter(|m| m.epoch == *epoch)
                 .ok_or(Refusal::Conflict)?;
             let source = Arc::new(TargetSlot {
+                owner: Arc::downgrade(&self.owner),
                 offer: offer.clone(),
                 target: target.clone(),
                 result: OnceLock::new(),

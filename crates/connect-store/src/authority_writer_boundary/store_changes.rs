@@ -73,6 +73,7 @@ impl Uncertain {
 }
 
 pub(crate) struct OperationMark {
+    occupancy: crate::session_control::ending::budget::occupancy::Delta,
     operations: std::collections::BTreeMap<String, OperationStateChange>,
     progress: Progress,
 }
@@ -248,6 +249,7 @@ impl State {
     pub(crate) fn operation_mark(&self) -> Result<OperationMark> {
         let slot = self.slot.lock().map_err(|_| Error::storage())?;
         Ok(OperationMark {
+            occupancy: slot.occupancy.pending,
             operations: slot.pending_changes.operations.clone(),
             progress: slot.pending_changes.progress.clone(),
         })
@@ -255,8 +257,35 @@ impl State {
 
     pub(crate) fn restore_operations(&self, mark: OperationMark) -> Result<()> {
         let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        slot.restore_debit(mark.occupancy)?;
         slot.pending_changes.operations = mark.operations;
         slot.pending_changes.progress = mark.progress;
+        Ok(())
+    }
+
+    pub(crate) fn movement_notice(&self, change: OperationStateChange) -> Result<()> {
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        if !slot.active || slot.failed || !slot.owner.as_ref().is_some_and(|o| o.current()) {
+            return Err(Error::forbidden());
+        }
+        let pending = &mut slot.pending_changes;
+        if let Some(sid) = &change.session_id {
+            pending.session(sid.clone());
+        }
+        pending.operations.insert(change.record_id.clone(), change);
+        Ok(())
+    }
+
+    /// Called with the installation write transaction open. Both signals
+    /// are coalesced by the normal commit hook and discarded on rollback.
+    pub(crate) fn record_notice(&self, session: &str, ready: bool) -> Result<()> {
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        let pending = &mut slot.pending_changes;
+        pending.records = true;
+        if ready {
+            pending.lifecycle = true;
+            pending.session(session.into());
+        }
         Ok(())
     }
 

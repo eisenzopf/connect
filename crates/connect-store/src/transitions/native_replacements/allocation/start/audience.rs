@@ -122,7 +122,7 @@ impl NativeReplacementAudienceCapture {
         let Some((id, generation, before, after)) = self.values.get(candidate_runtime) else {
             return Ok(None);
         };
-        let dormant:bool=c.query_row("SELECT NOT EXISTS(SELECT 1 FROM connections WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM native_replacement_candidates WHERE operation_record_id=?2 OR candidate_connection_id=?1) AND NOT EXISTS(SELECT 1 FROM native_connection_lifetimes WHERE connection_id=?1 AND retired=0)",params![candidate_connection,self.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let dormant:bool=c.query_row("SELECT NOT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM native_replacement_candidates WHERE operation_record_id=?2 OR candidate_connection_id=?1) AND NOT EXISTS(SELECT 1 FROM current_native_lifetimes WHERE connection_id=?1 AND retired=0)",params![candidate_connection,self.record],|r|r.get(0)).map_err(|_|Error::storage())?;
         if id != candidate_connection
             || *generation != candidate_generation
             || before.checked_add(1) != Some(*after)
@@ -140,7 +140,7 @@ impl NativeReplacementAudienceCapture {
             if source == candidate_runtime || id == source_connection {
                 continue;
             }
-            let row:Option<(String,String)>=c.query_row("SELECT readiness_json,json_set(readiness_json,'$.stream_revision',?5) FROM connections WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?4 AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM initial_telephone_answers a JOIN initial_telephone_operations i ON i.operation_record_id=a.operation_record_id JOIN operations o ON o.record_id=i.operation_record_id WHERE o.connection_id=connections.id AND connections.generation=1 AND i.attempt_runtime=?3 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL))",params![id,generation,self.runtime,before,after],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+            let row:Option<(String,String)>=c.query_row("SELECT readiness_json,json_set(readiness_json,'$.stream_revision',?5) FROM current_native_connections AS connections WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?4 AND (EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM issued_initial_telephone_answers a JOIN issued_initial_telephone_operations i ON i.operation_record_id=a.operation_record_id JOIN private_execution_operations o ON o.record_id=i.operation_record_id WHERE o.connection_id=connections.id AND connections.generation=1 AND i.attempt_runtime=?3 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL))",params![id,generation,self.runtime,before,after],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
             let Some((old, next)) = row else {
                 return Ok(None);
             };
@@ -236,7 +236,7 @@ impl NativeReplacementAudienceCapture {
             let (connection, generation, _, _) =
                 self.values.get(candidate).ok_or_else(Error::forbidden)?;
             let public: bool = c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND state IN ('ready','active','held'))",
+                "SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND state IN ('ready','active','held'))",
                 [connection], |row| row.get(0),
             ).map_err(|_| Error::storage())?;
             if public {
@@ -283,7 +283,7 @@ impl NativeReplacementAudienceCapture {
             }
             // No historical metadata can revive a retired incarnation or
             // overwrite a later independently recorded native observation.
-            let changed=c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?5 AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM initial_telephone_answers a JOIN initial_telephone_operations i ON i.operation_record_id=a.operation_record_id JOIN operations o ON o.record_id=i.operation_record_id WHERE o.connection_id=connections.id AND connections.generation=1 AND i.attempt_runtime=?3 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL))",params![connection,generation,self.runtime,after,before]).map_err(|_|Error::storage())?;
+            let changed=c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?5 AND (EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0) OR EXISTS(SELECT 1 FROM issued_initial_telephone_answers a JOIN issued_initial_telephone_operations i ON i.operation_record_id=a.operation_record_id JOIN private_execution_operations o ON o.record_id=i.operation_record_id WHERE o.connection_id=connections.id AND connections.generation=1 AND i.attempt_runtime=?3 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL))",params![connection,generation,self.runtime,after,before]).map_err(|_|Error::storage())?;
             if exact_candidate.is_some() && changed != 1 {
                 return Err(conflict());
             }
@@ -300,7 +300,7 @@ pub(super) fn telephone_origin(
         return Err(Error::forbidden());
     }
     let s = phone.snapshot();
-    let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![s.connection_id,s.generation], |r|r.get(0))?;
+    let revision:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![s.connection_id,s.generation], |r|r.get(0))?;
     if values
         .insert(
             s.runtime_connection_id.clone(),
@@ -323,7 +323,7 @@ pub(super) fn sip_cut_origin(
 ) -> Result<()> {
     let revision: u64 = c
         .query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections
+            "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections
          WHERE id=?1 AND generation=?2 AND state IN ('ready','active')",
             params![phone.connection_id(), phone.generation()],
             |row| row.get(0),
@@ -355,7 +355,7 @@ pub(super) fn origins(
 ) -> Result<BTreeMap<String, Origin>> {
     let mut values = BTreeMap::new();
     for source in sources {
-        let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
+        let revision:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
         values.insert(
             source.runtime_connection_id().into(),
             Origin {

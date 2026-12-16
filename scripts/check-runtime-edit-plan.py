@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the edit plan against the numbered validation graph and checkpoint inventory."""
 import argparse
-from runtime_validation_receipts import log_result, references, regression_batches, validate_receipts, verify_log
+from runtime_validation_receipts import LOWER_LEVEL_REVIEWS, log_result, references, regression_batches, validate_receipts, verify_log
 import copy
 import hashlib
 import html
@@ -321,15 +321,21 @@ def check_changes(index, changes, changed=None):
             reasons = set(index[t]['links'].get('Gap', []) + index[t]['links'].get('Requirement', []))
             require(reasons.intersection(item['findings'] + item['requirements']),
                     f'{code} transaction {t} has no specific finding or requirement')
-        profile = code == 'CHANGE-15'
+        profile = code in LOWER_LEVEL_REVIEWS
         if profile:
+            require((tx, item.get('profile')) == LOWER_LEVEL_REVIEWS[code] and not item['methods'],
+                    'Check the exact application and wire bindings for ' + code)
+            rules = {rule for t in tx for rule in index[t]['links'].get('YAML v3', [])}
+            require(all(rule in rules for rule in item['profile'] if rule.startswith('YAML-')),
+                    'Check the profile rules for ' + code)
+        if code == 'CHANGE-15':
             require(tx == ['TX-019'] and not item['methods'] and
                     item.get('profile') == ['C123', 'WIRE-039', 'YAML-107', 'YAML-109'] and
                     all(rule in index['TX-019']['links']['YAML v3'] for rule in item['profile'][2:]) and
                     'WIRE-039' in index['TX-019']['links']['Wire'] and
                     index['C123']['source'] == 'contracts/native-signals-profile.md',
                     'Signal review needs the exact wire, profile and YAML bindings')
-        else:
+        elif not profile:
             require('profile' not in item, code + ' unexpected shared method substitution')
         for key, label in relation.items():
             eligible = {v for t in tx for v in index[t]['links'].get(label, [])}
@@ -383,7 +389,25 @@ def check_changes(index, changes, changed=None):
     require(reviewed == set(hashes), f'Source inventory differs from change review {sorted(reviewed ^ set(hashes))}')
     if changed is not None:
         require(changed == set(changes['sha256']), f'Unmapped edit or stale baseline {sorted(changed ^ set(changes['sha256']))}')
+    removed = changes.get('removed_fixtures', {})
+    require(set(removed) <= set(changes['sha256']), 'Missing fixture deletion in the product review')
     for path, digest in hashes.items():
+        if path in removed:
+            # A deletion must name the original fixture content and a reviewed
+            # replacement. It may never be disguised as an empty source file.
+            prior = removed[path]
+            require(path.startswith('crates/connect-store/src/') and '..' not in Path(path).parts
+                    and ('/tests/' in path or '_tests/' in path) and path.endswith('.rs')
+                    and not (ROOT / path).exists() and not (ROOT / path).is_symlink()
+                    and re.fullmatch('[a-f0-9]{64}', prior['original'])
+                    and prior['owner'] in reviewed and prior['owner'] not in removed
+                    and length(prior['owner']) > 0, f'Invalid migrated fixture {path}')
+            if changed is not None:
+                original = subprocess.check_output(['git', 'show', baseline + ':' + path], cwd=ROOT)
+                require(hashlib.sha256(original).hexdigest() == prior['original'], f'Wrong original for {path}')
+            require(hashlib.sha256(('removed\0' + prior['original'] + '\0' + prior['owner']).encode()).hexdigest() == digest,
+                    'Stale fixture migration ' + path)
+            continue
         require(path.split('/')[0] in PRODUCT_ROOTS and length(path) > 0 and
                 hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest,
                 f'Review modified source, tests or generated output before recording its digest {path}')
@@ -525,6 +549,111 @@ def spread(values):
     return str(lo) if lo == hi else f'{lo}–{hi}'
 
 
+def reviewed_sources(paths, changes):
+    removed = changes.get('removed_fixtures', {})
+    current = files([path for path in paths if path not in removed])
+    migrations = ''.join('<p>Removed <code>' + esc(path) + '</code>. See ' + source(removed[path]['owner']) + '.</p>'
+                         for path in paths if path in removed)
+    return current + migrations
+
+
+def verify_original_fixtures(changes):
+    ledger = read('session-fixture-ports')
+    require(ledger['baseline']=='22e9ac8d6','Unexpected Session fixture baseline')
+    targets = defaultdict(set)
+    for port in ledger['ports']:
+        path, symbol = port['prior'].split('#')
+        require(path.startswith('crates/connect-store/src/') and '..' not in Path(path).parts and
+                re.fullmatch(r'\w+', symbol), 'Invalid original test name')
+        targets[path].add(symbol)
+    removed = changes.get('removed_fixtures', {})
+    require(set(removed) <= set(targets),'Removed Session fixture has no assertion map')
+    for path,names in targets.items():
+        original = subprocess.check_output(['git','show',ledger['baseline']+':'+path],cwd=ROOT,text=True)
+        cases = set(re.findall(r'(?m)^\s*#\[(?:tokio::)?test(?:\([^\]]*\))?\]\s*(?:#\[[^\]]*\]\s*)*(?:async )?fn\s+(\w+)\s*\(',original))
+        require(names <= cases, f'Unknown prior cases in {path} {names - cases}')
+        if path in removed:
+            require(names == cases, f'Unmapped removed tests in {path} {cases - names}')
+
+def session_fixture_ports():
+    ledger = read('session-fixture-ports')
+    require(ledger['finding'] == 'ALIGN-034' and ledger['baseline'] == '22e9ac8d6',
+            'Session fixture migration needs its original scope')
+    rows = []
+    seen = set()
+    for port in ledger['ports']:
+        before = port['prior']
+        path, symbol = before.split('#')
+        require(path.startswith('crates/connect-store/src/') and before not in seen,
+                f'Invalid prior fixture {before}')
+        seen.add(before)
+        destinations = []
+        for target in port['owners']:
+            owner, name = target.split('#')
+            require(owner.startswith('crates/') and owner.endswith('.rs') and length(owner),
+                    f'Unknown fixture owner {owner}')
+            source_text = (ROOT / owner).read_text()
+            matches = list(re.finditer(r'(?m)^\s*#\[(?:tokio::)?test(?:\([^\]]*\))?\]\s*(?:async )?fn\s+('
+                                       + re.escape(name) + r')\s*\(', source_text))
+            require(len(matches) == 1, f'Expected a single executable test in {target}')
+            line = source_text.count('\n', 0, matches[0].start(1)) + 1
+            destinations.append(f'<a href="../../{esc(owner)}#L{line}">{esc(name)}</a>')
+        require(destinations and len(set(destinations)) == len(destinations), f'Missing or repeated owner for {before}')
+        rows.append(row(f'<code>{esc(symbol)}</code><br>{esc(path)}', '<br>'.join(destinations)))
+    require(len(rows) == 77, 'Review the complete invitation and native fixture inventory')
+    return ('<details id="fixture-ports"><summary>Review ' + str(len(rows)) +
+            ' Session test migrations for ALIGN-034</summary>'
+            '<p>Original names refer to commit <code>22e9ac8d6</code>. Several SQL-specific assertions now share '
+            'an owner scenario. Links identify the replacement checks. Equivalence, execution and independent '
+            'review remain open. The earlier isolated run does not qualify these cases.</p>' +
+            table(['Original Store test', 'Current checks'], rows) + '</details>')
+
+
+def active_batch(gaps, index):
+    entries = read('runtime-active-batch')
+    by_id = {item['id']: item for item in gaps}
+    require(set(entries) <= set(by_id), 'Unknown finding in the active batch')
+    require(all(v.get('coding') in ('Editing','In review') for v in entries.values()), 'Missing implementation status')
+    ready = [k for k,v in entries.items() if v['coding']=='In review']
+    p1 = sum(by_id[k]['priority']==1 for k in ready)
+    corrected = sum(bool(by_id[k].get('source_corrected')) for k in entries)
+    outstanding = [k for k in entries if not by_id[k].get('source_corrected')]
+    require(all(entries[k].get('next') in ('Implementation', 'Verification') for k in outstanding),
+            'Every open finding must identify its next step')
+    progress = f'<p><strong>{len(ready)} of {len(entries)} have code changes, including {p1} P1s.</strong> {corrected} have source corrections recorded. {len(outstanding)} remain open.</p>'
+    for category, title in [('Implementation', 'More code or mapping needed'), ('Verification', 'Evidence or review needed')]:
+        pending = [k for k in outstanding if entries[k]['next'] == category]
+        if pending:
+            progress += f'<p><strong>{title} ({len(pending)})</strong> ' + ' '.join(
+                f'<a class="ref" href="#batch-{k}">{k}</a>' for k in pending) + '</p>'
+    rows = []
+    for code, item in entries.items():
+        require(item['sources'] and item['remaining'] and item['edits'], f'Untracked work for {code}')
+        priority = by_id[code]['priority']
+        scope = index[code]['links']['Transaction scope']
+        mapping = ' '.join(f'<a class="ref" href="validation/storage.html#{tx}">{tx}</a>' for tx in scope)
+        tests = item['checks']
+        require(len(tests) == len(set(tests)), 'Duplicate regression on ' + code)
+        measures = []
+        for t in tests:
+            require(index.get(t, {}).get('kind') == 'Regression reference', 'Unknown regression on ' + code)
+            labels = index[t]
+            measures.append(f'<a class="ref" href="validation/proof.html#{t}">{t}</a> '
+                            + esc(labels['title']) + ' · ' + esc(labels['status']))
+        if tests:
+            counts = Counter(index[t]['status'] for t in tests)
+            evidence = details(' · '.join(f'{n} {state.lower()}' for state, n in sorted(counts.items())),
+                               '<p>' + '</p><p>'.join(measures) + '</p>')
+        else:
+            require(code in ('ALIGN-035', 'ALIGN-037'), 'Missing linked checks on ' + code)
+            evidence = 'See the schema and SDK checks in the batch results. Repeat after changing the field map.'
+        disposition = 'Source corrected' if by_id[code].get('source_corrected') else item['next'] + ' pending'
+        rows.append(row(f'<span id="batch-{code}">P{priority}</span> ' + link(code) + '<br>' + esc(item['title']) + '<br>' + mapping,
+                        '<strong>' + esc(disposition) + '</strong><br>' + esc(item['edits']) + details('Review source', '<p>Implementation by ' + esc(item['implementation']) + '</p>' + files(item['sources'])),
+                        evidence, esc(item['remaining'])))
+    return progress + table(['Finding', 'Changes in this batch', 'Checks by ID', 'Remaining work'], rows) + session_fixture_ports()
+
+
 def render(index, edits, review, audit, gaps, journal, ids, changes):
     tx = validate(index, edits, review, audit, gaps, journal, ids, changes)
 
@@ -564,7 +693,7 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
             + group('Findings to review', change['findings'])
             + '<p><b>Remaining verification</b> · ' + esc(change['remaining']) + '</p>'
             + details('Behavior checks and counterexamples', '<ul>' + ''.join(cases) + '</ul>')
-            + details(f'{len(change["files"])} reviewed files', files(change['files'])) + '</article>')
+            + details(f'{len(change["files"])} reviewed files', reviewed_sources(change['files'], changes)) + '</article>')
     baseline = changes['baseline']
     counts = Counter(index[key]['status'] for key in codes(index, 'Regression reference'))
     result = f'{counts["Passed"]} passed · {counts["Failed"]} failed · {counts["Unrun"]} unrun'
@@ -707,7 +836,7 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
               ' verification cases still lack bindings.')
     fields = dict(**batch, status=status, results=result, changes='\n'.join(reviews), coverage=coverage, map=table(['Transaction', 'Stage', 'Command only', 'Work to remove or reduce'], rows),
                   common=shared, steps='\n'.join(stages), waits=waiting,
-                  tracker=''.join(summaries), priority=priority,
+                  tracker=''.join(summaries), priority=priority, active_batch=active_batch(gaps, index),
                   gaps=table(['Finding', 'Current work and acceptance', 'Transactions', 'Linked change tests'], gap_rows),
                   cards='\n'.join(cards))
     text = TEMPLATE.read_text()
@@ -859,6 +988,8 @@ def self_test(data):
         lambda d: d['changes']['reviews']['CHANGE-07']['methods'].clear(),
         lambda d: d['changes']['reviews']['CHANGE-15']['profile'].remove('YAML-109'),
         lambda d: d['changes']['reviews']['CHANGE-15']['methods'].append('SDK-014'),
+        lambda d: d['changes']['reviews']['CHANGE-48']['profile'].remove('HTTP-002'),
+        lambda d: d['changes']['reviews']['CHANGE-49']['profile'].remove('C135-024'),
         lambda d: d['changes']['reviews']['CHANGE-12']['methods'].clear(),
         lambda d: d['index']['C123']['links'].pop('Change reviews'),
         lambda d: d['changes']['reviews']['CHANGE-01']['transactions'].append('TX-014'),
@@ -901,6 +1032,7 @@ if __name__ == '__main__':
         print(f'Confirmed log and {len(run["cases"])} references for {name}.')
     if args.diff:
         changes = data['changes']
+        verify_original_fixtures(changes)
         changed = product_diff(changes['baseline'])
         check_changes(data['index'], changes, changed)
         print(f'{len(changed)} changed product files mapped against {changes["baseline"][:9]}.')

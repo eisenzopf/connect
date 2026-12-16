@@ -104,9 +104,37 @@ impl Writer {
         // A durable provisioning loss can precede its dependent withdrawals
         // if the process exits between the two writes. Append each missing
         // child once. Re-fold the exact committed history before opening.
+        // These are already derived and authorized at one exclusive cut.
+        // Keep the same order and let each bounded append carry its whole
+        // audience. On interruption the next fold sees the committed prefix.
+        let mut batch = Vec::new();
+        let mut deliveries = 0;
+        let mut bytes = 0;
         for repair in repairs {
+            let count = repair.deliveries.len();
+            let size = repair.append_bytes();
+            if batch.len() == connect_durable::session_journal::MAX_FACTS
+                || bytes + size > connect_durable::session_journal::MAX_BATCH_BYTES
+                || deliveries + count > connect_durable::session_journal::MAX_DELIVERIES
+            {
+                if batch.is_empty() {
+                    return Err(Refusal::Capacity);
+                }
+                let ready = std::mem::take(&mut batch);
+                self.journal
+                    .write(move |tx| tx.append_session_facts(&ready))
+                    .await
+                    .map_err(|_| Refusal::Unavailable)?;
+                deliveries = 0;
+                bytes = 0;
+            }
+            bytes += size;
+            deliveries += count;
+            batch.push(repair);
+        }
+        if !batch.is_empty() {
             self.journal
-                .write(move |tx| tx.append_session_facts(&[repair]))
+                .write(move |tx| tx.append_session_facts(&batch))
                 .await
                 .map_err(|_| Refusal::Unavailable)?;
         }
@@ -147,6 +175,9 @@ impl Writer {
         let host = self.host.clone();
         let fold = views.scratch();
         let staged = delivery::DeliveryIndex::default();
+        let ids = self.journal.ids().clone();
+        let installation = self.journal.installation_id();
+        let unresolved = self.end_unresolved(directory.tenant_k, session_k);
         self.journal
             .read(move |reader| {
                 // A single reader job gives every bounded page the same cut in
@@ -154,12 +185,14 @@ impl Writer {
                 let dependencies = std::cell::OnceCell::new();
                 let mut through = 0;
                 let recovered_key = key.clone();
-                let published = runtime.restore_membership(
+                let published = runtime.restore_membership_with_end(
                     key,
                     |scratch| {
                         let mut history = Arc::new(directory.historical());
                         let mut closed_epochs = HashMap::new();
                         let mut after = 0;
+                        let mut membership_through = 0;
+                        let mut ends = end_attempt::Fold::default();
                         let mut observations = delivery::Replay::default();
                         loop {
                             let page = reader
@@ -172,7 +205,15 @@ impl Writer {
                                 )
                                 .map_err(|_| Refusal::Unavailable)?;
                             let more = page.len() == 64;
-                            for entry in page {
+                            for mut entry in page {
+                                if ends
+                                    .observe(&mut entry, &ids, &installation)
+                                    .map_err(|_| Refusal::Conflict)?
+                                {
+                                    after = entry.seq;
+                                    continue;
+                                }
+                                membership_through = entry.seq;
                                 observations.before(
                                     entry.seq,
                                     reader,
@@ -346,7 +387,11 @@ impl Writer {
                         if after == 0 {
                             return Err(Refusal::Unavailable);
                         }
-                        through = after.max(observations.through());
+                        ends.complete().map_err(|_| Refusal::Conflict)?;
+                        if ends.unresolved(directory.tenant_k, session_k) != unresolved {
+                            return Err(Refusal::Conflict);
+                        }
+                        through = membership_through.max(observations.through());
                         let slot = scratch
                             .resolve(&recovered_key)
                             .map_err(|_| Refusal::Unavailable)?;
@@ -443,6 +488,7 @@ impl Writer {
                         })?;
                         Ok(slot)
                     },
+                    unresolved,
                 );
                 Ok(published.and_then(|slot| {
                     let complete = (|| {

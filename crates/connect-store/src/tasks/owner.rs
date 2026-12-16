@@ -110,6 +110,7 @@ impl Store {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
         let timestamp = clock.read();
         let actor = actor_from_connection_at(&tx, credential_id, timestamp)?;
         let request = make_request(&tx, &actor, timestamp)?;
@@ -127,6 +128,7 @@ impl Store {
                 &tx,
                 &actor,
                 native_reply::Input {
+                    settlement: None,
                     request_id,
                     conversation_id,
                     reply_to,
@@ -270,7 +272,7 @@ impl Store {
                     record
                 }
             }
-            TaskCommand::Cancel { reason, .. } => lifecycle::change(
+            TaskCommand::Cancel { reason, .. } => lifecycle::change_with_receipt(
                 &tx,
                 &actor,
                 current.ok_or_else(Error::forbidden)?.record,
@@ -291,7 +293,15 @@ impl Store {
                 if record.revision != *expected_revision {
                     return Err(Error::new("task-state-conflict", "Task revision changed"));
                 }
-                lifecycle::change(&tx, &actor, record, *state, reason.clone(), timestamp, self)?
+                lifecycle::change_with_receipt(
+                    &tx,
+                    &actor,
+                    record,
+                    *state,
+                    reason.clone(),
+                    timestamp,
+                    self,
+                )?
             }
             TaskCommand::AssignReply {
                 event_id, reply_to, ..
@@ -301,6 +311,8 @@ impl Store {
                 current.ok_or_else(Error::forbidden)?.record,
                 event_id,
                 reply_to.as_deref(),
+                request.command.request_id().ok_or_else(Error::storage)?,
+                &intent,
                 timestamp,
                 self,
             )?,
@@ -314,6 +326,8 @@ impl Store {
                 current.ok_or_else(Error::forbidden)?.record,
                 event_id,
                 *expected_revision,
+                request.command.request_id().ok_or_else(Error::storage)?,
+                &intent,
                 timestamp,
                 self,
             )?,
@@ -324,7 +338,13 @@ impl Store {
                 ))
             }
         };
-        let outcome = if let Some(id) = request.command.request_id() {
+        let outcome = if matches!(
+            request.command,
+            TaskCommand::AssignReply { .. } | TaskCommand::ConsumeReply { .. }
+        ) && crate::messages::journal::index(&tx).is_some()
+        {
+            TaskOutcome::Record(Box::new(record))
+        } else if let Some(id) = request.command.request_id() {
             storage::save(&tx, &actor, id, &intent, &record, self)?
         } else {
             TaskOutcome::Record(Box::new(record))

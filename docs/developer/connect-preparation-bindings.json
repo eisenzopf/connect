@@ -1,0 +1,240 @@
+[
+  {
+    "profile": "connect-private-audio-v1",
+    "owner": "session.consult",
+    "selector": "ORCH-CONSULT/consult.prepared",
+    "entries": [
+      [
+        "crates/connect-client/src/canonical/private_audio.rs",
+        "pub async fn prepare_private_native_audio("
+      ]
+    ],
+    "server": [
+      "crates/connect-store/src/connection_control/private_consultation.rs",
+      "value[\"profile\"] != \"connect-private-audio-v1\""
+    ],
+    "checks": [
+      [
+        "crates/connect-client/src/canonical/private_audio.rs",
+        "fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait("
+      ]
+    ],
+    "description": "Rust QUIC adapter. Match the private operation record and the signed muted result. No public browser, Node or Python marker input."
+  },
+  {
+    "profile": "connect-handoff-preparation-v1",
+    "owner": "session.handoff",
+    "selector": "ORCH-CONNECTION-PREPARE/target-owned-preparation",
+    "entries": [
+      [
+        "crates/connect-client/src/canonical/handoff_audio.rs",
+        "pub async fn prepare_handoff_native_audio("
+      ],
+      [
+        "sdk/typescript/src/browser_media.ts",
+        "async offerConnection("
+      ],
+      [
+        "sdk/typescript/src/browser_webrtc_signaling.ts",
+        "async offer("
+      ]
+    ],
+    "server": [
+      "crates/connect-service/src/canonical_native/negotiation.rs",
+      "let handoff_preparation = current.target().handoff_preparation;"
+    ],
+    "checks": [
+      [
+        "crates/connect-client/src/canonical/private_audio.rs",
+        "fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait("
+      ],
+      [
+        "sdk/tests/browser_media.test.mjs",
+        "target-owned native handoff preparation is captured once"
+      ],
+      [
+        "sdk/tests/browser_webrtc_signaling.test.mjs",
+        "independent handoff preparation preserves its exact target-"
+      ]
+    ],
+    "description": "Rust QUIC, browser WebTransport and WebRTC. Match the independent target and muted result before handoff. Keep incumbent media until confirmed duplex."
+  },
+  {
+    "profile": "connect-replacement-preparation-v1",
+    "owner": "connection.replace",
+    "selector": "ORCH-REPLACE/prepare",
+    "entries": [
+      [
+        "crates/connect-client/src/canonical/native.rs",
+        "pub async fn allocate_native_replacement_target("
+      ],
+      [
+        "sdk/typescript/src/browser_media.ts",
+        "async offerConnection("
+      ],
+      [
+        "sdk/typescript/src/browser_webrtc_replacement.ts",
+        "async allocate("
+      ]
+    ],
+    "server": [
+      "crates/connect-service/src/canonical_native/target.rs",
+      "Some(\"connect-replacement-preparation-v1\")"
+    ],
+    "checks": [
+      [
+        "crates/connect-client/src/canonical/native.rs",
+        "fn neither_replacement_phase_can_borrow_a_different_command_or_purpose("
+      ],
+      [
+        "crates/connect-service/src/canonical_native/target.rs",
+        "fn target_command_cannot_fall_back_to_ordinary_negotiation("
+      ],
+      [
+        "sdk/tests/browser_sdk_replacement_target.test.mjs",
+        "cannot allocate target"
+      ]
+    ],
+    "description": "Rust QUIC, browser WebTransport and WebRTC. Allocate against the exact preparing operation and target."
+  },
+  {
+    "profile": "connect-replacement-media-v1",
+    "owner": "connection.replace",
+    "selector": "ORCH-REPLACE/prepare",
+    "entries": [
+      [
+        "crates/connect-client/src/canonical/native.rs",
+        "pub async fn begin_native_replacement_media("
+      ],
+      [
+        "sdk/typescript/src/browser_media.ts",
+        "async offerConnection("
+      ],
+      [
+        "sdk/typescript/src/browser_webrtc_replacement.ts",
+        "mediaOffer(payload: JsonObject)"
+      ]
+    ],
+    "server": [
+      "crates/connect-service/src/canonical_native/target.rs",
+      "Some(\"connect-replacement-media-v1\")"
+    ],
+    "checks": [
+      [
+        "sdk/tests/browser_webrtc_replacement.test.mjs",
+        "RTC replacement sends allocation, media and decoded readiness under one immutable original root"
+      ],
+      [
+        "sdk/tests/browser_webrtc_replacement.test.mjs",
+        "RTC replacement cannot change SDP or logical ports after allocation"
+      ],
+      [
+        "crates/connect-client/src/canonical/native.rs",
+        "fn neither_replacement_phase_can_borrow_a_different_command_or_purpose("
+      ],
+      [
+        "crates/connect-service/src/canonical_native/target.rs",
+        "fn target_command_cannot_fall_back_to_ordinary_negotiation("
+      ],
+      [
+        "sdk/tests/browser_sdk_replacement_target.test.mjs",
+        "cannot allocate target"
+      ]
+    ],
+    "description": "Rust QUIC, browser WebTransport and WebRTC. Start muted media for the reserved operation only."
+  },
+  {
+    "profile": "connect-replacement-ready-v1",
+    "owner": "connection.replace",
+    "selector": "ORCH-REPLACE/request-publish",
+    "entries": [
+      [
+        "crates/connect-client/src/canonical/native_readiness.rs",
+        "pub async fn confirm_native_replacement_ready("
+      ],
+      [
+        "sdk/typescript/src/browser_native_readiness.ts",
+        "async finish("
+      ],
+      [
+        "sdk/typescript/src/browser_webrtc_replacement.ts",
+        "async complete("
+      ],
+      [
+        "sdk/typescript/src/browser_webrtc_replacement.ts",
+        "async reservedPrivateReady("
+      ]
+    ],
+    "server": [
+      "crates/connect-service/src/canonical_native/target.rs",
+      "Some(\"connect-replacement-ready-v1\")"
+    ],
+    "checks": [
+      [
+        "crates/connect-client/src/canonical/native.rs",
+        "fn neither_replacement_phase_can_borrow_a_different_command_or_purpose("
+      ],
+      [
+        "crates/connect-service/src/canonical_native/target.rs",
+        "fn target_command_cannot_fall_back_to_ordinary_negotiation("
+      ],
+      [
+        "sdk/tests/browser_sdk_replacement_target.test.mjs",
+        "cannot allocate target"
+      ]
+    ],
+    "description": "Rust QUIC, browser WebTransport and WebRTC. Confirm the original challenge, stream revisions and received media before publication."
+  },
+  {
+    "profile": "connect-replacement-public-video-ready-v1",
+    "owner": "connection.replace",
+    "selector": "ORCH-REPLACE/request-publish",
+    "entries": [
+      [
+        "sdk/typescript/src/browser_webrtc_replacement.ts",
+        "async reservedPublicReady("
+      ]
+    ],
+    "server": [
+      "crates/connect-service/src/canonical.rs",
+      "\"connect-replacement-public-video-ready-v1\""
+    ],
+    "checks": [
+      [
+        "sdk/tests/browser_client_public_video_ready.test.mjs",
+        "real signed BrowserClient original continuation admits exact"
+      ],
+      [
+        "sdk/tests/browser_client_public_video_ready.test.mjs",
+        "real BrowserClient public B continuation refuses"
+      ]
+    ],
+    "description": "Browser WebRTC only. Require the original reservation, exact role and confirmed public video evidence."
+  },
+  {
+    "profile": "connect-replacement-public-video-bridge-ready-v1",
+    "owner": "connection.replace",
+    "selector": "ORCH-REPLACE/request-publish",
+    "entries": [
+      [
+        "sdk/typescript/src/browser_webrtc_replacement.ts",
+        "async reservedBridgeReady("
+      ]
+    ],
+    "server": [
+      "crates/connect-service/src/canonical.rs",
+      "\"connect-replacement-public-video-bridge-ready-v1\""
+    ],
+    "checks": [
+      [
+        "sdk/tests/browser_client_public_video_ready.test.mjs",
+        "real signed BrowserClient bridge Ready carries exact"
+      ],
+      [
+        "sdk/tests/browser_client_public_video_ready.test.mjs",
+        "real signed BrowserClient bridge boundary rejects"
+      ]
+    ],
+    "description": "Browser WebRTC only. Require the original reservation, exact role and explicit bridge opt-in and receiver coordinates."
+  }
+]

@@ -9,14 +9,18 @@ fn transient(error: &Error) -> bool {
         "authority-busy" | "storage-unavailable"
     )
 }
-async fn pause(stop: &CancellationToken) -> Result<()> {
+async fn pause(
+    stop: &CancellationToken,
+    events: &mut crate::canonical_consultation::MovementWait<'_>,
+) -> Result<()> {
     tokio::select! {
         biased;
         _ = stop.cancelled() => Err(Error::forbidden()),
-        _ = tokio::time::sleep(Duration::from_millis(50)) => Ok(()),
+        _ = events.changed(true) => Ok(()),
     }
 }
 pub(super) async fn run<F, P, C, G>(
+    mut events: crate::canonical_consultation::MovementWait<'_>,
     stop: &CancellationToken,
     mut prepare: F,
     mut unstarted: C,
@@ -31,7 +35,8 @@ where
         if stop.is_cancelled() {
             return Err(Error::forbidden());
         }
-        let error = match prepare().await {
+        events.arm()?;
+        let error = match events.turn(prepare()).await {
             Ok(()) => return Ok(()),
             Err(error) if transient(&error) => error,
             Err(error) => return Err(error),
@@ -41,8 +46,9 @@ where
         // and refuses whole-preflight repetition once any reservation/effect
         // exists. There is no fresh operation ID, credential or Core attempt.
         loop {
-            pause(stop).await?;
-            match unstarted().await {
+            pause(stop, &mut events).await?;
+            events.arm()?;
+            match events.turn(unstarted()).await {
                 Ok(true) => break,
                 Ok(false) => return Err(error),
                 Err(error) if transient(&error) => continue,
@@ -57,6 +63,7 @@ where
 // retries only its current resolution/atomic not-yet-begun Store admission.
 // The caller puts Core preparation strictly AFTER this returns success.
 pub(super) async fn reserved<T, F, P>(
+    mut events: crate::canonical_consultation::MovementWait<'_>,
     stop: &CancellationToken,
     deadline: tokio::time::Instant,
     mut begin: F,
@@ -75,7 +82,8 @@ where
                 "Original replacement begin cutoff expired",
             ));
         }
-        let error = match begin().await {
+        events.arm()?;
+        let error = match events.turn(begin()).await {
             Ok(value) => return Ok(value),
             Err(error) if transient(&error) => error,
             Err(error) => return Err(error),
@@ -83,7 +91,8 @@ where
         tokio::select! {
             biased;
             _ = stop.cancelled() => return Err(Error::forbidden()),
-            _ = tokio::time::sleep_until(deadline.min(tokio::time::Instant::now()+Duration::from_millis(20))) => {}
+            _ = tokio::time::sleep_until(deadline) => return Err(error),
+            _ = events.changed(true)=>(),
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(error);
@@ -101,6 +110,7 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let reads = AtomicUsize::new(0);
         run(
+            crate::canonical_consultation::MovementWait::Inject(true),
             &CancellationToken::new(),
             || async {
                 if calls.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -131,6 +141,7 @@ mod tests {
     async fn a_reserved_or_effectful_original_never_repeats_preparation() {
         let calls = AtomicUsize::new(0);
         let error = run(
+            crate::canonical_consultation::MovementWait::Inject(true),
             &CancellationToken::new(),
             || async {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -151,6 +162,7 @@ mod tests {
     async fn current_refusal_propagates_and_shutdown_stops_unreadable_phase_without_replay() {
         let calls = AtomicUsize::new(0);
         let error = run(
+            crate::canonical_consultation::MovementWait::Inject(true),
             &CancellationToken::new(),
             || async {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -168,6 +180,7 @@ mod tests {
             stop.cancel();
         };
         let work = run(
+            crate::canonical_consultation::MovementWait::Inject(true),
             &stop,
             || async {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -202,6 +215,7 @@ mod reserved_tests {
         let held = Arc::new(AtomicUsize::new(0));
         let calls = AtomicUsize::new(0);
         let actual = reserved(
+            crate::canonical_consultation::MovementWait::Inject(true),
             &CancellationToken::new(),
             tokio::time::Instant::now() + Duration::from_secs(1),
             || async {
@@ -233,6 +247,7 @@ mod reserved_tests {
     async fn reserved_begin_preserves_permanent_refusal_and_stops_at_original_cutoff_or_cancel() {
         let calls = AtomicUsize::new(0);
         let error = reserved(
+            crate::canonical_consultation::MovementWait::Inject(true),
             &CancellationToken::new(),
             tokio::time::Instant::now() + Duration::from_secs(1),
             || async {
@@ -245,6 +260,7 @@ mod reserved_tests {
         assert_eq!(error.code, "forbidden");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let error = reserved(
+            crate::canonical_consultation::MovementWait::Inject(true),
             &CancellationToken::new(),
             tokio::time::Instant::now(),
             || async {
@@ -262,6 +278,7 @@ mod reserved_tests {
         );
         let stop = CancellationToken::new();
         let error = reserved(
+            crate::canonical_consultation::MovementWait::Inject(true),
             &stop,
             tokio::time::Instant::now() + Duration::from_secs(1),
             || async {

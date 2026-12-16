@@ -1,7 +1,7 @@
 //! Controlled attribution/rollback fixtures; production owns actual IO proof.
 use super::*;
 mod activation;
-mod end_capacity;
+// Grouped appearance capacity and rollback live at the Session receipt writer.
 mod reads;
 struct Observation(crate::NativeConnectionFlowFact);
 impl crate::NativeConnectionFlowObservation for Observation {
@@ -232,177 +232,45 @@ fn session_start_failure_rolls_back_readiness_phase_and_journal_then_recovers_on
     assert!(admit(&f, &delivery).is_err());
 }
 
-#[test]
-fn participant_join_failure_is_atomic_and_original_facts_survive_role_changes_and_terminal_loss() {
-    let (f, mut request, _, origin) = parent_permissions_origin(true, true, false, false, true);
-    let read = f.store.try_native_media_read(&origin, None).unwrap();
-    let fact = observed(&origin);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_join BEFORE INSERT ON journal WHEN NEW.kind='session_participant_joined' BEGIN SELECT RAISE(ABORT,'join storage fixture'); END;").unwrap();
-    let before = f.count("journal");
-    assert!(f
-        .store
-        .record_native_connection_flow(&origin, &read, &fact)
-        .is_err());
-    assert_eq!(f.count("session_participant_facts"), 0);
-    assert_eq!(f.count("session_started_facts"), 0);
-    assert_eq!(f.count("native_connection_flow_facts"), 0);
-    assert_eq!(f.count("session_lifecycle_hints"), 0);
-    assert_eq!(f.count("journal"), before);
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_join")
-        .unwrap();
-    f.store
-        .record_native_connection_flow(&origin, &read, &fact)
-        .unwrap();
-    let page = f.store.session_lifecycle_hint_page(0).unwrap();
-    assert_eq!(page.len(), 1);
-    // An actual Participant join precedes activation while other accepted
-    // Participants still lack ready Connections.
-    let connect_protocol::events::JournalData::SessionParticipantJoined(joined) = &page[0].2 else {
-        panic!("joined source");
-    };
-    assert_eq!(joined.via_connection, origin.connection_id());
-    assert_eq!(joined.membership_epoch, origin.membership_epoch());
-    assert_eq!(joined.participant.participant_id, origin.participant_id());
-    let original = page[0].2.clone();
-    let id = joined.fact_id.clone();
-    request.command = PeerCommand::SessionParticipantFactRead {
-        conversation_id: origin.conversation_id().into(),
-        session_id: origin.session_id().into(),
-        fact_id: id.clone(),
-    };
-    let proof = admit(&f, &request).unwrap();
-    assert_eq!(
-        reads::once(&f, || f
-            .store
-            .session_participant_fact_with_peer(&f.keys[0], &proof)
-            .unwrap()),
-        original
-    );
-    drop(proof);
-    f.store
-        .record_native_connection_flow(&origin, &read, &fact)
-        .unwrap();
-    assert_eq!(f.count("session_participant_facts"), 1);
-    drop(read);
-    let mut c = f.change_fixture();
-    c.execute("UPDATE session_participants SET role='changed-after-join' WHERE session_id=?1 AND participant_id=?2",params![origin.session_id(),origin.participant_id()]).unwrap();
-    c.execute(
-        "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-        [origin.connection_id()],
-    )
-    .unwrap();
-    c.execute_batch("CREATE TRIGGER fail_left BEFORE INSERT ON journal WHEN NEW.kind='session_participant_left' BEGIN SELECT RAISE(ABORT,'left fixture'); END;").unwrap();
-    {
-        let tx = c.transaction().unwrap();
-        assert!(crate::session_participant_lifecycle::reconcile(
-            &tx,
-            &f.store,
-            origin.conversation_id(),
-            origin.session_id(),
-            None
-        )
-        .is_err());
-    }
-    assert_eq!(
-        c.query_row("SELECT state FROM session_connected_presence", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .unwrap(),
-        "joined"
-    );
-    c.execute_batch("DROP TRIGGER fail_left").unwrap();
-    {
-        let tx = c.transaction().unwrap();
-        crate::session_participant_lifecycle::reconcile(
-            &tx,
-            &f.store,
-            origin.conversation_id(),
-            origin.session_id(),
-            None,
-        )
-        .unwrap();
-        tx.commit().unwrap();
-    }
-    drop(c);
-    let page = f.store.session_lifecycle_hint_page(0).unwrap();
-    assert_eq!(page.len(), 2);
-    assert_eq!(page[0].2, original);
-    let connect_protocol::events::JournalData::SessionParticipantLeft(left) = &page[1].2 else {
-        panic!("left source");
-    };
-    assert_eq!(left.reason, "all-connections-ended");
-    assert_eq!(left.participant_id, origin.participant_id());
-    assert!(
-        admit(&f, &request).is_err(),
-        "late joined output cannot outlive a newer left fact"
-    );
-    assert!(f
-        .store
-        .connection()
-        .unwrap()
-        .execute(
-            "UPDATE session_participant_facts SET fact_json=fact_json",
-            []
-        )
-        .is_err());
-}
-
-#[test]
-fn participant_departure_keeps_owner_correlation_and_original_removed_recipient_epoch() {
-    let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
-    let read = f.store.try_native_media_read(&origin, None).unwrap();
-    f.store
-        .record_native_connection_flow(&origin, &read, &observed(&origin))
-        .unwrap();
-    drop(read);
-    let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-    let mut c = f.change_fixture();
-    let member = crate::audience::member(&c, &owner, origin.conversation_id(), true).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "INSERT INTO journal_context VALUES(1,?1,'controlled-membership-removal')",
-        [&owner],
-    )
-    .unwrap();
-    tx.execute(
-        "UPDATE participants SET active=0 WHERE participant_id=?1",
-        [origin.participant_id()],
-    )
-    .unwrap();
-    crate::session_participant_lifecycle::participant_departed(&tx, &f.store, &member, "kicked")
-        .unwrap();
-    let (pid,epoch,correlation):(String,u64,String)=tx.query_row("SELECT recipient_participant_id,recipient_epoch,json_extract(data_json,'$.operation_id') FROM journal WHERE kind='session_participant_left' AND recipient=?1",[&owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-    assert_eq!(pid, member.participant_id);
-    assert_eq!(epoch, member.membership_epoch);
-    assert_eq!(correlation, "controlled-membership-removal");
-    let other:u64=tx.query_row("SELECT COUNT(*) FROM journal WHERE kind='session_participant_left' AND recipient!=?1 AND json_extract(data_json,'$.operation_id') IS NOT NULL",[&owner],|r|r.get(0)).unwrap();
-    assert_eq!(other, 0);
-    tx.execute("DELETE FROM journal_context", []).unwrap();
-    tx.commit().unwrap();
-}
-
+// Membership publication, departure addresses, and re-entry after rollback
+// are owner tests in membership_journal/delivery/lifecycle/receipt/tests/native.
 #[test]
 fn lifecycle_hint_metadata_poll_does_not_take_the_foreground_connection_mutex() {
-    let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
-    let read = f.store.try_native_media_read(&origin, None).unwrap();
-    f.store
-        .record_native_connection_flow(&origin, &read, &observed(&origin))
+    let (f, _, leases) = signal_fixture::native_pair();
+    let origin = leases[0].origin();
+    let mut first = observed(origin);
+    first.0.negotiated_capabilities = json!({"audio_codecs":[{"name":"opus","params":{"sample_rate":48000,"channels":1,"payload_type":111}}]});
+    let read = f.store.try_native_media_read(origin, None).unwrap();
+    let capture = f
+        .store
+        .record_native_connection_flow(origin, &read, &first)
         .unwrap();
     drop(read);
     let store = &f.store;
     let held = store.connection().unwrap();
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     std::thread::scope(|scope| {
+        let cid = &f.cid;
         scope.spawn(move || {
-            let _ = send.send(store.session_lifecycle_hint_page(0));
+            let result = store
+                .observed_session_offers(cid, "session", None)
+                .map(|rows| {
+                    rows.into_iter()
+                        .map(|(_, r)| (r.connection.connid, r.epoch, r.observed_at_millis))
+                        .collect::<Vec<_>>()
+                });
+            let _ = send.send(result);
         });
         let result = receive.recv_timeout(Duration::from_secs(1));
         drop(held);
-        assert!(result.is_ok(),"background hint metadata must not occupy or wait for the foreground media/control SQL mutex");
-        assert_eq!(result.unwrap().unwrap().len(), 1);
+        assert_eq!(
+            result.unwrap().unwrap(),
+            vec![(
+                origin.connection_id().to_owned(),
+                origin.membership_epoch(),
+                capture.observed_at_millis
+            )]
+        );
     });
 }
 
@@ -563,37 +431,6 @@ fn reconnect_scan_is_read_only_and_connected_session_never_expires_from_silence(
     });
 }
 #[test]
-fn warm_session_metadata_pages_see_committed_loss_and_terminal_facts() {
-    let (f, _, origin) = started_fixture();
-    assert!(f.store.session_reconnect_page("").unwrap().1.is_empty());
-    let first = f.store.session_lifecycle_hint_page(0).unwrap();
-    let cursor = first.last().unwrap().0;
-    assert!(f
-        .store
-        .session_lifecycle_hint_page(cursor)
-        .unwrap()
-        .is_empty());
-    grace_loss(&f, &origin, true);
-    assert_eq!(
-        f.store.session_reconnect_page("").unwrap().1,
-        vec![(
-            origin.conversation_id().to_owned(),
-            origin.session_id().to_owned()
-        )]
-    );
-    assert!(f
-        .store
-        .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
-        .unwrap());
-    assert!(f.store.session_reconnect_page("").unwrap().1.is_empty());
-    let terminal = f.store.session_lifecycle_hint_page(cursor).unwrap();
-    assert!(terminal.iter().any(|row| matches!(
-        &row.2,
-        connect_protocol::events::JournalData::SessionEnded(_)
-    )));
-    assert_eq!(state(&f, &origin), "ended");
-}
-#[test]
 fn idle_connected_reconnect_reconciliation_does_not_queue_a_writer_behind_live_media() {
     let (f, _, origin) = started_fixture();
     let held = f.store.try_native_media_read(&origin, None).unwrap();
@@ -716,42 +553,6 @@ fn reconnect_revoked_credential_ceiling_endpoint_and_stale_runtime_cannot_extend
             "change {change}"
         );
     }
-}
-#[test]
-fn reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline() {
-    let (f, request, origin) = started_fixture();
-    let pending = pending_offer(&f, &request);
-    grace_loss(&f, &origin, true);
-    reconnect_fixture_change(&f, |c| {
-        c.execute(
-            "UPDATE operations SET state='failed' WHERE record_id=?1",
-            [pending],
-        )
-        .unwrap();
-        assert_eq!(
-            crate::session_reconnect::permit_offer(c, &f.store, origin.session_id())
-                .unwrap_err()
-                .code,
-            "conflict"
-        );
-    });
-    for _ in 0..2 {
-        f.store
-            .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
-            .unwrap();
-    }
-    assert_eq!(state(&f, &origin), "ended");
-    assert_eq!(f.count("session_terminal_facts"), 1);
-    let page = f.store.session_lifecycle_hint_page(0).unwrap();
-    assert_eq!(
-        page.iter()
-            .filter(|(_, _, data, _)| matches!(
-                data,
-                connect_protocol::events::JournalData::SessionEnded(_)
-            ))
-            .count(),
-        1
-    );
 }
 #[test]
 fn reconnect_expiry_storage_failure_rolls_back_terminal_state_and_retry_keeps_one_fact() {

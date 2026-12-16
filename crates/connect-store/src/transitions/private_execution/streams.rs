@@ -1,0 +1,106 @@
+//! Resolve each physical receiver against the sealed plan. A late result
+//! may record the audience cut without reviving a retired generation.
+use super::*;
+use connect_protocol::native_audience::AudienceMetadata;
+use serde_json::Value;
+
+pub(super) struct Observation<'a> {
+    runtime: &'a str,
+    returning: bool,
+    plan: Value,
+    selected: Vec<Value>,
+    observed: Value,
+}
+impl<'a> Observation<'a> {
+    pub(super) fn parse(attempt: &'a Attempt, text: &str) -> Result<Self> {
+        let reservation = attempt.plan.as_ref().ok_or_else(Error::storage)?;
+        let plan = json(&reservation.plan)?;
+        let selection = json(&reservation.selection)?;
+        let observed = json(text)?;
+        if observed["operation_id"] != plan["operation_id"]
+            || observed["receiver_revisions"].as_object().is_none()
+            || plan["expected_receiver_revisions"].as_object().is_none()
+        {
+            return Err(Error::storage());
+        }
+        let returning = attempt.origin.restore;
+        let selected = if returning {
+            selection.as_array().ok_or_else(Error::storage)?.clone()
+        } else {
+            let mut physical = vec![selection["remote"].clone()];
+            for field in ["private", "outside", "outside_sip"] {
+                if field == "outside_sip" && selection.get(field).is_none() {
+                    continue;
+                }
+                physical.extend_from_slice(selection[field].as_array().ok_or_else(Error::storage)?);
+            }
+            physical
+        };
+        Ok(Self {
+            runtime: &attempt.runtime,
+            returning,
+            plan,
+            selected,
+            observed,
+        })
+    }
+
+    pub(super) fn capture(
+        &self,
+        c: &Connection,
+        metadata: &AudienceMetadata,
+    ) -> Result<Vec<media::Shift>> {
+        let mut changes = Vec::new();
+        for binding in &self.selected {
+            let receiver = binding["runtime_connection_id"]
+                .as_str()
+                .ok_or_else(Error::storage)?;
+            let previous = self.plan["expected_receiver_revisions"][receiver]
+                .as_u64()
+                .ok_or_else(Error::storage)?;
+            let Some(revision) = self.observed["receiver_revisions"][receiver].as_u64() else {
+                // A return may include a known departed connection.
+                if self.returning {
+                    continue;
+                }
+                return Err(Error::storage());
+            };
+            if binding.get("source_kind").is_some()
+                && !matches!(
+                    binding["source_kind"].as_str(),
+                    Some("initial-sip" | "private-initial-sip" | "established-sip")
+                )
+            {
+                return Err(Error::storage());
+            }
+            if let Some(change) = media::capture(
+                c,
+                binding,
+                self.runtime,
+                previous,
+                revision,
+                metadata.get(receiver).ok_or_else(Error::storage)?,
+            )? {
+                changes.push(change);
+            }
+        }
+        Ok(changes)
+    }
+
+    pub(super) fn fold(
+        &self,
+        c: &Connection,
+        prior: &media::Index,
+        media: &[media::Shift],
+    ) -> Result<Vec<Arc<media::Projection>>> {
+        media::project(
+            c,
+            prior,
+            self.runtime,
+            &self.plan,
+            &self.selected,
+            &self.observed,
+            media,
+        )
+    }
+}

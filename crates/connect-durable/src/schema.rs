@@ -40,6 +40,15 @@ const MIGRATIONS: &[(i64, &str)] = &[
         include_str!("../migrations/015_retire_purge_ledgers.sql"),
     ),
     (16, include_str!("../migrations/016_receipt_indexes.sql")),
+    (17, include_str!("../migrations/017_retire_membership.sql")),
+];
+
+const RETIRED_MEMBERSHIP: &[&str] = &[
+    "durable_sessions",
+    "durable_session_invitees",
+    "durable_conversations",
+    "durable_members",
+    "durable_invitations",
 ];
 
 /// Every table this crate owns. Each has exactly one writer module.
@@ -50,11 +59,6 @@ pub const TABLES: &[&str] = &[
     "durable_key_blocks",
     "durable_tenants",
     "durable_principals",
-    "durable_sessions",
-    "durable_session_invitees",
-    "durable_conversations",
-    "durable_members",
-    "durable_invitations",
     "durable_operations",
     "durable_operation_outcomes",
     "durable_journal_periods",
@@ -86,6 +90,20 @@ pub(crate) fn migrate(connection: &mut Connection, config: &crate::Config) -> Re
         // Publish the schema and its installation fingerprint atomically.
         let tx = connection.transaction().map_err(storage)?;
         for &(version, sql) in MIGRATIONS.iter().filter(|m| m.0 > current) {
+            if version == 17 {
+                // Old snapshots do not prove historical membership epochs.
+                // Refuse the entire migration before discarding any rows.
+                for table in RETIRED_MEMBERSHIP {
+                    let occupied: bool = tx
+                        .query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |r| {
+                            r.get(0)
+                        })
+                        .map_err(storage)?;
+                    if occupied {
+                        return Err(Error::Invalid("legacy membership requires offline export"));
+                    }
+                }
+            }
             if version == 15 {
                 // Recheck in the migration transaction before either DROP.
                 verify_empty_ledgers(&tx)?;
@@ -176,9 +194,16 @@ fn version(connection: &Connection) -> Result<i64> {
         }
         current = version;
     }
+    if current < 17 {
+        for &table in RETIRED_MEMBERSHIP {
+            let required = table != "durable_session_invitees" || current >= 11;
+            if tables.remove(table) != required {
+                return Err(Error::Invalid("incomplete durable schema"));
+            }
+        }
+    }
     for &table in TABLES {
         let required = match table {
-            "durable_session_invitees" => current >= 11,
             "durable_journal_facts" | "durable_journal_deliveries" => current >= 13,
             _ => true,
         };
@@ -223,7 +248,7 @@ fn version(connection: &Connection) -> Result<i64> {
             .prepare(shape)
             .map_err(|_| Error::Invalid("incomplete durable media reservation schema"))?;
     }
-    if current >= 11 {
+    if (11..17).contains(&current) {
         // Reject a torn installation before accepting a writer or backup.
         // Prepare only; startup must not scan existing Sessions.
         connection

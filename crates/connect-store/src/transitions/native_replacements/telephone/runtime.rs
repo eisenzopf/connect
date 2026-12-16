@@ -245,8 +245,7 @@ fn facts(
     let saved = allocation::current_prepared(store, c, prepared)?;
     let ctx = source.context();
     if ctx.target_transport != connect_protocol::provisioning::EndpointTransport::Telephone
-        || saved["telephone_policy"]
-            != serde_json::to_value(configured).map_err(|_| Error::storage())?
+        || prepared.request.telephone_policy.as_ref() != Some(configured)
         || saved["telephone_route"]["route_owner_id"] != ctx.target_route_owner_id
         || saved["telephone_route"]["endpoint_id"] != ctx.target_endpoint_id
         || saved["telephone_route"]["route_reference"] != configured.route_reference
@@ -273,7 +272,7 @@ fn facts(
         "transport":"sip", "route":saved["telephone_route"],
         "route_credential_id":actor.credential_id, "route_credential_expires_at":actor.expires_at,
         "target_identity_id":ctx.identity_id, "target_participant_id":target.participant_id,
-        "target_membership_epoch":target.membership_epoch, "policy":configured,
+        "target_membership_epoch":target.membership_epoch, "policy":saved["telephone_policy"],
     });
     Ok((
         actor,
@@ -289,7 +288,7 @@ fn allocated_current(
     let a = &allocated.attempt;
     local_owner(store, &a.prepared.owner, &a.prepared.runtime)?;
     let exact: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.state='confirmed' AND e.observation_json=?5)",
+        "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN current_native_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.state='confirmed' AND e.observation_json=?5)",
         params![a.prepared.record,a.attempt,a.effect,allocated.observation,a.descriptor], |r| r.get(0),
     ).map_err(|_| Error::storage())?;
     if exact {
@@ -312,7 +311,7 @@ fn exact_begun(
             .call_id(),
     };
     let exact: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase=?7 AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json IS NULL AND e.state='submitting' AND e.provider=?4 AND e.correlation_key=?5 AND e.observation_json=?6 AND e.attempt=1 AND e.submission_generation=1)",
+        "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN current_native_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase=?7 AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json IS NULL AND e.state='submitting' AND e.provider=?4 AND e.correlation_key=?5 AND e.observation_json=?6 AND e.attempt=1 AND e.submission_generation=1)",
         params![attempt.prepared.record,attempt.attempt,attempt.effect,attempt.phase.provider(),correlation,attempt.descriptor,attempt.phase.name()], |r| r.get(0),
     ).map_err(|_| Error::storage())?;
     if !exact || read.descriptor != attempt.descriptor || !read.current() {
@@ -858,7 +857,18 @@ impl Store {
             return Err(Error::forbidden());
         }
         drop(ledger);
-        tx.commit().map_err(|_| Error::storage())?;
+        if phase == Phase::Submit {
+            let ctx = source.context();
+            self.commit_provider_release(
+                tx,
+                crate::runtime_membership::releases::Kind::Replacement,
+                &prepared.record,
+                Some((&ctx.conversation_id, &ctx.session_id)),
+                begin_expires_at,
+            )?;
+        } else {
+            tx.commit().map_err(|_| Error::storage())?;
+        }
         drop(source);
         drop(c);
         drop(held);
@@ -911,7 +921,7 @@ impl Store {
         let row = rows::by_record(&tx, &prepared.record)?;
         admission::require_row(self, &held, &row)?;
         let old: Option<(Option<String>, String)> = tx.query_row(
-            "SELECT s.observation_json,e.state FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.phase=?5 AND s.attempt_id=?6 AND s.effect_id=?7 AND s.started=1 AND e.observation_json=?8 AND e.provider=?9",
+            "SELECT s.observation_json,e.state FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id JOIN current_native_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.phase=?5 AND s.attempt_id=?6 AND s.effect_id=?7 AND s.started=1 AND e.observation_json=?8 AND e.provider=?9",
             params![prepared.record,prepared.runtime,prepared.reservation,prepared.hash,attempt.phase.name(),attempt.attempt,attempt.effect,attempt.descriptor,attempt.phase.provider()], |r| Ok((r.get(0)?,r.get(1)?)),
         ).optional().map_err(|_| Error::storage())?;
         let (old, effect_state) = old.ok_or_else(Error::forbidden)?;

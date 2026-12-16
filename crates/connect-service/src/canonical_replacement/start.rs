@@ -20,7 +20,7 @@ impl Runtime {
         &self,
         started: &StartedReplacement,
     ) -> Result<()> {
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let receipt = started.receipt.clone();
             self.owned_store_call(move || store.record_native_replacement_started(&receipt))

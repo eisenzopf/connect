@@ -191,9 +191,9 @@ impl NativePrivateConsultationSeal {
         }
         let live: bool = c.query_row(
             "SELECT EXISTS(
-             SELECT 1 FROM native_consultation_attempts n
-             JOIN operations o ON o.record_id=n.operation_record_id
-             JOIN operation_effects e ON e.operation_record_id=o.record_id AND e.id=n.effect_id
+             SELECT 1 FROM issued_native_consultations n
+             JOIN private_execution_operations o ON o.record_id=n.operation_record_id
+             JOIN handoff_effects e ON e.operation_record_id=o.record_id AND e.id=n.effect_id
              JOIN consultation_candidate_bindings a ON a.operation_record_id=o.record_id
              WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND
                    n.plan_digest=?4 AND n.selection_json=?5 AND a.audience_json=?6
@@ -202,12 +202,12 @@ impl NativePrivateConsultationSeal {
                AND o.state IN ('preparing','ready','committing','completed')
                AND e.provider='native-consultation' AND e.attempt=1 AND e.submission_generation=1
                AND e.state IN ('submitting','confirmed')
-               AND NOT EXISTS(SELECT 1 FROM native_consultation_returns r
-                   JOIN operation_effects f ON f.id=r.effect_id AND f.state='confirmed'
+               AND NOT EXISTS(SELECT 1 FROM issued_native_returns r
+                   JOIN issued_consultation_effects f ON f.id=r.effect_id AND f.state='confirmed'
                    WHERE r.consultation_record_id=o.record_id AND r.applied_json IS NOT NULL)
-               AND NOT EXISTS(SELECT 1 FROM native_handoffs h
-                   JOIN operations move ON move.record_id=h.operation_record_id
-                   JOIN operation_effects f ON f.id=h.effect_id AND f.state='confirmed'
+               AND NOT EXISTS(SELECT 1 FROM issued_native_handoffs h
+                   JOIN handoff_operations move ON move.record_id=h.operation_record_id
+                   JOIN handoff_effects f ON f.id=h.effect_id AND f.operation_record_id=h.operation_record_id AND f.state='confirmed'
                    WHERE h.applied_json IS NOT NULL
                      AND json_extract(move.intent_json,'$.payload_extensions.consultation_record_id')=o.record_id))",
             params![self.record,self.attempt,self.effect,self.digest,self.selection,self.audience,store.runtime_epoch()],
@@ -370,7 +370,7 @@ impl NativePrivateConsultationSeal {
                     origin.credential_epoch(),
                 ))
             } else {
-                c.query_row("SELECT n.credential_id,n.operation_record_id,COALESCE((SELECT max(b.epoch) FROM native_media_credential_bindings b WHERE b.parent_record_id=n.operation_record_id AND b.runtime_epoch=n.attempt_runtime AND b.state='applied'),0) FROM native_admission_sources n WHERE n.connection_id=?1", [connection], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).optional().map_err(|_|Error::storage())?
+                c.query_row("SELECT n.credential_id,n.operation_record_id,COALESCE((SELECT max(b.epoch) FROM current_native_rotations b WHERE b.parent_record_id=n.operation_record_id AND b.runtime_epoch=n.attempt_runtime AND b.state='applied'),0) FROM current_native_sources n WHERE n.connection_id=?1", [connection], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).optional().map_err(|_|Error::storage())?
             };
             if let Some((credential, parent, epoch)) = &credential {
                 keys.insert(Key::new("credential", credential, None));
@@ -396,7 +396,7 @@ impl NativePrivateConsultationSeal {
             }
             let identity: Option<String> = c
                 .query_row(
-                    "SELECT identity_id FROM connections WHERE id=?1",
+                    "SELECT identity_id FROM current_native_connections WHERE id=?1",
                     [connection],
                     |row| row.get(0),
                 )

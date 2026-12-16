@@ -218,7 +218,49 @@ fn decode(row: &Row<'_>) -> rusqlite::Result<Result<VerifiedEndpoint>> {
         route_owner: row.get(11)?,
     }))
 }
+fn installed(
+    c: &Connection,
+    e: crate::provisioning::resources::Endpoint,
+) -> Result<Option<VerifiedEndpoint>> {
+    if !e.verified() {
+        return Ok(None);
+    }
+    let active: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM identities i JOIN identities r ON i.tenant_id=r.tenant_id
+        WHERE i.id=?1 AND i.tenant_id=?2 AND r.id=?3 AND i.revoked=0 AND r.revoked=0)",
+            rusqlite::params![e.device.identity, e.device.tenant, e.route_owner],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    if !active {
+        return Ok(None);
+    }
+    Ok(Some(VerifiedEndpoint {
+        generation: Generation::default(),
+        id: e.id,
+        revision: e.revision,
+        identity: e.device.identity,
+        tenant: e.device.tenant,
+        device: e.device.spec.id,
+        device_kind: e.device.spec.kind,
+        device_platform: e.device.spec.platform,
+        address: e.address,
+        transport: e.transport,
+        capabilities: e.capabilities,
+        secret_ref: e.secret_ref,
+        route_owner: e.route_owner,
+    }))
+}
 fn one(c: &Connection, id: &str) -> Result<Option<VerifiedEndpoint>> {
+    if let Some(index) = crate::operations::application::installed(c) {
+        // Activation imports all bootstrap endpoints before journal replay.
+        // A miss in that owner is final, even before directory publication.
+        return match index.resources.endpoint(id)? {
+            Some(endpoint) => installed(c, endpoint),
+            None => Ok(None),
+        };
+    }
     use rusqlite::OptionalExtension;
     c.prepare_cached(&format!("{VERIFIED} AND e.id=?1"))
         .map_err(|_| Error::storage())?
@@ -229,6 +271,21 @@ fn one(c: &Connection, id: &str) -> Result<Option<VerifiedEndpoint>> {
 }
 
 impl Store {
+    /// A caller already within a Store unit cannot acquire the same writer
+    /// to initialize the directory. Resolve its single endpoint in that unit.
+    pub(crate) fn verified_endpoint_in(
+        &self,
+        c: &Connection,
+        id: &str,
+    ) -> Result<Option<Arc<VerifiedEndpoint>>> {
+        if self.media_authorization.stopped() {
+            return Ok(None);
+        }
+        if self.media_authorization.endpoints.0.get().is_some() {
+            return Ok(EndpointDirectory(Arc::downgrade(&self.media_authorization)).verified(id));
+        }
+        one(c, id).map(|v| v.map(Arc::new))
+    }
     pub fn endpoint_directory(&self) -> Result<EndpointDirectory> {
         let index = &self.media_authorization.endpoints;
         if index.0.get().is_none() {
@@ -239,9 +296,17 @@ impl Store {
                 .map_err(|_| Error::storage())?;
             if index.0.get().is_none() {
                 let mut entries = Entries::default();
-                let mut select = tx.prepare(VERIFIED).map_err(|_| Error::storage())?;
-                for row in select.query_map([], decode).map_err(|_| Error::storage())? {
-                    entries.insert(row.map_err(|_| Error::storage())??);
+                if crate::operations::application::installed(&tx).is_none() {
+                    let mut select = tx.prepare(VERIFIED).map_err(|_| Error::storage())?;
+                    for row in select.query_map([], decode).map_err(|_| Error::storage())? {
+                        entries.insert(row.map_err(|_| Error::storage())??);
+                    }
+                } else if let Some(owner) = crate::operations::application::installed(&tx) {
+                    for endpoint in owner.resources.verified()? {
+                        if let Some(value) = installed(&tx, endpoint)? {
+                            entries.insert(value);
+                        }
+                    }
                 }
                 let _ = index.0.set(RwLock::new(entries));
             }

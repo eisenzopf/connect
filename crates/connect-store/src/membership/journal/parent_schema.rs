@@ -1,0 +1,587 @@
+//! SQLite foreign keys cannot name a view, and persistent triggers cannot
+//! see TEMP relations. Resolve participant, call and incoming credential
+//! parents against their installed owners. Other keys stay in SQLite.
+//! This is part of *fresh* initialization, never an upgrade program.
+use super::{storage, Connection, Error, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+const BASE: &str = include_str!("../../../migrations/161_participant_bindings.sql");
+const VIEW: &str = "connect_current_participants_v161";
+
+pub(crate) fn require_empty(c: &Connection) -> Result<()> {
+    let version: u32 = c
+        .query_row("PRAGMA main.user_version", [], |r| r.get(0))
+        .map_err(storage)?;
+    let used: bool = c
+        .query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)", [], |r| {
+            r.get(0)
+        })
+        .map_err(storage)?;
+    if c.is_autocommit() || version != 0 || used {
+        return Err(Error::storage());
+    }
+    Ok(())
+}
+
+/// Operates only on the indicated compiled migration sources, before
+/// SQLite parses their DDL. There is no table rebuild, DDL from a prior
+/// installation, writable_schema, foreign_keys toggle or data copy.
+pub(crate) fn declarations(source: &'static str) -> String {
+    source
+      .replace(",\n FOREIGN KEY(participant_id,conversation_id) REFERENCES participants(participant_id,conversation_id)","")
+      .replace(",\n FOREIGN KEY(participant_id,identity_id,tenant_id) REFERENCES participants(participant_id,identity_id,tenant_id)","")
+      .replace(" REFERENCES participants(participant_id)","")
+      .replace("provider_call_id TEXT REFERENCES provider_session_voice(id)","provider_call_id TEXT")
+      .replace("actor_credential_id TEXT NOT NULL REFERENCES credentials(id)","actor_credential_id TEXT NOT NULL")
+}
+
+/// Preserve the original join, credential, role, active, epoch and tenant
+/// predicates of each stored program. Do not change trigger targets.
+pub(crate) fn bind_reads(sql: &str) -> String {
+    let signed = sql
+        .replace(
+            "JOIN credential_signing_keys ",
+            "JOIN issued_signing_bindings ",
+        )
+        .replace(
+            "FROM credential_signing_keys ",
+            "FROM issued_signing_bindings ",
+        );
+    let signed = signed
+        .replace(
+            "LEFT JOIN operations parent ON NEW.parent_kind='consultation'",
+            "LEFT JOIN issued_consultation_parents parent ON NEW.parent_kind='consultation'",
+        )
+        .replace(
+            "FROM native_consultation_legs",
+            "FROM issued_native_consultation_legs",
+        )
+        .replace(
+            "JOIN native_consultation_legs",
+            "JOIN issued_native_consultation_legs",
+        )
+        .replace(
+            "FROM sip_consultation_reservations",
+            "FROM issued_sip_consultation_reservations",
+        )
+        .replace(
+            "JOIN sip_consultation_reservations",
+            "JOIN issued_sip_consultation_reservations",
+        );
+    let signed = if signed.starts_with("CREATE TRIGGER incoming_contact_delivery_binding ")
+        && !signed.contains("connect_inbound_v161")
+    {
+        let legacy="EXISTS(SELECT 1 FROM provider_session_voice v WHERE v.id=NEW.provider_call_id AND v.direction='inbound' AND v.provider_id=r.provider_id AND v.ingress_id=json_extract(NEW.candidate_json,'$.view.route_id') AND json_extract(v.source_json,'$.request.conversation_id')=json_extract(NEW.candidate_json,'$.view.conversation_id'))";
+        // The mandatory incoming actor trigger below proves the exact owner
+        // for every delivery, including one without a hold.
+        signed.replace(" AND EXISTS(SELECT 1 FROM credentials k WHERE k.id=NEW.actor_credential_id AND k.identity_id=r.owner_id)", "")
+            .replace(legacy,&format!("({legacy} OR (json_extract(connect_inbound_v161(NEW.provider_call_id),'$.provider')=r.provider_id AND json_extract(connect_inbound_v161(NEW.provider_call_id),'$.route')=json_extract(NEW.candidate_json,'$.view.route_id') AND json_extract(connect_inbound_v161(NEW.provider_call_id),'$.room')=json_extract(NEW.candidate_json,'$.view.conversation_id')))"))
+    } else {
+        signed
+    };
+    let sql = signed.as_str();
+    let mut result = String::new();
+    let mut remaining = sql;
+    while let Some((prefix, rest)) = remaining.split_once("participants") {
+        result.push_str(prefix);
+        let token = result
+            .trim_end()
+            .split_ascii_whitespace()
+            .next_back()
+            .unwrap_or("");
+        if matches!(token, "FROM" | "JOIN")
+            && !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            result.push_str(VIEW);
+        } else {
+            result.push_str("participants");
+        }
+        remaining = rest;
+    }
+    result.push_str(remaining);
+    result
+}
+
+const PID: &str = "participant_id";
+const ROOM: &str = "NEW.conversation_id";
+const EPOCH: &str = "NEW.membership_epoch";
+const ID: &str = "NEW.identity_id";
+const OP: &str = "(SELECT conversation_id FROM operations WHERE record_id=NEW.operation_record_id)";
+const CREDENTIAL: &str = "(SELECT identity_id FROM credentials WHERE id=NEW.credential_id)";
+const ENDPOINT: &str = "(SELECT identity_id FROM endpoints WHERE id=NEW.endpoint_id)";
+const NONE: &str = "NULL";
+
+/// Each surviving participant FK, including both composite forms. Historical
+/// facts can name a prior appearance. Live grants require an exact epoch.
+/// Columns are table, participant, room, identity, epoch and history flag.
+const LINKS: &[(&str, &str, &str, &str, &str, bool)] = &[
+    (
+        "messages",
+        "sender_participant_id",
+        ROOM,
+        "NEW.sender",
+        NONE,
+        false,
+    ),
+    ("message_audiences", PID, ROOM, NONE, EPOCH, false),
+    ("artifact_audiences", PID, ROOM, NONE, EPOCH, false),
+    ("resource_audiences", PID, ROOM, NONE, EPOCH, true),
+    ("history_share_items", PID, ROOM, NONE, EPOCH, false),
+    ("connections", PID, NONE, ID, EPOCH, false),
+    (
+        "journal",
+        "recipient_participant_id",
+        ROOM,
+        "NEW.recipient",
+        "NEW.recipient_epoch",
+        true,
+    ),
+    ("receipt_preferences", PID, NONE, NONE, EPOCH, false),
+    ("operation_members", PID, OP, ID, EPOCH, false),
+    (
+        "operation_control_receipts",
+        "actor_participant_id",
+        OP,
+        "(SELECT owner_id FROM operations WHERE record_id=NEW.operation_record_id)",
+        "NEW.actor_membership_epoch",
+        false,
+    ),
+    ("native_offer_operations", PID, OP, CREDENTIAL, EPOCH, false),
+    (
+        "native_stream_operations",
+        PID,
+        OP,
+        CREDENTIAL,
+        EPOCH,
+        false,
+    ),
+    ("native_data_recipients", PID, OP, ID, EPOCH, false),
+    (
+        "native_consultation_joins",
+        PID,
+        OP,
+        "(SELECT identity_id FROM credentials WHERE id=NEW.delegate_credential_id)",
+        EPOCH,
+        false,
+    ),
+    (
+        "initial_telephone_operations",
+        "target_participant_id",
+        OP,
+        ENDPOINT,
+        "json_extract(NEW.source_json,'$.target.membership_epoch')",
+        false,
+    ),
+    (
+        "initial_telephone_receive_projections",
+        PID,
+        OP,
+        NONE,
+        EPOCH,
+        true,
+    ),
+    (
+        "provider_session_voice",
+        "target_participant_id",
+        "json_extract(NEW.source_json,'$.request.conversation_id')",
+        ENDPOINT,
+        "json_extract(NEW.source_json,'$.target.membership_epoch')",
+        false,
+    ),
+    (
+        "session_record_audiences",
+        PID,
+        "(SELECT conversation_id FROM session_record_intents WHERE uuid=NEW.uuid)",
+        NONE,
+        EPOCH,
+        true,
+    ),
+    (
+        "record_ready_audiences",
+        PID,
+        "(SELECT conversation_id FROM record_ready_facts WHERE uuid=NEW.uuid)",
+        ID,
+        EPOCH,
+        true,
+    ),
+    (
+        "native_connection_flow_facts",
+        PID,
+        ROOM,
+        "(SELECT identity_id FROM connections WHERE id=NEW.connection_id)",
+        EPOCH,
+        true,
+    ),
+    (
+        "sip_consultation_reservations",
+        PID,
+        OP,
+        ENDPOINT,
+        EPOCH,
+        false,
+    ),
+    (
+        "initial_telephone_private_acceptances",
+        PID,
+        OP,
+        ENDPOINT,
+        EPOCH,
+        false,
+    ),
+];
+
+/// Incoming SMS and voice share immutable account custody. A credential
+/// issued after activation has no main.credentials row. Require a live,
+/// same-owner grant at insertion and retain the old deletion restriction.
+fn incoming_actors(definitions: &mut BTreeMap<String, String>) {
+    let mut references = Vec::new();
+    for table in [
+        "incoming_contact_deliveries",
+        "incoming_contact_audit",
+        "incoming_contact_rejections",
+    ] {
+        let resource = if table == "incoming_contact_deliveries" {
+            "NEW.resource_id"
+        } else {
+            "(SELECT resource_id FROM incoming_contact_holds WHERE id=NEW.hold_id)"
+        };
+        let name = format!("connect_parent_v161_{table}_actor");
+        let sql = format!("CREATE TRIGGER {name} BEFORE INSERT ON {table}
+            WHEN NOT EXISTS(SELECT 1 FROM incoming_contact_resources r
+                JOIN identities i ON i.id=r.owner_id AND i.tenant_id=r.tenant_id AND i.revoked=0
+                WHERE r.id={resource} AND r.owner_id=NEW.actor_identity_id)
+            OR connect_withdrawn_v1(NEW.actor_identity_id,NEW.actor_credential_id)
+            OR NOT EXISTS(
+                WITH issued(value) AS MATERIALIZED (SELECT connect_issued_credential_v1(NEW.actor_credential_id))
+                SELECT 1 FROM issued WHERE CASE WHEN value IS NULL THEN
+                    EXISTS(SELECT 1 FROM credentials k WHERE k.id=NEW.actor_credential_id
+                        AND k.identity_id=NEW.actor_identity_id AND k.revoked=0
+                        AND k.issued_at<=NEW.created_at AND k.expires_at>NEW.created_at)
+                ELSE json_extract(value,'$.id')=NEW.actor_credential_id
+                    AND json_extract(value,'$.identity_id')=NEW.actor_identity_id
+                    AND json_extract(value,'$.revoked')=0
+                    AND json_extract(value,'$.issued_at')<=NEW.created_at
+                    AND json_extract(value,'$.expires_at')>NEW.created_at END)
+            BEGIN SELECT RAISE(ABORT,'incoming credential owner mismatch'); END");
+        definitions.insert(name, sql);
+        references.push(format!(
+            "EXISTS(SELECT 1 FROM {table} WHERE actor_credential_id=OLD.id)"
+        ));
+    }
+    let name = "connect_parent_v161_incoming_credential";
+    let refs = references.join(" OR ");
+    definitions.insert(name.into(),format!("CREATE TRIGGER {name} BEFORE DELETE ON credentials WHEN {refs} BEGIN SELECT RAISE(ABORT,'incoming credential still referenced'); END"));
+}
+
+fn programs() -> BTreeMap<String, String> {
+    let mut definitions = BTreeMap::new();
+    incoming_actors(&mut definitions);
+    let mut references = Vec::new();
+    for &(table, pid, room, identity, epoch, history) in LINKS {
+        let mut invalid = Vec::<String>::new();
+        let mut fallback=format!("p.participant_id=NEW.{pid} AND NOT connect_grant_covered(p.conversation_id,1,p.identity_id)");
+        for (expr, column) in [
+            (room, "conversation_id"),
+            (identity, "identity_id"),
+            (epoch, "membership_epoch"),
+        ] {
+            if expr == NONE {
+                continue;
+            }
+            invalid.push(format!("{expr} IS NULL"));
+            if column == "membership_epoch" && history {
+                fallback.push_str(&format!(" AND {expr} BETWEEN 1 AND p.{column}"));
+            } else {
+                fallback.push_str(&format!(" AND p.{column}={expr}"));
+            }
+        }
+        let mut fields = BTreeSet::from([pid]);
+        for expr in [room, identity, epoch] {
+            if let Some((_, tail)) = expr.split_once("NEW.") {
+                fields.insert(
+                    tail.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                        .next()
+                        .unwrap(),
+                );
+            }
+        }
+        if table == "connections" {
+            fields.extend(["tenant_id", "session_id", "replaces"]);
+            // Preserve the original composite tenant binding even on rows
+            // where the endpoint is replaced in this same statement.
+            invalid.push("NOT EXISTS(SELECT 1 FROM identities i WHERE i.id=NEW.identity_id AND i.tenant_id=NEW.tenant_id)".into());
+            // Replacements retain the direct (replaces,session_id,
+            // participant_id) lineage FK even after the Session ends.
+            invalid.push(format!("(NEW.replaces IS NULL AND NOT connect_connection_parent_v161(NEW.session_id,NEW.{pid},(SELECT conversation_id FROM participants WHERE participant_id=NEW.{pid})))"));
+        }
+        invalid.push(format!("NOT COALESCE(connect_participant_binding_v161(NEW.{pid},{room},{identity},{epoch},{}), EXISTS(SELECT 1 FROM participants p WHERE {fallback}))",u8::from(history)));
+        let reject = invalid.join(" OR ");
+        let columns = fields.into_iter().collect::<Vec<_>>().join(",");
+        for (action, kind) in [
+            ("insert", "INSERT".into()),
+            ("update", format!("UPDATE OF {columns}")),
+        ] {
+            let name = format!("connect_parent_v161_{table}_{action}");
+            let sql=format!("CREATE TRIGGER {name} BEFORE {kind} ON {table} WHEN NEW.{pid} IS NOT NULL AND ({reject}) BEGIN SELECT RAISE(ABORT,'participant parent mismatch'); END");
+            definitions.insert(name, sql);
+        }
+        references.push(format!(
+            "EXISTS(SELECT 1 FROM {table} WHERE {pid}=OLD.participant_id)"
+        ));
+    }
+    let name = "connect_parent_v161_referenced";
+    let refs = references.join(" OR ");
+    definitions.insert(name.into(),format!("CREATE TRIGGER {name} BEFORE DELETE ON participants WHEN {refs} BEGIN SELECT RAISE(ABORT,'participant parent still referenced'); END"));
+    let name = "connect_parent_v161_incoming_call";
+    definitions.insert(name.into(),format!("CREATE TRIGGER {name} BEFORE INSERT ON incoming_contact_deliveries WHEN NEW.provider_call_id IS NOT NULL AND (NEW.hold_id IS NULL OR (NOT EXISTS(SELECT 1 FROM provider_session_voice WHERE id=NEW.provider_call_id) AND connect_inbound_v161(NEW.provider_call_id) IS NULL)) BEGIN SELECT RAISE(ABORT,'missing incoming voice call'); END"));
+    let name = "connect_parent_v161_owned";
+    definitions.insert(name.into(),format!("CREATE TRIGGER {name} BEFORE INSERT ON participants WHEN connect_participant_binding_v161(NEW.participant_id,NULL,NULL,NULL,0) IS NOT NULL OR connect_grant_covered(NEW.conversation_id,1,NEW.identity_id) BEGIN SELECT RAISE(ABORT,'participant parent already installed'); END"));
+    definitions
+}
+
+/// The lifetime and adoption predicates originally joined SQL effect
+/// rows for both public and protected transports. For protected setup the
+/// exact confirmed descriptor belongs to the writing transaction only.
+/// A malformed SQL row must never be rescued by the protected branch.
+fn replacement_guards() -> Result<BTreeMap<String, String>> {
+    let start = "native_replacement_lifetime_binding";
+    let transfer = "native_candidate_transfer_authority";
+    let lifetime = include_str!("../../../migrations/057_native_replacement_lifetimes.sql")
+        .split_once("CREATE TRIGGER native_replacement_lifetime_binding ")
+        .and_then(|(_, s)| s.split_once(" END;"))
+        .map(|(sql, _)| format!("CREATE TRIGGER {start} {sql} END"))
+        .ok_or_else(Error::storage)?;
+    let lifetime=bind_reads(&lifetime)
+        .replace(" JOIN native_replacement_steps start ON", " LEFT JOIN native_replacement_steps start ON")
+        .replace(" JOIN operation_effects start_effect ON"," LEFT JOIN operation_effects start_effect ON")
+        .replace("start_effect.observation_json","(CASE WHEN start.operation_record_id IS NULL THEN connect_scoped_capture_v161(n.operation_record_id,'start') ELSE start_effect.observation_json END)");
+    let adoption = include_str!("../../../migrations/114_native_candidate_adoption.sql")
+        .split_once("CREATE VIEW native_candidate_transfer_authority AS")
+        .and_then(|(_, s)| s.split_once(';'))
+        .map(|(sql, _)| format!("CREATE VIEW {transfer} AS{sql}"))
+        .ok_or_else(Error::storage)?;
+    let allocation="(CASE WHEN allocated.operation_record_id IS NULL THEN connect_scoped_capture_v161(n.operation_record_id,'allocate') ELSE allocation.observation_json END)";
+    let mut adoption = bind_reads(&adoption)
+        .replace(
+            " JOIN native_replacement_steps allocated ON",
+            " LEFT JOIN native_replacement_steps allocated ON",
+        )
+        .replace(
+            " AND allocated.phase='allocate' AND allocated.started=1",
+            " AND allocated.phase='allocate'",
+        )
+        .replace(
+            " JOIN operation_effects allocation ON",
+            " LEFT JOIN operation_effects allocation ON allocated.started=1 AND",
+        )
+        .replace(
+            "allocation.observation_json AS target_json",
+            &format!("{allocation} AS target_json"),
+        );
+    adoption.push_str(&format!(" AND {allocation} IS NOT NULL"));
+    if !lifetime.contains("connect_scoped_capture_v161")
+        || !adoption.contains("LEFT JOIN operation_effects allocation ON allocated.started=1 AND")
+    {
+        return Err(Error::storage());
+    }
+    Ok(BTreeMap::from([
+        (start.into(), lifetime),
+        (transfer.into(), adoption),
+    ]))
+}
+
+fn schema(c: &Connection) -> Result<Vec<(String, String, String)>> {
+    let mut q=c.prepare("SELECT type,name,sql FROM main.sqlite_schema WHERE type IN ('view','trigger') AND sql IS NOT NULL ORDER BY rowid").map_err(storage)?;
+    let rows = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(storage)?;
+    rows.collect::<rusqlite::Result<_>>().map_err(storage)
+}
+
+pub(crate) fn install(c: &Connection) -> Result<()> {
+    let version: u32 = c
+        .query_row("PRAGMA main.user_version", [], |r| r.get(0))
+        .map_err(storage)?;
+    let populated: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM identities UNION ALL SELECT 1 FROM conversations)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(storage)?;
+    if c.is_autocommit() || version != 160 || populated {
+        return Err(Error::storage());
+    }
+    // The transaction started on an empty database. Only its own earlier
+    // compiled migrations have produced stored SQL at this point.
+    let prior = schema(c)?;
+    c.execute_batch(BASE).map_err(storage)?;
+    for sql in crate::transitions::private_execution::links::views().values() {
+        c.execute_batch(sql).map_err(storage)?;
+    }
+    let mut guards = replacement_guards()?;
+    for (kind, name, sql) in prior {
+        if name == "issued_signing_bindings" {
+            continue;
+        }
+        let rebound = guards.remove(&name).unwrap_or_else(|| bind_reads(&sql));
+        if rebound == sql {
+            continue;
+        }
+        if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(Error::storage());
+        }
+        c.execute_batch(&format!("DROP {kind} main.\"{name}\"; {rebound}"))
+            .map_err(storage)?;
+    }
+    if !guards.is_empty() {
+        return Err(Error::storage());
+    }
+    for sql in programs().values() {
+        c.execute_batch(sql).map_err(storage)?;
+    }
+    validate(c)
+}
+
+/// Never trust a version number alone, or attempt to repair a partially
+/// installed schema on open. Check guards before writer enrollment.
+pub(crate) fn validate(c: &Connection) -> Result<()> {
+    let stale:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema t, pragma_foreign_key_list(t.name,'main') fk
+        WHERE t.type='table' AND (fk.\"table\"='participants' OR
+        (t.name IN('incoming_contact_deliveries','incoming_contact_audit','incoming_contact_rejections')
+            AND fk.\"from\" IN('actor_credential_id','provider_call_id'))))",[],|r|r.get(0)).map_err(storage)?;
+    if stale {
+        return Err(Error::storage());
+    }
+    let mut expected = programs();
+    let delivery = "incoming_contact_delivery_binding";
+    let original = include_str!("../../../migrations/073_incoming_contact_routing.sql")
+        .split_once("CREATE TRIGGER incoming_contact_delivery_binding ")
+        .and_then(|(_, tail)| tail.split_once(" END;"))
+        .map(|(body, _)| format!("CREATE TRIGGER {delivery} {body} END"))
+        .ok_or_else(Error::storage)?;
+    expected.insert(delivery.into(), bind_reads(&original));
+    expected.extend(replacement_guards()?);
+    expected.extend(crate::transitions::private_execution::links::views());
+    expected.insert(
+        "issued_signing_bindings".into(),
+        crate::peer_credentials::bindings::VIEW_SQL.into(),
+    );
+    let start = BASE.find("CREATE VIEW ").ok_or_else(Error::storage)?;
+    let view = BASE[start..].split_once(';').ok_or_else(Error::storage)?.0;
+    expected.insert(VIEW.into(), view.into());
+    for (_, name, sql) in schema(c)? {
+        if let Some(definition) = expected.remove(&name) {
+            if sql != definition {
+                return Err(Error::storage());
+            }
+        } else if name.starts_with("connect_parent_v161_") || bind_reads(&sql) != sql {
+            return Err(Error::storage());
+        }
+    }
+    if !expected.is_empty() {
+        return Err(Error::storage());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+    use connect_protocol::{conversations::CreateRequest, Limits, Operation, Outcome};
+
+    #[test]
+    fn prior_state_and_partial_installation_are_never_adopted() {
+        let mut c = Connection::open_in_memory().unwrap();
+        let tx = c.transaction().unwrap();
+        require_empty(&tx).unwrap();
+        tx.execute_batch("CREATE TABLE prior(id INTEGER); INSERT INTO prior VALUES(9)")
+            .unwrap();
+        assert!(require_empty(&tx).is_err());
+        tx.execute_batch("PRAGMA user_version=160").unwrap();
+        assert!(install(&tx).is_err());
+        assert_eq!(
+            tx.query_row("SELECT id FROM prior", [], |r| r.get::<_, u64>(0))
+                .unwrap(),
+            9
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite3");
+        drop(Store::initialize(&path, Limits::default()).unwrap());
+        let c = Connection::open(&path).unwrap();
+        validate(&c).unwrap();
+        c.execute_batch("DROP TRIGGER connect_parent_v161_connections_insert")
+            .unwrap();
+        assert!(validate(&c).is_err());
+        drop(c);
+        assert!(Store::open(&path, Limits::default()).is_err());
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(&programs()["connect_parent_v161_connections_insert"])
+            .unwrap();
+        validate(&c).unwrap();
+        c.execute_batch("DROP VIEW issued_signing_bindings; CREATE VIEW issued_signing_bindings AS SELECT credential_id,key_id FROM credential_signing_keys").unwrap();
+        assert!(validate(&c).is_err());
+    }
+
+    #[test]
+    fn stored_programs_resolve_exact_journal_appearances_without_participant_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let alice = store.create_identity("alice").unwrap().id;
+        let bob = store.create_identity("bob").unwrap().id;
+        let key = store
+            .issue(&alice, crate::Scope::operator(), crate::now() + 600)
+            .unwrap()
+            .id;
+        let _writer = crate::artifacts::bind_test_writer(&store, &[&alice, &bob]);
+        let create = |name: &str| {
+            let cmd = Operation::Create {
+                request_id: name.into(),
+                request: CreateRequest::persistent(vec![bob.clone()]),
+            };
+            let Outcome::Conversation(v) = store.execute(&key, &cmd).unwrap() else {
+                panic!()
+            };
+            v
+        };
+        let first = create("room-a");
+        let other = create("room-b");
+        let pid = &first
+            .participants
+            .iter()
+            .find(|m| m.identity_id == alice)
+            .unwrap()
+            .participant_id;
+        let c = store.connection().unwrap();
+        let lookup = |cid: &str, identity: &str, epoch: u64| {
+            c.query_row(
+                "SELECT connect_participant_binding_v161(?1,?2,?3,?4,0)",
+                rusqlite::params![pid, cid, identity, epoch],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        assert!(lookup(&first.id, &alice, 1));
+        assert!(!lookup(&first.id, &bob, 1));
+        assert!(!lookup(&other.id, &alice, 1));
+        assert!(!lookup(&first.id, &alice, 2));
+        assert!(!lookup(&first.id, &alice, 0));
+        let rows:(i64,i64)=c.query_row("SELECT
+             (SELECT count(*) FROM main.participants WHERE participant_id=?1),
+             (SELECT count(*) FROM main.connect_current_participants_v161 WHERE participant_id=?1 AND identity_id=?2 AND conversation_id=?3 AND membership_epoch=1 AND active=1)",
+             rusqlite::params![pid,alice,first.id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(rows, (0, 1));
+    }
+
+    #[test]
+    fn stored_reads_keep_the_credential_predicate_and_the_exact_epoch() {
+        let original="SELECT p.participant_id FROM participants p JOIN credential_signing_keys k ON k.credential_id=NEW.credential_id WHERE p.membership_epoch=NEW.membership_epoch";
+        assert_eq!(bind_reads(original),"SELECT p.participant_id FROM connect_current_participants_v161 p JOIN issued_signing_bindings k ON k.credential_id=NEW.credential_id WHERE p.membership_epoch=NEW.membership_epoch");
+        assert_eq!(
+            bind_reads("UPDATE participants SET active=0"),
+            "UPDATE participants SET active=0"
+        );
+    }
+}

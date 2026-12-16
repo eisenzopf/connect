@@ -174,19 +174,29 @@ impl Store {
         if !self.authority_covers(guard, &scopes) {
             return Err(Error::forbidden());
         }
-        let identities = crate::authority_facts::all(&tx, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id LIMIT 129", rusqlite::params![cid], |r| r.get::<_, String>(0))?;
-        if identities.len() > 128 {
+        let mut participants = if let Some(rows) = crate::membership::journal::active(&tx, cid)? {
+            rows.into_iter().map(|(m, _)| m).collect::<Vec<_>>()
+        } else {
+            let identities = crate::authority_facts::all(&tx, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id LIMIT 129", rusqlite::params![cid], |r| r.get::<_, String>(0))?;
+            if identities.len() > 128 {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Membership snapshot exceeds participant bound",
+                ));
+            }
+            identities
+                .into_iter()
+                .map(|id| audience::member(&tx, &id, cid, true))
+                .collect::<Result<Vec<_>>>()?
+        };
+        if participants.len() > 128 {
             return Err(Error::new(
                 "capacity-exceeded",
                 "Membership snapshot exceeds participant bound",
             ));
         }
-        let mut participants = vec![];
-        for id in identities {
-            if actor.permits_recipient(&id) {
-                participants.push(audience::member(&tx, &id, cid, true)?);
-            }
-        }
+        participants.retain(|m| actor.permits_recipient(&m.identity_id));
+        participants.sort_by(|a, b| a.participant_id.cmp(&b.participant_id));
         actor_from_connection(&tx, credential)?;
         Ok(MembershipSnapshot {
             conversation_id: cid.into(),

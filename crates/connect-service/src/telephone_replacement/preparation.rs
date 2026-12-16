@@ -167,7 +167,7 @@ impl Runtime {
             .lock()
             .map_err(|_| Error::storage())?
             .push(capture.clone());
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let capture = capture.clone();
             store_call(move || store.record_telephone_replacement_phase(&capture))
@@ -268,14 +268,14 @@ impl Runtime {
             .get()
             .cloned()
             .ok_or_else(Error::forbidden)?;
-        let snapshot = retry_metadata(&self.stop, || async {
+        let snapshot = retry_metadata(&self.media.store, &self.stop, || async {
             self.media
                 .store
                 .try_register_telephone_preparation_snapshot(input.clone())
         })
         .await?;
         let snapshot = Arc::new(snapshot);
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let snapshot = snapshot.clone();
             store_call(move || store.try_prepare_replacement_preparation(&snapshot))
@@ -298,18 +298,19 @@ impl Runtime {
                 .session()
                 .as_str(),
         );
-        let preparation = retry_metadata(&root.handle.cancellation(), || async {
-            self.core
-                .prepare_staged_audio_endpoint(
-                    &session,
-                    &root.handle.intent().replacement,
-                    context.operation_id(),
-                )
-                .map_err(|_| {
-                    Error::new("authority-busy", "Private SIP decoder is not yet available")
-                })
-        })
-        .await?;
+        let preparation =
+            retry_metadata(&self.media.store, &root.handle.cancellation(), || async {
+                self.core
+                    .prepare_staged_audio_endpoint(
+                        &session,
+                        &root.handle.intent().replacement,
+                        context.operation_id(),
+                    )
+                    .map_err(|_| {
+                        Error::new("authority-busy", "Private SIP decoder is not yet available")
+                    })
+            })
+            .await?;
         let preparation = Arc::new(preparation);
         started
             .preparation
@@ -331,18 +332,27 @@ impl Runtime {
         let cancellation = root.handle.cancellation();
         let mut signals = leg.signals.lock().await;
         let mut confirmed = false; // Only the sealed adapter event below may set this.
-        let mut prompt = tokio::time::interval(Duration::from_millis(50));
-        prompt.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                                   // The only clock here is the actual media cadence. Core and the
+                                   // attributed adapter signal own readiness, including either ordering.
+        let mut next_audio = start;
         loop {
+            let changed = preparation.duplex_changed();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let duplex = preparation.has_duplex_io();
             tokio::select! { biased;
                 _=self.stop.cancelled()=>return Ok(()),
                 _=cancellation.cancelled()=>return Ok(()),
                 _=tokio::time::sleep_until(root.deadline)=>return Err(Error::new("expired","Telephone confirmation deadline elapsed")),
-                _=prompt.tick()=>{
-                    if !preparation.has_duplex_io() { if let Err(error)=started.controller.try_queue_local_silence(&binding.negotiated.requested.logical_id,LocalAudioPurpose::EndpointPreparation {operation_id:context.operation_id().into()},(start.elapsed().as_micros()*u128::from(rate)/1_000_000) as u32) {
-                        tracing::trace!(target:"connect_service::telephone_replacement",?error,"Private SIP silence deferred");
-                    } }
+                _=&mut changed, if !duplex=>continue,
+                _=std::future::ready(()), if confirmed && duplex=>{
                     if self.capture_telephone_ready(root,started,&preparation,confirmed).await? { return self.move_telephone_replacement(root,leg,started).await; }
+                }
+                _=tokio::time::sleep_until(next_audio), if !duplex=>{
+                    next_audio=tokio::time::Instant::now()+Duration::from_millis(50);
+                    if let Err(error)=started.controller.try_queue_local_silence(&binding.negotiated.requested.logical_id,LocalAudioPurpose::EndpointPreparation {operation_id:context.operation_id().into()},(start.elapsed().as_micros()*u128::from(rate)/1_000_000) as u32) {
+                        tracing::trace!(target:"connect_service::telephone_replacement",?error,"Private SIP silence deferred");
+                    }
                 },
                 signal=signals.recv()=>{
                     let signal=signal.ok_or_else(Error::forbidden)?;
@@ -352,7 +362,6 @@ impl Runtime {
                     tracing::debug!(target:"connect_service::telephone_replacement",?observed,"Captured SIP confirmation observed");
                     confirmed = matches!(observed, rvoip_core::participant_transitions::EndpointConfirmationObservation::Confirmed | rvoip_core::participant_transitions::EndpointConfirmationObservation::AlreadyConfirmed);
                     drop(i);
-                    if self.capture_telephone_ready(root,started,&preparation,confirmed).await? { return self.move_telephone_replacement(root,leg,started).await; }
                 },
             }
         }

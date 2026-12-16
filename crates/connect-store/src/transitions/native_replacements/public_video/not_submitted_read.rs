@@ -27,7 +27,7 @@ impl Store {
         }
         wait.check()?;
         let(actor_identity,original_expiry):(String,i64)=c.query_row(
-            "SELECT o.owner_id,n.expires_at FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1",
+            "SELECT o.owner_id,n.expires_at FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1",
             [&original.record],|row|Ok((row.get(0)?,row.get(1)?)),
         ).map_err(|_|Error::storage())?;
         Ok(NativeReplacementUnpublishedRead {
@@ -54,9 +54,9 @@ pub(super) fn historical_not_submitted(
     // CommitUnknown/confirmed/submitting cannot satisfy require_durable above.
     let raw:Option<(String,String,String)>=c.query_row(
         "SELECT n.plan_json,o.owner_id,o.conversation_id FROM native_replacements n
-         JOIN operations o ON o.record_id=n.operation_record_id
+         JOIN current_native_operations o ON o.record_id=n.operation_record_id
          JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare'
-         JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id
+         JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id
          WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4
          AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.state='confirmed'
          AND o.command_type='connection.replace' AND o.state IN ('preparing','cancelled','failed','unknown')",

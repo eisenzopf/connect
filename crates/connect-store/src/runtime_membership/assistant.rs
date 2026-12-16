@@ -145,6 +145,200 @@ impl Index {
 }
 
 impl Store {
+    /// Close the same admission gate used by provider creation before taking
+    /// a host job snapshot. An already issued job retains its cleanup rights.
+    pub fn fence_session_hosts(&self, cid: &str, sid: &str) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let mut retired = Withdrawals::default();
+        let directory = index.directory.write().map_err(|_| Error::storage())?;
+        let session = directory
+            .sessions
+            .get(sid)
+            .filter(|s| s.view.session.conversation_id == cid)
+            .ok_or_else(Error::forbidden)?;
+        session.closing_hosts.store(true, Ordering::Release);
+        for member in session.original.values() {
+            if let Some(join) = member.assistant.get() {
+                retired.invalidate(&join.lifetime);
+            }
+        }
+        drop(directory);
+        Ok(())
+    }
+
+    pub fn session_hosts_open(&self, cid: &str, sid: &str) -> Result<bool> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
+        Ok(directory.sessions.get(sid).is_some_and(|s| {
+            s.view.session.conversation_id == cid
+                && !s.closing_hosts.load(Ordering::Acquire)
+                && s.view.is_open()
+        }))
+    }
+
+    /// Called after the original creation guard but before committing its
+    /// issuance. An uncertain commit retains custody until reconciliation.
+    pub(crate) fn hold_assistant_provider(
+        &self,
+        cid: &str,
+        sid: &str,
+        delivery: &str,
+    ) -> Result<()> {
+        self.hold_provider(cid, sid, format!("assistant:{delivery}"))
+    }
+
+    /// Both initial SIP (including private consultation) and replacement
+    /// INVITEs own a cleanup obligation from the first possible submission.
+    pub(crate) fn hold_telephone_provider(
+        &self,
+        cid: &str,
+        sid: &str,
+        record: &str,
+        replacement: bool,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        // Before a Session host is mounted the installation scan adopts
+        // committed submissions. There is no host join to race at that point.
+        if owner.memberships.0.get().is_none() {
+            return Ok(());
+        }
+        let kind = if replacement {
+            "sip-replacement"
+        } else {
+            "sip"
+        };
+        self.hold_provider(cid, sid, format!("{kind}:{record}"))
+    }
+
+    pub(crate) fn hold_voice_provider(&self, cid: &str, sid: &str, key: String) -> Result<()> {
+        self.hold_provider(cid, sid, key)
+    }
+
+    pub(crate) fn restore_voice_releases(
+        &self,
+        voice: &crate::transitions::provider_sessions::journal::Index,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let Some(installed) = owner.memberships.0.get() else {
+            return Ok(());
+        };
+        let bound = owner.session_writer.get().ok_or_else(Error::storage)?;
+        let mut active = voice.releases()?;
+        active.extend(bound.private_executions.initial_releases()?);
+        active.extend(bound.assistants.releases()?);
+        let mut directory = installed.directory.write().map_err(|_| Error::storage())?;
+        bound.releases.merge(
+            &mut directory.providers,
+            installed.limits.operation_receipts,
+        )?;
+        for release in active {
+            if !directory.providers.contains(&release)
+                && directory.providers.len() as u64 >= installed.limits.operation_receipts
+            {
+                return Err(Error::storage());
+            }
+            directory.providers.insert(release);
+        }
+        Ok(())
+    }
+
+    fn hold_provider(&self, cid: &str, sid: &str, key: String) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let mut directory = index.directory.write().map_err(|_| Error::storage())?;
+        let session = directory.sessions.get(sid).ok_or_else(Error::forbidden)?;
+        if session.view.session.conversation_id != cid
+            || session.closing_hosts.load(Ordering::Acquire)
+            || !session.view.is_open()
+        {
+            return Err(Error::forbidden());
+        }
+        if directory.providers.len() as u64 >= index.limits.operation_receipts {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Provider release capacity exhausted",
+            ));
+        }
+        if !directory.providers.insert((cid.into(), sid.into(), key)) {
+            return Err(Error::new(
+                "reconciliation-required",
+                "Provider already issued",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release_assistant_provider(
+        &self,
+        cid: &str,
+        sid: &str,
+        delivery: &str,
+    ) -> Result<()> {
+        self.retire_provider_release(cid, sid, format!("assistant:{delivery}"))
+    }
+
+    pub(crate) fn retire_provider_release(&self, cid: &str, sid: &str, key: String) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        // An observation before installation is covered by the startup scan.
+        let Some(index) = owner.memberships.0.get() else {
+            return Ok(());
+        };
+        let mut directory = index.directory.write().map_err(|_| Error::storage())?;
+        directory.providers.remove(&(cid.into(), sid.into(), key));
+        Ok(())
+    }
+
+    // An empty roster or a terminal child cannot participate in a future
+    // Session join. Such a provider requires independent reconciliation.
+    pub(crate) fn require_attached_providers(&self, cid: &str) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
+        for (conversation, sid, _) in directory
+            .providers
+            .range((cid.to_owned(), String::new(), String::new())..)
+        {
+            if conversation != cid {
+                break;
+            }
+            if !directory.sessions.get(sid.as_str()).is_some_and(|s| {
+                s.view.session.conversation_id == cid
+                    && !matches!(
+                        s.view.session.state.as_str(),
+                        "ended" | "rejected" | "cancelled" | "failed"
+                    )
+            }) {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "Provider has no live Session to release it",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// An empty host registry after restart cannot establish release of a
+    /// call whose original provider receipt still lacks terminal evidence.
+    pub fn require_session_provider_releases(&self, cid: &str, sid: &str) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let directory = index.directory.read().map_err(|_| Error::storage())?;
+        if directory
+            .providers
+            .range((cid.to_owned(), sid.to_owned(), String::new())..)
+            .next()
+            .is_some_and(|(c, s, _)| c == cid && s == sid)
+        {
+            return Err(Error::new(
+                "reconciliation-required",
+                "Session provider cleanup is unconfirmed",
+            ));
+        }
+        Ok(())
+    }
+
     /// Match a committed Accept notification to the current original member.
     /// A late replay from an earlier join in the same epoch cannot start work.
     pub fn assistant_join(
@@ -168,6 +362,7 @@ impl Store {
             .suspended
             .contains_key(request.session_id.as_str())
             || !session.generation.current()
+            || session.closing_hosts.load(Ordering::Acquire)
             || !session.view.is_open()
             || !matches!(
                 session.view.session.state.as_str(),
@@ -195,5 +390,143 @@ impl Store {
                 && request.expected_revision == Some(join.accepted_at_revision))
             .then(|| join.clone())
         }))
+    }
+}
+
+// One bounded installation scan of the existing provider recovery ledger.
+// Never turn these facts into an authorization or resubmit a provider call.
+pub(super) fn restore_providers(
+    connection: &rusqlite::Connection,
+    capacity: u64,
+) -> Result<BTreeSet<(String, String, String)>> {
+    let mut pending = BTreeSet::new();
+    let mut statement = connection.prepare(
+        "SELECT d.conversation_id,d.session_id,'assistant:' || p.delivery_id
+         FROM native_assistant_providers p LEFT JOIN context_deliveries d ON d.id=p.delivery_id
+         WHERE p.creation_started=1 AND p.closed_at IS NULL
+           AND (p.provider_ref IS NOT NULL OR p.rejected_at IS NULL)
+         UNION ALL
+         SELECT json_extract(source_json,'$.request.conversation_id'),
+                json_extract(source_json,'$.request.session_id'),'voice:' || id
+         FROM provider_session_voice WHERE create_started=1 AND closed_at IS NULL
+         UNION ALL
+         SELECT json_extract(i.source_json,'$.conversation_id'),
+                json_extract(i.source_json,'$.session_id'),'sip:' || i.operation_record_id
+         FROM initial_telephone_operations i
+         WHERE i.signaling_started=1 AND NOT EXISTS(
+              SELECT 1 FROM external_operation_effects e
+              WHERE e.id=i.operation_record_id || '-cleanup'
+                AND e.operation_record_id=i.operation_record_id AND e.state='confirmed'
+                AND e.provider='sip-initial' AND e.provider_ref=i.sip_call_id
+                AND e.compensates_effect_id=i.effect_id)
+         UNION ALL
+         SELECT o.conversation_id,o.session_id,'sip-replacement:' || n.operation_record_id
+         FROM native_replacements n
+         JOIN operations o ON o.record_id=n.operation_record_id
+         JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id
+              AND s.phase='start' AND s.started=1
+         LEFT JOIN operation_effects issued ON issued.id=s.effect_id
+              AND issued.operation_record_id=n.operation_record_id AND issued.provider='native-replacement-start'
+         WHERE (json_type(n.plan_json,'$.telephone_route') IS NOT NULL
+            OR json_extract(issued.observation_json,'$.transport')='sip'
+            OR EXISTS(SELECT 1 FROM telephone_replacement_resources r WHERE r.operation_record_id=n.operation_record_id))
+            AND NOT EXISTS(
+              SELECT 1 FROM telephone_connection_lifetimes l
+              JOIN telephone_replacement_resources r ON r.operation_record_id=l.operation_record_id
+              JOIN operation_effects allocated ON allocated.id=r.effect_id AND allocated.operation_record_id=l.operation_record_id
+              WHERE l.operation_record_id=n.operation_record_id AND l.retired=1
+                AND l.runtime_epoch=n.runtime_epoch AND l.generation=n.generation
+                AND l.connection_id=n.candidate_connection_id AND r.runtime_epoch=n.runtime_epoch
+                AND allocated.provider='telephone-replacement-resources' AND allocated.state='confirmed'
+                AND issued.state='confirmed' AND allocated.correlation_key=issued.correlation_key
+                AND json_extract(s.observation_json,'$.call_reference.kind')='sip.call-id'
+                AND json_extract(s.observation_json,'$.call_reference.value')=issued.correlation_key)
+         LIMIT ?1",
+    ).map_err(|_| Error::storage())?;
+    let rows = statement
+        .query_map([capacity.saturating_add(1)], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(|_| Error::storage())?;
+    for row in rows {
+        if pending.len() as u64 >= capacity || !pending.insert(row.map_err(|_| Error::storage())?) {
+            return Err(Error::storage());
+        }
+    }
+    Ok(pending)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_terminal_provider_evidence_drops_a_restart_obligation() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(r#"
+            CREATE TABLE native_replacements(operation_record_id,plan_json,runtime_epoch,generation,candidate_connection_id);
+            CREATE TABLE operations(record_id,conversation_id,session_id);
+            CREATE TABLE native_replacement_steps(operation_record_id,phase,started,effect_id,observation_json);
+            CREATE TABLE operation_effects(id,operation_record_id,provider,observation_json,state,correlation_key);
+            CREATE TABLE telephone_connection_lifetimes(operation_record_id,runtime_epoch,generation,connection_id,retired);
+            CREATE TABLE telephone_replacement_resources(operation_record_id,runtime_epoch,effect_id);
+            CREATE TABLE context_deliveries(id,conversation_id,session_id);
+            CREATE TABLE native_assistant_providers(delivery_id,creation_started,closed_at,provider_ref,rejected_at);
+            CREATE TABLE provider_session_voice(id,source_json,create_started,closed_at);
+            CREATE TABLE initial_telephone_operations(operation_record_id,source_json,signaling_started,sip_call_id,effect_id);
+            CREATE TABLE external_operation_effects(id,operation_record_id,state,provider,provider_ref,compensates_effect_id);
+            INSERT INTO context_deliveries VALUES ('a','c','s'),('b','c','s'),('c','c','s'),('d','c','s');
+            INSERT INTO native_assistant_providers VALUES
+              ('a',1,NULL,NULL,NULL),('b',1,NULL,'external',11),('c',1,NULL,NULL,11),('d',1,12,'closed',NULL);
+            INSERT INTO provider_session_voice VALUES
+              ('a','{"request":{"conversation_id":"c","session_id":"s"}}',1,NULL);
+            INSERT INTO initial_telephone_operations VALUES
+              ('a','{"conversation_id":"c","session_id":"s"}',1,'orig','attempt');
+            INSERT INTO external_operation_effects VALUES
+              ('a-cleanup','a','confirmed','sip-initial','wrong','attempt');
+        "#).unwrap();
+        for _ in 0..2 {
+            let pending = restore_providers(&c, 4).unwrap();
+            assert_eq!(pending.len(), 4);
+            for key in ["assistant:a", "assistant:b", "voice:a", "sip:a"] {
+                assert!(pending.contains(&("c".into(), "s".into(), key.into())));
+            }
+            assert!(restore_providers(&c, 3).is_err());
+        }
+        c.execute_batch(
+            "UPDATE external_operation_effects SET provider_ref='orig';
+                         UPDATE provider_session_voice SET closed_at=14;",
+        )
+        .unwrap();
+        assert_eq!(restore_providers(&c, 2).unwrap().len(), 2);
+        // An issued start with no known media and a crossed call
+        // reference both stay outstanding across repeated recovery.
+        c.execute_batch(r#"
+            INSERT INTO operations VALUES('swap','c','s');
+            INSERT INTO native_replacements VALUES('swap','{"telephone_route":{}}','run',2,'new');
+            INSERT INTO native_replacement_steps VALUES('swap','start',1,'invite',NULL);
+            INSERT INTO operation_effects VALUES('invite','swap','native-replacement-start','{"transport":"sip"}','submitting','call-a');
+        "#).unwrap();
+        for _ in 0..2 {
+            assert!(restore_providers(&c, 4).unwrap().contains(&(
+                "c".into(),
+                "s".into(),
+                "sip-replacement:swap".into()
+            )));
+        }
+        c.execute_batch(r#"
+            UPDATE operation_effects SET state='confirmed';
+            UPDATE native_replacement_steps SET observation_json='{"call_reference":{"kind":"sip.call-id","value":"call-a"}}';
+            INSERT INTO operation_effects VALUES('media','swap','telephone-replacement-resources','{}','confirmed','other');
+            INSERT INTO telephone_replacement_resources VALUES('swap','run','media');
+            INSERT INTO telephone_connection_lifetimes VALUES('swap','run',2,'new',1);
+        "#).unwrap();
+        assert_eq!(restore_providers(&c, 4).unwrap().len(), 3);
+        c.execute_batch("UPDATE operation_effects SET correlation_key='call-a' WHERE id='media'")
+            .unwrap();
+        assert_eq!(restore_providers(&c, 4).unwrap().len(), 2);
+        c.execute_batch("DELETE FROM context_deliveries WHERE id='a'")
+            .unwrap();
+        assert!(restore_providers(&c, 4).is_err());
     }
 }

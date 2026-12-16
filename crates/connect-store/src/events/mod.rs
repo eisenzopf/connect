@@ -2,6 +2,7 @@
 pub(crate) mod admission;
 mod connection_revision;
 mod device_inbox;
+pub(crate) use device_inbox::addressed;
 mod journal;
 mod movement_inbox;
 mod order;
@@ -9,6 +10,7 @@ use order::{Through, Window};
 mod publications;
 mod session_inbox;
 pub use publications::RuntimePublication;
+pub(crate) use session_inbox::context_event;
 pub(crate) mod session_journal;
 pub(crate) use connection_revision::stream_revision;
 pub(crate) use journal::append_member_events;

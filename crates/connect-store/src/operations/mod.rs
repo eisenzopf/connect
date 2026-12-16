@@ -1,5 +1,6 @@
 //! Shared operation engine. The outer transaction belongs to either the ordinary
 //! control request or its task ledger; no nested handler commits underneath it.
+pub(crate) mod application;
 mod mutations;
 pub(crate) mod namespace;
 mod reads;
@@ -125,7 +126,12 @@ fn execute_context(
     // before any retained receipt can be returned.
     let live_resources = if matches!(
         operation,
-        Operation::Send { .. } | Operation::ArtifactBegin { .. }
+        Operation::Send { .. }
+            | Operation::ArtifactBegin { .. }
+            | Operation::ArtifactAppend { .. }
+            | Operation::ArtifactLinkAppend { .. }
+            | Operation::ArtifactFinish { .. }
+            | Operation::ArtifactDelete { .. }
     ) {
         None
     } else {
@@ -159,6 +165,17 @@ fn execute_context(
     let digest = hex::encode(Sha256::digest(
         crate::provisioning::canonical_json(&canonical)?.into_bytes(),
     ));
+    if matches!(
+        operation,
+        Operation::ArtifactBegin { .. }
+            | Operation::ArtifactAppend { .. }
+            | Operation::ArtifactLinkAppend { .. }
+            | Operation::ArtifactFinish { .. }
+            | Operation::ArtifactDelete { .. }
+    ) {
+        current_actor(c, actor)?;
+        return crate::artifacts::mutate(c, actor, operation, store, context, &digest);
+    }
     let saved = receipts::receipt(c, &actor.identity_id, id)?;
     if let Some(saved) = saved {
         receipts::check_receipt_authority(c, actor, &saved, context)?;
@@ -237,18 +254,19 @@ fn execute_context(
     if resources.iter().any(|id| !actor.permits_recipient(id)) {
         return Err(Error::forbidden());
     }
-    let receipts: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if !crate::tasks::budget::receipts(c, store.limits.operation_receipts, receipts, 1)? {
+    if !crate::tasks::budget::receipts(c, store.limits.operation_receipts, 1)? {
         return Err(Error::new(
             "capacity-exceeded",
             "Durable request receipt capacity exceeded; no acceptance recorded",
         ));
+    }
+    if let Operation::ConnectionPrepare { request } = operation {
+        if context.is_none() && application::installed(c).is_some() {
+            current_actor(c, actor)?;
+            return crate::connection_control::preparation::stage(
+                store, c, actor, request, resources, &digest,
+            );
+        }
     }
     // A rejected operation must not commit partial SQL writes. The enclosing
     // transaction retains its canonical rejection, except on storage failure.
@@ -257,6 +275,50 @@ fn execute_context(
     } else {
         None
     };
+    if let (Operation::Create { .. }, Some(grants)) =
+        (operation, crate::membership::journal::index(c))
+    {
+        current_actor(c, actor)?;
+        return crate::membership::journal::open(
+            c,
+            store,
+            grants,
+            actor,
+            operation,
+            create_id.ok_or_else(Error::storage)?,
+            &digest,
+            context,
+        );
+    }
+    if let (Operation::Membership { request }, Some(origin), Some(grants)) = (
+        operation,
+        membership_origin.as_ref(),
+        crate::membership::journal::index(c),
+    ) {
+        current_actor(c, actor)?;
+        return crate::membership::journal::stage(
+            c, store, grants, actor, request, origin, resources, &digest, context,
+        );
+    }
+    if matches!(operation, Operation::Send { .. })
+        && context.is_some()
+        && crate::messages::journal::index(c).is_some()
+    {
+        current_actor(c, actor)?;
+        let outcome = store.stage_send(c, actor, operation.clone(), context, None, None, None);
+        if let Err(e) = &outcome {
+            if matches!(
+                e.code.as_str(),
+                "storage-unavailable" | "authority-unavailable" | "authority-busy"
+            ) {
+                return Err(e.clone());
+            }
+        }
+        return Ok(OperationCommit {
+            new_receipt: outcome.is_ok(),
+            outcome,
+        });
+    }
     let notices = store.authority_writer_boundary.operation_mark()?;
     c.execute_batch("SAVEPOINT connect_operation")
         .map_err(|_| Error::storage())?;

@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) mod history_retention;
+pub(crate) mod occupancy;
 pub(crate) mod phase_ledger;
 mod route_changes;
 pub(crate) use route_changes::install_endpoint_triggers;
@@ -68,6 +69,7 @@ struct Slot {
     established_changes: BTreeSet<established::Key>,
     established_insert_changes: BTreeSet<established::Key>,
     pending_changes: store_changes::Pending,
+    occupancy: occupancy::Changes,
     /// Changes a commit in this Unit made. Kept across a later rollback in the
     /// same Unit: a spurious wake is harmless, a lost one not.
     committed_changes: Vec<StoreChange>,
@@ -78,6 +80,7 @@ struct Slot {
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
+    journal_owner_changes: BTreeSet<established::Key>,
 }
 
 /// One state for the sole primary SQL connection, never packet observers.
@@ -166,6 +169,7 @@ impl State {
         self.register_established_changes(connection)?;
         self.register_owner_receipts(connection)?;
         self.register_store_changes(connection)?;
+        self.register_occupancy(connection)?;
         // Even crate-private SQL can issue COMMIT/ROLLBACK explicitly. Never
         // allow a namespace permit to survive a successful transaction boundary.
         let state = self.clone();
@@ -176,8 +180,10 @@ impl State {
                 slot.birth = None;
                 slot.history = None;
                 slot.established_changes.clear();
+                slot.journal_owner_changes.clear();
                 slot.established_insert_changes.clear();
                 let slot = &mut *slot;
+                slot.rollback_debit();
                 slot.pending_changes.rollback(&mut slot.committed_changes);
                 slot.phase_ledger.take()
             } else {
@@ -380,6 +386,7 @@ impl State {
             return Err(Error::storage());
         }
         slot.active = true;
+        slot.occupancy = Default::default();
         slot.owner = owner.cloned();
         slot.connection = connection as *const Connection as usize;
         Ok(Unit {
@@ -476,6 +483,7 @@ impl Unit {
             memberships,
             owners,
             tokens,
+            journal_owner_changes,
             mut changes,
             uncertain_operations,
             change,
@@ -487,6 +495,11 @@ impl Unit {
             slot.birth = None;
             slot.history = None;
             let phase = slot.phase_ledger.take();
+            if !clean {
+                if let Some(owner) = &slot.owner {
+                    owner.facts().session_budget().invalidate_occupancy();
+                }
+            }
             let owner = slot.owner.take();
             slot.established_changes.clear();
             slot.established_insert_changes.clear();
@@ -502,6 +515,7 @@ impl Unit {
                 std::mem::take(&mut slot.membership_changes),
                 std::mem::take(&mut slot.owner_suspended),
                 std::mem::take(&mut slot.owner_tokens),
+                std::mem::take(&mut slot.journal_owner_changes),
                 std::mem::take(&mut slot.committed_changes),
                 slot.pending_changes.finish(),
                 slot.state_change.take(),
@@ -516,6 +530,7 @@ impl Unit {
                 Default::default(),
                 Vec::new(),
                 Default::default(),
+                BTreeSet::new(),
                 Vec::new(),
                 Default::default(),
                 None,
@@ -526,8 +541,18 @@ impl Unit {
         drop(change);
         if !tokens.is_empty() || !owners.is_empty() {
             let committed = clean
-                .then(|| session_owner_commit::take_committed(connection, &tokens))
-                .and_then(Result::ok);
+                .then(|| {
+                    if tokens.is_empty() {
+                        Ok(BTreeSet::new())
+                    } else {
+                        session_owner_commit::take_committed(connection, &tokens)
+                    }
+                })
+                .and_then(Result::ok)
+                .map(|mut keys| {
+                    keys.extend(journal_owner_changes);
+                    keys
+                });
             for session in owners {
                 session.resolve_writer(committed.as_ref());
             }

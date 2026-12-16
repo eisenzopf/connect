@@ -1,6 +1,7 @@
 //! Private record persistence. A storage reservation protects exact bytes; it
 //! grants no Identity, Session, source audience or delivery authority.
 pub(crate) mod context;
+pub(crate) mod objects;
 pub use context::{RecordContextData, RecordContextInput, RecordContextProjector};
 
 use crate::{AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, Store};
@@ -22,7 +23,7 @@ fn valid_id(s: &str) -> bool {
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
 }
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordScope {
     pub tenant_id: String,
     pub conversation_id: String,
@@ -105,7 +106,7 @@ pub struct RecordRead {
     pub handle: RecordHandle,
     _reservation: Arc<AuthorityGuardSet>,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RecordMutationKind {
     Delete,
     Redact,
@@ -118,7 +119,7 @@ impl RecordMutationKind {
         }
     }
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RecordMutationFact {
     pub operation_id: String,
     pub fingerprint: String,
@@ -130,6 +131,16 @@ struct Row {
     bytes: Option<RecordBytes>,
 }
 fn row(c: &Connection, s: &RecordScope, id: &str) -> Result<Option<Row>> {
+    if let Some(d) = objects::current(c, id)? {
+        if d.scope != *s {
+            return Ok(None);
+        }
+        return Ok(Some(
+            objects::installed(c)
+                .ok_or_else(Error::storage)?
+                .load(id, d)?,
+        ));
+    }
     c.query_row("SELECT location,revision,body_hash,manifest_hash,body,manifest FROM session_records WHERE uuid=?1 AND tenant_id=?2 AND conversation_id=?3 AND session_id=?4",
         params![id,s.tenant_id,s.conversation_id,s.session_id], |r| {
             let body: Option<Vec<u8>> = r.get(4)?;
@@ -185,9 +196,12 @@ impl Store {
         if !self.authority_covers(&source, &current) {
             return Err(conflict());
         }
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        let handle = put(&tx, scope, &bytes, false)?;
-        tx.commit().map_err(|_| Error::storage())?;
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
+        let handle = put(self, &tx, scope, &bytes, false)?;
+        tx.commit()?;
         Ok(handle)
     }
     /// Select and retain the same read reservation through actual delivery.
@@ -267,7 +281,50 @@ impl Store {
         let _held = self.record_reservation(&id, AuthorityMode::Write)?;
         let mut c = self.connection_with_authority(&_source)?;
         c.bind_available_mutation_authority(self, &_held)?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
+        if objects::current(&tx, &id)?.is_some() {
+            if let Some(old) = mutations::journal::original(&tx, &id, operation)? {
+                if old.scope != *scope
+                    || old.public
+                    || old.kind != kind
+                    || old.expected != *expected
+                    || old.receipt.fingerprint != fingerprint
+                {
+                    return Err(conflict());
+                }
+                return Ok(Some(old.receipt.clone()));
+            }
+            let mut bytes = None;
+            let result = mutate_with_receipt(
+                &tx,
+                scope,
+                operation,
+                kind,
+                fingerprint,
+                expected,
+                true,
+                Some(&mut bytes),
+                transform,
+            )?;
+            if let Some(fact) = &result {
+                mutations::journal::private(
+                    self,
+                    &tx,
+                    scope,
+                    &id,
+                    expected.clone(),
+                    kind,
+                    fact.clone(),
+                    bytes,
+                    false,
+                )?;
+            }
+            tx.commit()?;
+            return Ok(result);
+        }
         let result = mutate_locked(
             &tx,
             scope,
@@ -277,7 +334,7 @@ impl Store {
             expected,
             transform,
         )?;
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit()?;
         Ok(result)
     }
     pub fn record_tombstone(
@@ -293,6 +350,9 @@ impl Store {
         let c = self.connection()?;
         if row(&c, scope, &id)?.is_none_or(|r| r.bytes.is_some()) {
             return Ok(None);
+        }
+        if let Some(fact) = mutations::journal::tombstone(&c, scope, &id)? {
+            return Ok(Some(fact));
         }
         let value:Option<(String,String,String,String)>=c.query_row("SELECT operation_id,fingerprint,result_json,at FROM session_record_mutations WHERE uuid=?1 AND kind='delete'",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
         value
@@ -328,9 +388,13 @@ impl Store {
                 })
             })
             .map_err(|_| Error::storage())?;
-        let values = rows
+        let mut values = rows
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|_| Error::storage())?;
+        if let Some(v) = objects::installed(&c) {
+            values.extend(v.list(tenant, conversation, session)?);
+            values.sort_by(|a, b| a.location.cmp(&b.location));
+        }
         if values.len() > MAX_RECORDS {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -347,6 +411,7 @@ mod schedule;
 pub use outcomes::{RecordIntent, RecordIntentBatch, RecordSourceEpoch};
 
 fn put(
+    store: &Store,
     c: &Connection,
     scope: &RecordScope,
     bytes: &RecordBytes,
@@ -359,6 +424,19 @@ fn put(
         == Some(scope.tenant_id.as_str());
     if !owned {
         return Err(Error::forbidden());
+    }
+    if let Some(d) = objects::current(c, &bytes.uuid)? {
+        if d.scope != *scope || d.handle != bytes.handle(1) || baseline != d.epochs.is_some() {
+            return Err(conflict());
+        }
+        let prior = row(c, scope, &bytes.uuid)?.ok_or_else(conflict)?;
+        if !prior
+            .bytes
+            .is_some_and(|b| b.body == bytes.body && b.manifest == bytes.manifest)
+        {
+            return Err(conflict());
+        }
+        return Ok(d.handle);
     }
     let reserved: bool = c
         .query_row(
@@ -404,9 +482,12 @@ fn put(
             "Session record capacity reached",
         ));
     }
-    c.execute("INSERT INTO session_records(uuid,tenant_id,conversation_id,session_id,location,revision,body,manifest,body_hash,manifest_hash) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8,?9)",params![bytes.uuid,scope.tenant_id,scope.conversation_id,scope.session_id,handle.location,bytes.body,bytes.manifest,handle.body_hash,handle.manifest_hash]).map_err(|_|Error::storage())?;
+    if !baseline && objects::installed(c).is_some() {
+        return objects::create(store, c, scope, bytes.clone(), None);
+    }
+    let (due, document) = retention::deadlines(Some(bytes))?;
+    c.execute("INSERT INTO session_records(uuid,tenant_id,conversation_id,session_id,location,revision,body,manifest,body_hash,manifest_hash,retention_due,document_expires_at) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?8,?9,?10,?11)",params![bytes.uuid,scope.tenant_id,scope.conversation_id,scope.session_id,handle.location,bytes.body,bytes.manifest,handle.body_hash,handle.manifest_hash,due,document]).map_err(|_|Error::storage())?;
 
-    retention::index(c, &bytes.uuid, Some(bytes))?;
     Ok(handle)
 }
 
@@ -424,6 +505,31 @@ fn mutate_locked(
     expected: &RecordHandle,
     transform: impl FnOnce(&RecordBytes) -> Result<Option<RecordBytes>>,
 ) -> Result<Option<RecordMutationFact>> {
+    mutate_with_receipt(
+        tx,
+        scope,
+        operation,
+        kind,
+        fingerprint,
+        expected,
+        false,
+        None,
+        transform,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mutate_with_receipt(
+    tx: &rusqlite::Transaction<'_>,
+    scope: &RecordScope,
+    operation: &str,
+    kind: RecordMutationKind,
+    fingerprint: &str,
+    expected: &RecordHandle,
+    journaled: bool,
+    bytes_out: Option<&mut Option<RecordBytes>>,
+    transform: impl FnOnce(&RecordBytes) -> Result<Option<RecordBytes>>,
+) -> Result<Option<RecordMutationFact>> {
     let Some(id) = selected_uuid(&expected.location) else {
         return Ok(None);
     };
@@ -431,8 +537,19 @@ fn mutate_locked(
         return Ok(None);
     };
     verify(&prior)?;
-    let saved:Option<(String,String,String,String,String)>=tx.query_row("SELECT kind,fingerprint,expected_json,result_json,at FROM session_record_mutations WHERE uuid=?1 AND operation_id=?2",params![id,operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?;
-    let original = serde_json::to_string(expected).map_err(|_| Error::storage())?;
+    if mutations::journal::issued(tx, &id, operation)? {
+        return Err(conflict());
+    }
+    let saved: Option<(String, String, String, String, String)> = if bytes_out.is_some() {
+        None
+    } else {
+        tx.query_row("SELECT kind,fingerprint,expected_json,result_json,at FROM session_record_mutations WHERE uuid=?1 AND operation_id=?2",params![id,operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?
+    };
+    let original = if bytes_out.is_some() {
+        String::new()
+    } else {
+        serde_json::to_string(expected).map_err(|_| Error::storage())?
+    };
     if let Some((saved_kind, saved_fp, saved_expected, result, at)) = saved {
         if saved_kind != kind.name() || saved_fp != fingerprint || saved_expected != original {
             return Err(conflict());
@@ -448,14 +565,19 @@ fn mutate_locked(
         return Err(conflict());
     }
     let bytes = prior.bytes.ok_or_else(conflict)?;
-    let count: usize = tx
-        .query_row(
+    let count: usize = if bytes_out.is_some() {
+        0
+    } else {
+        tx.query_row(
             "SELECT count(*) FROM session_record_mutations WHERE uuid=?1",
             [&id],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
-    if count >= MAX_RECORDS && kind == RecordMutationKind::Redact {
+        .map_err(|_| Error::storage())?
+    };
+    if count.saturating_add(mutations::journal::count(tx, &id)?) >= MAX_RECORDS
+        && kind == RecordMutationKind::Redact
+    {
         return Err(Error::new(
             "capacity-exceeded",
             "Record mutation capacity reached",
@@ -478,22 +600,33 @@ fn mutate_locked(
             ..expected.clone()
         }
     };
-    tx.execute("UPDATE session_records SET revision=?2,body=?3,manifest=?4,body_hash=?5,manifest_hash=?6,deleted=?7 WHERE uuid=?1",params![id,revision,next.as_ref().map(|b|&b.body),next.as_ref().map(|b|&b.manifest),result.body_hash,result.manifest_hash,next.is_none()]).map_err(|_|Error::storage())?;
-    retention::index(tx, &id, next.as_ref())?;
+    if let Some(out) = bytes_out {
+        *out = next;
+        return Ok(Some(RecordMutationFact {
+            operation_id: operation.into(),
+            fingerprint: fingerprint.into(),
+            result,
+            at: chrono::Utc::now(),
+        }));
+    }
+    let (due, document) = retention::deadlines(next.as_ref())?;
+    tx.execute("UPDATE session_records SET revision=?2,body=?3,manifest=?4,body_hash=?5,manifest_hash=?6,deleted=?7,retention_due=?8,document_expires_at=?9 WHERE uuid=?1",params![id,revision,next.as_ref().map(|b|&b.body),next.as_ref().map(|b|&b.manifest),result.body_hash,result.manifest_hash,next.is_none(),due,document]).map_err(|_|Error::storage())?;
     let at = chrono::Utc::now();
-    tx.execute(
-        "INSERT INTO session_record_mutations VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![
-            id,
-            operation,
-            kind.name(),
-            fingerprint,
-            original,
-            serde_json::to_string(&result).map_err(|_| Error::storage())?,
-            at.to_rfc3339()
-        ],
-    )
-    .map_err(|_| Error::storage())?;
+    if !journaled {
+        tx.execute(
+            "INSERT INTO session_record_mutations VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                id,
+                operation,
+                kind.name(),
+                fingerprint,
+                original,
+                serde_json::to_string(&result).map_err(|_| Error::storage())?,
+                at.to_rfc3339()
+            ],
+        )
+        .map_err(|_| Error::storage())?;
+    }
     Ok(Some(RecordMutationFact {
         operation_id: operation.into(),
         fingerprint: fingerprint.into(),

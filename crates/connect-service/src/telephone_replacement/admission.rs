@@ -69,7 +69,9 @@ impl Admission {
         call: impl Fn(&Store, &mut i64, &AuthorityWait) -> Result<Option<T>> + Send + Sync + 'static,
     ) -> Result<T> {
         let call = Arc::new(call);
+        let mut events = crate::canonical_consultation::MovementWait::new(&runtime.media.store);
         loop {
+            events.arm()?;
             if !self.current(runtime) {
                 return Err(Error::forbidden());
             }
@@ -115,7 +117,7 @@ impl Admission {
                 _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
                 _ = self.cancelled.cancelled() => return Err(Error::forbidden()),
                 _ = tokio::time::sleep_until(self.deadline) => return Err(Error::forbidden()),
-                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                _ = events.changed(true) => {}
             }
         }
     }

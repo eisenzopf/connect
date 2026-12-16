@@ -6,7 +6,14 @@ use connect_durable as durable;
 
 pub(in crate::connection_control::tests::native_stream_authority) fn native_pair(
 ) -> (Fixture, PeerAuthorityRequest, [SessionOfferLease; 2]) {
-    let Room { f, mut request, .. } = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    let (request, leases) = registered(&room);
+    (Arc::try_unwrap(room.f).ok().unwrap(), request, leases)
+}
+
+fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
+    let f = &room.f;
+    let mut request = room.request.clone();
     let mut target = f.enrolled_request(1, "signal-recipient");
     for request in [&mut request, &mut target] {
         let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
@@ -23,8 +30,8 @@ pub(in crate::connection_control::tests::native_stream_authority) fn native_pair
         .build()
         .unwrap();
     let leases = [(0, &request), (1, &target)]
-        .map(|(actor, offer)| runtime.block_on(register(&f, actor, offer)));
-    (Arc::try_unwrap(f).ok().unwrap(), request, leases)
+        .map(|(actor, offer)| runtime.block_on(register(f, actor, offer)));
+    (request, leases)
 }
 
 fn event(member: &MemberView, revision: u64, data: &Value) -> RuntimeJournalEntry {
@@ -165,4 +172,117 @@ async fn register(f: &Fixture, actor: usize, request: &PeerAuthorityRequest) -> 
     drop(activation);
     assert_eq!(lease.origin().session_offer_live(), Some(true));
     lease
+}
+
+/// The role split and both device registrations use ordinary Store grants.
+/// Service tests commit and reopen the corresponding policy and batch facts.
+pub(in crate::connection_control::tests::native_stream_authority) struct CodecPair {
+    room: Room,
+    pub f: Arc<Fixture>,
+    pub request: PeerAuthorityRequest,
+    pub leases: [SessionOfferLease; 2],
+    pub manager: String,
+}
+
+impl CodecPair {
+    pub fn new() -> Self {
+        let room = open_room(RoomKind::CodecPair, EndpointTransport::Quic);
+        let f = room.f.clone();
+        let actor = f.store.revalidate(&f.keys[0]).unwrap();
+        let manager = f
+            .store
+            .issue(
+                &actor.identity_id,
+                Scope {
+                    operations: [
+                        "session.update",
+                        "operation.get",
+                        "operation.cancel",
+                        "session_get",
+                    ]
+                    .map(String::from)
+                    .into(),
+                    recipients: vec!["*".into()],
+                },
+                crate::now() + 600,
+            )
+            .unwrap()
+            .id;
+        let (request, leases) = registered(&room);
+        Self {
+            room,
+            f,
+            request,
+            leases,
+            manager,
+        }
+    }
+
+    pub fn publish(&self, id: &str) -> Vec<crate::RuntimeCodecTarget> {
+        let store = &self.f.store;
+        let previous = store
+            .session_view(&self.manager, &self.f.cid, "session")
+            .unwrap();
+        let mut request = Request {
+            operation_id: id.into(),
+            conversation_id: self.f.cid.clone(),
+            session_id: "session".into(),
+            expected_revision: Some(previous.topology_revision),
+            by_participant: None,
+            action: Action::Renegotiate {
+                codec_preferences: vec!["opus".into()],
+            },
+        };
+        request.normalize().unwrap();
+        let proof = store
+            .admit_runtime_session(&self.manager, &request, None)
+            .unwrap();
+        let candidates = store.runtime_codec_candidates(&proof).unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates
+            .iter()
+            .all(|target| !target.current() && store.read_runtime_codec(target).is_err()));
+        assert!(store.runtime_codec_targets(&proof).is_err());
+        let mut roster = self
+            .room
+            .owner
+            .lock()
+            .unwrap()
+            .projection(&proof, crate::now())
+            .unwrap();
+        roster.session.topology_revision = previous.topology_revision + 1;
+        roster.session.revision = previous.revision + 1;
+        roster.session.codec_preferences = vec!["opus".into()];
+        roster.codec_policy = Some(crate::RuntimeCodecPolicy {
+            request,
+            issuer: proof.actor.identity_id.clone(),
+            participant: proof.member.participant_id.clone(),
+            epoch: proof.member.membership_epoch,
+            revision: roster.session.topology_revision,
+        });
+        store.publish_runtime_roster(roster).unwrap();
+        let targets = store.runtime_codec_targets(&proof).unwrap();
+        assert_eq!(targets.len(), 2);
+        for job in &targets {
+            let original = candidates
+                .iter()
+                .find(|c| c.operation() == job.operation())
+                .unwrap();
+            assert!(!original.current());
+            assert_eq!(original.frozen_scope(), job.frozen_scope());
+            assert_eq!(
+                original.control_digest().unwrap(),
+                job.control_digest().unwrap()
+            );
+            assert!(Arc::ptr_eq(original.origin(), job.origin()));
+        }
+        targets
+    }
+
+    pub fn first(&self, id: &str) -> crate::RuntimeCodecTarget {
+        self.publish(id)
+            .into_iter()
+            .find(|j| j.origin().connection_id() == self.leases[0].origin().connection_id())
+            .unwrap()
+    }
 }

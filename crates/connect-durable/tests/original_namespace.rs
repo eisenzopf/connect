@@ -40,10 +40,11 @@ async fn two_owners_cannot_claim_the_same_original_before_or_after_reopen() {
     let path = db("cross-owner");
     let mut d = open(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let peer = principals(&d, fx, "peer", 1).await[0];
     let first = accept(&d, fx, "native").await;
-    assert_eq!(add(&d, fx.owner, "session").await.unwrap(), 2);
-    assert_eq!(add(&d, peer, "native").await.unwrap(), 3);
+    assert_eq!(add(&d, fx.owner, "session").await.unwrap(), base + 2);
+    assert_eq!(add(&d, peer, "native").await.unwrap(), base + 3);
     for reopen in [false, true] {
         if reopen {
             d.close();
@@ -67,7 +68,7 @@ async fn two_owners_cannot_claim_the_same_original_before_or_after_reopen() {
                 .value
                 .unwrap()
                 .seq,
-            2
+            base + 2
         );
     }
     d.close();
@@ -77,6 +78,7 @@ async fn two_owners_cannot_claim_the_same_original_before_or_after_reopen() {
 async fn provisional_names_follow_savepoints_and_whole_group_denial() {
     let d = open(&db("rollback-name"));
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let (release, block) = running_blocker(&d);
     let abandoned = d
         .try_write(move |tx| {
@@ -93,7 +95,7 @@ async fn provisional_names_follow_savepoints_and_whole_group_denial() {
     release.send(()).unwrap();
     block.wait().await.unwrap();
     assert!(matches!(abandoned.wait().await, Err(Error::Invalid(_))));
-    assert_eq!(saved.wait().await.unwrap().value, vec![1]);
+    assert_eq!(saved.wait().await.unwrap().value, vec![base + 1]);
     assert!(matches!(lost.wait().await, Err(Error::Conflict(_))));
 
     let (release, block) = running_blocker(&d);
@@ -110,7 +112,7 @@ async fn provisional_names_follow_savepoints_and_whole_group_denial() {
     block.wait().await.unwrap();
     assert!(matches!(staged.wait().await, Err(Error::Busy)));
     assert!(matches!(denied.wait().await, Err(Error::Forbidden(_))));
-    assert_eq!(add(&d, fx.owner, "rolled").await.unwrap(), 2);
+    assert_eq!(add(&d, fx.owner, "rolled").await.unwrap(), base + 2);
     accept(&d, fx, "veto").await;
     d.close();
 }
@@ -153,6 +155,7 @@ async fn explicit_retirement_keeps_the_digest_and_fences_all_new_admissions() {
     let path = db("expiry");
     let mut d = open(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let h = accept(&d, fx, "original").await;
     let op = h.op();
     d.write(move |tx| tx.finish(h, Outcome::Succeeded(Some(b"private answer"))))
@@ -201,7 +204,7 @@ async fn explicit_retirement_keeps_the_digest_and_fences_all_new_admissions() {
                     .is_empty());
                 // Internal recovery still needs both the original and the proof
                 // of retirement. Neither is an authorized result lookup.
-                r.session_recovery(0, 4)
+                r.session_recovery(base, 4)
             })
             .await
             .unwrap()
@@ -218,7 +221,7 @@ async fn explicit_retirement_keeps_the_digest_and_fences_all_new_admissions() {
         assert_eq!(&fact.body[1..], &op.get().to_be_bytes());
         assert!(page.iter().all(|e| e.fact.deliveries.is_empty()));
         assert_eq!(count(&path, "durable_operation_outcomes"), 0);
-        assert_eq!(count(&path, "durable_journal_facts"), 3);
+        assert_eq!(count(&path, "durable_journal_facts"), base + 3);
     }
     let fresh = accept(&d, fx, "fresh").await;
     assert_eq!(fresh.op().get(), op.get() + 1);
@@ -231,6 +234,7 @@ async fn expiry_insert_failure_rolls_back_retirement_and_original_owner() {
     let path = db("expiry-failure");
     let d = open(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let h = accept(&d, fx, "still-live").await;
     d.write(move |tx| tx.finish(h, Outcome::Succeeded(Some(b"held"))))
         .await
@@ -242,7 +246,7 @@ async fn expiry_insert_failure_rolls_back_retirement_and_original_owner() {
     sql.execute_batch("DROP TRIGGER fail_expiry").unwrap();
     assert_eq!(d.counters().live_operations, 1);
     assert_eq!(count(&path, "durable_operation_outcomes"), 0);
-    assert_eq!(count(&path, "durable_journal_facts"), 2);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 2);
     assert!(matches!(
         d.write(move |tx| tx.accept(intent(fx, b"still-live")))
             .await
@@ -260,6 +264,7 @@ async fn explicit_range_is_atomic_across_the_expiry_batch_boundary() {
     let path = db("expiry-wide");
     let d = open(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     for n in 0..257 {
         let h = accept(&d, fx, &format!("old-{n}")).await;
         d.write(move |tx| tx.finish(h, Outcome::Succeeded(None)))
@@ -278,7 +283,7 @@ async fn explicit_range_is_atomic_across_the_expiry_batch_boundary() {
         .await
         .is_err());
     assert_eq!(d.counters().live_operations, 257);
-    assert_eq!(count(&path, "durable_journal_facts"), 514);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 514);
     assert_eq!(count(&path, "durable_operations"), 0);
     sql.execute_batch("DROP TRIGGER fail_tail").unwrap();
     let report = d
@@ -291,7 +296,7 @@ async fn explicit_range_is_atomic_across_the_expiry_batch_boundary() {
     d.close();
     let d = open(&path);
     // Two retirement ranges (256 + 1) share a single multi-row INSERT.
-    assert_eq!(count(&path, "durable_journal_facts"), 516);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 516);
     for n in [0, 255, 256] {
         assert!(matches!(
             d.write(move |tx| tx.accept(intent(fx, format!("old-{n}").as_bytes())))

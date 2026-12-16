@@ -21,24 +21,43 @@ pub(crate) enum Context {
 }
 
 fn effect(c: &Connection, job: &str) -> Result<Option<StoredEffect>> {
-    let mut query = c
-        .prepare(
-            "SELECT e.id,e.task_id,j.message_id FROM task_effect_links l
+    let found = if let Some(index) = super::journal::installed(c) {
+        let Some(id) = index.unique("provider_job", job)? else {
+            return Ok(None);
+        };
+        let message = match crate::messages::journal::providers::job(c, job)? {
+            Some(v) => v.message,
+            None => c
+                .query_row(
+                    "SELECT message_id FROM provider_jobs WHERE id=?1",
+                    [job],
+                    |r| r.get(0),
+                )
+                .map_err(|_| Error::storage())?,
+        };
+        let task = index.task(&id)?;
+        vec![(id, task, message)]
+    } else {
+        let mut query = c
+            .prepare(
+                "SELECT e.id,e.task_id,j.message_id FROM task_effect_links l
          JOIN task_effects e ON e.id=l.effect_id JOIN provider_jobs j ON j.id=l.resource_id
          WHERE l.kind='provider_job' AND l.resource_id=?1 LIMIT 2",
-        )
-        .map_err(|_| Error::storage())?;
-    let found = query
-        .query_map([job], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
+            )
+            .map_err(|_| Error::storage())?;
+        let found = query
+            .query_map([job], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|_| Error::storage())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Error::storage())?;
+        found
+    };
     if found.is_empty() {
         return Ok(None);
     }
@@ -122,6 +141,7 @@ pub(crate) fn reply(
     job: &str,
     body: &str,
     store: &Store,
+    settlement: Option<crate::messages::journal::providers::Progress>,
 ) -> Result<Option<String>> {
     let Some(saved) = effect(c, job)? else {
         return Ok(None);
@@ -150,6 +170,7 @@ pub(crate) fn reply(
         c,
         actor,
         tasks::native_reply::Input {
+            settlement,
             request_id: &request_id,
             conversation_id,
             reply_to: message_id,

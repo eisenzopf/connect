@@ -149,7 +149,7 @@ impl Store {
                 "Telephone movement was already attempted",
             ));
         }
-        let confirmed:u32=c.query_row("SELECT count(*) FROM telephone_replacement_phases s JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.runtime_epoch=?2 AND s.observation_json IS NOT NULL",params![p.record,p.runtime],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let confirmed:u32=c.query_row("SELECT count(*) FROM telephone_replacement_phases s JOIN current_native_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.runtime_epoch=?2 AND s.observation_json IS NOT NULL",params![p.record,p.runtime],|r|r.get(0)).map_err(|_|Error::storage())?;
         if confirmed != 3 {
             return Err(Error::new(
                 "not-ready",
@@ -215,7 +215,7 @@ impl Store {
         local_owner(self, &p.owner, &p.runtime)?;
         let expected = crate::provisioning::canonical_json(&attempt.snapshot.expected_movement)?;
         let exact: bool=c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM telephone_replacement_commits t JOIN native_replacements n ON n.operation_record_id=t.operation_record_id JOIN operations o ON o.record_id=t.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=t.operation_record_id WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5 AND n.runtime_epoch=?2 AND n.reservation_id=?6 AND n.plan_digest=?7 AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id AND s.started=1 AND s.observation_json IS NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='submitting' AND e.provider_ref IS NULL AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?8 AND o.state='preparing' AND o.cancel_requested=0 AND o.worker_runtime=?9 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?10 AND n.expires_at>?10)",
+            "SELECT EXISTS(SELECT 1 FROM telephone_replacement_commits t JOIN native_replacements n ON n.operation_record_id=t.operation_record_id JOIN current_native_operations o ON o.record_id=t.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id AND s.phase='commit' JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=t.operation_record_id WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5 AND n.runtime_epoch=?2 AND n.reservation_id=?6 AND n.plan_digest=?7 AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id AND s.started=1 AND s.observation_json IS NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='submitting' AND e.provider_ref IS NULL AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?8 AND o.state='preparing' AND o.cancel_requested=0 AND o.worker_runtime=?9 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?10 AND n.expires_at>?10)",
             params![p.record,p.runtime,attempt.attempt,attempt.effect,attempt.descriptor,p.reservation,p.hash,expected,self.transition_runtime,crate::now()],|row|row.get(0)
         ).map_err(|_|Error::storage())?;
         if !exact || crate::now() >= attempt.original_until {

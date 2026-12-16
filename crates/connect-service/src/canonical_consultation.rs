@@ -56,7 +56,10 @@ impl Job {
         mut plan: impl FnMut() -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         loop {
-            let candidate = retry_metadata(&runtime.stop, || std::future::ready(plan())).await?;
+            let candidate = retry_metadata(&runtime.media.store, &runtime.stop, || {
+                std::future::ready(plan())
+            })
+            .await?;
             if candidate.is_some() {
                 return Ok(candidate);
             }
@@ -130,7 +133,7 @@ impl Runtime {
                 .await;
             if let Err(error)=result {
                 if error.code=="unsupported-media-profile" {
-                    let recorded=retry_metadata(&runtime.stop,|| {
+                    let recorded=retry_metadata(&runtime.media.store, &runtime.stop,|| {
                         let store=runtime.media.store.clone();
                         let credential=credential.clone();let command=command.clone();
                         store_call(move||store.fail_native_consultation_preflight(&credential,command))
@@ -260,7 +263,9 @@ impl Runtime {
             expected_revision: self.core.audio_audience_revision(&sid).map_err(denied)?,
             primary: rvoip_core::ids::ConnectionId::from_string(primary.runtime_connection_id()),
             remote: rvoip_core::ids::ConnectionId::from_string(remote.runtime_connection_id()),
-            consultant: rvoip_core::ids::ConnectionId::from_string(candidate.runtime_connection_id()),
+            consultant: rvoip_core::ids::ConnectionId::from_string(
+                candidate.runtime_connection_id(),
+            ),
             hold_source: None,
         };
         let plan = if let Some(previous) = read.predecessor_handoff_record() {
@@ -300,7 +305,7 @@ impl Runtime {
         {
             return self.settle_consultation(&record).await;
         }
-        let origin = retry_metadata(&self.stop, || {
+        let origin = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let credential = credential.clone();
             let command = command.clone();
@@ -341,7 +346,7 @@ impl Runtime {
             if let Err(error) = result {
                 let cleanup = tokio_util::sync::CancellationToken::new();
                 let code = error.code.clone();
-                let recorded = retry_metadata(&cleanup, || {
+                let recorded = retry_metadata(&self.media.store, &cleanup, || {
                     let store = self.media.store.clone();
                     let origin = origin.clone();
                     let code = code.clone();
@@ -381,30 +386,14 @@ impl Runtime {
         // retry only this fresh read, never begin or the Core submission.
         let preparation = Arc::new(lease.preparation());
         let started = async {
-        let read_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let read = loop {
-            match self.media.store.native_consultation_attempt_read(&lease) {
-                Ok(read) => break read,
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable"
-                    ) && tokio::time::Instant::now() < read_deadline =>
-                {
-                    tokio::select! {
-                        _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                        _ = tokio::time::sleep(Duration::from_millis(20)) => {}
-                    }
-                }
-                Err(error) => {
-                    tracing::debug!(target:"connect_service::canonical_consultation",code=%error.code,detail=%error.message,"Native consultation attempt read refused");
-                    return Err(error);
-                }
-            }
-        };
-        let store = self.media.store.clone();
-        store_call(move || store.begin_native_consultation(lease, read)).await
-        }.await;
+            let read = retry_metadata(&self.media.store, &self.stop, || {
+                std::future::ready(self.media.store.native_consultation_attempt_read(&lease))
+            })
+            .await?;
+            let store = self.media.store.clone();
+            store_call(move || store.begin_native_consultation(lease, read)).await
+        }
+        .await;
         let (attempt, read) = match started {
             Ok(value) => value,
             Err(error) => {
@@ -412,7 +401,7 @@ impl Runtime {
                 // a durable started=0 preparation, even if the begin's commit
                 // outcome was uncertain or its execution grant is now gone.
                 let cleanup = tokio_util::sync::CancellationToken::new();
-                let settled = retry_metadata(&cleanup, || {
+                let settled = retry_metadata(&self.media.store, &cleanup, || {
                     let store = self.media.store.clone();
                     let proof = preparation.clone();
                     store_call(move || store.settle_native_consultation_preparation(&proof))
@@ -425,15 +414,16 @@ impl Runtime {
             }
         };
         let private_seal = if read.private_selection_is_native() {
-            let seal = loop {
-                match self.media.store.seal_native_private_consultation(&attempt, &read) {
-                    Ok(seal) => break Ok(seal),
-                    Err(error) if error.code == "authority-busy" && read.current() && !self.stop.is_cancelled() => {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                    Err(error) => break Err(error),
-                }
-            };
+            let seal = retry_metadata(&self.media.store, &self.stop, || {
+                std::future::ready(if read.current() {
+                    self.media
+                        .store
+                        .seal_native_private_consultation(&attempt, &read)
+                } else {
+                    Err(Error::forbidden())
+                })
+            })
+            .await;
             match seal {
                 Ok(seal) => Some(seal),
                 Err(error) => {
@@ -547,7 +537,9 @@ impl Runtime {
         // A recording retry never performs another Core call or reacquires an
         // obsolete command grant. Readers were dropped above.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut events = MovementWait::new(&self.media.store);
         loop {
+            events.arm()?;
             let store = self.media.store.clone();
             let proof = receipt.clone();
             match store_call(move || store.record_native_consultation_applied(&proof)).await {
@@ -556,7 +548,7 @@ impl Runtime {
                     if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
                         && tokio::time::Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_millis(10)).await
+                    tokio::select! {biased;_=tokio::time::sleep_until(deadline)=>return Err(e),_=events.changed(true)=>()}
                 }
                 Err(e) => return Err(e),
             }
@@ -597,7 +589,9 @@ impl Runtime {
         let enrollment = session_owner.as_ref().filter(|_| failure.is_none());
         let installing = enrollment.and_then(|owner| owner.begin());
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut events = MovementWait::new(&self.media.store);
         loop {
+            events.arm()?;
             let store = self.media.store.clone();
             let proof = receipt.clone();
             let result = store_call(move || match failure {
@@ -614,13 +608,13 @@ impl Runtime {
                     if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
                         && tokio::time::Instant::now() < deadline =>
                 {
-                    tokio::time::sleep(Duration::from_millis(10)).await
+                    tokio::select! {biased;_=tokio::time::sleep_until(deadline)=>return Err(e),_=events.changed(true)=>()}
                 }
                 Err(e) => return Err(e),
             }
         }
         if failure.is_none() {
-            retry_metadata(&self.stop, || {
+            retry_metadata(&self.media.store, &self.stop, || {
                 let media = self.media.clone();
                 let record = record.to_owned();
                 store_call(move || media.promote_active_private_routes(&record))
@@ -632,7 +626,7 @@ impl Runtime {
                     "Could not renew the decoded consultation's private RTP routes");
             })?;
             if let (Some(enrollment), Some(installing)) = (enrollment, installing) {
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     self.install_consultation_owner(session.as_str(), record, enrollment)
                 })
                 .await
@@ -688,9 +682,107 @@ pub(super) fn store_call<T: Send + 'static>(
     }
 }
 
+/// Sample before looking at readiness. Allow one fresh lookup for a
+/// contention race. Further reads require a new event or a guard release.
+/// Subscribe to guard releases only after dropping our own guards.
+pub(super) enum MovementWait<'a> {
+    Store {
+        store: &'a connect_store::Store,
+        cursor: Option<connect_store::NativeWorkCursor>,
+        rechecked: bool,
+        refused: rvoip_core::staged_streams::metadata_release::Refused,
+    },
+    #[cfg(test)]
+    Inject(bool),
+}
+impl<'a> MovementWait<'a> {
+    pub(super) fn new(store: &'a connect_store::Store) -> Self {
+        Self::Store {
+            store,
+            cursor: None,
+            rechecked: false,
+            refused: Default::default(),
+        }
+    }
+    pub(super) fn arm(&mut self) -> Result<()> {
+        match self {
+            Self::Store { store, cursor, .. } => {
+                if let Some(c) = cursor {
+                    c.begin_scan()
+                } else {
+                    *cursor = Some(store.movement_cursor()?)
+                }
+            }
+            #[cfg(test)]
+            Self::Inject(_) => (),
+        }
+        Ok(())
+    }
+    /// Record only locks refused by this turn. A release before the future
+    /// yields remains visible through the lock's generation.
+    pub(super) fn turn_sync<T>(&mut self, call: impl FnOnce() -> T) -> T {
+        let (value, held) = rvoip_core::staged_streams::metadata_release::recording(call);
+        match self {
+            Self::Store { refused, .. } => *refused = held,
+            #[cfg(test)]
+            Self::Inject(_) => (),
+        }
+        value
+    }
+    pub(super) async fn turn<F: std::future::Future>(&mut self, call: F) -> F::Output {
+        let (value, held) =
+            rvoip_core::staged_streams::metadata_release::recording_async(call).await;
+        match self {
+            Self::Store { refused, .. } => *refused = held,
+            #[cfg(test)]
+            Self::Inject(_) => (),
+        }
+        value
+    }
+    pub(super) async fn changed(&mut self, contention: bool) {
+        match self {
+            Self::Store {
+                store,
+                cursor,
+                rechecked,
+                refused,
+            } => {
+                if !refused.is_empty() {
+                    std::mem::take(refused).released().await;
+                    *rechecked = false;
+                    return;
+                }
+                let Some(changes) = cursor.as_mut() else {
+                    return std::future::pending().await;
+                };
+                if !contention {
+                    changes.changed().await;
+                    return;
+                }
+                if !*rechecked {
+                    *rechecked = true;
+                    tokio::task::yield_now().await;
+                    return;
+                }
+                tokio::select! {_=changes.changed()=>(),_=store.movement_released()=>()}
+                *rechecked = false;
+            }
+            #[cfg(test)]
+            Self::Inject(immediate) => {
+                if !*immediate {
+                    std::future::pending().await
+                } else {
+                    tokio::task::yield_now().await
+                }
+            }
+        }
+    }
+}
+
 // Only pre-submission planning or idempotent refusal recording belongs here.
 // Begin and Core submission must never be wrapped in this retry helper.
 pub(super) async fn retry_metadata<T, F, Fut>(
+    store: &connect_store::Store,
     stop: &tokio_util::sync::CancellationToken,
     mut call: F,
 ) -> Result<T>
@@ -699,11 +791,13 @@ where
     Fut: std::future::Future<Output = Result<T>>,
 {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut events = MovementWait::new(store);
     loop {
+        events.arm()?;
         if stop.is_cancelled() {
             return Err(Error::forbidden());
         }
-        match call().await {
+        match events.turn(call()).await {
             Ok(value) => return Ok(value),
             Err(error)
                 if matches!(
@@ -711,7 +805,7 @@ where
                     "authority-busy" | "storage-unavailable"
                 ) && tokio::time::Instant::now() < deadline =>
             {
-                tokio::select! {_=stop.cancelled()=>return Err(Error::forbidden()),_=tokio::time::sleep(Duration::from_millis(20))=>{}}
+                tokio::select! {biased; _=stop.cancelled()=>return Err(Error::forbidden()),_=tokio::time::sleep_until(deadline)=>return Err(error),_=events.changed(true)=>{}}
             }
             Err(error) => return Err(error),
         }

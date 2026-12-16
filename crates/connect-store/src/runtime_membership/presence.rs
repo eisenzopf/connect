@@ -109,6 +109,19 @@ impl Session {
     /// The directory writer runs this only after the exact ticket settled.
     /// Installation happens before the old physical lifetime is continued.
     pub(super) fn transfer_presence(&self, next: Option<&Session>, withdrawals: &mut Withdrawals) {
+        if self
+            .closing_hosts
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            if let Some(new) = next.filter(|s| {
+                self.id == s.id
+                    && self.tenant == s.tenant
+                    && self.view.conversation_k == s.view.conversation_k
+            }) {
+                new.closing_hosts
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
         let compatible = next.filter(|new| {
             self.id == new.id
                 && self.tenant == new.tenant

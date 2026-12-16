@@ -78,12 +78,150 @@ pub(in crate::session_runtime::membership_journal) struct Children {
 
 impl Children {
     // A live cut can prove that this owner never issued the next child.
-    // Recovery after restart has no such proof.
+    // Across restart only the authenticated attempt journal can do so.
     pub(super) fn same_cut(&self, dir: &Arc<Directory>) -> bool {
         self.resumed.is_none()
             && self.directory.ptr_eq(&Arc::downgrade(dir))
             && self.generation == dir.generation.load(MemoryOrder::Acquire)
             && dir.provisioning.as_ref().is_some_and(|p| p.current())
+    }
+}
+
+/// Verified original cut, independent of any physical slot or old grants.
+/// Only Ordered::restore publishes this after all Session subjects replay.
+pub(in crate::session_runtime::membership_journal) struct Recovered {
+    pub(super) first: Entry,
+    pub(super) plan: Plan,
+    pub(super) joined: Vec<(Child, i64)>,
+    pub(super) revisions: BTreeMap<SessionId, u64>,
+}
+
+impl Recovered {
+    pub(super) fn bind(
+        &self,
+        writer: &Writer,
+        command: &Command,
+        guard: &Guard,
+    ) -> Result<Children, Refusal> {
+        let dir = &command.directory;
+        let _cut = dir
+            .receipts
+            .clone()
+            .try_write_owned()
+            .map_err(|_| Refusal::Unavailable)?;
+        let original = Reservation::verified(&writer.journal, &self.first.fact)?;
+        let scope = &self.plan.scope;
+        let actor = dir.active_member(command.actor.identity.as_str())?;
+        if !guard()
+            || command.actor.identity != scope.actor
+            || command.epoch != scope.epoch
+            || actor.membership_epoch != scope.epoch
+            || command.operation != scope.original.id.as_str()
+            || command.options != original.options
+            || dir.closed
+            || dir.tenant != scope.tenant
+            || dir.conversation != scope.conversation
+            || dir.tenant_k != self.first.fact.tenant_k
+            || dir.conversation_k != scope.conversation_key
+            || dir.revision() != self.plan.revision
+            || original.roster.iter().any(|member| {
+                dir.member(&member.identity) != Ok(member)
+                    || dir.active_member(&member.identity).is_err()
+            })
+        {
+            return Err(Refusal::Forbidden);
+        }
+        let issued = self
+            .joined
+            .iter()
+            .map(|(child, _)| child.session.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut requests = Vec::new();
+        for child in &self.plan.children {
+            if issued.contains(&child.session) {
+                continue;
+            }
+            let key = i64::try_from(child.generation).map_err(|_| Refusal::WrongScope)?;
+            // Only the complete verified catalog proves no external attempt.
+            // An unanswered attempt can be resolved only by its own owner.
+            if writer.end_unresolved(dir.tenant_k, key) {
+                return Err(Refusal::Unavailable);
+            }
+            let slot = writer
+                .runtime
+                .resolve(&SessionKey {
+                    tenant: dir.tenant.clone(),
+                    session: child.session.clone(),
+                })
+                .map_err(|_| Refusal::Unavailable)?;
+            let view = writer
+                .views
+                .session(child.session.as_str())
+                .ok_or(Refusal::Unavailable)?;
+            if view.conversation_id != dir.conversation.as_str()
+                || crate::canonical_sessions::terminal(&view.state)
+                || self.revisions.get(&child.session) != Some(&view.topology_revision)
+                || writer.runtime.membership_address(slot, &dir.owner)?
+                    != [dir.tenant_k, dir.conversation_k, key]
+            {
+                return Err(Refusal::WrongScope);
+            }
+            let mut request = Request {
+                operation_id: child.operation.as_str().into(),
+                conversation_id: view.conversation_id,
+                session_id: child.session.as_str().into(),
+                expected_revision: Some(view.topology_revision),
+                by_participant: None,
+                action: end_action(&original.options),
+            };
+            request.normalize().map_err(|_| Refusal::InvalidRequest)?;
+            requests.push((child.clone(), request, slot));
+        }
+        if requests.is_empty() || requests.len() + self.joined.len() != self.plan.children.len() {
+            return Err(Refusal::WrongState);
+        }
+        // The archived owner cannot issue anything. Re-enroll the original
+        // cut on the live owner using the normal v3 guards and exact receipts.
+        let mut owner = dir.owner.lock().map_err(|_| Refusal::Unavailable)?;
+        let Next::Reserve(ticket) = owner.start_close(
+            scope.clone(),
+            Some(self.plan.revision),
+            guard(),
+            self.plan.children.clone(),
+            command.capacity,
+        )?
+        else {
+            return Err(Refusal::WrongState);
+        };
+        let Next::EndOwned(ticket) =
+            owner.observe_close(&ticket, Observation::Admitted(self.first.seq))?
+        else {
+            return Err(Refusal::WrongState);
+        };
+        let mut releases = Vec::with_capacity(self.plan.children.len());
+        for (child, seq) in &self.joined {
+            let Next::Pending = owner.observe_close(
+                &ticket,
+                Observation::Joined {
+                    child: child.clone(),
+                    release_sequence: *seq,
+                },
+            )?
+            else {
+                return Err(Refusal::WrongState);
+            };
+            releases.push(*seq);
+        }
+        Ok(Children {
+            reservation: original,
+            ticket,
+            first: self.first.clone(),
+            requests,
+            releases,
+            resumed: None,
+            directory: Arc::downgrade(dir),
+            generation: dir.generation.load(MemoryOrder::Acquire),
+        })
     }
 }
 
@@ -282,6 +420,7 @@ impl Writer {
             dir.conversation.as_str().into(),
             Record {
                 scope: ticket.plan().scope.clone(),
+                expected_revision: command.options.expected_revision,
                 status: connect_store::RuntimeConversationClose::Closing,
                 finalize: None,
             },
@@ -320,6 +459,21 @@ impl Writer {
         command: Command,
     ) -> Result<Next, Refusal> {
         self.close_mounted(command, None).await
+    }
+
+    // The standalone writer has no Store or physical host. Exercise the
+    // rebind at the same boundary as a new admission for the original scope.
+    #[cfg(test)]
+    pub(in crate::session_runtime::membership_journal) async fn resume_standalone(
+        &self,
+        command: Command,
+    ) -> Result<Next, Refusal> {
+        assert!(!self.host.installed());
+        let guard = command.guard(self.clock);
+        match self.reserve_close(&command, &guard)? {
+            Err(Next::Pending) => self.finish_recovered(&command, guard, true).await,
+            _ => Err(Refusal::WrongState),
+        }
     }
 
     pub(super) async fn close_mounted(
@@ -427,9 +581,17 @@ impl Writer {
         guard: Guard,
         mut work: Children,
     ) -> Result<Next, Refusal> {
-        let total = work.requests.len();
+        let total = work.ticket.plan().children.len();
+        let previous = total
+            .checked_sub(work.requests.len())
+            .ok_or(Refusal::WrongScope)?;
         while work.releases.len() < total {
-            let (child, request, reserved_slot) = work.requests[work.releases.len()].clone();
+            let index = work
+                .releases
+                .len()
+                .checked_sub(previous)
+                .ok_or(Refusal::WrongScope)?;
+            let (child, request, reserved_slot) = work.requests[index].clone();
             let key = SessionKey {
                 tenant: command.directory.tenant.clone(),
                 session: child.session.clone(),

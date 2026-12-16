@@ -9,6 +9,14 @@ pub(crate) fn peer_signing_key(
     key_id: &str,
     algorithm: &str,
 ) -> Result<PeerSigningKey> {
+    if let Some((meta, key)) =
+        crate::identity::direct::Directory::signed(c, credential_id, key_id, algorithm, None)?
+    {
+        if meta.tenant_id != tenant {
+            return Err(Error::forbidden());
+        }
+        return Ok(key);
+    }
     let key = [credential_id, tenant, key_id, algorithm];
     Ok(current_key(c, key)?.key)
 }
@@ -60,7 +68,7 @@ fn current_key(c: &Connection, lookup: [&str; 4]) -> Result<BoundKey> {
             "SELECT k.identity_id,k.device_id,k.algorithm,k.public_key,k.not_before,k.expires_at,
                     cr.issued_at,cr.expires_at,d.kind,d.platform
              FROM peer_signing_keys k
-             JOIN credential_signing_keys b ON b.key_id=k.key_id
+             JOIN issued_signing_bindings b ON b.key_id=k.key_id
              JOIN credentials cr ON cr.id=b.credential_id AND cr.identity_id=k.identity_id
              JOIN identities i ON i.id=k.identity_id AND i.tenant_id=k.tenant_id
              JOIN devices d ON d.id=k.device_id AND d.identity_id=k.identity_id AND d.tenant_id=k.tenant_id
@@ -131,4 +139,127 @@ fn the_bound_key_is_valid_only_for_the_intersection_of_both_intervals() {
         row.issued_at = invalid;
         assert!(!row.current_at(5));
     }
+}
+
+/// Installed public verification material. The generation includes the
+/// binding, device, credential and key. Timestamps remain live conditions.
+pub(crate) struct SigningGrant {
+    bound: BoundKey,
+    proof: crate::RuntimeCredentialWitness,
+}
+impl SigningGrant {
+    pub(crate) fn witness(&self) -> crate::RuntimeCredentialWitness {
+        self.proof.clone()
+    }
+
+    pub(crate) fn authorize(
+        &self,
+        meta: &CredentialMetadata,
+        id: &str,
+        algorithm: &str,
+        device: Option<&crate::PeerDeviceClaim>,
+    ) -> Result<PeerSigningKey> {
+        let key = &self.bound.key;
+        if !self.proof.current()
+            || !self.bound.current_at(now())
+            || meta.actor.identity_id != key.identity_id
+            || key.algorithm.as_str() != algorithm
+            || self.bound.issued_at != meta.issued_at
+            || self.bound.expires_at != meta.actor.expires_at
+            || device.is_some_and(|d| {
+                d.id != key.device_id
+                    || d.kind != self.bound.kind
+                    || d.platform != self.bound.platform
+            })
+            || meta.enrollment.as_ref().is_some_and(|e| {
+                e.key_id != id || e.device_id != key.device_id || e.identity_id != key.identity_id
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(key.clone())
+    }
+}
+type Keys = std::collections::HashMap<String, SigningGrant>;
+/// Rebuild a completed enrollment during activation or after a provisioning
+/// change. Its old admission witness may already be withdrawn. Requalify
+/// against the current Device, credential binding and key in the ordered fold.
+pub(crate) fn enrollment_key(
+    directory: &crate::provisioning::resources::Directory,
+    actor: &Actor,
+    tenant: &str,
+    id: &str,
+    algorithm: SigningAlgorithm,
+) -> Result<PeerSigningKey> {
+    let key = directory
+        .keys_for(&actor.credential_id)?
+        .into_iter()
+        .find(|key| key.id == id)
+        .ok_or_else(Error::forbidden)?;
+    let at = now();
+    if key.device.identity != actor.identity_id
+        || key.device.tenant != tenant
+        || key.algorithm != algorithm
+        || key.not_before > at
+        || key.expires <= at
+        || actor.expires_at <= at
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(PeerSigningKey {
+        identity_id: key.device.identity,
+        device_id: key.device.spec.id,
+        algorithm: key.algorithm,
+        public_key: key.public_key,
+        not_before: key.not_before,
+        expires_at: key.expires,
+    })
+}
+
+/// One credential can carry an enrolled key and an independent administrator
+/// binding. A duplicate logical key is a crossed provisioning decision.
+pub(crate) fn attach_issued(
+    keys: &mut Keys,
+    owner: &std::sync::Arc<crate::InstallationOwnership>,
+    meta: &CredentialMetadata,
+    directory: &crate::provisioning::resources::Directory,
+) -> Result<()> {
+    for key in directory.keys_for(&meta.actor.credential_id)? {
+        if key.device.identity != meta.actor.identity_id || key.device.tenant != meta.tenant_id {
+            return Err(Error::storage());
+        }
+        if meta
+            .enrollment
+            .as_ref()
+            .is_some_and(|e| e.device_id != key.device.spec.id || e.key_id != key.id)
+        {
+            continue;
+        }
+        let proof = crate::peer_authority::credential_witness::issued_key(
+            owner,
+            &meta.actor.credential_id,
+            &key.id,
+            &key.device.spec.id,
+            &meta.actor.identity_id,
+            meta.actor.expires_at.min(key.expires),
+        )?;
+        let bound = BoundKey {
+            key: PeerSigningKey {
+                identity_id: key.device.identity,
+                device_id: key.device.spec.id,
+                algorithm: key.algorithm,
+                public_key: key.public_key,
+                not_before: key.not_before,
+                expires_at: key.expires,
+            },
+            issued_at: meta.issued_at,
+            expires_at: meta.actor.expires_at,
+            kind: key.device.spec.kind,
+            platform: key.device.spec.platform,
+        };
+        if keys.insert(key.id, SigningGrant { bound, proof }).is_some() {
+            return Err(Error::storage());
+        }
+    }
+    Ok(())
 }

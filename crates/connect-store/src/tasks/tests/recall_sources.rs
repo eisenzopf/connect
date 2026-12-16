@@ -60,6 +60,7 @@ fn artifact(f: &Fixture, id: &str, expires_at: Option<i64>) -> Artifact {
 #[test]
 fn artifact_recall_uses_current_state_and_never_returns_bytes_or_server_paths() {
     let f = Fixture::new();
+    let _writer = crate::artifacts::bind_test_writer(&f.store, &[&f.owner]);
     let ready = artifact(&f, "ready", None);
     let expired = artifact(&f, "expired", Some(f.now + 60));
     let deleted = artifact(&f, "deleted", None);
@@ -138,6 +139,7 @@ fn artifact_recall_uses_current_state_and_never_returns_bytes_or_server_paths() 
 #[test]
 fn symlink_artifact_is_unavailable_without_following_the_file() {
     let f = Fixture::new();
+    let _writer = crate::artifacts::bind_test_writer(&f.store, &[&f.owner]);
     let a = artifact(&f, "symlink", None);
     let blob = f.store.blob_directory.join(format!("{}.blob", a.id));
     std::fs::remove_file(&blob).unwrap();
@@ -146,6 +148,7 @@ fn symlink_artifact_is_unavailable_without_following_the_file() {
     std::os::unix::fs::symlink(&outside, &blob).unwrap();
     let task = f.task();
     let (sources, _, _) = page(f.run(&request(&task, None, 100)).unwrap());
+    assert!(!sources.is_empty());
     assert!(sources
         .iter()
         .all(|s| s.source_id == a.id && s.state == "unavailable" && s.body.is_none()));

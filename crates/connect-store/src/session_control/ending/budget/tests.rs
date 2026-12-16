@@ -61,6 +61,11 @@ impl Fixture {
         );
         let writer = Connection::open(&path).unwrap();
         assert!(register_runtime_journal_writer(&writer));
+        crate::membership::journal::register(
+            &writer,
+            &std::sync::Arc::downgrade(&store.require_runtime_owner().unwrap()),
+        )
+        .unwrap();
         let used: u64 = writer
             .query_row(
                 "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
@@ -126,6 +131,17 @@ fn warm_permits_cover_both_holds_and_the_single_immediate_append_without_sql() {
     assert_eq!(b.append(&tx, 1, &[], None).unwrap(), 0);
     assert_eq!(SQL.get(), 0, "warm holds and acceptance need no SQL reads");
     assert_eq!(append_runtime_journal_in(&tx, &[f.row]).unwrap(), 1);
+    let address: (String, u64) = tx
+        .query_row(
+            "SELECT recipient_participant_id, recipient_epoch FROM journal WHERE id='offer-accept'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        address,
+        (f.member.participant_id.clone(), f.member.membership_epoch)
+    );
     assert!(matches!(
         b.reserve_replace(&tx, OpKey::from_raw(4), 1, 1, 3),
         Err(Error::Busy)
@@ -144,6 +160,110 @@ fn warm_permits_cover_both_holds_and_the_single_immediate_append_without_sql() {
         "an unowned commit forces a fresh capacity check"
     );
     tx.commit().unwrap();
+}
+
+#[test]
+fn installed_counters_transfer_once_and_unwind_both_rollback_boundaries() {
+    const ISOLATED: &str = "CONNECT_TEST_ISOLATED_OCCUPANCY";
+    if std::env::var_os(ISOLATED).is_none() {
+        let test = concat!(
+            module_path!(),
+            "::installed_counters_transfer_once_and_unwind_both_rollback_boundaries"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--test-threads=1"])
+            .env(ISOLATED, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    let mut f = Fixture::new(3);
+    let _config = config(&f.store);
+    let book = &f.limits.book;
+    let before = book.occupancy().unwrap().unwrap();
+    let spent = (before.0 + 1, before.1);
+    let rows = std::slice::from_ref(&f.row);
+    {
+        let mut writer = f.store.connection_for_local_mutation().unwrap();
+        let tx = writer.transaction_with_behavior(Immediate).unwrap();
+        let mark = f.store.authority_writer_boundary.operation_mark().unwrap();
+        tx.execute_batch("SAVEPOINT quota").unwrap();
+        assert_eq!(append_runtime_journal_in(&tx, rows).unwrap(), 1);
+        assert_eq!(book.occupancy().unwrap(), Some(spent));
+        assert_eq!(append_runtime_journal_in(&tx, rows).unwrap(), 0);
+        assert_eq!(book.occupancy().unwrap(), Some(spent));
+        tx.execute_batch("ROLLBACK TO quota; RELEASE quota")
+            .unwrap();
+        f.store
+            .authority_writer_boundary
+            .restore_operations(mark)
+            .unwrap();
+        assert_eq!(book.occupancy().unwrap(), Some(before));
+        assert_eq!(append_runtime_journal_in(&tx, rows).unwrap(), 1);
+        tx.rollback().unwrap();
+    }
+    assert_eq!(book.occupancy().unwrap(), Some(before));
+    assert_eq!(f.store.append_runtime_journal(rows).unwrap(), 1);
+    assert_eq!(book.occupancy().unwrap(), Some(spent));
+    assert_eq!(crate::tasks::budget::restore(&f.writer).unwrap(), spent);
+
+    thread_local! { static SQL: Cell<u64> = const { Cell::new(0) }; }
+    f.writer.trace(Some(|_| SQL.set(SQL.get() + 1)));
+    let tx = f.writer.transaction_with_behavior(Immediate).unwrap();
+    SQL.set(0);
+    f.limits
+        .reserve_replace(&tx, OpKey::from_raw(1), 1, 3, 1)
+        .unwrap();
+    assert!(matches!(
+        f.limits.reserve_replace(&tx, OpKey::from_raw(2), 1, 1, 2),
+        Err(Error::Busy)
+    ));
+    assert_eq!(
+        SQL.get(),
+        0,
+        "even the first permit miss uses resident occupancy"
+    );
+    tx.commit().unwrap();
+}
+
+#[test]
+fn dropped_application_group_restores_the_exact_delivery_and_receipt_allowance() {
+    let mut f = Fixture::new(3);
+    let _config = config(&f.store);
+    f.store.limits.operation_receipts = crate::tasks::budget::restore(&f.writer).unwrap().1 + 1;
+    let mut writer = f.store.connection_for_local_mutation().unwrap();
+    for _ in 0..2 {
+        let tx =
+            durable::MovementTransaction::new(writer.transaction_with_behavior(Immediate).unwrap());
+        let receipt = f.store.reserve_application_receipt(&tx).unwrap();
+        let deliveries = f.store.reserve_journal_deliveries(&tx, 3).unwrap();
+        assert_eq!(pending(&tx), (3, 1));
+        assert_eq!(
+            f.store.reserve_application_receipt(&tx).err().unwrap().code,
+            "capacity-exceeded"
+        );
+        assert_eq!(
+            f.store
+                .reserve_journal_deliveries(&tx, 1)
+                .err()
+                .unwrap()
+                .code,
+            "capacity-exceeded"
+        );
+        drop(tx);
+        drop(deliveries);
+        drop(receipt);
+        assert_eq!(pending(&writer), (0, 0));
+    }
 }
 
 #[test]

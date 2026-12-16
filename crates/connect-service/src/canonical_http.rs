@@ -5,6 +5,15 @@ use rvoip_uctp::v2::{scope_policy, Envelope, Scope};
 use serde_json::json;
 use std::sync::Arc;
 
+/// Held only by the invoking request. The final serialization boundary
+/// must still own the same issuer and receipt visibility generation.
+#[derive(Default)]
+pub(crate) struct ReplyAuthority {
+    pub(crate) credential: Option<connect_store::RuntimeHttpCredential>,
+    pub(crate) operation: Option<connect_store::RuntimeOperationGuard>,
+    pub(crate) session: Option<connect_store::RuntimeSessionAdmission>,
+}
+
 impl Service {
     /// Binding facts must come from this installation's canonical bearer
     /// validator. They are not a signed physical-peer grant and never enter the
@@ -21,7 +30,10 @@ impl Service {
                 Some(connect_protocol::REQUIRED_SCOPE),
             )
             .await?;
-        let mut operation_guard = None;
+        let mut reply = ReplyAuthority {
+            credential: binding.http.clone(),
+            ..Default::default()
+        };
         let execute = async {
             if self
                 .assurance_policy
@@ -44,14 +56,7 @@ impl Service {
                 return Err(Error::forbidden());
             }
             CanonicalHandler::new(self.clone())
-                .execute_command(
-                    &request,
-                    credential,
-                    None,
-                    None,
-                    Some(&binding),
-                    &mut operation_guard,
-                )
+                .execute_command(&request, credential, None, None, Some(&binding), &mut reply)
                 .await
         };
         let mut frames = match execute.await {
@@ -63,7 +68,8 @@ impl Service {
         // Recheck the current credential/floor before producing the HTTP reply.
         // A committed effect remains discoverable by its original logical ID if
         // authority changes before this response can be returned.
-        let held = operation_guard
+        let held = reply
+            .operation
             .as_ref()
             .map(|guard| guard.held_credential(&self.store))
             .transpose();
@@ -138,9 +144,14 @@ impl Service {
                 },
             ));
         }
-        if operation_guard
+        if let Some(grant) = &reply.credential {
+            grant.current_metadata(&self.store)?;
+        }
+        if reply
+            .operation
             .as_ref()
             .is_some_and(|guard| !guard.current())
+            || reply.session.as_ref().is_some_and(|guard| !guard.current())
         {
             return Err(Error::forbidden());
         }

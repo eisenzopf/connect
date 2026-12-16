@@ -85,7 +85,11 @@ fn resolve(
     if !saved.wait_for_reply || conversation_id != cid || cid != &task.record.conversation_id {
         return Err(Error::forbidden());
     }
-    let linked:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM task_effect_links WHERE effect_id=?1 AND kind='message' AND resource_id=?2)",params![effect_id,message_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let linked: bool = if let Some(index) = super::journal::installed(c) {
+        index.unique("message", message_id)?.as_deref() == Some(effect_id)
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM task_effect_links WHERE effect_id=?1 AND kind='message' AND resource_id=?2)",params![effect_id,message_id],|r|r.get(0)).map_err(|_|Error::storage())?
+    };
     if !linked {
         return Err(Error::forbidden());
     }

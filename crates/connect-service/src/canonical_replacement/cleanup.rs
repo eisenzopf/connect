@@ -50,7 +50,7 @@ impl Runtime {
         let Some(uncertain) = uncertain else {
             return Ok(());
         };
-        let recorded = retry_metadata(&self.stop, || {
+        let recorded = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let uncertain = uncertain.clone();
             store_call(move || store.native_replacement_start_uncertain(&uncertain))
@@ -63,7 +63,7 @@ impl Runtime {
                 "Original uncertain Start could not be recorded");
         }
         recorded?;
-        let stopped = retry_metadata(&self.stop, || {
+        let stopped = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let uncertain = uncertain.clone();
             let absent = crate::canonical_native::Absent {

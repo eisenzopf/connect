@@ -32,6 +32,7 @@ pub trait TransitionCapacity: Send + Sync {
     fn restore_deliveries(
         &self,
         _rows: u64,
+        _application_receipts: u64,
         _holds: &mut dyn Iterator<Item = &OperationRecord>,
     ) -> Result<()> {
         Ok(())
@@ -42,6 +43,16 @@ pub trait TransitionCapacity: Send + Sync {
         Ok(())
     }
     fn rollback_deliveries(&self, _rows: u64) {}
+
+    /// Only ordinary rows actually inserted by this writer use these
+    /// debits. Addressed Session rows have their own recovery fold.
+    fn record_ordinary(&self, _rows: u64) -> Result<()> {
+        Ok(())
+    }
+    fn rollback_ordinary(&self, _rows: u64) {}
+    /// Reconstruct the ordinary occupancy on the next writer admission.
+    /// A lost acknowledgement cannot prove rollback or publication.
+    fn uncertain_ordinary(&self) {}
 
     /// Session ends use the membership journal. A writer must not admit an
     /// alternate end path without its own explicit reservation authority.
@@ -114,14 +125,22 @@ pub(crate) struct Charges {
     finished: usize,
     covered: u64,
     deliveries: u64,
+    ordinary: u64,
     unregistered: Vec<OpKey>,
+    // Publish the immutable end audience after COMMIT even if the
+    // submitting request is cancelled before the worker replies.
+    end_audience: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Charges {
     /// An unproved COMMIT cannot release an admission promise or confirm
     /// its retirement. Retain the debit until the owner rebuilds its ledger.
     pub(crate) fn uncertain(&mut self) {
-        self.budget = None;
+        if let Some(budget) = self.budget.take() {
+            if self.ordinary != 0 {
+                budget.uncertain_ordinary();
+            }
+        }
     }
 
     pub(crate) fn incomplete(&self) -> bool {
@@ -130,6 +149,9 @@ impl Charges {
 
     pub(crate) fn committed(&mut self, journal: &TransitionJournal, finished: &[OperationRecord]) {
         self.budget = None;
+        if let Some(publish) = self.end_audience.take() {
+            publish();
+        }
         if let Some(budget) = &journal.capacity {
             if !finished.is_empty() || self.retiring.is_some() {
                 budget.committed(finished, self.covered, self.retiring.map(|r| r.0));
@@ -146,6 +168,9 @@ impl Charges {
 impl Drop for Charges {
     fn drop(&mut self) {
         if let Some(budget) = self.budget.take() {
+            if self.ordinary != 0 {
+                budget.rollback_ordinary(self.ordinary);
+            }
             if self.deliveries != 0 {
                 budget.rollback_deliveries(self.deliveries);
             }
@@ -158,6 +183,19 @@ impl Drop for Charges {
 }
 
 impl Tx<'_> {
+    /// Attach the Store's prepared publication to this fresh acceptance.
+    /// The callback must do no I/O and cannot issue another writer job.
+    pub fn publish_end_audience(&mut self, publish: impl FnOnce() + Send + 'static) -> Result<()> {
+        if self.transition.is_none()
+            || self.issuance.is_none()
+            || self.charges.end_audience.is_some()
+        {
+            return self.poison(Error::Invalid("expected a fresh end admission"));
+        }
+        self.charges.end_audience = Some(Box::new(publish));
+        Ok(())
+    }
+
     pub(crate) fn reserve_terminal(
         &mut self,
         intent: AcceptIntent<'_>,
@@ -225,6 +263,21 @@ impl Tx<'_> {
 
     pub(crate) fn no_lifetime(&mut self, op: OpKey) {
         self.charges.unregistered.push(op);
+    }
+
+    pub(crate) fn record_ordinary(&mut self, rows: u64) -> Result<()> {
+        let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
+            return Ok(());
+        };
+        let total = self
+            .charges
+            .ordinary
+            .checked_add(rows)
+            .ok_or(Error::Storage)?;
+        budget.record_ordinary(rows)?;
+        self.charges.budget = Some(budget.clone());
+        self.charges.ordinary = total;
+        Ok(())
     }
 
     pub(crate) fn record_deliveries(&mut self, rows: u64) -> Result<()> {

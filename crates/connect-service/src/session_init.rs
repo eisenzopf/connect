@@ -10,10 +10,70 @@ pub struct SessionInitialization {
     pub credential_id: String,
     pub request: Request,
 }
+
+/// One owned telephone job. The host keeps failed jobs in its bounded map.
+/// A dropped sender (including a panicking worker) cannot prove cleanup.
+#[derive(Clone)]
+pub struct HostedSessionJob {
+    conversation: String,
+    session: String,
+    cancel: tokio_util::sync::CancellationToken,
+    released: tokio::sync::watch::Receiver<bool>,
+}
+
+impl HostedSessionJob {
+    pub fn start(
+        cid: &str,
+        sid: &str,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> (Self, tokio::sync::watch::Sender<bool>) {
+        let (done, released) = tokio::sync::watch::channel(false);
+        (
+            Self {
+                conversation: cid.into(),
+                session: sid.into(),
+                cancel,
+                released,
+            },
+            done,
+        )
+    }
+
+    pub fn belongs_to(&self, cid: &str, sid: &str) -> bool {
+        self.conversation == cid && self.session == sid
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub async fn release(jobs: Vec<Self>) -> Result<()> {
+        for job in &jobs {
+            job.cancel();
+        }
+        let mut failed = false;
+        for mut job in jobs {
+            failed |= job.released.wait_for(|done| *done).await.is_err();
+        }
+        if failed {
+            return Err(Error::new(
+                "reconciliation-required",
+                "Telephone release remains unconfirmed",
+            ));
+        }
+        Ok(())
+    }
+}
 #[async_trait]
 pub trait SessionInitializer: Send + Sync {
     /// Admit/queue owned jobs and return; do not perform an inline media lifetime.
     async fn initialize(&self, request: SessionInitialization) -> Result<()>;
+    /// Called after this exact Session has stopped admitting work. Hosts
+    /// owning external resources must join their original tasks and surface
+    /// any uncertainty. The default is for admission-only observers.
+    async fn release_session(&self, _conversation: &str, _session: &str) -> Result<()> {
+        Ok(())
+    }
     /// The owned provider host may resolve an original private voice candidate.
     /// Default hosts do not consume this administrative operation.
     async fn resolve_incoming_voice(
@@ -48,6 +108,40 @@ const HOST_LIMIT: usize = 16;
 pub(crate) struct Registry {
     closed: bool,
     hosts: std::collections::BTreeMap<String, Arc<dyn SessionInitializer>>,
+}
+
+impl crate::canonical_runtime::Runtime {
+    pub(crate) async fn join_session_initializers(&self, cid: &str, sid: &str) -> Result<()> {
+        self.media.store.fence_session_hosts(cid, sid)?;
+        let hosts = {
+            let registry = self
+                .session_initializers
+                .lock()
+                .map_err(|_| Error::storage())?;
+            if registry.closed || self.stop.is_cancelled() {
+                return Err(Error::forbidden());
+            }
+            registry.hosts.values().cloned().collect::<Vec<_>>()
+        };
+        // No registry, roster, or credential lock survives the physical join.
+        let mut joins = tokio::task::JoinSet::new();
+        for host in hosts {
+            let cid = cid.to_owned();
+            let sid = sid.to_owned();
+            joins.spawn(async move { host.release_session(&cid, &sid).await });
+        }
+        let mut failed = false;
+        while let Some(result) = joins.join_next().await {
+            failed |= !matches!(result, Ok(Ok(())));
+        }
+        if failed || self.stop.is_cancelled() {
+            return Err(Error::new(
+                "reconciliation-required",
+                "Session host cleanup is unconfirmed",
+            ));
+        }
+        self.media.store.require_session_provider_releases(cid, sid)
+    }
 }
 impl crate::Service {
     pub async fn resolve_incoming_voice_contact(
@@ -278,6 +372,29 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Mutex,
     };
+
+    #[tokio::test]
+    async fn scoped_telephone_release_joins_the_original_and_never_infers_success_on_drop() {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (job, released) = HostedSessionJob::start("room", "one", cancel.clone());
+        assert!(!job.belongs_to("other", "one"));
+        assert!(!job.belongs_to("room", "two"));
+        let same = job.clone();
+        let join = HostedSessionJob::release(vec![job]);
+        tokio::pin!(join);
+        tokio::select! {
+            biased;
+            _ = &mut join => panic!("cancellation was mistaken for release"),
+            _ = cancel.cancelled() => {}
+        }
+        drop(released);
+        assert!(join.await.is_err());
+        assert!(HostedSessionJob::release(vec![same]).await.is_err());
+        let (job, released) = HostedSessionJob::start("room", "two", Default::default());
+        released.send_replace(true);
+        drop(released);
+        HostedSessionJob::release(vec![job]).await.unwrap();
+    }
     struct Host {
         calls: Mutex<Vec<(String, String)>>,
         cancels: AtomicUsize,

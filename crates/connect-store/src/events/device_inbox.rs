@@ -26,7 +26,7 @@ macro_rules! addressed {
          WHERE i.id=?1 AND c.id=?2 AND d.membership_epoch=?3 "
     };
 }
-pub(super) use addressed;
+pub(crate) use addressed;
 
 pub(super) fn project(
     c: &Connection,

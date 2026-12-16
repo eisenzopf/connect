@@ -141,7 +141,7 @@
     {
       "area": "Operation status",
       "sources": [
-        "crates/connect-client/src/sdk/operation.rs:594"
+        "crates/connect-client/src/sdk/operation.rs:579"
       ],
       "edit": "Rust now arms a keyed wait before the first Get. Verify same-revision progress, refusal, reconnect, expiry, cancellation and queue saturation on a signed physical route."
     },
@@ -234,8 +234,8 @@
     {
       "area": "Provider calls and jobs",
       "sources": [
-        "crates/connect-server/src/canonical_provider_voice.rs:866",
-        "crates/connect-server/src/canonical_provider_voice.rs:913",
+        "crates/connect-server/src/canonical_provider_voice.rs:889",
+        "crates/connect-server/src/canonical_provider_voice.rs:936",
         "crates/connect-server/src/voice.rs:198",
         "crates/connect-server/src/voice.rs:218"
       ],

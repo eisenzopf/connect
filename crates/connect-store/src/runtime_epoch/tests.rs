@@ -7,18 +7,25 @@ struct Fixture {
     dir: tempfile::TempDir,
     store: Store,
     identity: String,
+    peer: String,
+    keys: [String; 2],
 }
 impl Fixture {
     fn new(count: usize) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let limits = Limits {
+            connections: Limits::default().connections.max(2 * count),
+            ..Default::default()
+        };
+        let store = Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap();
         let identity = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
-        let key = store
-            .issue(&identity, Scope::operator(), crate::now() + 600)
-            .unwrap()
-            .id;
+        let keys = [&identity, &peer].map(|id| {
+            store
+                .issue(id, Scope::operator(), crate::now() + 600)
+                .unwrap()
+                .id
+        });
         {
             let scope = AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap();
             let mut c = Self::writer(&store, &[scope]);
@@ -43,10 +50,7 @@ impl Fixture {
                 tx.execute("INSERT INTO conversations(id) VALUES(?1)", [&cid])
                     .unwrap();
                 tx.execute("INSERT INTO participants(conversation_id,identity_id,participant_id) VALUES(?1,?2,?3),(?1,?4,?5)", params![cid,identity,part,peer,format!("epoch-peer-{n:04}")]).unwrap();
-                tx.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES(?1,?2,?3,?4,'ready','[\"audio\",\"video\"]',?5,?5)", params![sid,cid,identity,peer,crate::now()]).unwrap();
-                tx.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default',?3,1,'participant','present') ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET role=excluded.role,state=excluded.state", params![sid,cid,part]).unwrap();
                 tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES(?1,?2,?3,1,?4,'tnt_default','epoch-endpoint',4,'active','old-runtime',100,'{\"ingress\":true,\"egress\":true}')", params![conn,sid,part,identity]).unwrap();
-                tx.execute("INSERT INTO session_bindings(session_id,participant_id,credential_id,connection_id,stream_id,state,updated_at) VALUES(?1,?2,?3,?4,'fixture-stream','ready',100)", params![sid,identity,key,conn]).unwrap();
             }
             tx.commit().unwrap();
         }
@@ -54,8 +58,106 @@ impl Fixture {
             dir,
             store,
             identity,
+            peer,
+            keys,
         }
     }
+
+    fn reopen(self) -> Self {
+        let path = self.store.path().to_owned();
+        let epoch = self.store.runtime_epoch().to_owned();
+        let limits = self.store.limits().clone();
+        drop(self.store);
+        let store = Store::open(&path, limits).unwrap();
+        assert_ne!(store.runtime_epoch(), epoch);
+        Self { store, ..self }
+    }
+
+    // Model the confirmed roster the Session owner publishes on replay.
+    // Readiness requires new sockets and cannot be restored from that roster.
+    fn publish(&self, count: usize, attach: bool) {
+        self.store.load_runtime_memberships().unwrap();
+        let owner = self.store.require_runtime_owner().unwrap();
+        for n in 0..count {
+            let cid = format!("epoch-conversation-{n:04}");
+            let sid = format!("epoch-session-{n:04}");
+            self.publish_one(cid, &sid);
+            assert_eq!(
+                owner.memberships.routed_session(&sid).unwrap().state,
+                "accepted"
+            );
+            for (i, key) in self.keys.iter().enumerate() {
+                let socket = format!("epoch-socket-{n:04}-{i}");
+                if attach {
+                    let bound = self
+                        .store
+                        .bind_session_connection(key, &sid, &socket)
+                        .unwrap();
+                    assert_eq!(bound.state, "ready");
+                } else {
+                    assert!(self
+                        .store
+                        .unbind_session_connection(&socket)
+                        .unwrap()
+                        .is_none());
+                }
+            }
+        }
+    }
+
+    fn publish_one(&self, cid: String, sid: &str) {
+        let c = self.store.connection().unwrap();
+        let (conversation_k, conversation_revision, tenant) = c
+            .query_row(
+                "SELECT conversation_k,revision,tenant_id FROM conversations WHERE id=?1",
+                [&cid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        let members = [&self.identity, &self.peer]
+            .into_iter()
+            .map(|id| crate::RuntimeRosterMember {
+                member: crate::audience::member(&c, id, &cid, true).unwrap(),
+                state: "present".into(),
+                role: "participant".into(),
+                invitation: None,
+                accepted: None,
+            })
+            .collect();
+        drop(c);
+        self.store
+            .publish_runtime_roster(crate::RuntimeRoster {
+                closed: false,
+                codec_policy: None,
+                record_retention: None,
+                terminal_reason_code: None,
+                record_connections: Vec::new(),
+                counterpart_identity: self.peer.clone(),
+                session: connect_protocol::session_control::SessionView {
+                    id: sid.to_owned(),
+                    conversation_id: cid,
+                    state: "accepted".into(),
+                    media: vec!["audio".into(), "video".into()],
+                    intent: None,
+                    capabilities_offer: None,
+                    codec_preferences: Vec::new(),
+                    is_main: true,
+                    revision: 2,
+                    topology_revision: 1,
+                    created_at: 100,
+                    updated_at: 100,
+                    ended_reason: None,
+                },
+                reconnect_deadline: None,
+                initiator_identity: self.identity.clone(),
+                conversation_k,
+                conversation_revision,
+                tenant,
+                members,
+            })
+            .unwrap();
+    }
+
     fn conversations(rows: Range<usize>) -> Vec<AuthorityScope> {
         rows.map(|n| {
             AuthorityScope::conversation(
@@ -76,7 +178,11 @@ impl Fixture {
         let guard = store
             .acquire_authority(scopes, &AuthorityWait::new(Duration::from_secs(10)))
             .unwrap_or_else(|error| {
-                panic!("fixture writer for {} scopes after {:?}: {error}", scopes.len(), began.elapsed())
+                panic!(
+                    "fixture writer for {} scopes after {:?}: {error}",
+                    scopes.len(),
+                    began.elapsed()
+                )
             });
         store.connection_with_authority(&guard).unwrap()
     }
@@ -147,90 +253,145 @@ fn owned_connection_epoch_waits_for_delivery_and_never_revives_unknown_or_termin
     }
 }
 #[test]
+fn journal_only_appearance_fences_the_previous_connection_before_writer_activation() {
+    use connect_protocol::{conversations::CreateRequest, Operation, Outcome};
+    let f = Fixture::new(0);
+    let writer = crate::artifacts::bind_test_writer(&f.store, &[&f.identity, &f.peer]);
+    let Outcome::Conversation(room) = f
+        .store
+        .execute(
+            &f.keys[0],
+            &Operation::Create {
+                request_id: "journal-room".into(),
+                request: CreateRequest::persistent(vec![f.peer.clone()]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected a conversation")
+    };
+    f.store.load_runtime_memberships().unwrap();
+    f.publish_one(room.id.clone(), "journal-session");
+    let participant = {
+        let scopes = [
+            AuthorityScope::conversation(&room.id, AuthorityMode::Write).unwrap(),
+            AuthorityScope::identity(&f.identity, AuthorityMode::Write).unwrap(),
+        ];
+        let mut c = Fixture::writer(&f.store, &scopes);
+        let tx = c.transaction().unwrap();
+        let appearance = crate::audience::member(&tx, &f.identity, &room.id, true).unwrap();
+        assert_eq!(
+            tx.query_row(
+                "SELECT count(*) FROM main.participants WHERE conversation_id=?1",
+                [&room.id],
+                |r| r.get::<_, u64>(0)
+            )
+            .unwrap(),
+            0
+        );
+        tx.execute(r#"INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json)
+            VALUES('journal-connection','journal-session',?1,?2,?3,'tnt_default','epoch-endpoint',4,'active',?4,100,'{"ingress":true,"egress":true}')"#,
+            params![appearance.participant_id,appearance.membership_epoch,f.identity,f.store.runtime_epoch()]).unwrap();
+        tx.commit().unwrap();
+        appearance
+    };
+    drop(writer);
+    let f = f.reopen();
+    let owner = f.store.require_runtime_owner().unwrap();
+    assert!(owner
+        .deferred_connection_fence
+        .load(std::sync::atomic::Ordering::Acquire));
+    let writer = crate::artifacts::bind_test_writer(&f.store, &[]);
+    assert!(!owner
+        .deferred_connection_fence
+        .load(std::sync::atomic::Ordering::Acquire));
+    let grants = &owner.session_writer.get().unwrap().grants;
+    assert!(grants
+        .connection_fence_room(
+            &participant.participant_id,
+            &f.peer,
+            participant.membership_epoch
+        )
+        .is_err());
+    assert!(grants
+        .connection_fence_room(
+            &participant.participant_id,
+            &f.identity,
+            participant.membership_epoch + 1
+        )
+        .is_err());
+    f.store.bind_session_writer(&writer).unwrap();
+    assert_eq!(f.store.fence_unobserved_connections(1000).unwrap(), 0);
+    let c = f.store.connection().unwrap();
+    let row: (String,u64,bool) = c.query_row(
+        "SELECT state,generation,observed_runtime_id IS NULL AND observed_at IS NULL AND readiness_json IS NULL
+           FROM connections WHERE id='journal-connection'", [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    ).unwrap();
+    assert_eq!(row, ("interrupted".into(), 5, true));
+}
+
+#[test]
 fn owned_video_reconciliation_waits_for_conversation_and_is_idempotent() {
     let f = Fixture::new(1);
+    f.publish(1, true);
     let count = blocked(
         &f,
         AuthorityScope::conversation("epoch-conversation-0000", AuthorityMode::Read).unwrap(),
         AuthorityScope::conversation("epoch-conversation-0000", AuthorityMode::Write).unwrap(),
-        || f.store.reconcile_interrupted_video_connections(),
+        || f.store.fence_unobserved_connections(1000),
     );
     assert_eq!(count, 1);
+    assert_eq!(f.store.fence_unobserved_connections(1000).unwrap(), 0);
+    let f = f.reopen();
+    f.publish(1, false);
     assert_eq!(
         f.store.reconcile_interrupted_video_connections().unwrap(),
         0
     );
-    let c = f.store.connection().unwrap();
+    let session = f
+        .store
+        .bind_session_connection(&f.keys[0], "epoch-session-0000", "fresh")
+        .unwrap();
+    assert_eq!(session.state, "ready");
     assert_eq!(
-        c.query_row("SELECT state FROM sessions", [], |r| r.get::<_, String>(0))
-            .unwrap(),
-        "accepted"
+        f.store.reconcile_interrupted_video_connections().unwrap(),
+        0
     );
-    assert_eq!(
-        c.query_row("SELECT state FROM session_bindings", [], |r| r
-            .get::<_, String>(0))
-            .unwrap(),
-        "ended"
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM journal WHERE kind='session_interrupted'",
-            [],
-            |r| r.get::<_, usize>(0)
-        )
-        .unwrap(),
-        2
-    );
+    let detached = f.store.unbind_session_connection("fresh").unwrap().unwrap();
+    assert_eq!(detached.state, "accepted");
 }
 #[test]
 fn bounded_startup_drains_1030_connection_and_video_scopes_under_owned_runtime() {
     let f = Fixture::new(1030);
+    f.publish(1030, true);
     let (ids, guard) = f
         .store
         .startup_batch(crate::startup_authority::Kind::ConnectionEpoch, 1000)
         .unwrap();
     assert_eq!(ids.len(), 63);
+    let mut scopes = Fixture::conversations(0..63);
+    scopes.push(AuthorityScope::identity(&f.identity, AuthorityMode::Write).unwrap());
+    assert!(guard.covers(&scopes));
+    assert!(!guard.covers(&Fixture::conversations(63..64)));
     drop(guard);
-    let store = Store::open(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let f = f.reopen();
+    assert_eq!(f.store.fence_unobserved_connections(1000).unwrap(), 0);
     assert_eq!(
-        store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM connections WHERE state='interrupted' AND generation=5",
-                [],
-                |r| r.get::<_, usize>(0)
-            )
-            .unwrap(),
-        1030
-    );
-    let (ids, guard) = store
-        .startup_batch(crate::startup_authority::Kind::VideoBindings, 1000)
-        .unwrap();
-    assert_eq!(ids.len(), 64);
-    drop(guard);
-    assert_eq!(
-        store.reconcile_interrupted_video_connections().unwrap(),
-        1030
-    );
-    let c = store.connection().unwrap();
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM sessions WHERE state='accepted'",
-            [],
-            |r| r.get::<_, usize>(0)
-        )
-        .unwrap(),
-        1030
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM session_bindings WHERE state='ready'",
-            [],
-            |r| r.get::<_, usize>(0)
-        )
-        .unwrap(),
+        f.store.reconcile_interrupted_video_connections().unwrap(),
         0
+    );
+    // Two original socket names per Session, none inherited by the new owner.
+    f.publish(1030, false);
+    let c = f.store.connection().unwrap();
+    assert_eq!(
+        c.query_row(
+            "SELECT COUNT(*) FROM connections WHERE state='interrupted' AND generation=5",
+            [],
+            |r| r.get::<_, usize>(0)
+        )
+        .unwrap(),
+        1030
     );
     assert_eq!(
         c.query_row(
@@ -239,7 +400,8 @@ fn bounded_startup_drains_1030_connection_and_video_scopes_under_owned_runtime()
             |r| r.get::<_, usize>(0)
         )
         .unwrap(),
-        2060
+        0,
+        "socket loss cannot create a durable Session transition",
     );
     assert_eq!(
         c.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {

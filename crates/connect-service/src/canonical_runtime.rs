@@ -557,12 +557,15 @@ impl PeerSessionAuthorityLease for Lease {
 impl Runtime {
     pub(crate) fn physical(&self, context: NativeTransportContext) -> Result<Arc<Physical>> {
         // Cold SQLite opens and any prior close run before either registry lock.
-        let packet_observers = self
-            .media
-            .store
-            .retain_packet_observers_until(context.admission_deadline.into_std(), || {
-                context.lifetime.is_cancelled() || self.stop.is_cancelled()
-            })?;
+        let packet_observers = self.media.store.retain_packet_observers_until(
+            context.admission_deadline.into_std(),
+            async {
+                tokio::select! {
+                    _ = context.lifetime.cancelled() => {},
+                    _ = self.stop.cancelled() => {},
+                }
+            },
+        )?;
         let mut closed = self
             .host_configuration_closed
             .lock()

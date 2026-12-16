@@ -1,0 +1,162 @@
+diff --git a/crates/webrtc/rvoip-webrtc/src/peer/handler.rs b/crates/webrtc/rvoip-webrtc/src/peer/handler.rs
+--- a/crates/webrtc/rvoip-webrtc/src/peer/handler.rs
++++ b/crates/webrtc/rvoip-webrtc/src/peer/handler.rs
+@@ -132,6 +132,7 @@
+ /// [`super::session::RvoipPeerConnection`] / the adapter event pump.
+ #[derive(Clone)]
+ pub struct HandlerChannels {
++    pub(crate) ice_progress: tokio::sync::watch::Sender<()>,
+     pub gather_complete: mpsc::Sender<()>,
+     pub connected: mpsc::Sender<()>,
+     pub connected_flag: Arc<AtomicBool>,
+@@ -182,6 +183,7 @@
+         let drops = Arc::new(HandlerDropCounters::default());
+         (
+             Self {
++                ice_progress: tokio::sync::watch::channel(()).0,
+                 gather_complete: gather_complete_tx,
+                 connected: connected_tx,
+                 connected_flag: Arc::clone(&connected_flag),
+@@ -311,6 +313,7 @@
+     }
+ 
+     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
++        self.channels.ice_progress.send_replace(());
+         if state == RTCIceGatheringState::Complete {
+             // try_send is fine here: gather_complete is one-shot and the consumer
+             // is awaiting recv() on a cap-1 channel.
+@@ -331,6 +334,7 @@
+     }
+ 
+     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
++        self.channels.ice_progress.send_replace(());
+         match state {
+             RTCPeerConnectionState::Connected => {
+                 if self.channels.failed_flag.load(Ordering::Acquire) {
+@@ -385,9 +389,13 @@
+ 
+     async fn on_ice_candidate_error(&self, _event: RTCPeerConnectionIceErrorEvent) {}
+ 
+-    async fn on_signaling_state_change(&self, _state: RTCSignalingState) {}
+-
+-    async fn on_ice_connection_state_change(&self, _state: RTCIceConnectionState) {}
++    async fn on_signaling_state_change(&self, _state: RTCSignalingState) {
++        self.channels.ice_progress.send_replace(());
++    }
++
++    async fn on_ice_connection_state_change(&self, _state: RTCIceConnectionState) {
++        self.channels.ice_progress.send_replace(());
++    }
+ 
+     async fn on_data_channel(&self, dc: Arc<dyn DataChannel>) {
+         let accepted = {
+@@ -483,6 +491,22 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[tokio::test]
++    async fn original_ice_progress_preserves_an_edge_before_wait_and_is_peer_specific() {
++        let (a, ..) = HandlerChannels::pair(1);
++        let (b, ..) = HandlerChannels::pair(1);
++        let mut observed = a.ice_progress.subscribe();
++        let other = b.ice_progress.subscribe();
++        let handler = ConnectionHandler::new(a);
++        handler.on_ice_connection_state_change(RTCIceConnectionState::Connected).await;
++        assert!(observed.has_changed().unwrap());
++        assert!(!other.has_changed().unwrap());
++        observed.changed().await.unwrap();
++        assert!(!observed.has_changed().unwrap());
++        handler.on_connection_state_change(RTCPeerConnectionState::Connected).await;
++        assert!(observed.has_changed().unwrap());
++    }
+ 
+     #[tokio::test]
+     async fn local_ice_overflow_is_sticky_and_completion_remains_pending() {
+diff --git a/crates/webrtc/rvoip-webrtc/src/peer/session.rs b/crates/webrtc/rvoip-webrtc/src/peer/session.rs
+--- a/crates/webrtc/rvoip-webrtc/src/peer/session.rs
++++ b/crates/webrtc/rvoip-webrtc/src/peer/session.rs
+@@ -55,6 +55,7 @@
+ /// One Participant's WebRTC attach — wraps `Arc<dyn PeerConnection>` plus
+ /// signaling state and handler channels.
+ pub struct RvoipPeerConnection {
++    pub(crate) ice_progress: tokio::sync::watch::Receiver<()>,
+     pub(crate) sender_clock: rtc::interceptor::SenderClockHandle,
+     pub(crate) source_clock: super::source_clock::SourceClock,
+     pc: Arc<dyn PeerConnection>,
+@@ -129,6 +130,7 @@
+         let video_repair_requests = Arc::clone(&channels.video_repair_requests);
+         let local_video_ssrc = Arc::clone(&channels.local_video_ssrc);
+         let reserved_video_feedback = channels.reserved_video_feedback.clone();
++        let ice_progress = channels.ice_progress.subscribe();
+         let handler = ConnectionHandler::new(channels);
+         let sender_clock = rtc::interceptor::SenderClockHandle::default();
+         let primary_audio_encoding =
+@@ -156,6 +158,7 @@
+             guarded_video_io: VIDEO,
+             video_exposure: Arc::new(rvoip_core::staged_streams::physical_video_exposure::PhysicalVideoExposureCoverage::new(!VIDEO)),
+             local_stream_id: format!("rvoip-stream-{:032x}", rand::random::<u128>()),
++            ice_progress,
+             gather_rx: Arc::new(AsyncMutex::new(receivers.gather_complete)),
+             connected_rx: Arc::new(AsyncMutex::new(receivers.connected)),
+             connected_flag,
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical.rs b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+--- a/crates/webrtc/rvoip-webrtc/src/canonical.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical.rs
+@@ -50,6 +50,14 @@
+ #[derive(Clone)]
+ pub struct OriginalWebRtcIceControl { peer: Arc<RvoipPeerConnection> }
+ impl OriginalWebRtcIceControl {
++    /// Subscribe before observing the original generation. A notification is
++    /// only a hint to recheck both descriptions and transport readiness.
++    pub fn ice_progress(&self) -> tokio::sync::watch::Receiver<()> {
++        let mut rx = self.peer.ice_progress.clone();
++        rx.borrow_and_update();
++        rx
++    }
++
+     pub fn same_physical(&self, other: &Self) -> bool { Arc::ptr_eq(&self.peer, &other.peer) }
+     /// Same original native B observation without exposing a writer/peer.
+     /// Not current permission, a cut, a no-feed certificate or decoded ready.
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/transport_update.rs b/crates/foundation/rvoip-core/src/staged_streams/transport_update.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/transport_update.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/transport_update.rs
+@@ -83,6 +83,38 @@
+             .clone()
+             .try_acquire_owned()
+             .map_err(|_| MediaTransitionError::Conflict)?;
++        self.transport_slot(expected, deadline, held, flight, credential)
++    }
++
++    /// A single fair semaphore wait retains the original absolute deadline.
++    /// The held invocation, revision and original ports are checked after grant.
++    pub async fn reserve_transport_update_until(
++        self: &Arc<Self>,
++        expected: u64,
++        deadline: tokio::time::Instant,
++        held: &(dyn Any + Send + Sync),
++    ) -> ControlResult<TransportUpdateSlot> {
++        let credential = self.credential_snapshot();
++        let deadline = Self::command_deadline(&credential.principal, deadline)
++            .min(tokio::time::Instant::now() + Duration::from_secs(30));
++        let flight = tokio::select! { biased;
++            _ = self.shutdown.cancelled() => return Err(StreamControlError::Cancelled),
++            _ = tokio::time::sleep_until(deadline) => return Err(StreamControlError::Deadline),
++            permit = self.inflight.clone().acquire_owned() =>
++                permit.map_err(|_| StreamControlError::Cancelled)?,
++        };
++        self.check_credential_snapshot(&credential)?;
++        self.transport_slot(expected, deadline, held, flight, credential)
++    }
++
++    fn transport_slot(
++        self: &Arc<Self>,
++        expected: u64,
++        deadline: tokio::time::Instant,
++        held: &(dyn Any + Send + Sync),
++        flight: OwnedSemaphorePermit,
++        credential: CredentialSnapshot,
++    ) -> ControlResult<TransportUpdateSlot> {
+         let original = {
+             let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+             if state.closed || state.model.revision() != expected || state.active.is_empty() {

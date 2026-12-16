@@ -24,6 +24,11 @@ pub(crate) fn cleanup_receipt(
     {
         return Ok(false);
     }
+    if let Some(saved) = super::journal::saved(c, &actor.identity_id, &request.operation_id)? {
+        return Ok(saved.result.is_ok()
+            && saved.conversation_id.as_ref() == Some(&request.conversation_id)
+            && saved.participant == Some((own.participant_id, own.membership_epoch)));
+    }
     c.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN operation_control_receipts x ON x.operation_record_id=o.record_id WHERE o.owner_id=?1 AND o.operation_id=?2 AND o.conversation_id=?3 AND o.state='completed' AND json_extract(o.intent_json,'$.op')='membership' AND x.actor_participant_id=?4 AND x.actor_membership_epoch=?5)",params![actor.identity_id,request.operation_id,request.conversation_id,own.participant_id,own.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage())
 }
 pub(crate) fn origin(c: &Connection, actor: &Actor, request: &MembershipRequest) -> Result<Origin> {

@@ -178,6 +178,7 @@ impl AdmissionGuard {
 pub(super) async fn capture(
     runtime: &Arc<Runtime>,
     peer: Option<&Grant>,
+    direct: Option<&connect_store::PeerAuthorityGuard>,
     caller: &Caller,
     command: &TransitionCommand,
     admission: &mut Admission,
@@ -196,7 +197,8 @@ pub(super) async fn capture(
     } else {
         None
     };
-    let http = if peer.is_none() {
+    let pair = pair.or_else(|| direct.and_then(|proof| proof.replacement_pair()));
+    let http = if peer.is_none() && direct.is_none() {
         controller(runtime, admission)?
     } else {
         None

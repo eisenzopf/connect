@@ -513,7 +513,11 @@ async fn coordinate(
             // Cleanup disconnect releases custody without another fixture
             // mutation. Only the proven actual wait authorizes this test cut.
             if withdraw && released == Ok(true) {
-                store.withdraw_native_session_video_for_test(&guard, "overlap-connection-2")?;
+                store.withdraw_native_session_video_for_test(
+                    &guard,
+                    "native-session",
+                    "overlap-connection-2",
+                )?;
             }
             drop(guard);
             Ok(())

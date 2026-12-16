@@ -14,6 +14,7 @@ use connect_protocol::{
     transitions::{OperationRecord, OperationState},
     Error, Result,
 };
+pub(crate) use evidence::entry as private_journal_entry;
 pub use evidence::replay;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

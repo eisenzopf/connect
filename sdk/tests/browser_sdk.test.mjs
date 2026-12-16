@@ -7,7 +7,7 @@ const opts={timeoutMs:300},id=sdkId,one=first=>({first,rest:[]});
 const reference=(command='session.invite',extra={})=>({schema:'connect-operation-reference/1',operation_id:'original',command,scope:{conversation_id:'room',session_id:'session'},...extra});
 function scenario(run,{path='wss-webrtc',algorithm='EdDSA',fault}={}) {
  let revision=0,state='invited',recordOverride,revisionOverride,mode=fault,snapshotHook;const records=new Map();
- const view=(sid='session')=>({id:sid,conversation_id:'room',state,media:['data'],intent:'synthetic',capabilities_offer:mode==='null-offer'?null:mode==='bad-offer'?[]:{data:['reliable-ordered']},codec_preferences:[],is_main:true,revision,topology_revision:revision,created_at:1,updated_at:2,ended_reason:null});
+ const view=(sid='session')=>({id:sid,conversation_id:'room',state,media:['data'],intent:'synthetic',capabilities_offer:mode==='null-offer'?null:mode==='bad-offer'?[]:{data:['reliable-ordered']},codec_preferences:[],is_main:true,revision,topology_revision:revision,created_at:1,updated_at:2,ended_reason:null,...(typeof mode==='object'?mode:{})});
  const items=()=>[{kind:'conversation',data:{conversation_id:'room',revision,closed:false,policy:'persistent'}},...['caller','callee'].map((pid,i)=>({kind:'participant',data:{participant_id:pid,conversation_id:'room',identity_id:i?'wss_identity':'other',kind:'human',role:'participant',membership_epoch:1,active:mode!=='removed'||i===0,removal_reason:null}})),{kind:'connection',data:{connection_id:mode==='foreign-connection'?'other':'connection',session_id:mode==='foreign-parent'?'other':'session',participant_id:'callee',membership_epoch:1,endpoint_id:'endpoint',device_id:'device',generation:1,revision:3,...(mode==='missing-control'?{}:{stream_revision:mode==='observed-control'?9:mode==='bad-control'?0:null}),state:'ready',replaces:null}},
  {kind:'stream',data:{stream_id:'source',session_id:'session',participant_id:'callee',connection_id:'connection',medium:'video',state:'active',revision:7}},
  ...(mode==='scoped-streams'?[{kind:'connection',data:{connection_id:'subscriber',session_id:'session',participant_id:'caller',membership_epoch:1,endpoint_id:'endpoint',device_id:'device',generation:1,revision:4,stream_revision:null,state:'ready',replaces:null}}]:[]),
@@ -47,6 +47,7 @@ function scenario(run,{path='wss-webrtc',algorithm='EdDSA',fault}={}) {
      {operation_id:'aggregate',cid:'room',sid:'session'});
     return reply('operation.updated',{operation_id:'aggregate',command_type:'session.codec-reconcile',state:'preparing',revision:2,expected_revision:3,record_id:'record-aggregate'});
    }
+   if(mode==='anonymous-status')return reply('operation.updated',{operation_id:frame.payload.operation_id,state:'unknown',revision:1});
    const r=records.get(frame.payload.operation_id)??{operation_id:frame.payload.operation_id,command_type:'session.invite',state:mode==='pending'?'unknown':'completed',revision:1,result:{kind:'session_control',data:{operation_id:frame.payload.operation_id,action:'session.invite',session:view()}}};
    if (mode === 'disconnect-during-read') {
     mode = undefined;
@@ -427,7 +428,7 @@ for(const path of ['webtransport','wss-webrtc'])test(`browser ${path} follows co
 test('browser rejects crossed codec references, revisions, records and unverifiable counts',()=>scenario(async({client,f,records,setRecord})=>{
  const {saved}=codec,kind=browserOperationKinds.session_codec_reconcile;
  const before=f.sent.length;
- for(const continuation of [null,{},...['record_id','policy_revision','kind'].map(k=>({...saved.continuation,[k]:null})),
+ for(const continuation of [null,{},...Object.keys(saved.continuation).map(k=>({...saved.continuation,[k]:null})),
   {...saved.continuation,policy_operation_id:'aggregate'},{...saved.continuation,extra:true}])
   assert.throws(()=>client.operations.restore({...saved,continuation},kind),{kind:'validation'});
  assert.throws(()=>client.operations.restore(saved,browserOperationKinds.session_update),{kind:'validation'});
@@ -485,6 +486,14 @@ test('existing invitation accepts the exact next topology revision',async()=>{
   assert.equal(receipt.revision,12);
  },{path});
 });
+test('restored invitation refuses anonymous unknown without redispatch on either browser profile',async()=>{
+ for(const path of ['webtransport','wss-webrtc'])await scenario(async ({client,f,setMode})=>{
+  const op=client.operations.restore(reference(),browserOperationKinds.session_invite);
+  setMode('anonymous-status');
+  await assert.rejects(op.status(opts),{kind:'protocol',certainty:'read-only'});
+  assert.deepEqual(f.sent.filter(v=>!v.type.startsWith('auth.')).map(v=>v.type),['operation.get']);
+ },{path});
+});
 test('direct invitation refuses a substituted record on the first status read',async()=>{
  for(const path of ['webtransport','wss-webrtc'])for(const expected of [null,0])await scenario(async context=>{
   const operationId=expected===null?'original':'extend';
@@ -510,4 +519,21 @@ test('existing invitation rejects stale skipped or missing topology revisions',a
   assert.equal(context.client.transport.state,'disconnected');
   assert.deepEqual(context.f.sent.filter(frame=>!frame.type.startsWith('auth.')).map(frame=>frame.type),['session.invite']);
  },{path});
+});
+
+test('every Session snapshot field has a type counterexample in the browser and event decoders',async()=>{
+ const {sessionSnapshot}=await import('../typescript/dist/event_session.js');
+ let fields;
+ await scenario(async({client,view})=>{
+  assert.ok(sessionSnapshot(view()));
+  assert.equal((await client.conversations.byId('room').sessions.byId('session').refresh(opts)).id,'session');
+  fields=Object.keys(view());
+ });
+ for(const key of [...fields,'participants']){
+  await scenario(async({client,view,setMode})=>{
+   setMode({[key]:key==='is_main'?1:false});
+   assert.equal(sessionSnapshot(view()),false,key);
+   await assert.rejects(client.conversations.byId('room').sessions.byId('session').refresh(opts),{kind:'protocol'});
+  });
+ }
 });

@@ -20,7 +20,7 @@ fn select(c: &Connection, scan: &ProviderVoiceScan, r: &InboundVoiceReceipt) -> 
     // different owner cannot turn the same actual configured account into a
     // second resource namespace.
     let mut q = c.prepare("SELECT id,conversation_id,policy_json,source_json,since FROM provider_voice_ingress WHERE json_extract(policy_json,'$.provider')=?1 AND json_extract(policy_json,'$.route_reference')=?2 AND json_extract(policy_json,'$.assistant_id')=?3 AND json_extract(policy_json,'$.phone_number_id')=?4 AND json_extract(source_json,'$.endpoint.address')=?5 ORDER BY id LIMIT 65").map_err(|_|Error::storage())?;
-    let rows = q
+    let mut rows = q
         .query_map(
             params![
                 scan.ingress.policy.provider,
@@ -42,6 +42,15 @@ fn select(c: &Connection, scan: &ProviderVoiceScan, r: &InboundVoiceReceipt) -> 
         .map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Error::storage())?;
+    rows.extend(journal::routes::matches(
+        c,
+        &scan.ingress.policy,
+        &r.call.caller,
+    )?);
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    if rows.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(Error::storage());
+    }
     if rows.len() > 64 {
         return Err(Error::new(
             "capacity-exceeded",

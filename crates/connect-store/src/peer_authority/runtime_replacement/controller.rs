@@ -4,6 +4,7 @@ use super::*;
 use crate::VerifiedEndpoint;
 use connect_protocol::transitions::{TransitionCommand, TransitionIntent};
 
+#[derive(Clone)]
 pub struct RuntimeController {
     pub source: Arc<NativeMediaOrigin>,
     pub retained: Arc<NativeMediaOrigin>,
@@ -116,6 +117,51 @@ pub(in crate::peer_authority) enum Subject<'a> {
 }
 
 impl<'a> Subject<'a> {
+    /// Only the original's status, cancellation or exact replacement retry
+    /// can use this path. Target offers and physical controls have additional
+    /// dependencies and keep their own admissions.
+    pub(in crate::peer_authority) fn receipt_scopes(
+        self,
+        command: &PeerCommand,
+    ) -> Result<Option<Vec<AuthorityScope>>> {
+        match (self, command) {
+            (Self::SessionEnd(r), PeerCommand::Operation(_) | PeerCommand::SessionControl(_)) => {
+                r.scopes().map(Some)
+            }
+            (Self::Original(r), PeerCommand::Operation(claim)) if r.target.is_none() => r
+                .scopes(r.operation(claim)? == "operation.cancel")
+                .map(Some),
+            (Self::Original(r), PeerCommand::Transition(_)) if r.target.is_none() => {
+                r.scopes(false).map(Some)
+            }
+            (Self::Offer(r), PeerCommand::Operation(claim)) if r.audience.is_some() => {
+                r.scopes(claim).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+    pub(in crate::peer_authority) fn receipt_generation(
+        self,
+        store: &Store,
+        command: &PeerCommand,
+        meta: &CredentialMetadata,
+    ) -> Result<Generation> {
+        let generation = match (self, command) {
+            (Self::SessionEnd(r), _) => Some(r.authorize(store, meta, command)?),
+            (Self::Original(r), PeerCommand::Operation(claim)) if r.target.is_none() => {
+                r.check_operation(store, meta, claim)?
+            }
+            (Self::Original(r), PeerCommand::Transition(command)) if r.target.is_none() => {
+                r.check_replay(store, meta, command)?
+            }
+            (Self::Offer(r), PeerCommand::Operation(claim)) if r.audience.is_some() => {
+                r.check(store, AudienceRead::Resident, meta, claim)?
+            }
+            _ => return Err(Error::forbidden()),
+        };
+        generation.ok_or_else(Error::forbidden)
+    }
+
     pub(in crate::peer_authority) fn original(self) -> Option<&'a RuntimeReplacement> {
         match self {
             Self::Original(value) => Some(value),
@@ -137,8 +183,8 @@ impl<'a> Subject<'a> {
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         match self {
             Self::Original(original) => original.peer(store, c, meta, req, sources),
-            Self::SessionEnd(original) => original.peer(c, meta, req),
-            Self::EndConflict(original) => original.conflict(c, meta, req),
+            Self::SessionEnd(original) => original.peer(store, meta, req),
+            Self::EndConflict(original) => original.conflict(store, meta, req),
             Self::Offer(offer) => offer.peer(store, c, meta, req),
             Self::ControlConflict(offer) => offer.conflict(store, c, meta, req),
             Self::Control(origin) => origin.control_grant(store, meta, req),
@@ -175,6 +221,11 @@ impl Store {
 }
 
 impl PeerAuthorityGuard {
+    /// The verified physical pair must survive an invocation through the
+    /// direct Store interface as well as the canonical signed dispatcher.
+    pub fn replacement_pair(&self) -> Option<&RuntimeController> {
+        self.controller_pair.as_deref()
+    }
     /// The signed controller cannot substitute another credential, command
     /// or operation after the peer policy checked the Session or original.
     pub fn controller_record(

@@ -39,6 +39,16 @@ pub(super) struct Attempts {
     pending: Option<Begun>,
 }
 
+// A queued writer and its completion must see the same admission
+// revision as the sealed physical plan. A newer media effect cannot adopt
+// the old callback, even when the operation and candidate still match.
+fn revision_matches(entry: &Live, begun: &Begun) -> bool {
+    let revision = match begun {
+        Begun::Dial { revision, .. } | Begun::Cut { revision, .. } => *revision,
+    };
+    entry.prepared && entry.revision == revision
+}
+
 impl Settlement {
     fn can_record(&self, stamp: &Registration, begun: &Begun) -> bool {
         if self.running.as_ref() != Some(stamp)
@@ -161,6 +171,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         else {
             return false;
         };
+        let current = current && revision_matches(entry, begun);
         let Some(call) = entry.telephone.as_mut() else {
             return false;
         };
@@ -200,6 +211,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                 let entry = live.get(&stamp.original)?;
                 let call = entry.telephone.as_ref()?;
                 if !stamp.matches(entry)
+                    || !revision_matches(entry, begun)
                     || entry.cancel_requested
                     || call.attempts.pending.as_ref() != Some(begun)
                     || !call.can_record(stamp, begun)

@@ -29,7 +29,12 @@ impl Candidate {
 impl Kind {
     fn query(self) -> &'static str {
         match self {
-            Self::ConnectionEpoch => "SELECT c.id,s.conversation_id,c.identity_id FROM connections c JOIN participants s ON s.participant_id=c.participant_id WHERE c.state IN ('preparing','ready','active','held','retiring') AND (c.observed_runtime_id IS NULL OR c.observed_runtime_id!=?1)",
+            Self::ConnectionEpoch => "SELECT c.id,s.conversation_id,c.identity_id,c.participant_id,c.membership_epoch
+                FROM main.connections c LEFT JOIN main.participants s ON s.participant_id=c.participant_id
+                 AND s.identity_id=c.identity_id AND s.tenant_id=c.tenant_id
+                 AND c.membership_epoch BETWEEN 1 AND s.membership_epoch
+                WHERE c.state IN ('preparing','ready','active','held','retiring')
+                  AND (c.observed_runtime_id IS NULL OR c.observed_runtime_id!=?1)",
         }
     }
     fn id_column(self) -> &'static str {
@@ -54,17 +59,51 @@ fn select(
         .map(|id| rusqlite::types::Value::Text(id.to_owned()))
         .unwrap_or_else(|| i64::from(limit).into());
     let mut st = c.prepare(&sql).map_err(|_| Error::storage())?;
-    let result = st
+    let installation = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let mut result = Vec::new();
+    let rows = st
         .query_map(params![epoch, value], |r| {
-            Ok(Candidate {
-                id: r.get(0)?,
-                cid: r.get(1)?,
-                owner: r.get(2)?,
-            })
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, u64>(4)?,
+            ))
         })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Error::storage())?;
+    for row in rows {
+        let (id, physical, identity, participant, appearance) =
+            row.map_err(|_| Error::storage())?;
+        let cid = match installation.session_writer.get() {
+            Some(bound) => {
+                let restored =
+                    bound
+                        .grants
+                        .connection_fence_room(&participant, &identity, appearance)?;
+                if matches!((&restored, &physical), (Some(a), Some(b)) if a != b) {
+                    return Err(Error::storage());
+                }
+                restored.or(physical).ok_or_else(Error::storage)?
+            }
+            None => {
+                let Some(cid) = physical else {
+                    // Only the installed fold can authenticate this participant.
+                    // Resume the remaining prefix before the writer becomes ready.
+                    installation
+                        .deferred_connection_fence
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    break;
+                };
+                cid
+            }
+        };
+        result.push(Candidate {
+            id,
+            cid,
+            owner: Some(identity),
+        });
+    }
     Ok(result)
 }
 fn prefix(

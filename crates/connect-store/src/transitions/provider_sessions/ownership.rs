@@ -101,12 +101,17 @@ impl Store {
         worker.require(self)?;
         let c = self.connection()?;
         let mut q=c.prepare("SELECT id FROM provider_session_voice WHERE closed_at IS NULL ORDER BY id LIMIT ?1").map_err(|_|Error::storage())?;
-        let ids = q
+        let mut ids = q
             .query_map([self.limits.connections as u64], |r| r.get::<_, String>(0))
             .map_err(|_| Error::storage())?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| Error::storage())?;
         drop(q);
+        ids.extend(journal::pending(&c)?);
+        ids.sort();
+        if ids.len() > self.limits.connections || ids.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(Error::storage());
+        }
         drop(c);
         ids.iter()
             .map(|id| self.resume_provider_session_voice(worker, id))
@@ -121,6 +126,9 @@ impl Store {
     ) -> Result<ProviderSessionVoiceOrigin> {
         worker.require(self)?;
         let c = self.connection()?;
+        if let Some(call) = journal::get(&c, id)? {
+            return Ok(call.origin(&worker.owner, self));
+        }
         let (credential,source,policy,expires):(String,String,String,i64)=c.query_row("SELECT caller_credential_id,source_json,policy_json,expires_at FROM provider_session_voice WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
         Ok(ProviderSessionVoiceOrigin {
             owner: Arc::downgrade(&worker.owner),
@@ -191,7 +199,19 @@ impl Store {
                 return Err(Error::forbidden());
             }
         }
-        let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.revision=?2 AND e.identity_id=?3 AND e.device_id=?4 AND e.verification_state='verified' AND e.secret_ref=?5 AND e.route_owner_id=?6) AND EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?7 AND e.revision=?8 AND e.device_id=?9 AND e.identity_id=?10 AND e.verification_state='verified' AND e.secret_ref=?5 AND e.route_owner_id=?6)",params![origin.policy.assistant_endpoint_id,origin.source.assistant_endpoint_revision,ai.identity_id,origin.source.assistant_device_id,origin.policy.route_reference,route.identity_id,origin.policy.endpoint_id,origin.source.endpoint_revision,origin.source.device_id,phone.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let assistant = ingress::endpoint(c, &origin.policy.assistant_endpoint_id)?;
+        let endpoint = ingress::endpoint(c, &origin.policy.endpoint_id)?;
+        let current = assistant["revision"] == origin.source.assistant_endpoint_revision
+            && assistant["identity_id"] == ai.identity_id
+            && assistant["device_id"] == origin.source.assistant_device_id
+            && endpoint["revision"] == origin.source.endpoint_revision
+            && endpoint["identity_id"] == phone.identity_id
+            && endpoint["device_id"] == origin.source.device_id
+            && [&assistant, &endpoint].iter().all(|e| {
+                e["verification"] == "verified"
+                    && e["secret_ref"] == origin.policy.route_reference
+                    && e["route_owner_id"] == route.identity_id
+            });
         if !current
             || !crate::audience::session_runtime(c)?
                 .memberships
@@ -229,6 +249,9 @@ impl Store {
         origin.lifetime(self)?;
         let c = self.connection()?;
         super::lifecycle::exact(&c, origin)?;
+        if let Some(call) = journal::get(&c, origin.id())? {
+            return Ok(call.started());
+        }
         c.query_row(
             "SELECT create_started,end_started FROM provider_session_voice WHERE id=?1",
             [origin.id()],
@@ -288,7 +311,24 @@ pub(super) fn binding(
     {
         return Err(Error::forbidden());
     }
-    let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.kind='ai' AND i.revoked=0 JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.address=?3 AND e.transport='vapi-voice' AND e.verification_state='verified' AND e.secret_ref=?4 AND e.route_owner_id=?5 AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio')) AND EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?6 AND e.identity_id=?7 AND e.transport='telephone' AND e.verification_state='verified' AND e.secret_ref=?4 AND e.route_owner_id=?5 AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio'))",params![policy.assistant_endpoint_id,ai.identity_id,policy.assistant_id,policy.route_reference,route.identity_id,policy.endpoint_id,phone.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let assistant = ingress::endpoint(c, &policy.assistant_endpoint_id)?;
+    let endpoint = ingress::endpoint(c, &policy.endpoint_id)?;
+    let is_ai:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM identities i WHERE i.id=?1 AND i.kind='ai' AND i.revoked=0)",
+        [&ai.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let valid = is_ai
+        && assistant["identity_id"] == ai.identity_id
+        && assistant["address"] == policy.assistant_id
+        && assistant["transport"] == "vapi-voice"
+        && endpoint["transport"] == "telephone"
+        && endpoint["identity_id"] == phone.identity_id
+        && [&assistant, &endpoint].iter().all(|e| {
+            e["verification"] == "verified"
+                && e["secret_ref"] == policy.route_reference
+                && e["route_owner_id"] == route.identity_id
+                && e["capabilities"]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|v| v == "audio"))
+        });
     if !valid {
         return Err(Error::forbidden());
     }

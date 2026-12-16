@@ -1,0 +1,131 @@
+//! Provider dispatch and task replies consume the exact immutable Send.
+use super::super::tests::{address, send};
+use super::*;
+fn source() -> Change {
+    let mut v = send();
+    v.jobs = vec![Intent {
+        id: "bound".into(),
+        route: "r".into(),
+        credential: "key".into(),
+        connector: "chat".into(),
+        target: address(2),
+        installation: "this".into(),
+        supported: true,
+    }];
+    v
+}
+fn claimed() -> Routes {
+    let mut routes = Routes::default();
+    let accepted = source();
+    routes.validate(&accepted).unwrap();
+    routes.install(1, &accepted).unwrap();
+    let mut claim = routes.jobs["bound"].next("sending").unwrap();
+    claim.claim = Some(Claim {
+        token: "one".into(),
+        runtime: "runtime".into(),
+        policy: "policy".into(),
+        previous: None,
+        context: None,
+        grant: None,
+        task_origin: false,
+        conversational: true,
+        anchor: 0,
+        watermark: 0,
+        at: claim.at,
+    });
+    routes.progress(claim).unwrap();
+    routes
+}
+#[test]
+fn a_resealed_job_cannot_name_a_new_epoch_or_an_unaddressed_principal() {
+    let routes = Routes::default();
+    let mut v = source();
+    v.jobs[0].target.epoch = 2;
+    assert!(routes.validate(&v).is_err());
+    v.jobs[0].target = address(4);
+    assert!(routes.validate(&v).is_err());
+    v.jobs[0].target = address(1);
+    assert!(routes.validate(&v).is_err());
+    v.jobs[0].target = address(2);
+    let mut duplicate = v.jobs[0].clone();
+    duplicate.id = "other".into();
+    v.jobs.push(duplicate);
+    assert!(routes.validate(&v).is_err());
+}
+#[test]
+fn an_admitted_dispatch_cannot_cancel_or_return_to_pending_on_recovery() {
+    let mut routes = claimed();
+    let mut admit = routes.jobs["bound"].next("sending").unwrap();
+    admit.admit = true;
+    routes.progress(admit.clone()).unwrap();
+    assert!(routes.progress(admit).is_err());
+    for status in ["cancelled", "pending"] {
+        let denied = routes.jobs["bound"].next(status).unwrap();
+        assert!(routes.progress(denied).is_err())
+    }
+    let uncertain = routes.jobs["bound"].next("uncertain").unwrap();
+    routes.progress(uncertain).unwrap();
+    assert!(routes.pending.is_empty());
+    assert!(routes.sending.is_empty());
+    assert!(routes.unresolved["r"].contains("bound"));
+    assert_eq!(routes.jobs["bound"].receipt().state, DeliveryState::Unknown);
+}
+#[test]
+fn a_provider_reply_must_address_its_own_question_and_original_sender() {
+    let routes = claimed();
+    let mut p = routes.jobs["bound"].next("completed").unwrap();
+    p.replied = true;
+    let mut reply = send();
+    reply.actor = address(2);
+    reply.settlement = Some(p);
+    reply.message = Some("second".into());
+    let Operation::Send { message, .. } = &mut reply.operation else {
+        unreachable!()
+    };
+    message.in_reply_to_msg = Some("m".into());
+    assert!(routes.validate(&reply).is_ok());
+    reply.recipients.remove(0);
+    assert!(routes.validate(&reply).is_err());
+    reply.recipients.insert(0, address(1));
+    let Operation::Send { message, .. } = &mut reply.operation else {
+        unreachable!()
+    };
+    message.in_reply_to_msg = Some("different".into());
+    assert!(routes.validate(&reply).is_err());
+}
+
+#[test]
+fn only_an_unbound_failure_can_be_discarded_and_only_for_original_epochs() {
+    for (state, external, allowed) in [
+        ("failed", None, true),
+        ("failed", Some("remote"), false),
+        ("uncertain", None, false),
+        ("accepted", None, false),
+    ] {
+        let mut routes = claimed();
+        let mut result = routes.jobs["bound"].next(state).unwrap();
+        result.external = external.map(str::to_owned);
+        routes.progress(result).unwrap();
+        let mut p = routes.jobs["bound"].next("cancelled").unwrap();
+        assert!(routes.validate_progress(&p).is_err());
+        p.discard = Some(Discard {
+            principal: 10,
+            recipients: vec![address(1), address(2)],
+        });
+        assert_eq!(routes.validate_progress(&p).is_ok(), allowed);
+        if !allowed {
+            continue;
+        }
+        let mut forged = p.clone();
+        forged.discard.as_mut().unwrap().recipients[0].epoch += 1;
+        assert!(routes.validate_progress(&forged).is_err());
+        let fact = p.fact(vec![1]).unwrap();
+        assert_eq!(fact.actor_k, 10);
+        assert_eq!(fact.deliveries.len(), 2);
+        routes.progress(p.clone()).unwrap();
+        assert!(routes.progress(p).is_err());
+        assert!(routes.unresolved["r"].is_empty());
+        assert!(routes.pending.is_empty());
+        assert_eq!(routes.jobs["bound"].receipt().state, DeliveryState::Failed);
+    }
+}

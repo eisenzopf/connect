@@ -11,7 +11,7 @@ const LEGACY_PAGE: &str = "SELECT id FROM (
     (operation_record_id=?2 OR json_extract(data_json,'$.decision_record_id')=?2 OR json_extract(data_json,'$.operation_id')=?3)
     UNION ALL SELECT id,observed_at,1 FROM operation_observations WHERE operation_record_id=?2)
     ORDER BY family,position,id LIMIT 100";
-const TARGET: [&str; 3] = ["user", "original", "logical"];
+const TARGET: [&str; 4] = ["user", "original", "logical", "room"];
 
 struct Measurement<T> {
     rows: Vec<T>,
@@ -80,10 +80,15 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     // Build disposable synthetic rows against the real table/index/view definitions.
     // Independent signed fixtures cover the writer protocols. Nothing here opens a live store.
     let c = Connection::open(&path).unwrap();
+    // The persistent visibility view uses the same membership callbacks
+    // as a Store reader. This fixture has only pre-installation rows.
+    let offline = std::sync::Weak::new();
+    crate::runtime_membership::journal_audience::register(&c, &offline).unwrap();
+    crate::membership::journal::register_bindings(&c, &offline).unwrap();
     c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
     let triggers = measure(&c,
         "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name IN
-        ('participants','identities','journal','connections','native_connection_lifetimes','operation_observations')",
+        ('participants','identities','journal','connections','native_connection_lifetimes','operation_observations','conversations')",
         &[],|r|r.get::<_,String>(0)).rows;
     for trigger in triggers {
         c.execute_batch(&format!(
@@ -113,8 +118,8 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     drop_indexes(&c);
     c.execute_batch("ANALYZE").unwrap();
     let old_routes = routes(&c);
-    let old_count = measure(&c, LEGACY_COUNT, &TARGET, |r| r.get::<_, u64>(0));
-    let old_page = measure(&c, LEGACY_PAGE, &TARGET, |r| r.get::<_, String>(0));
+    let old_count = measure(&c, LEGACY_COUNT, &TARGET[..3], |r| r.get::<_, u64>(0));
+    let old_page = measure(&c, LEGACY_PAGE, &TARGET[..3], |r| r.get::<_, String>(0));
     assert_eq!(old_count.rows, [6]);
     assert!(old_routes.scans >= 10000 && old_page.scans >= 10000);
     install(&c).unwrap();
@@ -166,6 +171,24 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
         old_count.scans + old_page.scans,
         current.scans
     );
+    // Exercise both branches of the installed grant projection. An indexed
+    // journal candidate must not materialize every unrelated conversation.
+    c.execute_batch(
+        "INSERT INTO conversations(id) VALUES ('room');
+         INSERT INTO conversations(id) SELECT 'other-room-'||n FROM unrelated;
+         INSERT INTO participants(conversation_id,identity_id,participant_id)
+           SELECT 'other-room-'||n,'user','other-p-'||n FROM unrelated;
+         ANALYZE;",
+    )
+    .unwrap();
+    let scoped = page(&c);
+    assert_eq!(scoped.rows, current.rows);
+    assert!(
+        scoped.steps < 2500 && scoped.scans < 50,
+        "scoped steps={} scans={}",
+        scoped.steps,
+        scoped.scans
+    );
     c.execute_batch("INSERT INTO operation_observations(id,operation_record_id,source,source_event_id,digest,data_json,observed_at)
         VALUES('internal-binding','original','native-session-owner-admission','original',hex(zeroblob(32)),'{}',1)").unwrap();
     assert_eq!(page(&c).rows, current.rows);
@@ -190,11 +213,22 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     assert!(measure(
         &c,
         CAUSAL_PAGE,
-        &["user", "missing-original", "missing-logical"],
+        &["user", "missing-original", "missing-logical", "room"],
         |r| r.get::<_, String>(0)
     )
     .rows
     .is_empty());
+
+    // The room is a plan hint only, including for related logical IDs.
+    c.execute_batch(
+        r#"INSERT INTO journal(id,recipient,conversation_id,kind,recipient_participant_id,recipient_epoch,data_json)
+         VALUES ('related-room','user','other-room-1','event','other-p-1',1,'{"operation_id":"logical"}'),
+                ('stale-room','user','other-room-1','event','other-p-1',2,'{"operation_id":"logical"}');"#,
+    )
+    .unwrap();
+    let mixed = page(&c);
+    assert_eq!(mixed.rows[4], ("related-room".to_owned(), 108));
+    assert!(mixed.rows.iter().all(|(id, _)| id != "stale-room"));
 }
 
 #[test]
@@ -225,8 +259,12 @@ fn runtime_sql_indexes_preceding_five_upgrade_the_effect_index_under_the_owner()
     let path = dir.path().join("state.sqlite3");
     drop(Store::initialize(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
-    c.execute_batch("DROP INDEX operation_effects_original_id").unwrap();
-    assert_eq!(ensure(&c, || Err(Error::forbidden())).unwrap_err().code, "forbidden");
+    c.execute_batch("DROP INDEX operation_effects_original_id")
+        .unwrap();
+    assert_eq!(
+        ensure(&c, || Err(Error::forbidden())).unwrap_err().code,
+        "forbidden"
+    );
     let sql = "SELECT id FROM operation_effects WHERE operation_record_id=?1 ORDER BY id";
     assert!(!plan(&c, sql, &["original"]).contains("operation_effects_original_id"));
     drop(c);
@@ -244,10 +282,19 @@ fn runtime_sql_indexes_bound_effect_reservation_and_ordered_reads_at_scale() {
     let c = Connection::open(&path).unwrap();
     // Populate the production effects table in this disposable read-plan fixture.
     c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-    let triggers = measure(&c, "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='operation_effects'",
-        &[], |row| row.get::<_, String>(0)).rows;
+    let triggers = measure(
+        &c,
+        "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='operation_effects'",
+        &[],
+        |row| row.get::<_, String>(0),
+    )
+    .rows;
     for trigger in triggers {
-        c.execute_batch(&format!("DROP TRIGGER \"{}\"", trigger.replace('"', "\"\""))).unwrap();
+        c.execute_batch(&format!(
+            "DROP TRIGGER \"{}\"",
+            trigger.replace('"', "\"\"")
+        ))
+        .unwrap();
     }
     c.execute_batch(
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
@@ -262,7 +309,11 @@ fn runtime_sql_indexes_bound_effect_reservation_and_ordered_reads_at_scale() {
     let ordered = "SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation
                    FROM operation_effects WHERE operation_record_id=?1 ORDER BY id";
     let probe = || measure(&c, exists, &["new-original"], |r| r.get::<_, bool>(0));
-    let effects = || measure(&c, ordered, &["original"], |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(4)?)));
+    let effects = || {
+        measure(&c, ordered, &["original"], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(4)?))
+        })
+    };
     let before_probe = probe();
     let before_effects = effects();
     assert!(before_probe.scans >= 10000 && before_effects.scans >= 10000);
@@ -273,11 +324,24 @@ fn runtime_sql_indexes_bound_effect_reservation_and_ordered_reads_at_scale() {
     assert_eq!(current_probe.rows, [false]);
     assert_eq!(current_probe.rows, before_probe.rows);
     assert_eq!(current_effects.rows, before_effects.rows);
-    assert_eq!(current_effects.rows, [("a".into(), "prepared".into()), ("z".into(), "confirmed".into())]);
-    assert_eq!(measure(&c, exists, &["original"], |r| r.get::<_, bool>(0)).rows, [true]);
-    assert!(plan(&c, exists, &["new-original"]).contains("COVERING INDEX operation_effects_original_id"));
+    assert_eq!(
+        current_effects.rows,
+        [
+            ("a".into(), "prepared".into()),
+            ("z".into(), "confirmed".into())
+        ]
+    );
+    assert_eq!(
+        measure(&c, exists, &["original"], |r| r.get::<_, bool>(0)).rows,
+        [true]
+    );
+    assert!(plan(&c, exists, &["new-original"])
+        .contains("COVERING INDEX operation_effects_original_id"));
     let ordered_plan = plan(&c, ordered, &["original"]);
-    assert!(ordered_plan.contains("USING INDEX operation_effects_original_id"), "{ordered_plan}");
+    assert!(
+        ordered_plan.contains("USING INDEX operation_effects_original_id"),
+        "{ordered_plan}"
+    );
     assert!(!ordered_plan.contains("TEMP B-TREE"), "{ordered_plan}");
     assert!(current_probe.steps < 64 && current_probe.scans == 0);
     assert!(current_effects.steps < 100 && current_effects.scans == 0);

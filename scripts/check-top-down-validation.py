@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate linked developer validation pages. Stable numbers are allocated only by --allocate."""
 import argparse
-from runtime_validation_receipts import regression_key, validate_receipts
+from runtime_validation_receipts import LOWER_LEVEL_REVIEWS, regression_key, validate_receipts
 import csv
 import hashlib
 import html
@@ -114,10 +114,12 @@ class Index:
         for code, item in self.items.items():
             if item['kind']=='Change review':
                 profile = self.links[code].get('Reviewed profile')
-                require((self.links[code].get('Reviewed methods') or (
-                        self.links[code].get('Reviewed transactions') == ['TX-019']
-                        and profile == ['C123', 'WIRE-039', 'YAML-107', 'YAML-109']))
-                        and all(self.links[code].get('Reviewed ' + field)
+                if code in LOWER_LEVEL_REVIEWS:
+                    require((self.links[code].get('Reviewed transactions'), profile) == LOWER_LEVEL_REVIEWS[code]
+                            and not self.links[code].get('Reviewed methods'), 'Review lower-level entry points ' + code)
+                else:
+                    require(self.links[code].get('Reviewed methods') and not profile, 'Missing SDK coverage ' + code)
+                require(all(self.links[code].get('Reviewed ' + field)
                             for field in ('transactions', 'requirements', 'obligations', 'findings', 'functions'))
                         and self.links[code].get('Regression references'), 'Incomplete change review ' + code)
             if item['kind']=='SDK method':
@@ -145,7 +147,7 @@ def binding_source(binding, selector):
 
 
 def production_key(requirement, binding):
-    return 'Production/'+requirement+'/'+binding['path']+'#'+binding['symbol']
+    return 'Production/'+requirement+'/'+binding.get('stable_path',binding['path'])+'#'+binding.get('stable_symbol',binding['symbol'])
 
 
 def validate_ledger_and_yaml(index):
@@ -160,6 +162,15 @@ def validate_ledger_and_yaml(index):
         for target in expected:
             require(code in links[target].get(reverse, []), 'Missing '+reverse+' for '+target)
 
+    # A reconciliation handle can be restored, observed or cancelled. Its
+    # policy reference comes only from the completed codec update.
+    codec = read('contracts/sdk-gate-6-api.json')['session_codec_reconciliation']
+    for field in codec['continuation']['required']:
+        src = names['Field/SDK/session_codec_reconciliation/'+field]
+        exact(src,'Policy selectors',[names['ORCH-SESSION-UPDATE/renegotiate'],
+                                     names['ORCH-SESSION-UPDATE/applied']],'Codec fields')
+        exact(src,'Command scope',[names['UCTP/'+k] for k in
+                                   ('session.update','operation.get','operation.cancel')],'Bound fields')
     # The two public APIs share the operation descriptor, yet have
     # different audiences, revision requirements and start selectors.
     variants = read(DOC/'connect-sdk-routes.json')['session.invite']['variants']
@@ -265,6 +276,7 @@ def validate_ledger_and_yaml(index):
 def self_test_ledger_and_yaml(index):
     validate_ledger_and_yaml(index)
     checks = [
+        ('Contract field','Policy selectors','Codec fields'),
         ('SDK variant','Variant implementations','Invitation variant'),
         ('SDK variant','Admission selectors','Invitation variant'),
         ('SDK variant','Model action','Invitation variant'),
@@ -582,6 +594,23 @@ def build(numbers):
             spec = next(x for x in read('contracts/sdk-gate-6-api.json')['methods'] if x['id']==key[4:])
             edge(src,names['UCTP/'+spec['canonical_type']], 'UCTP command','SDK method')
             graph.items[src]['note'] = 'Result · '+spec['await_result']+'\n'+r['note']
+        if kind=='Contract field' and key.startswith('Field/SDK/'):
+            if key.startswith('Field/SDK/session_codec_reconciliation/'):
+                for method in strings(r['methods']):
+                    spec=next(v for v in read('contracts/sdk-gate-6-api.json')['methods'] if v['id']==method)
+                    edge(src,names['UCTP/'+spec['canonical_type']],'Command scope','Bound fields')
+                for name in ('ORCH-SESSION-UPDATE/renegotiate','ORCH-SESSION-UPDATE/applied'):
+                    target=names[name]
+                    require(graph.items[target]['kind']=='YAML v3','Stale codec policy rule '+name)
+                    edge(src,target,'Policy selectors','Codec fields')
+            elif key.startswith('Field/SDK/session_snapshot/') or '/continuation/commands/' in r['source']:
+                for method in strings(r['methods']):
+                    spec=next(v for v in read('contracts/sdk-gate-6-api.json')['methods'] if v['id']==method)
+                    wire=names['UCTP/'+spec['canonical_type']]
+                    edge(src,wire,'Command scope','Bound fields')
+                    for target in graph.links[wire].get('Current selectors',[]):
+                        require(graph.items[target]['kind']=='YAML v3','Stale field selector '+target)
+                        edge(src,target,'Command selectors','Bound fields')
         if kind=='Gap':
             graph.items[src]['note'] = next(x['first'] for x in read(DOC/'connect-contract-gaps.json') if x['id']==key)+' · '+graph.items[src]['note']
         for ref in dict.fromkeys([r['source'], *strings(r['refs'])]):
@@ -611,6 +640,29 @@ def build(numbers):
                 relation = 'Lower-level command' if r['status']=='Open' else 'SDK implementation'
             edge(src,code,relation,'SDK method' if kind=='SDK method' else kind)
             graph.items[code].setdefault('sites',{})[n] = calls
+    # Add the reverse edges as part of the same validation graph. A profile
+    # has a specific selector and never inherits every rule in the transaction.
+    for variant in read(DOC/'connect-preparation-bindings.json'):
+        src=names['Prepare/'+variant['profile']]
+        rule=names[variant['selector']]
+        require(graph.items[rule]['kind']=='YAML v3','Historical preparation selector '+src)
+        edge(src,rule,'Preparation selector','Preparation variant')
+        edge(src,names['UCTP/connection.offer'],'Adapter exchange','Preparation variant')
+        edge(src,names['UCTP/'+variant['owner']],'Owning command','Preparation variant')
+        edge(src,'ALIGN-041','Review finding','Preparation variants')
+        for field,bindings in [('Producer',variant['entries']),('Receiver',[variant['server']])]:
+            for path,symbol in bindings:
+                line=binding_source({'path':path,'symbol':symbol},'symbol').rsplit(':',1)[1]
+                site,_=sources[path]['sites'][line]
+                require(site and path+'#'+site[2] in names,'Unindexed preparation '+path+' '+symbol)
+                edge(src,names[path+'#'+site[2]],field,'Preparation variant')
+        for path,symbol in variant['checks']:
+            ref=binding_source({'path':path,'symbol':symbol},'symbol')
+            case='PreparationCheck/'+path+'#'+symbol
+            if case not in names:
+                add('proof','PCHECK',case,symbol,'Preparation assertion',ref,
+                    'Check the named test result before qualification.','Reference')
+            edge(src,names[case],'Preparation checks','Preparation variant')
     # A renamed function leaves a navigable historical number. A broken
     # anchor or an unreviewed deletion still fails Numbers.verify().
     for file, former, current in (
@@ -625,6 +677,33 @@ def build(numbers):
         edge(prior,target,'Replacement','Former name')
     # A source move keeps its published number and links to the new definition.
     for previous, current, note in (
+        ('crates/connect-store/src/session_control.rs#emit_transition_inner',
+         "crates/connect-store/src/events/session_journal.rs#SessionJournal<'_>::append",
+         'The addressed event uses the common Session journal.'),
+        ('crates/connect-store/src/transitions/native_streams/ice.rs#prepare',
+         'crates/connect-store/src/transitions/native_streams/ice.rs#admit',
+         'Restart admission now captures the original and seals the candidate.'),
+        ('crates/connect-store/src/transitions/native_streams/ice.rs#accept',
+         'crates/connect-store/src/transitions/native_streams/ice.rs#admit',
+         'The admission fact also supplies accepted state.'),
+        ('crates/connect-store/src/transitions/native_streams/ice.rs#complete',
+         'crates/connect-store/src/transitions/native_streams/ice.rs#settle',
+         'The original worker settles the candidate generation from evidence.'),
+        ('crates/connect-store/src/artifacts.rs#begin',
+         'crates/connect-store/src/artifacts/command.rs#mutate',
+         'The shared command checks the current object generation before committing.'),
+        ('crates/connect-store/src/artifacts.rs#append',
+         'crates/connect-store/src/artifacts/command.rs#mutate',
+         'The shared command checks the current object generation before committing.'),
+        ('crates/connect-store/src/artifacts.rs#finish',
+         'crates/connect-store/src/artifacts/command.rs#mutate',
+         'The shared command checks the current object generation before committing.'),
+        ('crates/connect-store/src/artifacts.rs#delete',
+         'crates/connect-store/src/artifacts/command.rs#mutate',
+         'The shared command checks the current object generation before committing.'),
+        ('crates/connect-durable/src/session_invitees.rs#write',
+         'crates/connect-durable/src/session_invitees.rs#Book::apply',
+         'Invitation facts now advance the Rust book on commit and replay.'),
         ('crates/connect-store/src/transitions/received_dtmf.rs#require_source_replay',
          'crates/connect-store/src/session_signal.rs#Receipt::telephone_replay',
          'The signal ledger now checks the original telephone observation and recipient set.'),

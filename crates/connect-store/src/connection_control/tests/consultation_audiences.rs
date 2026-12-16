@@ -349,22 +349,44 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
             // exact Started receipt is sealed. All four private media directions
             // must still stage before the existing publication boundary.
             let held_sql = f.store.connection().unwrap();
-            assert_eq!(f.store.try_connection().err().unwrap().code, "authority-busy");
+            assert_eq!(
+                f.store.try_connection().err().unwrap().code,
+                "authority-busy"
+            );
             let publication = crate::EstablishedRtpFootprint {
-                target: footprint.target.clone(), source: None,
+                target: footprint.target.clone(),
+                source: None,
             };
             let mut other_routes = Vec::new();
             for origin in [&sources[0], candidate] {
-                other_routes.push(f.store.stage_native_private_audio(
-                    origin, None, read, &seal, &publication, |facts| {
-                        assert!(facts.source().is_none());
-                        Ok(())
-                    },
-                ).unwrap());
+                other_routes.push(
+                    f.store
+                        .stage_native_private_audio(
+                            origin,
+                            None,
+                            read,
+                            &seal,
+                            &publication,
+                            |facts| {
+                                assert!(facts.source().is_none());
+                                Ok(())
+                            },
+                        )
+                        .unwrap(),
+                );
             }
-            other_routes.push(f.store.stage_native_private_audio(
-                &sources[0], Some(candidate), read, &seal, &footprint, |_| Ok(()),
-            ).unwrap());
+            other_routes.push(
+                f.store
+                    .stage_native_private_audio(
+                        &sources[0],
+                        Some(candidate),
+                        read,
+                        &seal,
+                        &footprint,
+                        |_| Ok(()),
+                    )
+                    .unwrap(),
+            );
             let provisional = f
                 .store
                 .stage_native_private_audio(
@@ -405,16 +427,34 @@ fn installed_private_audio_keeps_actual_epoch_until_original_scope_changes() {
                 target: [crate::EstablishedRtpFormat::new("audio", "pcma").unwrap()].into(),
                 source: footprint.source.clone(),
             };
-            assert!(f.store.stage_native_private_audio(
-                candidate, Some(&sources[0]), read, &seal, &invalid_format,
-                |_| -> connect_protocol::Result<()> { panic!("unadmitted codec reached installation") },
-            ).is_err());
+            assert!(f
+                .store
+                .stage_native_private_audio(
+                    candidate,
+                    Some(&sources[0]),
+                    read,
+                    &seal,
+                    &invalid_format,
+                    |_| -> connect_protocol::Result<()> {
+                        panic!("unadmitted codec reached installation")
+                    },
+                )
+                .is_err());
             read.limit(crate::now()).unwrap();
             assert!(!read.current());
-            assert!(f.store.stage_native_private_audio(
-                candidate, Some(&sources[0]), read, &seal, &footprint,
-                |_| -> connect_protocol::Result<()> { panic!("expired read reached installation") },
-            ).is_err());
+            assert!(f
+                .store
+                .stage_native_private_audio(
+                    candidate,
+                    Some(&sources[0]),
+                    read,
+                    &seal,
+                    &footprint,
+                    |_| -> connect_protocol::Result<()> {
+                        panic!("expired read reached installation")
+                    },
+                )
+                .is_err());
             drop(held_sql);
             (seal, provisional, watcher)
         });
@@ -910,11 +950,15 @@ fn owner_transfer_fixture() -> (
     {
         // The general consultation fixture includes a fourth isolated leg. End that
         // incarnation before transferring the three live endpoints to the owner.
-        let writer=f.controlled_conversation_writer(2);
-        let c=f.store.connection_with_authority(&writer).unwrap();
-        c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",[sources[2].connection_id()]).unwrap();
+        let writer = f.controlled_conversation_writer(2);
+        let c = f.store.connection_with_authority(&writer).unwrap();
+        c.execute(
+            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
+            [sources[2].connection_id()],
+        )
+        .unwrap();
     }
-    (f,sources,candidate,consultation,chosen)
+    (f, sources, candidate, consultation, chosen)
 }
 
 fn second_owner_primary(f: &Fixture) -> crate::Store {
@@ -1018,7 +1062,7 @@ fn owner_with_committed_consultation(
         .owned_native_handoff_origin(&f.keys[0], command, &wait)
         .unwrap();
     let reservation = owner
-        .reserve(origin.record_id(), "immutable-plan", crate::now() + 55)
+        .reserve(&origin, "immutable-plan", crate::now() + 55)
         .unwrap();
     assert!(reservation.current());
     (f, second, reservation)
@@ -1026,55 +1070,108 @@ fn owner_with_committed_consultation(
 
 #[test]
 fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_entry() {
-    let (f,_,reservation)=owner_with_committed_consultation(false);
-    let admin=f.store.revalidate(&f.admin).unwrap();
-    let identity=f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-    let unrelated=f.store.issue(&identity,Scope::collaboration(vec!["*".into()]),crate::now()+60).unwrap();
-    f.store.revoke(&admin,&unrelated.id).unwrap();
-    assert!(reservation.current(),"an unrelated credential change stopped a live handoff");
-    f.store.revoke(&admin,&f.keys[2]).unwrap();
-    assert!(!reservation.current(),"incoming endpoint credential revocation was missed");
-    assert!(reservation.with_cut(||panic!("revoked handoff reached adapter"),|_:&()|true).is_err());
+    let (f, _, reservation) = owner_with_committed_consultation(false);
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let unrelated = f
+        .store
+        .issue(
+            &identity,
+            Scope::collaboration(vec!["*".into()]),
+            crate::now() + 60,
+        )
+        .unwrap();
+    f.store.revoke(&admin, &unrelated.id).unwrap();
+    assert!(
+        reservation.current(),
+        "an unrelated credential change stopped a live handoff"
+    );
+    f.store.revoke(&admin, &f.keys[2]).unwrap();
+    assert!(
+        !reservation.current(),
+        "incoming endpoint credential revocation was missed"
+    );
+    assert!(reservation
+        .with_cut(|| panic!("revoked handoff reached adapter"), |_: &()| true)
+        .is_err());
     assert!(!reservation.was_published());
 }
 
 #[test]
 fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cut() {
-    let (f,second,reservation)=owner_with_committed_consultation(true);
-    let second=second.unwrap();
-    assert!(Arc::ptr_eq(&second.native_session_owner("session").unwrap(),reservation.owner()));
-    let installation=f.store.require_runtime_owner().unwrap();
-    let later=crate::Store::open_with_ownership(f.store.path(),f.store.limits.clone(),&installation).unwrap();
+    let (f, second, reservation) = owner_with_committed_consultation(true);
+    let second = second.unwrap();
+    assert!(Arc::ptr_eq(
+        &second.native_session_owner("session").unwrap(),
+        reservation.owner()
+    ));
+    let installation = f.store.require_runtime_owner().unwrap();
+    let later =
+        crate::Store::open_with_ownership(f.store.path(), f.store.limits.clone(), &installation)
+            .unwrap();
     // The later handle uses the same writer admission rules and current owner.
-    assert!(Arc::ptr_eq(&later.native_session_owner("session").unwrap(),reservation.owner()));
+    assert!(Arc::ptr_eq(
+        &later.native_session_owner("session").unwrap(),
+        reservation.owner()
+    ));
     {
-        let writer=f.controlled_conversation_writer(2);
-        let mut c=second.connection_with_authority(&writer).unwrap();
-        let tx=c.transaction().unwrap();
-        let changed=tx.execute("UPDATE endpoints SET revision=revision+1 WHERE id=?1",[f.request(2,"closed-candidate").endpoint_id]).unwrap();
-        assert_eq!(changed,1);
-        assert!(reservation.current(),"an uncommitted write was visible publicly");
+        let writer = f.controlled_conversation_writer(2);
+        let mut c = second.connection_with_authority(&writer).unwrap();
+        let tx = c.transaction().unwrap();
+        let changed = tx
+            .execute(
+                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
+                [f.request(2, "closed-candidate").endpoint_id],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert!(
+            reservation.current(),
+            "an uncommitted write was visible publicly"
+        );
         tx.commit().unwrap();
     }
-    assert!(!reservation.current(),"second Store writer bypassed owner generation");
-    assert!(reservation.with_cut(||panic!("changed endpoint reached media"),|_:&()|true).is_err());
+    assert!(
+        !reservation.current(),
+        "second Store writer bypassed owner generation"
+    );
+    assert!(reservation
+        .with_cut(|| panic!("changed endpoint reached media"), |_: &()| true)
+        .is_err());
     assert!(!reservation.was_published());
 }
 
 #[test]
 fn rust_session_owner_changed_after_writer_release_never_activates_stale_capture() {
-    let (f,sources,candidate,consultation,chosen)=owner_transfer_fixture();
-    let second=second_owner_primary(&f);
-    let writer=f.controlled_conversation_writer(2);
-    let endpoint=f.request(2,"closed-candidate").endpoint_id;
-    let result=f.store.install_native_session_owner_in("session",consultation.record_id(),sources[0].connection_id(),
-        candidate.connection_id(),sources[1].connection_id(),&chosen,||{
-            let pending=second.native_session_owner("session").unwrap();
-            assert!(!pending.eligible(),"pending authority became usable before activation");
-            let c=second.connection_with_authority(&writer).unwrap();
-            assert_eq!(c.execute("UPDATE endpoints SET revision=revision+1 WHERE id=?1",[endpoint]).unwrap(),1);
-        });
-    assert_eq!(result.unwrap_err().code,"forbidden");
+    let (f, sources, candidate, consultation, chosen) = owner_transfer_fixture();
+    let second = second_owner_primary(&f);
+    let writer = f.controlled_conversation_writer(2);
+    let endpoint = f.request(2, "closed-candidate").endpoint_id;
+    let result = f.store.install_native_session_owner_in(
+        "session",
+        consultation.record_id(),
+        sources[0].connection_id(),
+        candidate.connection_id(),
+        sources[1].connection_id(),
+        &chosen,
+        || {
+            let pending = second.native_session_owner("session").unwrap();
+            assert!(
+                !pending.eligible(),
+                "pending authority became usable before activation"
+            );
+            let c = second.connection_with_authority(&writer).unwrap();
+            assert_eq!(
+                c.execute(
+                    "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
+                    [endpoint]
+                )
+                .unwrap(),
+                1
+            );
+        },
+    );
+    assert_eq!(result.unwrap_err().code, "forbidden");
     assert!(!second.native_session_owner("session").unwrap().eligible());
 }
 
@@ -1096,13 +1193,12 @@ fn rust_session_owner_restores_publication_after_a_vetoed_commit_and_savepoint_r
             );
             true // SQLite aborts and rolls this exact transaction back
         }));
-        assert!(
-            c.execute(
+        assert!(c
+            .execute(
                 "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
                 [&endpoint]
             )
-            .is_err()
-        );
+            .is_err());
         let boundary = second.authority_writer_boundary.clone();
         c.commit_hook(Some(move || boundary.before_commit()));
     }

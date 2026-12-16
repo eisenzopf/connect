@@ -222,7 +222,6 @@ fn actual_store() -> (tempfile::TempDir, Arc<Store>) {
 
 #[test]
 fn bounded_concurrent_admissions_share_the_original_cold_open_without_capacity_refusal() {
-    use std::sync::atomic::AtomicUsize;
     let (_dir, store) = actual_store();
     let entered = Arc::new(Barrier::new(2));
     let resume = Arc::new(Barrier::new(2));
@@ -233,22 +232,27 @@ fn bounded_concurrent_admissions_share_the_original_cold_open_without_capacity_r
     }));
     let cutoff = std::time::Instant::now() + Duration::from_secs(2);
     let first_store = store.clone();
-    let first =
-        std::thread::spawn(move || first_store.retain_packet_observers_until(cutoff, || false));
+    let first = std::thread::spawn(move || {
+        first_store.retain_packet_observers_until(cutoff, std::future::pending())
+    });
     entered.wait();
-    let polls = Arc::new(AtomicUsize::new(0));
-    let seen = polls.clone();
+    let (parked, signaled) = std::sync::mpsc::channel();
     let second_store = store.clone();
     let second = std::thread::spawn(move || {
-        second_store.retain_packet_observers_until(cutoff, || {
-            seen.fetch_add(1, Ordering::SeqCst);
-            false
-        })
+        let mut attempts = 0;
+        second_store.retain_packet_observers_until(
+            cutoff,
+            std::future::poll_fn(move |_| {
+                attempts += 1;
+                if attempts == 2 {
+                    let _ = parked.send(());
+                }
+                std::task::Poll::Pending
+            }),
+        )
     });
-    while polls.load(Ordering::SeqCst) < 3 && std::time::Instant::now() < cutoff {
-        std::thread::yield_now();
-    }
-    let actually_waited = polls.load(Ordering::SeqCst) >= 3 && !second.is_finished();
+    let actually_waited =
+        signaled.recv_timeout(Duration::from_secs(1)).is_ok() && !second.is_finished();
     resume.wait();
     let first = first.join().unwrap();
     let second = second.join().unwrap();
@@ -283,25 +287,46 @@ fn bounded_admission_preserves_original_deadline_and_cancel_without_ending_anoth
     let first = std::thread::spawn(move || {
         first_store.retain_packet_observers_until(
             std::time::Instant::now() + Duration::from_secs(2),
-            || false,
+            std::future::pending(),
         )
     });
     entered.wait();
     let cutoff = std::time::Instant::now() + Duration::from_millis(25);
-    let expired = store.retain_packet_observers_until(cutoff, || false);
-    let checks = std::cell::Cell::new(0);
-    let cancelled = store.retain_packet_observers_until(
-        std::time::Instant::now() + Duration::from_secs(1),
-        || {
-            checks.set(checks.get() + 1);
-            checks.get() > 1
-        },
-    );
+    let expired = store.retain_packet_observers_until(cutoff, std::future::pending());
+    let (parked, signaled) = std::sync::mpsc::channel();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let other = store.clone();
+    let owner = stop.clone();
+    let waiter = std::thread::spawn(move || {
+        use std::future::Future;
+        let mut cancel = std::pin::pin!(owner.cancelled());
+        let mut attempts = 0;
+        other.retain_packet_observers_until(
+            std::time::Instant::now() + Duration::from_secs(2),
+            std::future::poll_fn(move |cx| {
+                let ready = cancel.as_mut().poll(cx);
+                attempts += 1;
+                if attempts == 2 {
+                    let _ = parked.send(());
+                }
+                ready
+            }),
+        )
+    });
+    let reached = signaled.recv_timeout(Duration::from_secs(1)).is_ok();
+    let began = std::time::Instant::now();
+    stop.cancel();
+    let cancelled = waiter.join().unwrap();
+    let prompt = began.elapsed() < Duration::from_secs(1);
     let original_unaffected = !first.is_finished();
     resume.wait();
     let original = first.join().unwrap();
     assert!(matches!(expired, Err(e) if e.code == "cancelled"));
     assert!(matches!(cancelled, Err(e) if e.code == "cancelled"));
+    assert!(
+        reached && prompt,
+        "cancellation did not wake the parked admission"
+    );
     assert!(
         original_unaffected && original.is_ok(),
         "another admission was cancelled or adopted"
@@ -328,10 +353,10 @@ fn bounded_admission_never_retries_poisoned_resource_ownership_as_contention() {
     let checks = std::cell::Cell::new(0);
     let result = store.retain_packet_observers_until(
         std::time::Instant::now() + Duration::from_secs(1),
-        || {
+        std::future::poll_fn(|_| {
             checks.set(checks.get() + 1);
-            false
-        },
+            std::task::Poll::Pending
+        }),
     );
     assert!(matches!(result, Err(e) if e.code == Error::storage().code));
     assert_eq!(checks.get(), 1, "permanent ownership failure was retried");
@@ -370,8 +395,8 @@ fn actual_wal_handles_close_only_after_original_query_lease_and_custodian() {
     );
 }
 
-mod slot_reservation;
 mod retirement;
+mod slot_reservation;
 
 /// Release measurement: a cold pool generation (admission after idle) and its
 /// first observer read, against a held warm generation. `--ignored --nocapture`.

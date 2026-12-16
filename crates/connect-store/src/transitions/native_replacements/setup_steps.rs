@@ -26,12 +26,18 @@ pub(super) fn setup_step(
             },
         ));
     }
+    if let Some(step) = crate::protected_sdp::capture::step(c, record, phase)? {
+        return Ok(match observation {
+            Some(observation) => step.confirmed(attempt, effect, expected, observation),
+            None => step.begun(attempt, effect, expected),
+        });
+    }
     let expected = crate::protected_sdp::replacement::expected(
         c, record, phase, attempt, effect, expected, false,
     )?;
     crate::authority_facts::one(
         c,
-        "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.attempt_id=?3 AND s.effect_id=?4 AND s.started=1 AND e.provider='native-replacement-'||?2 AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?5 AND CASE WHEN ?6 IS NULL THEN e.state IN ('submitting','confirmed') ELSE e.state='confirmed' AND s.observation_json=?6 END)",
+        "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM native_replacement_steps s JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.attempt_id=?3 AND s.effect_id=?4 AND s.started=1 AND e.provider='native-replacement-'||?2 AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?5 AND CASE WHEN ?6 IS NULL THEN e.state IN ('submitting','confirmed') ELSE e.state='confirmed' AND s.observation_json=?6 END)",
         params![record, phase, attempt, effect, expected, observation],
         |r| r.get(0),
     )
@@ -43,10 +49,13 @@ pub(crate) fn write_confirmed_setup(
     c: &Connection,
     record: &str,
     steps: &[(&'static str, setup_memory::Step)],
-) -> Result<()> {
+    purpose: crate::protected_sdp::parent::Purpose,
+) -> Result<Option<crate::protected_sdp::parent::Pending>> {
+    let mut objects = Vec::new();
+    let mut captures = Vec::new();
     for (phase, step) in steps {
         let observation = step.observation.as_deref().ok_or_else(Error::forbidden)?;
-        let expected = crate::protected_sdp::replacement::expected(
+        let (expected, object) = crate::protected_sdp::replacement::protected(
             c,
             record,
             phase,
@@ -55,10 +64,17 @@ pub(crate) fn write_confirmed_setup(
             &step.expected,
             true,
         )?;
+        if let Some((object, lineage)) = object {
+            captures.push(crate::protected_sdp::capture::Capture::prepare(
+                lineage, phase, step, expected,
+            )?);
+            objects.push(object);
+            continue;
+        }
         c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,observation_json) VALUES(?1,?2,'native-replacement-'||?3,?1,'none','confirmed',1,1,?4)",params![step.effect,record,phase,expected]).map_err(|_|Error::storage())?;
         c.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id,started,observation_json) VALUES(?1,?2,?3,?4,1,?5)",params![record,phase,step.attempt,step.effect,observation]).map_err(|_|Error::storage())?;
     }
-    Ok(())
+    crate::protected_sdp::parent::Pending::with_capture(c, record, purpose, objects, captures)
 }
 
 /// What the switch-over must write: nothing when the setup is not held here
@@ -131,7 +147,7 @@ impl Store {
         let c = self.try_connection()?;
         let open: bool = crate::authority_facts::one(
             &c,
-            "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM operations WHERE record_id=?1 AND state IN ('preparing','unknown') AND cancel_requested=0 AND tombstoned=0)",
+            "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM current_native_operations WHERE record_id=?1 AND state IN ('preparing','unknown') AND cancel_requested=0 AND tombstoned=0)",
             params![record],
             |r| r.get(0),
         )?;

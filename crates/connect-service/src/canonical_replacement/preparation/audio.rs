@@ -19,6 +19,7 @@ impl Runtime {
             let expected = started.controller.revision();
             let cancellation = root.handle.cancellation();
             prepare(
+                Some(&self.media.store),
                 &root.role_projection,
                 &self.stop,
                 &cancellation,

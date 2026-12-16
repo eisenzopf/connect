@@ -1,4 +1,5 @@
 //! Trusted connector observations commit with durable effects and current policy.
+use crate::messages::journal::providers as installed;
 use crate::{
     conversations::authorized_conversation, identity::actor_from_connection, providers::route,
     ProviderJob, Route, Store,
@@ -30,10 +31,20 @@ pub(crate) fn authorized_job(
     id: &str,
     connector: &str,
 ) -> Result<(ProviderJob, String)> {
-    let (rid, body, credential, state): (String,String,String,String) = c.query_row(
+    let selected = installed::job(c, id)?;
+    let (rid, body, credential, state) = if let Some(j) = &selected {
+        (
+            j.route.clone(),
+            crate::messages::get(c, &j.cid, &j.message)?.body,
+            j.credential.clone(),
+            j.state.clone(),
+        )
+    } else {
+        c.query_row(
         "SELECT j.route_id,m.body,j.credential_id,j.state FROM provider_jobs j JOIN messages m ON m.id=j.message_id WHERE j.id=?1", [id],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
-    ).map_err(|_| Error::forbidden())?;
+    ).map_err(|_| Error::forbidden())?
+    };
     let r = route(c, &rid)?;
     if r.connector != connector {
         return Err(Error::forbidden());
@@ -44,13 +55,16 @@ pub(crate) fn authorized_job(
     if authorized_conversation(c, &actor, &r.conversation_id)?.closed {
         return Err(Error::forbidden());
     }
-    let message: String = c
-        .query_row(
+    let message: String = if let Some(j) = &selected {
+        j.message.clone()
+    } else {
+        c.query_row(
             "SELECT message_id FROM provider_jobs WHERE id=?1",
             [id],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     crate::audience::require_original(
         c,
         &actor,
@@ -59,6 +73,9 @@ pub(crate) fn authorized_job(
         &message,
     )?;
     let delegate = actor_from_connection(c, &r.credential_id)?;
+    if let Some(j) = &selected {
+        j.require_current(&r, &actor, &delegate)?;
+    }
     crate::audience::require_original(
         c,
         &delegate,
@@ -70,14 +87,17 @@ pub(crate) fn authorized_job(
     // effect, not another task mutation. Task continuation is still checked at
     // claim/dispatch. provider_task_reply verifies the original effect/question
     // binding and retains terminal-task answers as unassigned communication.
-    let context = c
-        .query_row(
+    let context = if let Some(j) = &selected {
+        j.claim.as_ref().and_then(|c| c.context.clone())
+    } else {
+        c.query_row(
             "SELECT selection_json FROM context_deliveries WHERE id=?1",
             [format!("provider-job:{id}")],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     Ok((
         ProviderJob {
             id: id.into(),
@@ -131,8 +151,9 @@ impl Store {
             crate::authority_admission::runtime::PROVIDER_JOB,
             &[&receipt.observation.mutation_id],
         )?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
         let applied = self.apply_connector_receipt_tx(&tx, connector, receipt)?;
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit()?;
         Ok(applied)
     }
     pub(crate) fn apply_connector_receipt_tx(
@@ -141,17 +162,30 @@ impl Store {
         connector: &str,
         receipt: &MessageReceipt,
     ) -> Result<Apply> {
+        self.apply_receipt_with_digest(tx, connector, receipt, None)
+    }
+    pub(crate) fn apply_receipt_with_digest(
+        &self,
+        tx: &Connection,
+        connector: &str,
+        receipt: &MessageReceipt,
+        sms_digest: Option<String>,
+    ) -> Result<Apply> {
         let (job, current) = authorized_job(tx, &receipt.observation.mutation_id, connector)?;
         let State::Message(observed_state) = receipt.observation.state else {
             return Err(invalid());
         };
-        let binding: Option<String> = tx
-            .query_row(
+        let selected = installed::job(tx, &job.id)?;
+        let binding: Option<String> = if let Some(j) = &selected {
+            j.external.clone()
+        } else {
+            tx.query_row(
                 "SELECT provider_id FROM provider_jobs WHERE id=?1",
                 [&job.id],
                 |row| row.get(0),
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if binding.is_some()
             && receipt.observation.external_id.is_some()
             && binding != receipt.observation.external_id
@@ -217,13 +251,16 @@ impl Store {
             return Err(invalid());
         }
         if !receipt.reply_sources.is_empty() {
-            let credential: String = tx
-                .query_row(
+            let credential: String = if let Some(j) = &selected {
+                j.credential.clone()
+            } else {
+                tx.query_row(
                     "SELECT credential_id FROM provider_jobs WHERE id=?1",
                     [&job.id],
                     |r| r.get(0),
                 )
-                .map_err(|_| Error::storage())?;
+                .map_err(|_| Error::storage())?
+            };
             actor_from_connection(tx, &credential)?.require("context_view")?;
             actor_from_connection(tx, &job.route.credential_id)?.require("context_view")?;
             let selected =
@@ -240,7 +277,13 @@ impl Store {
             }
         }
         let encoded = serde_json::to_string(receipt).map_err(|_| Error::storage())?;
-        let old: Option<(String,bool,String)> = tx.query_row("SELECT projection_json,reply_committed,receipt_json FROM connector_observations WHERE job_id=?1", [&job.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_| Error::storage())?;
+        let old: Option<(String, bool, String)> = if let Some(j) = &selected {
+            j.observation
+                .as_ref()
+                .map(|o| (o.projection.clone(), o.replied, o.latest.clone()))
+        } else {
+            tx.query_row("SELECT projection_json,reply_committed,receipt_json FROM connector_observations WHERE job_id=?1", [&job.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_| Error::storage())?
+        };
         let mut projection = match &old {
             Some((json, _, _)) => serde_json::from_str(json).map_err(|_| Error::storage())?,
             None => Projection::new(
@@ -256,14 +299,17 @@ impl Store {
         if projection.external_id.is_none() {
             projection.external_id = binding;
         }
-        let prior: Option<String> = tx
-            .query_row(
+        let prior: Option<String> = if selected.is_some() {
+            installed::prior(tx, &job.id, &receipt.observation.event_id)?
+        } else {
+            tx.query_row(
                 "SELECT receipt_json FROM connector_receipt_events WHERE job_id=?1 AND event_id=?2",
                 params![job.id, receipt.observation.event_id],
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if prior.as_ref().is_some_and(|json| json != &encoded) {
             return Err(conflict());
         }
@@ -273,7 +319,9 @@ impl Store {
         if applied == Apply::Duplicate {
             return Ok(applied);
         }
-        let mut reply_committed = old.as_ref().is_some_and(|(_, done, _)| *done);
+        let mut reply_committed = old.as_ref().is_some_and(|(_, done, _)| *done)
+            || selected.as_ref().is_some_and(|j| j.replied);
+        let mut accepted_reply = None;
         if !reply_committed
             && matches!(
                 projection.state,
@@ -281,9 +329,15 @@ impl Store {
             )
         {
             if let Some(body) = &receipt.reply {
-                let actor = actor_from_connection(tx, &job.route.credential_id)?;
-                if crate::tasks::provider_task_reply(tx, &actor, &job.id, body, self)?.is_none() {
-                    self.insert_provider_reply(tx, &job.route, &job.id, body)?;
+                if selected.is_some() {
+                    accepted_reply = Some(body.as_str());
+                } else {
+                    let actor = actor_from_connection(tx, &job.route.credential_id)?;
+                    if crate::tasks::provider_task_reply(tx, &actor, &job.id, body, self, None)?
+                        .is_none()
+                    {
+                        self.insert_provider_reply(tx, &job.route, &job.id, body)?;
+                    }
                 }
                 reply_committed = true;
             }
@@ -297,7 +351,8 @@ impl Store {
             State::Message(MessageState::Failed) => "failed",
             _ => "uncertain",
         };
-        if applied != Apply::Older
+        if selected.is_none()
+            && applied != Apply::Older
             && state == "completed"
             && self.connector(connector)?.conversational
         {
@@ -314,6 +369,39 @@ impl Store {
             State::Message(MessageState::Failed) => DeliveryState::Failed,
             _ => DeliveryState::Unknown,
         };
+        if let Some(j) = &selected {
+            let mut progress = j.next(state)?;
+            progress.external = projection.external_id.clone();
+            progress.remember = applied != Apply::Older
+                && state == "completed"
+                && self.connector(connector)?.conversational;
+            if progress.remember && progress.external.is_none() {
+                return Err(invalid());
+            }
+            let latest = if applied == Apply::Older && accepted_reply.is_none() {
+                old.as_ref()
+                    .map(|(_, _, v)| v.clone())
+                    .unwrap_or_else(|| encoded.clone())
+            } else {
+                encoded.clone()
+            };
+            progress.observation = Some(installed::Observation {
+                event: receipt.observation.event_id.clone(),
+                projection: serde_json::to_string(&projection).map_err(|_| Error::storage())?,
+                rank: fact,
+                encoded,
+                latest,
+                replied: reply_committed,
+                sms_digest,
+                provenance: if receipt.observation.verification == Verification::LocalAttempt {
+                    "local_attempt".into()
+                } else {
+                    "provider_observation".into()
+                },
+            });
+            installed::settle(tx, self, j, &job.route, progress, accepted_reply)?;
+            return Ok(applied);
+        }
         crate::recipient_receipts::provider_fact(
             tx,
             &job.id,
@@ -456,6 +544,20 @@ impl Store {
                 "Connector incoming receipt capacity exceeded",
             ));
         }
+        if crate::messages::journal::index(&tx).is_some() {
+            let tx = crate::artifacts::Transaction::new(self, tx);
+            let id = installed::receive(
+                &tx,
+                self,
+                &r,
+                &message.mutation_id,
+                &message.external_id,
+                &encoded,
+                &message.body,
+            )?;
+            tx.commit()?;
+            return Ok(id);
+        }
         let id = self.insert_provider_message(&tx, &r, &message.body)?;
         tx.execute(
             "INSERT INTO connector_incoming VALUES(?1,?2,?3,?4)",
@@ -468,6 +570,10 @@ impl Store {
     pub fn connector_receipt(&self, id: &str, connector: &str) -> Result<MessageReceipt> {
         let c = self.connection()?;
         authorized_job(&c, id, connector)?;
+        if let Some(j) = installed::job(&c, id)? {
+            let observation = j.observation.ok_or_else(Error::forbidden)?;
+            return serde_json::from_str(&observation.latest).map_err(|_| Error::storage());
+        }
         let json: String = c
             .query_row(
                 "SELECT receipt_json FROM connector_observations WHERE job_id=?1",

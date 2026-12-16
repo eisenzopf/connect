@@ -128,7 +128,16 @@ impl NativeHandoffOrigin {
             return Err(Error::forbidden());
         }
         if row.native_handoff {
-            let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.credential_id=?3 AND n.original_digest=?4 AND o.lease_owner=n.attempt_id AND o.lease_expires_at>?5)",params![self.record,self.runtime,self.credential,self.digest,crate::now()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let exact: bool = if let Some((b, _, _)) =
+                crate::runtime_membership::topology::attempts::physical(c, &self.record)?
+            {
+                b.runtime == self.runtime
+                    && b.credential == self.credential
+                    && b.until > crate::now()
+                    && row.worker.as_deref() == Some(b.attempt.as_str())
+            } else {
+                c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.credential_id=?3 AND n.original_digest=?4 AND n.lease_owner=n.attempt_id AND n.lease_expires_at>?5)",params![self.record,self.runtime,self.credential,self.digest,crate::now()],|r|r.get(0)).map_err(|_|Error::storage())?
+            };
             if !exact || row.record.state != OperationState::Preparing {
                 return Err(Error::forbidden());
             }
@@ -244,6 +253,17 @@ impl Store {
         {
             return Ok(false);
         }
+        if native_control::admission(&tx, &row.record.record_id)?.is_some() {
+            let pending = native_control::settle(
+                self,
+                &tx,
+                &row,
+                Some(serde_json::json!({"code":code,"source":"native-handoff"})),
+                None,
+            )?;
+            pending.commit(self, tx, || Ok(()))?;
+            return Ok(true);
+        }
         tx.execute(
             "UPDATE operations SET problem_json=?2 WHERE record_id=?1",
             params![
@@ -267,7 +287,7 @@ impl Store {
         self.native_handoff_origin_with_wait(
             credential,
             command,
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock(),
         )
     }
 
@@ -289,10 +309,12 @@ impl Store {
             }
             if matches!(request.intent, TransitionIntent::Handoff { role_scope: RoleScope::Session,
                 outgoing: OutgoingDisposition::Observe, .. }) {
-                let owned: bool = c.query_row(
+                let owned=if let Some(a)=native_control::admission(c,&row.record.record_id)?{
+                    a.model.is_some()
+                }else{c.query_row(
                     "SELECT EXISTS(SELECT 1 FROM operation_observations WHERE source=?1 AND source_event_id=?2 AND operation_record_id=?2)",
                     params![owned::OWNER_ADMISSION,row.record.record_id], |r|r.get(0),
-                ).map_err(|_| Error::storage())?;
+                ).map_err(|_| Error::storage())?};
                 if owned { return Err(Error::new("conflict","Original handoff is assigned to its Rust Session owner")); }
             }
             let policy_ref = reference(&request, "policy_ref", true)?.ok_or_else(invalid)?;
@@ -331,7 +353,7 @@ impl Store {
     ) -> Result<NativeHandoffContext> {
         self.native_handoff_context_with_wait(
             origin,
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock(),
         )
     }
 
@@ -453,15 +475,15 @@ fn context(
             )?;
             let original = slot["connection_id"] == selected;
             let current:bool=c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM connections v
-                 JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1
+                "SELECT EXISTS(SELECT 1 FROM current_native_connections v
+                 JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1
 
-                 JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0
-                 JOIN connection_offers o ON o.connection_id=v.id
+                 JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0
+                 JOIN current_native_offers o ON o.connection_id=v.id
                  WHERE v.id=?1 AND v.session_id=?2 AND v.state IN ('ready','active')
                    AND v.participant_id=?4 AND v.membership_epoch=?5 AND v.observed_runtime_id=?6
                    AND ((?8=1 AND v.generation=?3 AND o.runtime_connection_id=?7)
-                     OR (?8=0 AND EXISTS(SELECT 1 FROM operation_connections a WHERE a.operation_record_id=?9 AND a.connection_id=v.id AND a.generation=v.generation))))",
+                     OR (?8=0 AND EXISTS(SELECT 1 FROM handoff_connections a WHERE a.operation_record_id=?9 AND a.connection_id=v.id AND a.generation=v.generation))))",
                 params![selected,origin.request.session_id,
                     slot["generation"].as_u64().ok_or_else(Error::storage)?,slot["participant_id"].as_str().ok_or_else(Error::storage)?,
                     slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,store.runtime_epoch(),slot["runtime_connection_id"].as_str().ok_or_else(Error::storage)?,original,origin.record],

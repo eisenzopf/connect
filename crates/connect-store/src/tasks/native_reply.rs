@@ -16,6 +16,7 @@ pub(super) struct Input<'a> {
     pub body: &'a str,
     /// Typed Invoke sends keep their complete requested audience and content.
     pub message: Option<&'a connect_protocol::messages::MessageDraft>,
+    pub settlement: Option<crate::messages::journal::providers::Progress>,
 }
 pub(super) fn execute(
     c: &Connection,
@@ -53,13 +54,7 @@ pub(super) fn execute(
         Err(error) => return Err(error),
     };
     if active {
-        let pending: u32 = c
-            .query_row(
-                "SELECT COUNT(*) FROM task_replies WHERE task_id=?1 AND consumed=0",
-                [&task.record.id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
+        let pending = crate::messages::journal::reply_count(c, &task.record.id)?;
         if pending >= MAX_TASK_INBOX_EVENTS {
             return Err(Error::new("capacity-exceeded", "Task reply inbox is full"));
         }
@@ -85,6 +80,51 @@ pub(super) fn execute(
         .any(|member| member.identity_id == task.record.owner_id)
     {
         return Err(Error::forbidden());
+    }
+    if crate::messages::journal::index(c).is_some()
+        && (input.settlement.is_some() || !input.request_id.starts_with("provider-reply:"))
+    {
+        use crate::messages::journal::{event_name, Reply};
+        let owner = recipients
+            .iter()
+            .find(|m| m.identity_id == task.record.owner_id)
+            .ok_or_else(Error::forbidden)?;
+        let message_id = draft
+            .msg_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        draft.msg_id = Some(message_id.clone());
+        let reply = TaskReply {
+            event_id: event_name(
+                input.conversation_id,
+                &message_id,
+                &owner.participant_id,
+                owner.membership_epoch,
+            )?,
+            conversation_id: input.conversation_id.into(),
+            task_id: active.then(|| task.record.id.clone()),
+            reply_to: Some(input.reply_to.into()),
+            assigned_by: None,
+            consumed: false,
+        };
+        let receipt = Reply::create(
+            c,
+            actor,
+            input.request_id,
+            intent,
+            &task.record,
+            Some(message_id),
+            reply,
+            timestamp,
+        )?;
+        let outcome = receipt.outcome()?;
+        let op = Operation::Send {
+            request_id: format!("task_reply_{}", uuid::Uuid::new_v4()),
+            conversation_id: input.conversation_id.into(),
+            message: draft,
+        };
+        store.stage_send(c, actor, op, None, Some(receipt), input.settlement, None)?;
+        return Ok(outcome);
     }
     let message_id = crate::messages::write(c, actor, input.conversation_id, draft, store)?;
     let event_id: String = c
@@ -139,25 +179,39 @@ fn question(
     conversation_id: &str,
     message: &str,
 ) -> Result<storage::StoredTask> {
-    let delivered:bool = c.query_row("SELECT EXISTS(SELECT 1 FROM visible_journal WHERE message_id=?1 AND recipient=?2 AND conversation_id=?3 AND kind='message')",params![message,actor.identity_id,conversation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let from =
+        crate::messages::journal::delivered(c, conversation_id, message, &actor.identity_id)?;
+    let delivered:bool = from.is_some() || c.query_row::<bool,_,_>("SELECT EXISTS(SELECT 1 FROM visible_journal WHERE message_id=?1 AND recipient=?2 AND conversation_id=?3 AND kind='message')",params![message,actor.identity_id,conversation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !delivered {
         return Err(Error::forbidden());
     }
     // The effect and accepted Send receipt are written in the same transaction
     // before external provider dispatch. Conflicting mappings fail closed.
-    let mut statement = c.prepare("SELECT task_id,operation_json FROM task_effects WHERE json_extract(outcome_json,'$.kind')='accepted' AND json_extract(outcome_json,'$.data.message_id')=?1 LIMIT 2").map_err(|_|Error::storage())?;
-    let rows = statement
-        .query_map([message], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    let [(task_id, operation)] = rows.as_slice() else {
-        return Err(Error::forbidden());
+    let (task_id, operation) = if let Some(index) = super::effect_journal::installed(c) {
+        let id = index
+            .unique("message", message)?
+            .ok_or_else(Error::forbidden)?;
+        let task = index.task(&id)?;
+        let operation = super::effect_journal::operation(c, &id, &task)?;
+        (task, operation)
+    } else {
+        let mut statement = c.prepare("SELECT task_id,operation_json FROM task_effects WHERE json_extract(outcome_json,'$.kind')='accepted' AND json_extract(outcome_json,'$.data.message_id')=?1 LIMIT 2").map_err(|_|Error::storage())?;
+        let rows = statement
+            .query_map([message], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|_| Error::storage())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Error::storage())?;
+        let [(task_id, operation)] = rows.as_slice() else {
+            return Err(Error::forbidden());
+        };
+        let operation: Operation = serde_json::from_str(operation).map_err(|_| Error::storage())?;
+        (task_id.clone(), operation)
     };
-    let operation: Operation = serde_json::from_str(operation).map_err(|_| Error::storage())?;
-    let task = storage::load(c, task_id)?;
+    let task = storage::load(c, &task_id)?;
+    authority::owner_epoch(c, &task)?;
+
     let Operation::Send {
         conversation_id: cid,
         ..
@@ -165,11 +219,14 @@ fn question(
     else {
         return Err(Error::forbidden());
     };
-    let sender: String = c
-        .query_row("SELECT sender FROM messages WHERE id=?1", [message], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
+    let sender: String = match from {
+        Some(sender) => sender,
+        None => c
+            .query_row("SELECT sender FROM messages WHERE id=?1", [message], |r| {
+                r.get(0)
+            })
+            .map_err(|_| Error::storage())?,
+    };
     if cid != conversation_id
         || task.record.conversation_id != conversation_id
         || sender != task.record.owner_id

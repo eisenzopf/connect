@@ -368,8 +368,12 @@ impl Runtime {
             root.handle.cancellation()
         };
         let cancellation = [&self.stop, &physical.lifetime, &root_cancel, &original];
-        let capture_authority =
-            admission::capture(until, cancellation, "ready-current-read", || {
+        let capture_authority = admission::capture(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
+            until,
+            cancellation,
+            "ready-current-read",
+            || {
                 let attempt: admission::Attempt<
                     '_,
                     (
@@ -458,8 +462,9 @@ impl Runtime {
                     }
                 });
                 attempt
-            })
-            .await?;
+            },
+        )
+        .await?;
         if capture_authority.1.is_some() {
             if !resource.resource_activation_current(&capture_authority.0)
                 || capture_authority
@@ -489,8 +494,12 @@ impl Runtime {
         if let Some(probe) = &probe {
             probe.store(4, Ordering::Release);
         }
-        let (record, current) =
-            admission::capture(until, cancellation, "ready-result-read", || {
+        let (record, current) = admission::capture(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
+            until,
+            cancellation,
+            "ready-result-read",
+            || {
                 let attempt: admission::Attempt<
                     '_,
                     (
@@ -552,8 +561,9 @@ impl Runtime {
                     }
                 });
                 attempt
-            })
-            .await?;
+            },
+        )
+        .await?;
         if !resource.resource_activation_current(&current) {
             return Err(Error::forbidden());
         }

@@ -1724,7 +1724,10 @@ fn expired_native_stream_resumes_on_read_guard_release_without_another_commit() 
 
 #[test]
 fn empty_periodic_recovery_keeps_limit_and_runtime_owner_checks() {
-    let (f, _, _) = parent(true, true);
+    let pair = signal_fixture::CodecPair::new();
+    let f = &pair.f;
+    let job = pair.first("recovery-limits");
+    let mut release = crate::NativeRecoveryWait::default();
     assert_eq!(
         f.store.recover_native_streams(0).unwrap_err().code,
         "invalid-request"
@@ -1734,12 +1737,15 @@ fn empty_periodic_recovery_keeps_limit_and_runtime_owner_checks() {
         "invalid-request"
     );
     assert_eq!(
-        f.store.reconcile_session_codec_jobs(0).unwrap_err().code,
+        f.store
+            .recover_native_streams_waiting(0, &mut release)
+            .unwrap_err()
+            .code,
         "invalid-request"
     );
     assert_eq!(
         f.store
-            .reconcile_session_codec_jobs(f.store.limits().connections + 1)
+            .recover_native_streams_waiting(257, &mut release)
             .unwrap_err()
             .code,
         "invalid-request"
@@ -1750,7 +1756,7 @@ fn empty_periodic_recovery_keeps_limit_and_runtime_owner_checks() {
         "forbidden"
     );
     assert_eq!(
-        f.store.reconcile_session_codec_jobs(1).unwrap_err().code,
+        f.store.read_runtime_codec(&job).err().unwrap().code,
         "forbidden"
     );
 }

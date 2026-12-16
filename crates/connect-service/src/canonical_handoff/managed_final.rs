@@ -31,7 +31,8 @@ struct Current<'a> {
 }
 impl Current<'_> {
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
-        self.candidate_lifetime.is_none_or(|candidate| !candidate.peer_ended())
+        self.candidate_lifetime
+            .is_none_or(|candidate| !candidate.peer_ended())
             && self.binding == (attempt.record, attempt.attempt_id, attempt.effect_id)
             && attempt.record == self.i.read.context().operation_record_id
             && self.i.read.current()
@@ -57,7 +58,9 @@ impl HandoffFinalCurrent for Current<'_> {
     ) -> rvoip_core::staged_streams::ControlResult<
         Option<rvoip_core::orchestrator::participant_control::PeerCutPublication>,
     > {
-        if self.candidate_lifetime.is_none_or(|candidate| !candidate.peer_ended())
+        if self
+            .candidate_lifetime
+            .is_none_or(|candidate| !candidate.peer_ended())
             && self.public_rtp.is_current()
             && self.private_exit.as_ref().is_none_or(|exit| exit.current())
             && self.i.read.current()
@@ -171,7 +174,9 @@ fn handoff_cutoff_epoch(
     lease_expires_at: i64,
 ) -> Result<i64> {
     let remaining = chrono::Duration::from_std(remaining).map_err(|_| Error::forbidden())?;
-    let cutoff = wall_now.checked_add_signed(remaining).ok_or_else(Error::forbidden)?;
+    let cutoff = wall_now
+        .checked_add_signed(remaining)
+        .ok_or_else(Error::forbidden)?;
     Ok(cutoff.timestamp().min(lease_expires_at))
 }
 
@@ -236,7 +241,10 @@ impl Runtime {
         candidate_lifetime: Option<Arc<crate::canonical_media::PhysicalRetirement>>,
         owner_shadow: Option<Arc<crate::session_runtime::shadow_replace::ShadowReplace>>,
     ) -> Result<Outcome> {
-        if candidate_lifetime.as_ref().is_some_and(|candidate| candidate.peer_ended()) {
+        if candidate_lifetime
+            .as_ref()
+            .is_some_and(|candidate| candidate.peer_ended())
+        {
             return Err(Error::forbidden());
         }
         let role_projection = self.role_scopes.session(sid.as_str())?;
@@ -247,67 +255,75 @@ impl Runtime {
         )?;
         let cancel = self.stop.child_token();
         // Same original plan and lease survive every effect-free planning retry.
+        let mut movement_events =
+            crate::canonical_consultation::MovementWait::new(&self.media.store);
+        movement_events.arm()?;
         let (facts, proof_expires_at) = loop {
-            let result: Result<_> = async {
-                if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
-                    return Err(Error::forbidden());
-                }
-                let store = self.media.store.clone();
-                let lease = lease.clone();
-                let (read, roles) = snapshot_after_read(
-                    &role_projection,
-                    handoff_store_call("capture_physical_facts", {
-                        let worker_pin = worker_pin.clone();
-                        move || {
-                            let _pin = worker_pin;
-                            store.native_handoff_attempt_read_until(&lease, until_epoch)
-                        }
-                    }),
-                )
-                .await?;
-                if cancel.is_cancelled() || tokio::time::Instant::now() >= until || !read.current()
-                {
-                    return Err(Error::forbidden());
-                }
-                let i = HandoffInvocation {
-                    policy: self.media.clone(),
-                    plan: plan.clone(),
-                    read: Arc::new(read),
-                    principal: principal.clone(),
-                    cancel: cancel.clone(),
-                };
-                let facts = self
-                    .core
-                    .capture_staged_handoff_cut_facts(
-                        sid,
-                        principal.clone(),
-                        &plan,
-                        until,
-                        cancel.clone(),
-                        &i,
+            let result: Result<_> = movement_events
+                .turn(async {
+                    if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
+                        return Err(Error::forbidden());
+                    }
+                    let store = self.media.store.clone();
+                    let lease = lease.clone();
+                    let (read, roles) = snapshot_after_read(
+                        &role_projection,
+                        handoff_store_call("capture_physical_facts", {
+                            let worker_pin = worker_pin.clone();
+                            move || {
+                                let _pin = worker_pin;
+                                store.native_handoff_attempt_read_until(&lease, until_epoch)
+                            }
+                        }),
                     )
-                    .map_err(|e| {
-                        if matches!(
-                            e,
-                            ParticipantControlError::Media(
-                                StreamControlError::MetadataBusy | StreamControlError::Backpressure
-                            )
-                        ) {
-                            Error::new("authority-busy", "Handoff planning metadata busy")
-                        } else {
-                            plan_error(e)
-                        }
-                    });
-                let proof_expires_at = i.read.expires_at();
-                drop(i);
-                drop(roles);
-                facts.map(|facts| (facts, proof_expires_at))
-            }
-            .await;
+                    .await?;
+                    if cancel.is_cancelled()
+                        || tokio::time::Instant::now() >= until
+                        || !read.current()
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    let i = HandoffInvocation {
+                        policy: self.media.clone(),
+                        plan: plan.clone(),
+                        read: Arc::new(read),
+                        principal: principal.clone(),
+                        cancel: cancel.clone(),
+                    };
+                    let facts = self
+                        .core
+                        .capture_staged_handoff_cut_facts(
+                            sid,
+                            principal.clone(),
+                            &plan,
+                            until,
+                            cancel.clone(),
+                            &i,
+                        )
+                        .map_err(|e| {
+                            if matches!(
+                                e,
+                                ParticipantControlError::Media(
+                                    StreamControlError::MetadataBusy
+                                        | StreamControlError::Backpressure
+                                )
+                            ) {
+                                Error::new("authority-busy", "Handoff planning metadata busy")
+                            } else {
+                                plan_error(e)
+                            }
+                        });
+                    let proof_expires_at = i.read.expires_at();
+                    drop(i);
+                    drop(roles);
+                    facts.map(|facts| (facts, proof_expires_at))
+                })
+                .await;
             match result {
                 Ok(facts) => break facts,
                 Err(error) if temporary(&error) => {
-                    self.managed_cut_metadata_pause(until, &cancel).await?
+                    self.managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                        .await?
                 }
                 Err(error) => return Err(error),
             }
@@ -323,10 +339,7 @@ impl Runtime {
             .prepare_staged_managed_cut(facts)
             .await
             .map_err(plan_error)?;
-        let mut publication = lease
-            .session_owner_reservation()
-            .map(|owner| publication::Publication::prepare(&lease, owner, &plan, until))
-            .transpose()?;
+        let mut publication = publication::Publication::prepare(&lease, &plan, until)?;
         pilot_mark("adapter_prepared");
         let mut turn_resources: Option<FinalTurnResources> = None;
         let mut post = PostCustody::new(self, lease.attempt_binding())?;
@@ -340,346 +353,370 @@ impl Runtime {
             first_wait_after_begin: None,
             last_wait: None,
         };
+        let mut movement_events =
+            crate::canonical_consultation::MovementWait::new(&self.media.store);
+        movement_events.arm()?;
         loop {
             let mut phase = "final-cutoff";
             let mut core_failure = None;
-            let step: Result<Turn> = async {
-                if self.stop.is_cancelled()
-                    || cancel.is_cancelled()
-                    || tokio::time::Instant::now() >= until
-                {
-                    return Err(Error::forbidden());
-                }
-                if after_unpublished {
-                    phase = "retry-model-observation";
-                    // Availability only, AFTER a genuine same-token Still return.
-                    // No grant/role/Writer/bank exists here; full final fences
-                    // still decide permission and commit after this hint.
-                    let observed = self.observe_managed_retry_model(sid);
-                    observed?;
-                }
-                phase = "selected-rtp-requirements";
-                let requirements = prepared
-                    .as_ref()
-                    .expect("same linear handoff cut")
-                    .try_final_handoff_packet_requirements()
+            let step: Result<Turn> = movement_events
+                .turn(async {
+                    if self.stop.is_cancelled()
+                        || cancel.is_cancelled()
+                        || tokio::time::Instant::now() >= until
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    if after_unpublished {
+                        phase = "retry-model-observation";
+                        // Availability only, AFTER a genuine same-token Still return.
+                        // No grant/role/Writer/bank exists here; full final fences
+                        // still decide permission and commit after this hint.
+                        let observed = self.observe_managed_retry_model(sid);
+                        observed?;
+                    }
+                    phase = "selected-rtp-requirements";
+                    let requirements = prepared
+                        .as_ref()
+                        .expect("same linear handoff cut")
+                        .try_final_handoff_packet_requirements()
+                        .map_err(|e| {
+                            if matches!(
+                                e,
+                                StreamControlError::MetadataBusy | StreamControlError::Backpressure
+                            ) {
+                                Error::new("authority-busy", "Handoff resource metadata busy")
+                            } else {
+                                Error::forbidden()
+                            }
+                        })?;
+                    // Exact outer owners survive all callback and Writer aliases.
+                    phase = "final-resource-bank";
+                    let entries = self.media.scene_entries(sid.as_str()).map_err(denied)?;
+                    let routes = self.media.select_public_handoff_routes(
+                        &entries,
+                        &requirements.replacement_rtp_edges,
+                        &requirements.replacement_rtp_publishers,
+                    )?;
+                    let bank = FinalResourceBank::capture(requirements, |id| {
+                        let entry = entries.get(id).ok_or(StreamControlError::Authority)?;
+                        Ok(FinalResourceOwner::Canonical {
+                            activation: entry.activation()?.ok_or(StreamControlError::NotReady)?,
+                            generation: entry.origin.generation(),
+                        })
+                    })
                     .map_err(|e| {
                         if matches!(
                             e,
                             StreamControlError::MetadataBusy | StreamControlError::Backpressure
                         ) {
-                            Error::new("authority-busy", "Handoff resource metadata busy")
+                            Error::new("authority-busy", "Handoff exact resource witness busy")
                         } else {
                             Error::forbidden()
                         }
                     })?;
-                // Exact outer owners survive all callback and Writer aliases.
-                phase = "final-resource-bank";
-                let entries = self.media.scene_entries(sid.as_str()).map_err(denied)?;
-                let routes = self.media.select_public_handoff_routes(
-                    &entries,
-                    &requirements.replacement_rtp_edges,
-                    &requirements.replacement_rtp_publishers,
-                )?;
-                let bank = FinalResourceBank::capture(requirements, |id| {
-                    let entry = entries.get(id).ok_or(StreamControlError::Authority)?;
-                    Ok(FinalResourceOwner::Canonical {
-                        activation: entry.activation()?.ok_or(StreamControlError::NotReady)?,
-                        generation: entry.origin.generation(),
-                    })
-                })
-                .map_err(|e| {
-                    if matches!(
-                        e,
-                        StreamControlError::MetadataBusy | StreamControlError::Backpressure
-                    ) {
-                        Error::new("authority-busy", "Handoff exact resource witness busy")
-                    } else {
-                        Error::forbidden()
-                    }
-                })?;
-                turn_resources = Some(FinalTurnResources::new(bank, entries));
-                let resources = turn_resources.as_ref().expect("outer exact turn owners");
-                let bank = &resources.bank;
-                let entries = &resources.entries;
-                // Avoid a durable Begin if the Session role is already busy. The
-                // ephemeral guard is never carried across a Store call.
-                phase = "preflight-role-owner";
-                drop(try_role_turn(&role_projection)?);
-                let wait = connect_store::AuthorityWait::new(
-                    until.saturating_duration_since(tokio::time::Instant::now()),
-                );
-                let _cancel_wait = wait.cancel_on_drop();
-                let (read, sealed) = if let Some(original) = attempt.as_ref() {
-                    phase = "started-scene-writer";
-                    let admission = original.admission();
-                    let store = self.media.store.clone();
-                    let pin = worker_pin.clone();
-                    handoff_store_call("started_scene_and_seal", move || {
-                        let _pin = pin;
-                        let read =
-                            store.try_native_handoff_started_scene_write(&admission, &wait)?;
-                        let sealed = routes.seal(&store, &admission, &read);
-                        Ok((read, sealed))
-                    })
-                    .await?
-                } else {
-                    let read = if prepared_writer {
-                        None
-                    } else {
-                        phase = "pre-begin-scene-read";
+                    turn_resources = Some(FinalTurnResources::new(bank, entries));
+                    let resources = turn_resources.as_ref().expect("outer exact turn owners");
+                    let bank = &resources.bank;
+                    let entries = &resources.entries;
+                    // Avoid a durable Begin if the Session role is already busy. The
+                    // ephemeral guard is never carried across a Store call.
+                    phase = "preflight-role-owner";
+                    drop(try_role_turn(&role_projection)?);
+                    let wait = connect_store::AuthorityWait::new(
+                        until.saturating_duration_since(tokio::time::Instant::now()),
+                    );
+                    let _cancel_wait = wait.cancel_on_drop();
+                    let (read, sealed) = if let Some(original) = attempt.as_ref() {
+                        phase = "started-scene-writer";
+                        let admission = original.admission();
                         let store = self.media.store.clone();
-                        let source_lease = lease.clone();
                         let pin = worker_pin.clone();
-                        Some(
-                            handoff_store_call("pre_begin_scene", move || {
-                                let _pin = pin;
-                                store.native_handoff_attempt_read_until(&source_lease, until_epoch)
-                            })
-                            .await?,
-                        )
+                        handoff_store_call("started_scene_and_seal", move || {
+                            let _pin = pin;
+                            let read =
+                                store.try_native_handoff_started_scene_write(&admission, &wait)?;
+                            let sealed = routes.seal(&store, &admission, &read);
+                            Ok((read, sealed))
+                        })
+                        .await?
+                    } else {
+                        let read = if prepared_writer {
+                            None
+                        } else {
+                            phase = "pre-begin-scene-read";
+                            let store = self.media.store.clone();
+                            let source_lease = lease.clone();
+                            let pin = worker_pin.clone();
+                            Some(
+                                handoff_store_call("pre_begin_scene", move || {
+                                    let _pin = pin;
+                                    store.native_handoff_attempt_read_until(
+                                        &source_lease,
+                                        until_epoch,
+                                    )
+                                })
+                                .await?,
+                            )
+                        };
+                        let store = self.media.store.clone();
+                        let lease = lease.clone();
+                        phase = "begin-scene-writer";
+                        if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
+                            return Err(Error::forbidden());
+                        }
+                        drop(try_role_turn(&role_projection)?);
+                        // RT-7: a followed handoff's durable Begin waits for the
+                        // owner's guarded cut decision (as RT-6 step 4b does for a
+                        // replacement). A handoff the owner could not follow is
+                        // counted and left to the Store in this first slice.
+                        if let Some(shadow) = &owner_shadow {
+                            use crate::session_runtime::shadow_replace::Decision;
+                            match shadow.decide() {
+                                Decision::Cut => {}
+                                Decision::NotYet => return Ok(Turn::BeforeEntryBusy),
+                                Decision::Refused(_) => {
+                                    return Ok(Turn::Terminal(Error::forbidden()))
+                                }
+                            }
+                        }
+                        let dispatch = post.begin_dispatch();
+                        let begin_cancel = cancel.clone();
+                        let begin_candidate = candidate_lifetime.clone();
+                        let pin = worker_pin.clone();
+                        let result = handoff_store_call("begin_and_seal", move || {
+                            let _pin = pin;
+                            let issue = || {
+                                if begin_cancel.is_cancelled()
+                                    || begin_candidate
+                                        .as_ref()
+                                        .is_some_and(|candidate| candidate.peer_ended())
+                                    || tokio::time::Instant::now() >= until
+                                {
+                                    return Err(Error::forbidden());
+                                }
+                                dispatch.issue()
+                            };
+                            let began = match read {
+                                Some(read) => store.try_begin_native_handoff_with_dispatch(
+                                    &lease,
+                                    read,
+                                    until_epoch,
+                                    &wait,
+                                    issue,
+                                )?,
+                                None => store.try_begin_prepared_native_handoff(
+                                    &lease,
+                                    until_epoch,
+                                    &wait,
+                                    issue,
+                                )?,
+                            };
+                            Ok(began.map(|(original, read)| {
+                                pilot_mark("durable_begin");
+                                // Preserve a successful Begin even if sealing reports contention.
+                                let sealed = routes.seal(&store, &original.admission(), &read);
+                                (original, read, sealed)
+                            }))
+                        })
+                        .await?;
+                        post.begin_returned_definite();
+                        let Some((original, read, sealed)) = result else {
+                            return Ok(Turn::BeforeEntryBusy);
+                        };
+                        attempt = Some(original);
+                        if let Some(shadow) = &owner_shadow {
+                            shadow.store_began_commit();
+                        }
+                        (read, sealed)
                     };
-                    let store = self.media.store.clone();
-                    let lease = lease.clone();
-                    phase = "begin-scene-writer";
-                    if cancel.is_cancelled() || tokio::time::Instant::now() >= until {
+                    phase = "seal-public-rtp";
+                    let sealed = sealed?;
+                    // From here through Core's synchronous compare-and-publish we
+                    // need both authorities. If roles changed during Store admission,
+                    // release the Writer immediately and retry only this original.
+                    phase = "final-role-owner";
+                    if cancel.is_cancelled()
+                        || tokio::time::Instant::now() >= until
+                        || !read.current()
+                    {
                         return Err(Error::forbidden());
                     }
-                    drop(try_role_turn(&role_projection)?);
-                    // RT-7: a followed handoff's durable Begin waits for the
-                    // owner's guarded cut decision (as RT-6 step 4b does for a
-                    // replacement). A handoff the owner could not follow is
-                    // counted and left to the Store in this first slice.
-                    if let Some(shadow) = &owner_shadow {
-                        use crate::session_runtime::shadow_replace::Decision;
-                        match shadow.decide() {
-                            Decision::Cut => {}
-                            Decision::NotYet => return Ok(Turn::BeforeEntryBusy),
-                            Decision::Refused(_) => return Ok(Turn::Terminal(Error::forbidden())),
-                        }
-                    }
-                    let dispatch = post.begin_dispatch();
-                    let begin_cancel = cancel.clone();
-                    let begin_candidate = candidate_lifetime.clone();
-                    let pin = worker_pin.clone();
-                    let result = handoff_store_call("begin_and_seal", move || {
-                        let _pin = pin;
-                        let issue = || {
-                            if begin_cancel.is_cancelled()
-                                || begin_candidate.as_ref().is_some_and(|candidate| candidate.peer_ended())
-                                || tokio::time::Instant::now() >= until
-                            {
-                                return Err(Error::forbidden());
-                            }
-                            dispatch.issue()
-                        };
-                        let began = match read {
-                            Some(read) => store.try_begin_native_handoff_with_dispatch(
-                                &lease,
-                                read,
-                                until_epoch,
-                                &wait,
-                                issue,
-                            )?,
-                            None => store.try_begin_prepared_native_handoff(
-                                &lease,
-                                until_epoch,
-                                &wait,
-                                issue,
-                            )?,
-                        };
-                        Ok(began.map(|(original, read)| {
-                            pilot_mark("durable_begin");
-                            // Preserve a successful Begin even if sealing reports contention.
-                            let sealed = routes.seal(&store, &original.admission(), &read);
-                            (original, read, sealed)
-                        }))
-                    })
-                    .await?;
-                    post.begin_returned_definite();
-                    let Some((original, read, sealed)) = result else {
-                        return Ok(Turn::BeforeEntryBusy);
+                    let roles = try_role_turn(&role_projection)?;
+                    phase = "final-activation-owners";
+                    let i = HandoffInvocation {
+                        policy: self.media.clone(),
+                        plan: plan.clone(),
+                        read: Arc::new(read),
+                        principal: principal.clone(),
+                        cancel: cancel.clone(),
                     };
-                    attempt = Some(original);
-                    if let Some(shadow) = &owner_shadow {
-                        shadow.store_began_commit();
+                    let binding = attempt
+                        .as_ref()
+                        .expect("same actual handoff attempt")
+                        .attempt_binding();
+                    let mut owners = BTreeMap::new();
+                    let mut principals = BTreeMap::new();
+                    for id in bank.connections() {
+                        let entry = entries.get(id).ok_or_else(Error::forbidden)?;
+                        let read = i
+                            .read
+                            .media(entry.origin.connection_id(), None)
+                            .ok_or_else(Error::forbidden)?;
+                        let owner = entry
+                            .owner(read.target(), &entry.principal, false)
+                            .map_err(denied)?;
+                        owners.insert(
+                            id.clone(),
+                            entry
+                                .activation()
+                                .map_err(denied)?
+                                .ok_or_else(Error::forbidden)?
+                                .current(owner)
+                                .map_err(denied)?,
+                        );
+                        principals.insert(id.clone(), entry.principal.clone());
                     }
-                    (read, sealed)
-                };
-                phase = "seal-public-rtp";
-                let sealed = sealed?;
-                // From here through Core's synchronous compare-and-publish we
-                // need both authorities. If roles changed during Store admission,
-                // release the Writer immediately and retry only this original.
-                phase = "final-role-owner";
-                if cancel.is_cancelled() || tokio::time::Instant::now() >= until || !read.current()
-                {
-                    return Err(Error::forbidden());
-                }
-                let roles = try_role_turn(&role_projection)?;
-                phase = "final-activation-owners";
-                let i = HandoffInvocation {
-                    policy: self.media.clone(),
-                    plan: plan.clone(),
-                    read: Arc::new(read),
-                    principal: principal.clone(),
-                    cancel: cancel.clone(),
-                };
-                let binding = attempt
-                    .as_ref()
-                    .expect("same actual handoff attempt")
-                    .attempt_binding();
-                let mut owners = BTreeMap::new();
-                let mut principals = BTreeMap::new();
-                for id in bank.connections() {
-                    let entry = entries.get(id).ok_or_else(Error::forbidden)?;
-                    let read = i
-                        .read
-                        .media(entry.origin.connection_id(), None)
-                        .ok_or_else(Error::forbidden)?;
-                    let owner = entry
-                        .owner(read.target(), &entry.principal, false)
-                        .map_err(denied)?;
-                    owners.insert(
-                        id.clone(),
-                        entry
-                            .activation()
-                            .map_err(denied)?
-                            .ok_or_else(Error::forbidden)?
-                            .current(owner)
-                            .map_err(denied)?,
-                    );
-                    principals.insert(id.clone(), entry.principal.clone());
-                }
-                phase = "stage-private-exit";
-                let private_exit = self.media.stage_private_handoff_exit(&i).map_err(|error| {
-                    if matches!(error, StreamControlError::MetadataBusy) {
-                        Error::new("authority-busy", "Private handoff exit metadata busy")
-                    } else {
-                        Error::forbidden()
-                    }
-                })?;
-                let release = private_exit
-                    .as_ref()
-                    .map(|exit| exit.publication())
-                    .unwrap_or_default();
-                phase = "stage-public-rtp";
-                let public_rtp = sealed.stage(entries, release)?;
-                let mut current = Current {
-                    candidate_lifetime: candidate_lifetime.as_deref(),
-                    i: &i,
-                    binding,
-                    bank,
-                    owners,
-                    principals,
-                    private_exit,
-                    public_rtp,
-                };
-                let conversation =
-                    ConversationId::from_string(i.read.context().conversation_id.clone());
-                let scope = ParticipantHandoffScope {
-                    conversation: &conversation,
-                    session: sid,
-                    principal: &principal,
-                    plan: &plan,
-                };
-                phase = "final-role-grant";
-                let authority = i.current(&scope).map_err(plan_error)?;
-                phase = "core-managed-cut";
-                if let Some(publication) = &mut publication {
+                    phase = "stage-private-exit";
+                    let private_exit =
+                        self.media.stage_private_handoff_exit(&i).map_err(|error| {
+                            if matches!(error, StreamControlError::MetadataBusy) {
+                                Error::new("authority-busy", "Private handoff exit metadata busy")
+                            } else {
+                                Error::forbidden()
+                            }
+                        })?;
+                    let release = private_exit
+                        .as_ref()
+                        .map(|exit| exit.publication())
+                        .unwrap_or_default();
+                    phase = "stage-public-rtp";
+                    let public_rtp = sealed.stage(entries, release)?;
+                    let mut current = Current {
+                        candidate_lifetime: candidate_lifetime.as_deref(),
+                        i: &i,
+                        binding,
+                        bank,
+                        owners,
+                        principals,
+                        private_exit,
+                        public_rtp,
+                    };
+                    let conversation =
+                        ConversationId::from_string(i.read.context().conversation_id.clone());
+                    let scope = ParticipantHandoffScope {
+                        conversation: &conversation,
+                        session: sid,
+                        principal: &principal,
+                        plan: &plan,
+                    };
+                    phase = "final-role-grant";
+                    let authority = i.current(&scope).map_err(plan_error)?;
+                    phase = "core-managed-cut";
+                    // An observer needs a fresh receipt grant. Leaving revokes that
+                    // path at the cut and cannot be used to request dual delivery.
+                    let observe =
+                        plan.media().request().old_disposition == OldHandoffDisposition::Observer;
                     publication.authorize(
                         binding,
-                        authority.incoming_may_send_audio && authority.outgoing_may_receive_audio,
-                        i.read.current() && !cancel.is_cancelled(),
+                        authority.incoming_may_send_audio
+                            && authority.outgoing_may_receive_audio == observe,
+                        current.current(ManagedAttemptBinding {
+                            record: binding.0,
+                            attempt_id: binding.1,
+                            effect_id: binding.2,
+                        }),
                     )?;
-                }
-                let mut commit = || {
-                    pilot_mark("physical_enter");
-                    pilot_scope("physical_cut", || self.core.try_commit_prepared_managed_cut(
-                        prepared.take().expect("one linear handoff cut"),
-                        FinalControlGrant::Handoff {
-                            authority: &authority,
-                            attempt: ManagedAttemptBinding {
-                                record: binding.0,
-                                attempt_id: binding.1,
-                                effect_id: binding.2,
-                            },
-                            held: &i,
-                            current: &current,
-                            cancellation: &cancel,
-                            deadline: until,
-                        },
-                    ))
-                };
-                let physical = if let Some(reservation) = lease.session_owner_reservation() {
-                    let published = |result: &ManagedCutAttempt| {
-                        matches!(
-                            result,
-                            ManagedCutAttempt::Published(ManagedCutPublished::Handoff { .. })
-                        )
+                    let mut commit = || {
+                        pilot_mark("physical_enter");
+                        pilot_scope("physical_cut", || {
+                            self.core.try_commit_prepared_managed_cut(
+                                prepared.take().expect("one linear handoff cut"),
+                                FinalControlGrant::Handoff {
+                                    authority: &authority,
+                                    attempt: ManagedAttemptBinding {
+                                        record: binding.0,
+                                        attempt_id: binding.1,
+                                        effect_id: binding.2,
+                                    },
+                                    held: &i,
+                                    current: &current,
+                                    cancellation: &cancel,
+                                    deadline: until,
+                                },
+                            )
+                        })
                     };
-                    let result = reservation.with_cut(commit, published)?;
-                    if published(&result) {
-                        pilot_mark("rust_session_owner_published");
-                    }
-                    result
-                } else {
-                    commit()
-                };
-                let result = match physical {
-                    ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
-                    ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
-                        outcome,
-                        handle,
-                        post: obligation,
-                    }) => {
-                        pilot_mark("physical_published");
-                        post.install(obligation);
-                        let observed = post.observe(ObservedCut::Handoff {
-                            outcome: outcome.clone(),
-                            handle: handle.clone(),
-                        });
-                        Turn::Published {
+                    let physical = if let Some(reservation) = lease.session_owner_reservation() {
+                        let published = |result: &ManagedCutAttempt| {
+                            matches!(
+                                result,
+                                ManagedCutAttempt::Published(ManagedCutPublished::Handoff { .. })
+                            )
+                        };
+                        let result = reservation.with_cut(commit, published)?;
+                        if published(&result) {
+                            pilot_mark("rust_session_owner_published");
+                        }
+                        result
+                    } else {
+                        commit()
+                    };
+                    let result = match physical {
+                        ManagedCutAttempt::StillUnpublished(same) => Turn::Still(same),
+                        ManagedCutAttempt::Published(ManagedCutPublished::Handoff {
                             outcome,
                             handle,
-                            observed,
-                            private_exit: current.private_exit.take(),
+                            post: obligation,
+                        }) => {
+                            pilot_mark("physical_published");
+                            post.install(obligation);
+                            let observed = post.observe(ObservedCut::Handoff {
+                                outcome: outcome.clone(),
+                                handle: handle.clone(),
+                            });
+                            Turn::Published {
+                                outcome,
+                                handle,
+                                observed,
+                                private_exit: current.private_exit.take(),
+                            }
                         }
-                    }
-                    ManagedCutAttempt::Published(ManagedCutPublished::Replacement {
-                        outcome,
-                        handle,
-                        post: obligation,
-                    }) => {
-                        post.install(obligation);
-                        let _observed = post.observe(ObservedCut::Replacement { outcome, handle });
-                        Turn::Terminal(Error::storage())
-                    }
-                    ManagedCutAttempt::Refused {
-                        error,
-                        post: obligation,
-                    } => {
-                        core_failure = Some(("refused", obligation.failure_boundary(), error));
-                        post.install(obligation);
-                        Turn::Terminal(Error::forbidden())
-                    }
-                    ManagedCutAttempt::EffectPossible {
-                        error,
-                        post: obligation,
-                    } => {
-                        core_failure =
-                            Some(("effect-possible", obligation.failure_boundary(), error));
-                        post.install(obligation);
-                        Turn::Terminal(Error::forbidden())
-                    }
-                };
-                drop(current);
-                drop(authority);
-                drop(i);
-                drop(roles);
-                Ok(result)
-            }
-            .await;
+                        ManagedCutAttempt::Published(ManagedCutPublished::Replacement {
+                            outcome,
+                            handle,
+                            post: obligation,
+                        }) => {
+                            post.install(obligation);
+                            let _observed =
+                                post.observe(ObservedCut::Replacement { outcome, handle });
+                            Turn::Terminal(Error::storage())
+                        }
+                        ManagedCutAttempt::Refused {
+                            error,
+                            post: obligation,
+                        } => {
+                            core_failure = Some(("refused", obligation.failure_boundary(), error));
+                            post.install(obligation);
+                            Turn::Terminal(Error::forbidden())
+                        }
+                        ManagedCutAttempt::EffectPossible {
+                            error,
+                            post: obligation,
+                        } => {
+                            core_failure =
+                                Some(("effect-possible", obligation.failure_boundary(), error));
+                            post.install(obligation);
+                            Turn::Terminal(Error::forbidden())
+                        }
+                    };
+                    drop(current);
+                    drop(authority);
+                    drop(i);
+                    drop(roles);
+                    Ok(result)
+                })
+                .await;
             let begin_unknown = post.begin_is_unconfirmed();
             let terminal = begin_unknown
                 || matches!(&step, Ok(Turn::Published { .. }) | Ok(Turn::Terminal(_)))
@@ -698,7 +735,9 @@ impl Runtime {
                     prepared = Some(same.into_prepared());
                     after_unpublished = true;
                 }
-                Ok(Turn::BeforeEntryBusy) => timing.note_wait(phase, "authority-busy", attempt.is_some()),
+                Ok(Turn::BeforeEntryBusy) => {
+                    timing.note_wait(phase, "authority-busy", attempt.is_some())
+                }
                 Ok(Turn::Published {
                     outcome,
                     handle,
@@ -754,7 +793,7 @@ impl Runtime {
                         && temporary(&error)
                         && prepared.is_some()
                         && self
-                            .managed_cut_metadata_pause(until, &cancel)
+                            .managed_cut_metadata_pause(until, &cancel, &mut movement_events)
                             .await
                             .is_ok()
                     {
@@ -770,7 +809,10 @@ impl Runtime {
                     return Ok(Outcome::Uncertain { attempt, error });
                 }
             }
-            if let Err(error) = self.managed_cut_metadata_pause(until, &cancel).await {
+            if let Err(error) = self
+                .managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                .await
+            {
                 let observer = post.release();
                 drop(turn_resources.take());
                 let cleanup_confirmed = observer.wait().await.is_ok();
@@ -800,9 +842,18 @@ mod tests {
         let remaining = Duration::from_millis(4_999);
         assert_eq!(handoff_cutoff_epoch(wall, remaining, 130).unwrap(), 105);
         let later = chrono::DateTime::from_timestamp(101, 900_000_000).unwrap();
-        assert_eq!(handoff_cutoff_epoch(later, Duration::from_millis(3_899), 130).unwrap(), 105);
+        assert_eq!(
+            handoff_cutoff_epoch(later, Duration::from_millis(3_899), 130).unwrap(),
+            105
+        );
         assert_eq!(handoff_cutoff_epoch(wall, remaining, 103).unwrap(), 103);
-        assert_eq!(handoff_cutoff_epoch(wall, Duration::ZERO, 130).unwrap(), 100);
-        assert_eq!(handoff_cutoff_epoch(wall, Duration::from_millis(100), 130).unwrap(), 100);
+        assert_eq!(
+            handoff_cutoff_epoch(wall, Duration::ZERO, 130).unwrap(),
+            100
+        );
+        assert_eq!(
+            handoff_cutoff_epoch(wall, Duration::from_millis(100), 130).unwrap(),
+            100
+        );
     }
 }

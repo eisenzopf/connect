@@ -1,0 +1,1232 @@
+//! Admission, refusal, cancellation and recovery of an installed native
+//! handoff. One sealed fact owns a decision and its target transition.
+//! No terminal decision can create another physical submission privilege.
+use super::*;
+use crate::transitions::rows::Saved;
+use connect_durable::session_journal::SUBJECT_NATIVE_CONTROL;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::transitions::private_execution as private;
+mod bridge;
+pub(super) use bridge::{install, register};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Admission {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returning: Option<private::Return>,
+    pub tenant: String,
+    pub runtime: String,
+    pub connection: Option<String>,
+    pub expected: u64,
+    pub expires: i64,
+    pub intent: String,
+    pub members: BTreeMap<String, (String, u64)>,
+    pub connections: BTreeMap<String, u64>,
+    pub endpoints: BTreeMap<String, u64>,
+    pub model: Option<(String, String)>,
+    pub resources: Vec<(String, String, u64)>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Decision {
+    pub record: String,
+    pub command: String,
+    pub operation: String,
+    pub digest: String,
+    pub intent: String,
+    pub result: serde_json::Value,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Change {
+    Admit(Admission),
+    Settle { problem: Option<serde_json::Value> },
+    Decision(Decision),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Control {
+    tenant: i64,
+    actor: i64,
+    room: i64,
+    at: i64,
+    progress: Progress,
+    change: Change,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Signed {
+    data: Control,
+    seal: [u8; 32],
+}
+
+impl Control {
+    fn sign(&self, key: &Seal) -> Result<[u8; 32]> {
+        let mut mac = key.clone();
+        mac.update(&serde_json::to_vec(&("connect-native-control/v1", self)).map_err(err)?);
+        Ok(mac.finalize().into_bytes().into())
+    }
+    fn name(&self) -> String {
+        match &self.change {
+            Change::Admit(_) => self.progress.operation.clone(),
+            Change::Decision(d) => d.operation.clone(),
+            Change::Settle { .. } => self.event_id(),
+        }
+    }
+    fn event_id(&self) -> String {
+        let p = &self.progress;
+        let id = match &self.change {
+            Change::Decision(d) => &d.record,
+            _ => &p.record,
+        };
+        format!(
+            "native_control_{}_{}",
+            hex::encode(Sha256::digest(id.as_bytes())),
+            p.revision
+        )
+    }
+    fn fact(&self, body: Vec<u8>) -> Result<Fact> {
+        let p = &self.progress;
+        if self.actor <= 0
+            || self.tenant <= 0
+            || self.room <= 0
+            || self.at <= 0
+            || !matches!(
+                p.command.as_str(),
+                "session.handoff" | "session.consult" | "session.consult.return"
+            )
+            || p.epoch == 0
+            || p.operation.is_empty()
+            || p.record.is_empty()
+            || p.cancelled_by.is_some()
+            || !p.retirements.is_empty()
+            || p.result.is_some()
+            || p.preparing
+            || p.revision == 0
+            || p.revision >= 9_007_199_254_740_991
+            || p.previous.checked_add(1) != Some(p.revision)
+        {
+            return Err(Error::storage());
+        }
+        Ok(Fact {
+            tenant_k: self.tenant,
+            actor_k: self.actor,
+            conversation_k: Some(self.room),
+            session_k: None,
+            subject_kind: SUBJECT_NATIVE_CONTROL,
+            subject_k: connect_durable::movement_ledger::session_address(
+                self.tenant,
+                self.actor,
+                &p.record,
+            ),
+            phase: Phase::Immediate {
+                mutation_id: self.name(),
+                digest: Sha256::digest(&body).into(),
+            },
+            revision: Some(p.revision as i64),
+            occurred_ms: self.at.checked_mul(1000).ok_or_else(Error::storage)?,
+            deliveries: vec![Delivery {
+                recipient_k: self.actor,
+                membership_epoch: Some(p.epoch.try_into().map_err(err)?),
+                projection: 1,
+            }],
+            body,
+        })
+    }
+}
+fn decode(entry: &Entry) -> Result<Signed> {
+    let env: Signed = serde_json::from_slice(&entry.fact.body).map_err(err)?;
+    if env.data.fact(entry.fact.body.clone())? != entry.fact {
+        return Err(Error::storage());
+    }
+    Ok(env)
+}
+
+impl Store {
+    pub fn check_native_control(entry: &Entry) -> Result<()> {
+        decode(entry).map(|_| ())
+    }
+}
+
+pub(crate) fn projection(body: &[u8]) -> Result<(Progress, String, &'static str)> {
+    let env: Signed = serde_json::from_slice(body).map_err(err)?;
+    let id = env.data.event_id();
+    let mut p = env.data.progress;
+    let kind = match env.data.change {
+        Change::Admit(_) => "operation_accepted",
+        Change::Decision(d) if d.result["disposition"] == "already_terminal" => {
+            p.operation = d.operation;
+            p.record = d.record;
+            p.command = d.command;
+            p.state = OperationState::Completed;
+            "operation_decision"
+        }
+        _ => "operation_updated",
+    };
+    Ok((p, id, kind))
+}
+
+#[derive(Clone)]
+struct Original {
+    admission: Arc<Admission>,
+    scope: (i64, i64, i64),
+    progress: Progress,
+    created: i64,
+    updated: i64,
+    // Physical steps have their own sequence of immutable receipts.
+    revision: u64,
+    cancelled: bool,
+    problem: Option<serde_json::Value>,
+    events: Vec<(u64, String)>,
+}
+#[derive(Default)]
+pub(crate) struct State {
+    originals: HashMap<String, Arc<Original>>,
+    names: HashMap<(String, String, String), String>,
+    snapshots: HashMap<(String, String, String), Vec<(i64, String)>>,
+    operation_ids: std::collections::HashSet<String>,
+    decisions: HashMap<String, (String, Arc<Decision>, i64, String)>,
+    resources: HashMap<(String, String, String), (String, u64)>,
+    open: BTreeSet<String>,
+}
+struct Update {
+    original: Arc<Original>,
+    decision: Option<(Arc<Decision>, i64, String)>,
+    added: bool,
+    released: bool,
+}
+
+pub(crate) struct Parent {
+    pub(crate) scope: (i64, i64, i64),
+    pub(crate) admission: Arc<Admission>,
+    pub(crate) progress: Progress,
+    pub(crate) revision: u64,
+    pub(crate) created: i64,
+}
+pub(crate) fn parent(c: &Connection, id: &str) -> Result<Option<Parent>> {
+    read(c, |s| s.parent(id))
+}
+
+impl Original {
+    fn parent(&self) -> Parent {
+        Parent {
+            scope: self.scope,
+            admission: self.admission.clone(),
+            progress: self.progress.clone(),
+            revision: self.revision,
+            created: self.created,
+        }
+    }
+
+    fn matches(&self, p: &Progress, scope: (i64, i64, i64)) -> bool {
+        let a = &self.progress;
+        self.scope == scope
+            && a.record == p.record
+            && a.operation == p.operation
+            && a.command == p.command
+            && a.conversation == p.conversation
+            && a.session == p.session
+            && a.issuer == p.issuer
+            && a.participant == p.participant
+            && a.epoch == p.epoch
+            && a.original_digest == p.original_digest
+    }
+
+    fn row(&self, decision: Option<(&Decision, i64, &str)>, reserved: bool) -> Saved {
+        let p = &self.progress;
+        let a = &self.admission;
+        let mut value = Saved {
+            record: OperationRecord {
+                operation_id: p.operation.clone(),
+                record_id: p.record.clone(),
+                command_type: p.command.clone(),
+                conversation_id: Some(p.conversation.clone()),
+                session_id: Some(p.session.clone()),
+                connection_id: a.connection.clone(),
+                expected_revision: Some(a.expected),
+                subscription_record_id: None,
+                state: p.state,
+                revision: self.revision,
+                expires_at: Some(a.expires),
+                created_at: self.created,
+                updated_at: self.updated,
+                cancel_requested: self.cancelled,
+                result: None,
+                problem: self.problem.clone(),
+                effects: vec![],
+                causal_event_ids: vec![],
+                events_omitted: 0,
+            },
+            tenant: a.tenant.clone(),
+            owner: p.issuer.clone(),
+            digest: p.original_digest.clone(),
+            intent: Some(a.intent.clone()),
+            ledger: true,
+            control: false,
+            initial_telephone: false,
+            native: false,
+            native_stream: false,
+            received_dtmf: false,
+            native_consultation: false,
+            native_provider: false,
+            native_return: false,
+            native_handoff: reserved && p.command == "session.handoff",
+            unsupported_handoff_model: a.model.as_ref().is_some_and(|(hash, data)| {
+                crate::transitions::handoff_model::incarnation(hash, data).is_none()
+            }),
+            native_replacement: false,
+            telephone_commit_attempt: false,
+            native_decision: false,
+            tombstoned: false,
+            generation: 0,
+            worker: None,
+            lease_until: None,
+            runtime: None,
+            cleanup: false,
+        };
+        if let Some((d, at, event)) = decision {
+            value.record.record_id = d.record.clone();
+            value.record.operation_id = d.operation.clone();
+            value.record.command_type = d.command.clone();
+            value.record.created_at = at;
+            value.record.updated_at = at;
+            value.record.state = OperationState::Completed;
+            value.record.revision = 1;
+            value.record.expires_at = None;
+            value.record.expected_revision = None;
+            value.record.connection_id = None;
+            value.record.cancel_requested = false;
+            value.record.result = Some(d.result.clone());
+            value.record.problem = None;
+            value.record.causal_event_ids.push(event.into());
+            value.ledger = false;
+            value.native_handoff = false;
+            value.unsupported_handoff_model = false;
+            value.digest = d.digest.clone();
+            value.intent = Some(d.intent.clone());
+        }
+        value
+    }
+}
+
+impl State {
+    #[cfg(test)]
+    fn prepare(&self, data: &Control, attempt: Option<&Attempt>) -> Result<Update> {
+        self.prepare_step(data, attempt, None)
+    }
+    fn prepare_step(
+        &self,
+        data: &Control,
+        attempt: Option<&Attempt>,
+        private: Option<private::Physical>,
+    ) -> Result<Update> {
+        if (attempt.is_some() && data.progress.command != "session.handoff")
+            || (private.is_some() && data.progress.command == "session.handoff")
+        {
+            return Err(Error::storage());
+        }
+        let p = &data.progress;
+        let scope = (data.tenant, data.actor, data.room);
+        let prior = self.originals.get(&p.record);
+        let mut decision = None;
+        let mut added = false;
+        let mut released = false;
+        let mut next = match (&data.change, prior) {
+            (Change::Admit(a), None)
+                if attempt.is_none()
+                    && private.is_none()
+                    && p.state == OperationState::Accepted
+                    && p.previous == 0 =>
+            {
+                let value: serde_json::Value = serde_json::from_str(&a.intent).map_err(err)?;
+                if a.tenant.is_empty()
+                    || a.runtime.is_empty()
+                    || a.expires <= data.at
+                    || a.resources.is_empty()
+                    || value["intent"]["type"] != p.command
+                    || (a.returning.is_some() != (p.command == "session.consult.return"))
+                    || a.returning.as_ref().is_some_and(|r| {
+                        value["intent"]["consultation_record_id"] != r.target.source
+                            || r.credential.is_empty()
+                            || r.target.source == p.record
+                    })
+                    || value["session_id"] != p.session
+                    || value["conversation_id"] != p.conversation
+                    || value["expected_revision"] != a.expected
+                    || value["expires_at"] != a.expires
+                    || crate::transitions::digest(&value)?
+                        != (p.original_digest.clone(), a.intent.clone())
+                    || a.members.get(&p.participant) != Some(&(p.issuer.clone(), p.epoch))
+                    || self.names.contains_key(&(
+                        a.tenant.clone(),
+                        p.issuer.clone(),
+                        p.operation.clone(),
+                    ))
+                    || self.decisions.contains_key(&p.record)
+                {
+                    return Err(Error::storage());
+                }
+                for (kind, key, generation) in &a.resources {
+                    if *generation == 0
+                        || *generation > 9_007_199_254_740_991
+                        || self
+                            .resources
+                            .get(&(a.tenant.clone(), kind.clone(), key.clone()))
+                            .is_some_and(|(_, g)| g >= generation)
+                    {
+                        return Err(Error::storage());
+                    }
+                }
+                added = true;
+                Original {
+                    admission: Arc::new(a.clone()),
+                    scope,
+                    progress: p.clone(),
+                    created: data.at,
+                    updated: data.at,
+                    revision: 1,
+                    cancelled: false,
+                    problem: None,
+                    events: vec![],
+                }
+            }
+            (_, Some(base)) if base.matches(p, scope) => {
+                let mut result = (**base).clone();
+                let started =
+                    attempt.is_some_and(|a| a.started) || private.is_some_and(|v| v.spent);
+                let previous = base.revision
+                    + attempt.map_or(0, |a| a.events.len() as u64)
+                    + private.map_or(0, |v| v.steps);
+                let expected = match &data.change {
+                    Change::Settle { problem } => {
+                        if base.progress.state.terminal()
+                            || base.progress.state == OperationState::Unknown
+                            || (started && problem.is_some())
+                        {
+                            return Err(Error::storage());
+                        }
+                        result.problem = problem.clone();
+                        if started {
+                            OperationState::Unknown
+                        } else {
+                            OperationState::Failed
+                        }
+                    }
+                    Change::Decision(d) => {
+                        if d.record == p.record
+                            || self.originals.contains_key(&d.record)
+                            || self.decisions.contains_key(&d.record)
+                            || self.names.contains_key(&(
+                                base.admission.tenant.clone(),
+                                p.issuer.clone(),
+                                d.operation.clone(),
+                            ))
+                            || d.result["target_operation_id"] != p.operation
+                            || crate::transitions::digest(
+                                &serde_json::from_str(&d.intent).map_err(err)?,
+                            )? != (d.digest.clone(), d.intent.clone())
+                        {
+                            return Err(Error::storage());
+                        }
+                        decision = Some((Arc::new(d.clone()), data.at, data.event_id()));
+                        if d.result["disposition"] == "already_terminal" {
+                            if !matches!(
+                                d.command.as_str(),
+                                "operation.cancel" | "operation.reconcile"
+                            ) || (!base.progress.state.terminal()
+                                && d.result["state_at_decision"] != "completed")
+                                || p.previous != 0
+                                || p.state != OperationState::Completed
+                            {
+                                return Err(Error::storage());
+                            }
+                            return Ok(Update {
+                                original: base.clone(),
+                                decision,
+                                added: false,
+                                released: false,
+                            });
+                        }
+                        if d.command != "operation.cancel" || base.progress.state.terminal() {
+                            return Err(Error::storage());
+                        }
+                        let (state, disposition) =
+                            if started || base.progress.state == OperationState::Unknown {
+                                ("unknown", "reconciliation_required")
+                            } else {
+                                ("cancelled", "cancelled_before_commit")
+                            };
+                        if d.result["state_at_decision"] != state
+                            || d.result["disposition"] != disposition
+                        {
+                            return Err(Error::storage());
+                        }
+                        result.cancelled = true;
+                        if started || base.progress.state == OperationState::Unknown {
+                            OperationState::Unknown
+                        } else {
+                            OperationState::Cancelled
+                        }
+                    }
+                    _ => return Err(Error::storage()),
+                };
+                if p.state != expected || p.previous != previous {
+                    return Err(Error::storage());
+                }
+                released = expected.terminal();
+                result.progress = p.clone();
+                result.revision += 1;
+                result.updated = data.at;
+                result
+            }
+            _ => return Err(Error::storage()),
+        };
+        next.events.push((p.revision, data.event_id()));
+        Ok(Update {
+            original: Arc::new(next),
+            decision,
+            added,
+            released,
+        })
+    }
+    fn publish(&mut self, next: Update) {
+        let item = next.original;
+        let p = &item.progress;
+        let a = &item.admission;
+        if next.added {
+            self.snapshots
+                .entry((a.tenant.clone(), p.issuer.clone(), p.conversation.clone()))
+                .or_default()
+                .push((item.created, p.record.clone()));
+            self.names.insert(
+                (a.tenant.clone(), p.issuer.clone(), p.operation.clone()),
+                p.record.clone(),
+            );
+            self.operation_ids.insert(p.operation.clone());
+            for (kind, key, generation) in &a.resources {
+                self.resources.insert(
+                    (a.tenant.clone(), kind.clone(), key.clone()),
+                    (p.record.clone(), *generation),
+                );
+            }
+            self.open.insert(p.record.clone());
+        }
+        if next.released {
+            self.open.remove(&p.record);
+        }
+        if let Some((d, at, event)) = next.decision {
+            self.snapshots
+                .entry((a.tenant.clone(), p.issuer.clone(), p.conversation.clone()))
+                .or_default()
+                .push((at, d.record.clone()));
+            self.names.insert(
+                (a.tenant.clone(), p.issuer.clone(), d.operation.clone()),
+                d.record.clone(),
+            );
+            self.operation_ids.insert(d.operation.clone());
+            self.decisions
+                .insert(d.record.clone(), (p.record.clone(), d, at, event));
+        }
+        self.originals.insert(p.record.clone(), item);
+    }
+}
+
+impl State {
+    pub(super) fn replay(
+        &mut self,
+        c: &Connection,
+        key: &Seal,
+        entry: &Entry,
+        attempts: &HashMap<String, Arc<Attempt>>,
+        private: &mut private::Replay,
+    ) -> Result<()> {
+        let signed = decode(entry)?;
+        let d = &signed.data;
+        if d.sign(key)? != signed.seal {
+            return Err(Error::storage());
+        }
+        let p = &d.progress;
+        if let Change::Admit(a) = &d.change {
+            let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations v ON v.id=?3
+                WHERE i.id=?1 AND i.tenant_id=?2 AND i.durable_tenant_k=?4 AND i.durable_principal_k=?5
+                AND v.conversation_k=?6 AND NOT EXISTS(SELECT 1 FROM operations WHERE record_id=?7))",
+                params![p.issuer,a.tenant,p.conversation,d.tenant,d.actor,d.room,p.record],|r|r.get(0)).map_err(err)?;
+            if !matches {
+                return Err(Error::storage());
+            }
+        }
+        let change = self.prepare_step(
+            d,
+            attempts.get(&p.record).map(Arc::as_ref),
+            private.physical(&p.record),
+        )?;
+        if change.added {
+            private.restore_parent(c, &change.original.parent())?;
+        }
+        self.publish(change);
+        Ok(())
+    }
+    pub(crate) fn parent(&self, id: &str) -> Option<Parent> {
+        self.originals.get(id).map(|o| o.parent())
+    }
+
+    pub(super) fn validates(&self, d: &Evidence, prior: Option<&Attempt>) -> Result<bool> {
+        let p = &d.progress;
+        let Some(base) = self.originals.get(&p.record) else {
+            return Ok(false);
+        };
+        if !base.matches(p, (d.tenant, d.actor, d.room))
+            || base.progress.state.terminal()
+            || base.revision + prior.map_or(0, |a| a.events.len() as u64) != p.previous
+            || (p.state == OperationState::Unknown)
+                != (base.progress.state == OperationState::Unknown)
+            || (base.cancelled && !matches!(&d.step, Step::Applied { .. }))
+            || matches!(&d.step,Step::Reserve(b) if b.until>base.admission.expires)
+        {
+            return Err(Error::storage());
+        }
+        Ok(true)
+    }
+    pub(super) fn restore_budget(&self, owner: &InstallationOwnership) {
+        owner
+            .facts()
+            .session_budget()
+            .restore_handoffs(self.open.len() as u64);
+    }
+}
+fn read<T>(c: &Connection, access: impl FnOnce(&State) -> Option<T>) -> Result<Option<T>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    let Some(index) = owner.memberships.2 .2 .0.get() else {
+        return Ok(None);
+    };
+    let live = index.controls.read().map_err(err)?;
+    let result = access(&live);
+    if result.is_some() {
+        crate::authority_facts::used_process_state();
+    }
+    Ok(result)
+}
+pub(super) fn basis(
+    c: &Connection,
+    id: &str,
+    credential: Option<&str>,
+    until: i64,
+) -> Result<Option<(i64, i64, i64, Progress, Option<String>)>> {
+    let Some(base) = read(c, |s| s.originals.get(id).cloned())? else {
+        return Ok(None);
+    };
+    if base.progress.state.terminal() || super::super::settled(c, id)?.is_some() {
+        return Err(Error::forbidden());
+    }
+    if let Some(credential) = credential {
+        if base.cancelled
+            || base.admission.expires < until
+            || base.progress.state != OperationState::Accepted
+            || crate::identity::actor_from_connection(c, credential)?.identity_id
+                != base.progress.issuer
+        {
+            return Err(Error::forbidden());
+        }
+    }
+    let (tenant, actor, room) = base.scope;
+    let mut p = base.progress.clone();
+    p.previous = base.revision;
+    if p.state == OperationState::Accepted {
+        p.state = OperationState::Preparing;
+    }
+    let intent: serde_json::Value = serde_json::from_str(&base.admission.intent).map_err(err)?;
+    let consultation = intent["payload_extensions"]["consultation_record_id"]
+        .as_str()
+        .map(str::to_owned);
+    Ok(Some((tenant, actor, room, p, consultation)))
+}
+/// Classification chooses a reader only. The caller still authenticates
+/// the actual issuer, original and authority chain in its snapshot.
+pub(crate) fn candidate(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |s| s.operation_ids.contains(id).then_some(()))?.is_some())
+}
+/// Return candidate IDs only. The common snapshot renderer still verifies
+/// current member epochs, decision ancestry and all source scopes.
+pub(crate) fn snapshot_ids(
+    c: &Connection,
+    actor: &crate::Actor,
+    cid: &str,
+) -> Result<Vec<(i64, String)>> {
+    actor.require("operation.get")?;
+    let tenant =
+        crate::authority_facts::tenant(c, &actor.identity_id)?.ok_or_else(Error::forbidden)?;
+    let key = (tenant, actor.identity_id.clone(), cid.into());
+    Ok(read(c, |s| {
+        Some(s.snapshots.get(&key).cloned().unwrap_or_default())
+    })?
+    .unwrap_or_default())
+}
+pub(crate) fn find(c: &Connection, tenant: &str, issuer: &str, id: &str) -> Result<Option<String>> {
+    read(c, |s| {
+        s.names
+            .get(&(tenant.into(), issuer.into(), id.into()))
+            .cloned()
+    })
+}
+pub(crate) fn admission(c: &Connection, id: &str) -> Result<Option<Arc<Admission>>> {
+    read(c, |s| s.originals.get(id).map(|o| o.admission.clone()))
+}
+pub(crate) fn row(c: &Connection, id: &str, events: bool) -> Result<Option<Saved>> {
+    let Some((item, decision)) = read(c, |s| {
+        let decision = s.decisions.get(id);
+        let record = decision.map_or(id, |d| d.0.as_str());
+        s.originals
+            .get(record)
+            .map(|o| (o.clone(), decision.cloned()))
+    })?
+    else {
+        return Ok(None);
+    };
+    let attempt = get(c, id)?;
+    let mut value = item.row(
+        decision
+            .as_ref()
+            .map(|(_, d, at, event)| (d.as_ref(), *at, event.as_str())),
+        attempt.is_some(),
+    );
+    let private_events = if decision.is_none() && item.progress.command != "session.handoff" {
+        private::hydrate(c, &mut value)?
+    } else {
+        Vec::new()
+    };
+    if events && decision.is_none() {
+        let mut ids = item.events.clone();
+        ids.extend(private_events);
+        if let Some(a) = attempt {
+            for (n, event) in a.events.iter().enumerate() {
+                let revision = if n == 2 {
+                    a.progress.revision
+                } else {
+                    n as u64 + 2
+                };
+                ids.push((revision, event.clone()));
+            }
+        }
+        ids.sort_by_key(|x| x.0);
+        value.record.events_omitted = ids.len().saturating_sub(100) as u64;
+        value.record.causal_event_ids = ids
+            .into_iter()
+            .skip(value.record.events_omitted as usize)
+            .map(|x| x.1)
+            .collect();
+    }
+    Ok(Some(value))
+}
+pub(crate) fn decision(c: &Connection, id: &str) -> Result<Option<(String, String)>> {
+    if let Some(target) = private::sip::decision(c, id)? {
+        return Ok(Some(target));
+    }
+    if let Some(target) = crate::transitions::native_command::decision(c, id)? {
+        return Ok(Some(target));
+    }
+    read(c, |s| {
+        s.decisions.get(id).map(|d| {
+            (
+                d.0.clone(),
+                d.1.command.trim_start_matches("operation.").into(),
+            )
+        })
+    })
+}
+pub(crate) fn reservation(
+    c: &Connection,
+    tenant: &str,
+    kind: &str,
+    key: &str,
+) -> Result<Option<(String, u64, String)>> {
+    let Some((id, generation, state)) = read(c, |s| {
+        let (id, generation) = s.resources.get(&(tenant.into(), kind.into(), key.into()))?;
+        Some((id.clone(), *generation, s.originals.get(id)?.progress.state))
+    })?
+    else {
+        return Ok(None);
+    };
+    let state = if super::super::settled(c, &id)?.is_some() {
+        OperationState::Completed
+    } else {
+        state
+    };
+    Ok(Some((id, generation, state.as_str().into())))
+}
+pub(crate) fn completed(owner: &InstallationOwnership, id: &str) {
+    if let Some(index) = owner.memberships.2 .2 .0.get() {
+        index
+            .controls
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .open
+            .remove(id);
+    }
+}
+pub(crate) fn open(c: &Connection) -> Result<Vec<String>> {
+    Ok(read(c, |s| {
+        Some(
+            s.open
+                .iter()
+                .filter(|id| {
+                    s.originals
+                        .get(*id)
+                        .is_some_and(|o| o.progress.state == OperationState::Accepted)
+                })
+                .cloned()
+                .collect(),
+        )
+    })?
+    .unwrap_or_default())
+}
+
+pub(crate) struct Pending {
+    update: Update,
+    fact: Fact,
+    owner: Arc<InstallationOwnership>,
+}
+fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
+    let owner = store.require_runtime_owner()?;
+    let ledger = ledger(&owner)?;
+    let prior = get(c, &d.progress.record)?;
+    let physical = private::physical(c, &d.progress.record)?;
+    let update =
+        ledger
+            .controls
+            .read()
+            .map_err(err)?
+            .prepare_step(&d, prior.as_deref(), physical)?;
+    let signed = Signed {
+        seal: d.sign(&ledger.signer)?,
+        data: d,
+    };
+    let fact = signed
+        .data
+        .fact(serde_json::to_vec(&signed).map_err(err)?)?;
+    let p = &signed.data.progress;
+    let notice = |id: &str, operation: &str, state: OperationState, revision: u64| {
+        store
+            .authority_writer_boundary
+            .movement_notice(OperationStateChange {
+                owner_id: p.issuer.clone(),
+                operation_id: operation.into(),
+                record_id: id.into(),
+                state: state.as_str().into(),
+                revision,
+                conversation_id: Some(p.conversation.clone()),
+                session_id: Some(p.session.clone()),
+                progress: true,
+            })
+    };
+    if let Some((d, _, _)) = &update.decision {
+        notice(&d.record, &d.operation, OperationState::Completed, 1)?;
+    }
+    if update.added || p.previous != 0 {
+        notice(&p.record, &p.operation, p.state, p.revision)?;
+        if !update.added {
+            store
+                .authority_writer_boundary
+                .stage_handoff_control(&p.record)?;
+        }
+    }
+    Ok(Pending {
+        update,
+        fact,
+        owner,
+    })
+}
+pub(crate) fn admit(
+    store: &Store,
+    c: &Connection,
+    p: Progress,
+    admission: Admission,
+) -> Result<Pending> {
+    let (tenant, actor, room) = c
+        .query_row(
+            "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k
+         FROM identities i JOIN conversations v ON v.id=?2 WHERE i.id=?1 AND i.tenant_id=?3",
+            params![p.issuer, p.conversation, admission.tenant],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(err)?;
+    stage(
+        store,
+        c,
+        Control {
+            tenant,
+            actor,
+            room,
+            at: crate::now(),
+            progress: p,
+            change: Change::Admit(admission),
+        },
+    )
+}
+pub(crate) fn settle(
+    store: &Store,
+    c: &Connection,
+    row: &Saved,
+    problem: Option<serde_json::Value>,
+    receipt: Option<Decision>,
+) -> Result<Pending> {
+    let id = &row.record.record_id;
+    let base = read(c, |s| s.originals.get(id).cloned())?.ok_or_else(Error::storage)?;
+    let mut p = base.progress.clone();
+    let started = get(c, id)?.is_some_and(|a| a.started)
+        || private::physical(c, id)?.is_some_and(|a| a.spent);
+    p.previous = row.record.revision;
+    p.state = if row.record.state.terminal() {
+        if receipt.is_none() {
+            return Err(Error::forbidden());
+        }
+        p.previous = 0;
+        OperationState::Completed
+    } else if started || row.record.state == OperationState::Unknown {
+        OperationState::Unknown
+    } else if receipt.is_some() {
+        OperationState::Cancelled
+    } else {
+        OperationState::Failed
+    };
+    p.revision = p.previous.checked_add(1).ok_or_else(Error::storage)?;
+    let (tenant, actor, room) = base.scope;
+    let change = receipt.map_or(Change::Settle { problem }, Change::Decision);
+    stage(
+        store,
+        c,
+        Control {
+            tenant,
+            actor,
+            room,
+            at: crate::now(),
+            progress: p,
+            change,
+        },
+    )
+}
+impl Pending {
+    pub(crate) fn result(&self) -> OperationRecord {
+        let target = self.update.original.as_ref();
+        if let Some((d, at, event)) = &self.update.decision {
+            return target.row(Some((d, *at, event)), false).record;
+        }
+        let mut result = target.row(None, false).record;
+        result.causal_event_ids.push(target.events[0].1.clone());
+        result
+    }
+
+    pub(crate) fn commit(
+        self,
+        store: &Store,
+        tx: rusqlite::Transaction<'_>,
+        approve: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let writer = self
+            .owner
+            .session_writer
+            .get()
+            .and_then(|binding| binding.durable.upgrade())
+            .ok_or_else(Error::storage)?;
+        let book = self.owner.facts().session_budget();
+        let tx = MovementTransaction::new(tx);
+        let receipt = (self.update.added || self.update.decision.is_some())
+            .then(|| store.reserve_movement_receipt(&tx, self.update.released))
+            .transpose()?;
+        let debit = book.movement(
+            &tx,
+            store.limits.journal_events,
+            1,
+            u64::from(self.update.released),
+        )?;
+        writer
+            .append_application(&tx, &self.fact)
+            .map_err(|e| match e {
+                connect_durable::Error::Conflict(_) => {
+                    Error::new("conflict", "Logical operation ID already in use")
+                }
+                _ => Error::storage(),
+            })?;
+        let mut controls = ledger(&self.owner)?.controls.write().map_err(err)?;
+        let returning = if self.update.added {
+            private::prepare_parent(&self.owner, &self.update.original.parent())?
+        } else {
+            None
+        };
+        // Any writer or projection wait has now ended. Only lifetime and
+        // generation guards can run under this lock, never another SQL read.
+        approve()?;
+        if !self.owner.current()
+            || (self.update.added && self.update.original.admission.expires <= crate::now())
+        {
+            return Err(Error::forbidden());
+        }
+        tx.commit().map_err(err)?;
+        debit.committed();
+        if let Some(receipt) = receipt {
+            receipt.committed();
+        }
+        if self.update.added {
+            book.open_handoff();
+        }
+        if self.update.released {
+            book.finish_one();
+        }
+        if let Some(restore) = returning {
+            restore.publish();
+        }
+        controls.publish(self.update);
+        Ok(())
+    }
+}
+
+impl Pending {
+    /// Shape an authorized reply while the durable mutation is still private.
+    /// This value is discarded if approval or commit fails.
+    pub(crate) fn apply_to(&self, row: &mut Saved) -> Result<()> {
+        let next = &self.update.original;
+        let p = &next.progress;
+        if row.record.record_id != p.record
+            || row.record.revision != p.previous
+            || self.update.decision.is_some()
+        {
+            return Err(Error::storage());
+        }
+        row.record.revision = p.revision;
+        row.record.state = p.state;
+        row.record.updated_at = next.updated;
+        row.record.problem = next.problem.clone();
+        row.worker = None;
+        row.runtime = None;
+        row.lease_until = None;
+        for effect in &mut row.record.effects {
+            if effect.state != EffectState::Confirmed {
+                effect.state = if p.state == OperationState::Unknown {
+                    EffectState::Unknown
+                } else {
+                    EffectState::Cancelled
+                };
+            }
+        }
+        let id = next.events.last().ok_or_else(Error::storage)?.1.clone();
+        if row.record.causal_event_ids.len() >= 100 {
+            row.record.causal_event_ids.remove(0);
+            row.record.events_omitted += 1;
+        }
+        row.record.causal_event_ids.push(id);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn admission() -> Control {
+        let (original_digest, intent) = crate::transitions::digest(&serde_json::json!({
+            "session_id":"s","conversation_id":"room","expected_revision":2,"expires_at":40,
+            "intent":{"type":"session.handoff","candidate_connid":"candidate"}
+        }))
+        .unwrap();
+        Control {
+            tenant: 3,
+            actor: 5,
+            room: 7,
+            at: 10,
+            progress: Progress {
+                record: "opr_a".into(),
+                operation: "a".into(),
+                issuer: "alice".into(),
+                command: "session.handoff".into(),
+                session: "s".into(),
+                conversation: "room".into(),
+                participant: "p".into(),
+                epoch: 3,
+                state: OperationState::Accepted,
+                original_digest,
+                revision: 1,
+                previous: 0,
+                preparing: false,
+                cancelled_by: None,
+                retirements: vec![],
+                result: None,
+            },
+            change: Change::Admit(Admission {
+                returning: None,
+                tenant: "tenant".into(),
+                runtime: "boot-1".into(),
+                connection: Some("incumbent".into()),
+                expected: 2,
+                expires: 40,
+                intent,
+                members: BTreeMap::from([("p".into(), ("alice".into(), 3))]),
+                connections: BTreeMap::from([("incumbent".into(), 1), ("candidate".into(), 7)]),
+                endpoints: BTreeMap::new(),
+                model: None,
+                resources: vec![("session".into(), "s".into(), 1)],
+            }),
+        }
+    }
+    fn cancel(d: &mut Control) {
+        let (digest, intent) =
+            crate::transitions::digest(&serde_json::json!({"target_operation_id":"a"})).unwrap();
+        d.progress.previous = 1;
+        d.progress.revision = 2;
+        d.progress.state = OperationState::Cancelled;
+        d.change = Change::Decision(Decision {
+            record: "opr_b".into(),
+            command: "operation.cancel".into(),
+            operation: "b".into(),
+            digest,
+            intent,
+            result: serde_json::json!({"target_operation_id":"a","state_at_decision":"cancelled","disposition":"cancelled_before_commit"}),
+        });
+    }
+
+    #[test]
+    fn control_replay_binds_epoch_and_rejects_private_receipt_substitution() {
+        let mut s = State::default();
+        let mut d = admission();
+        let pending = s.prepare(&d, None).unwrap();
+        assert!(s.names.is_empty() && s.resources.is_empty());
+        s.publish(pending);
+        assert!(s.prepare(&d, None).is_err());
+        cancel(&mut d);
+        d.progress.epoch += 1;
+        assert!(s.prepare(&d, None).is_err());
+        d.progress.epoch -= 1;
+        let Change::Decision(ref mut v) = d.change else {
+            unreachable!()
+        };
+        v.operation = "a".into();
+        assert!(s.prepare(&d, None).is_err());
+        cancel(&mut d);
+        let final_state = s.prepare(&d, None).unwrap();
+        assert!(final_state.released);
+        s.publish(final_state);
+        assert!(s.open.is_empty());
+        assert_eq!(s.decisions["opr_b"].0, "opr_a");
+        assert_eq!(s.snapshots.len(), 1);
+        assert_eq!(
+            s.snapshots[&("tenant".into(), "alice".into(), "room".into())],
+            vec![(10, "opr_a".to_string()), (10, "opr_b".to_string())]
+        );
+        assert!(s.prepare(&d, None).is_err());
+    }
+
+    #[test]
+    fn private_cancel_requires_latest_revision_and_preserves_possible_submission() {
+        let mut state = State::default();
+        let mut d = admission();
+        let Change::Admit(admitted) = &mut d.change else {
+            unreachable!()
+        };
+        let (digest,intent)=crate::transitions::digest(&serde_json::json!({
+            "session_id":"s","conversation_id":"room","expected_revision":2,"expires_at":40,
+            "intent":{"type":"session.consult","private_participants":["p","q"],"retained_connid":"incumbent"}
+        })).unwrap();
+        d.progress.command = "session.consult".into();
+        d.progress.original_digest = digest;
+        admitted.members.insert("q".into(), ("bob".into(), 1));
+        admitted.intent = intent;
+        state.publish(state.prepare(&d, None).unwrap());
+        cancel(&mut d);
+        let observed = Some(private::Physical {
+            steps: 2,
+            spent: true,
+        });
+        assert!(state.prepare_step(&d, None, observed).is_err());
+        d.progress.previous = 3;
+        d.progress.revision = 4;
+        assert!(
+            state.prepare_step(&d, None, observed).is_err(),
+            "private submission cannot be labelled unsent"
+        );
+        d.progress.state = OperationState::Unknown;
+        let Change::Decision(decision) = &mut d.change else {
+            unreachable!()
+        };
+        decision.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
+        let update = state.prepare_step(&d, None, observed).unwrap();
+        assert!(!update.released);
+        state.publish(update);
+        assert!(state.open.contains("opr_a"));
+        assert!(state.originals["opr_a"].cancelled);
+        assert_eq!(
+            state.originals["opr_a"].progress.state,
+            OperationState::Unknown
+        );
+    }
+
+    #[test]
+    fn uncertain_started_attempt_cannot_be_cancelled_as_unsent_or_released() {
+        let mut s = State::default();
+        let mut d = admission();
+        let pending = s.prepare(&d, None).unwrap();
+        s.publish(pending);
+        let attempt = Attempt {
+            binding: Arc::new(Binding {
+                worker: "worker".into(),
+                attempt: "a".into(),
+                effect: "e".into(),
+                runtime: "boot-1".into(),
+                until: 30,
+                credential: "k".into(),
+                plan: "{}".into(),
+                selection: "[]".into(),
+                hash: "hash".into(),
+            }),
+            scope: (3, 5, 7),
+            started: true,
+            observed: None,
+            progress: d.progress.clone(),
+            at: 12,
+            events: vec!["reserve".into(), "begin".into()],
+        };
+        cancel(&mut d);
+        d.progress.previous = 3;
+        d.progress.revision = 4;
+        assert!(s.prepare(&d, Some(&attempt)).is_err());
+        d.progress.state = OperationState::Unknown;
+        let Change::Decision(ref mut v) = d.change else {
+            unreachable!()
+        };
+        v.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
+        let update = s.prepare(&d, Some(&attempt)).unwrap();
+        assert!(!update.released);
+        s.publish(update);
+        assert!(s.open.contains("opr_a"));
+        assert!(s.originals["opr_a"].cancelled);
+        assert_eq!(s.originals["opr_a"].progress.state, OperationState::Unknown);
+    }
+
+    #[test]
+    fn control_signature_binds_resource_generations_and_delivery_epoch() {
+        let d = admission();
+        let key = Seal::new_from_slice(&[13; 32]).unwrap();
+        let mut env = Signed {
+            seal: d.sign(&key).unwrap(),
+            data: d,
+        };
+        let mut entry = Entry {
+            seq: 1,
+            fact: env.data.fact(serde_json::to_vec(&env).unwrap()).unwrap(),
+        };
+        assert_eq!(decode(&entry).unwrap().data.sign(&key).unwrap(), env.seal);
+        entry.fact.deliveries[0].membership_epoch = Some(4);
+        assert!(decode(&entry).is_err());
+        let Change::Admit(ref mut a) = env.data.change else {
+            unreachable!()
+        };
+        a.resources[0].2 += 1;
+        assert_ne!(env.data.sign(&key).unwrap(), env.seal);
+    }
+}

@@ -93,7 +93,7 @@ function numeric(v) {
     return Number.isSafeInteger(v) && Number(v) >= 0;
 }
 function sessionView(v, cid, malformed) {
-    if (!object(v) ||
+    if (!object(v) || Object.keys(v).length !== 13 ||
         !identifier(v.id) ||
         v.conversation_id !== cid ||
         !boundedText(v.state, 64) ||

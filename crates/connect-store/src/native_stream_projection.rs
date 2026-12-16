@@ -6,7 +6,7 @@ use connect_protocol::{
     native_gates::GateStream,
     native_streams::CodecBinding,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -176,16 +176,39 @@ pub(crate) fn replace(
     value["stream_metadata_generation"] = json!(generation);
     Ok(())
 }
+type SnapshotRow = (u64, u64, bool, String);
+
+pub(crate) fn projected(c: &Connection, connection: &str) -> Result<Option<SnapshotRow>> {
+    let current = crate::transitions::native_command::snapshot(c, connection)?;
+    let stored = if current.is_some() {
+        current
+    } else {
+        crate::authority_facts::row(
+        c, "SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots WHERE connection_id=?1",
+        params![connection],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,bool>(2)?,r.get::<_,String>(3)?)),
+    )?
+    };
+    let Some((generation, base, available, raw)) = stored else {
+        return Ok(None);
+    };
+    if available {
+        if let Some((revision, metadata)) =
+            crate::runtime_membership::topology::attempts::media::descriptor(
+                c, connection, generation, base,
+            )?
+        {
+            return Ok(Some(match metadata {
+                Some(body) => (generation, revision, true, body.to_string()),
+                None => (generation, base, false, raw),
+            }));
+        }
+    }
+    Ok(Some((generation, base, available, raw)))
+}
+
 fn load(c: &Connection, connection: &str) -> Result<Value> {
-    let raw: Option<String> = c
-        .query_row_cached(
-            "SELECT projection_json FROM native_stream_snapshots WHERE connection_id=?1",
-            [connection],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
-    raw.map(|v| serde_json::from_str(&v).map_err(|_| Error::storage()))
+    projected(c, connection)?
+        .map(|(_, _, _, raw)| serde_json::from_str(&raw).map_err(|_| Error::storage()))
         .transpose()
         .map(|v| v.unwrap_or_else(|| json!({})))
 }
@@ -227,25 +250,25 @@ pub(crate) fn gates(
     revision: u64,
     streams: &[GateStream],
 ) -> Result<()> {
-    let available: bool = c
-        .query_row_cached(
-            "SELECT available FROM native_stream_snapshots WHERE connection_id=?1",
-            [connection],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?
-        .unwrap_or(false);
-    if !available {
+    let Some((_, _, true, raw)) = projected(c, connection)? else {
         return Ok(());
-    }
-    let mut value = load(c, connection)?;
+    };
+    let mut value: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
     if value["stream_metadata_revision"] != expected
         || value["stream_metadata_generation"] != generation
     {
         return Ok(());
     }
-    let mut out = records(&value)?;
+    advance_gates(&mut value, generation, revision, streams)?;
+    save(c, connection, generation, revision, &value)
+}
+pub(crate) fn advance_gates(
+    value: &mut Value,
+    generation: u64,
+    revision: u64,
+    streams: &[GateStream],
+) -> Result<()> {
+    let mut out = records(value)?;
     let counter = bump(
         value["stream_metadata_counter"]
             .as_u64()
@@ -268,7 +291,7 @@ pub(crate) fn gates(
     value["stream_metadata_counter"] = json!(counter);
     value["stream_metadata"] = serde_json::to_value(out).map_err(|_| invalid())?;
     value["stream_metadata_revision"] = json!(revision);
-    save(c, connection, generation, revision, &value)
+    Ok(())
 }
 /// Carry unchanged descriptors only through a captured route commit on the
 /// exact still-ready incarnation. Gate states come from that atomic commit.
@@ -283,10 +306,43 @@ pub(crate) fn audience(
     if expected.checked_add(1) != Some(revision) || revision > MAX_REV {
         return Err(invalid());
     }
-    let raw: Option<String> = c.query_row_cached("SELECT s.projection_json FROM native_stream_snapshots s JOIN connections p ON p.id=s.connection_id WHERE s.connection_id=?1 AND s.generation=?2 AND s.stream_revision=?3 AND s.available=1 AND p.generation=?2 AND p.state IN ('ready','active') AND json_extract(p.readiness_json,'$.stream_revision')=?4", params![connection,generation,expected,revision], |r|r.get(0)).optional().map_err(|_|Error::storage())?;
-    let Some(raw) = raw else {
+    let Some((prior_generation, prior_revision, true, raw)) = projected(c, connection)? else {
         return Ok(());
     };
+    if prior_generation != generation || prior_revision != expected {
+        return Ok(());
+    }
+    let exact: bool = c
+        .query_row_cached(
+            "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND generation=?2
+        AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?3)",
+            params![connection, generation, revision],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    if !exact {
+        return Ok(());
+    }
+    if let Some(value) = advance_audience(&raw, generation, expected, revision, gates)? {
+        save(c, connection, generation, revision, &value)
+    } else {
+        c.execute_cached("UPDATE native_stream_snapshots SET available=0 WHERE connection_id=?1 AND generation=?2 AND stream_revision<=?3",
+            params![connection,generation,expected]).map_err(|_|Error::storage())?;
+        Ok(())
+    }
+}
+
+/// Pure descriptor reduction shared by live admission and journal replay.
+pub(crate) fn advance_audience(
+    raw: &str,
+    generation: u64,
+    expected: u64,
+    revision: u64,
+    gates: &[connect_protocol::native_audience::AudienceStreamState],
+) -> Result<Option<Value>> {
+    if expected.checked_add(1) != Some(revision) || revision > MAX_REV {
+        return Err(invalid());
+    }
     let mut value: Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
     if value["stream_metadata_generation"] != generation
         || value["stream_metadata_revision"] != expected
@@ -309,8 +365,7 @@ pub(crate) fn audience(
             }) else {
                 // Preserve known effect attribution, but never relabel an
                 // incomplete descriptor set as the current actual resources.
-                c.execute_cached("UPDATE native_stream_snapshots SET available=0 WHERE connection_id=?1 AND generation=?2 AND stream_revision=?3", params![connection,generation,expected]).map_err(|_|Error::storage())?;
-                return Ok(());
+                return Ok(None);
             };
             record.state = gate.state.clone();
             record.revision = counter;
@@ -319,10 +374,11 @@ pub(crate) fn audience(
         value["stream_metadata"] = serde_json::to_value(out).map_err(|_| invalid())?;
     }
     value["stream_metadata_revision"] = json!(revision);
-    save(c, connection, generation, revision, &value)
+    records(&value)?;
+    Ok(Some(value))
 }
 pub(crate) fn snapshot(c: &Connection, parent: &ConnectionState) -> Result<Vec<StreamState>> {
-    let row:Option<(u64,u64,bool,String)>=crate::authority_facts::row(c, "SELECT generation,stream_revision,available,projection_json FROM native_stream_snapshots WHERE connection_id=?1", rusqlite::params![&parent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    let row = projected(c, &parent.connection_id)?;
     let Some((generation, revision, available, raw)) = row else {
         return Ok(vec![]);
     };
@@ -339,6 +395,17 @@ pub(crate) fn snapshot(c: &Connection, parent: &ConnectionState) -> Result<Vec<S
             return Ok(vec![]);
         }
         let current:Option<u64>=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![parent.connection_id,parent.generation], |r|r.get(0))?;
+        let current = match current {
+            Some(base) => crate::runtime_membership::topology::attempts::media::descriptor(
+                c,
+                &parent.connection_id,
+                parent.generation,
+                base,
+            )?
+            .map(|(revision, _)| revision)
+            .or(Some(base)),
+            None => None,
+        };
         if current != Some(revision) {
             return Ok(vec![]);
         }

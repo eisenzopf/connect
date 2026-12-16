@@ -33,6 +33,7 @@ pub(super) struct Active {
     pub(super) record: String,
     // Frozen by publication, never reconstructed from an operation lookup.
     ready_sequence: std::sync::OnceLock<i64>,
+    ready_streams: std::sync::OnceLock<Arc<[String]>>,
     actor: Actor,
     signed: Option<Box<signed::Live>>,
     view: PeerConnectionProjection,
@@ -56,6 +57,9 @@ pub(super) struct Active {
 }
 
 impl Active {
+    pub(super) fn data_ready(&self) -> bool {
+        self.phase.load(Ordering::Acquire) == READY && self.current() && self.presence.active()
+    }
     pub(super) fn ready_sequence(&self) -> Result<i64> {
         self.ready_sequence
             .get()
@@ -248,11 +252,15 @@ impl SessionOfferLease {
             .confirmation
             .consume_with_ready(record)
             .map_err(|_| Error::forbidden())?;
-        let stream_revision = record
+        let details = record
             .outcome
             .as_deref()
             .and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
-            .and_then(|data| data["stream_revision"].as_u64())
+            .ok_or_else(Error::storage)?;
+        let streams: Vec<String> =
+            serde_json::from_value(details["streams"].clone()).map_err(|_| Error::storage())?;
+        let stream_revision = details["stream_revision"]
+            .as_u64()
             .filter(|v| *v > 0)
             .ok_or_else(Error::storage)?;
         let owner = self.origin.owner.upgrade().ok_or_else(Error::forbidden)?;
@@ -266,6 +274,10 @@ impl SessionOfferLease {
                     .set(seq)
                     .map_err(|_| Error::forbidden())?;
             }
+            self.active
+                .ready_streams
+                .set(streams.into())
+                .map_err(|_| Error::forbidden())?;
             self.active
                 .stream_revision
                 .compare_exchange(0, stream_revision, Ordering::AcqRel, Ordering::Acquire)
@@ -341,6 +353,7 @@ impl Store {
         let active = Arc::new(Active {
             record: signal.record_id(),
             ready_sequence: Default::default(),
+            ready_streams: Default::default(),
             actor: issuer.actor.clone(),
             signed: signed::Live::capture(issuer, proof, &plan.credentials)?,
             view: view.clone(),

@@ -15,7 +15,7 @@ pub use allocation::{
 use serde::{Deserialize, Serialize};
 use std::sync::Weak;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ReplacementConfirmation {
     MediaOnly,
@@ -30,6 +30,7 @@ pub struct ReplacementPreparationRequest {
     pub telephone_policy: Option<TelephoneReplacementPolicy>,
 }
 pub struct NativeReplacementPreparationLease {
+    request: Arc<ReplacementPreparationRequest>,
     selection: NativeReplacementSelection,
     reservation: String,
     attempt: String,
@@ -44,6 +45,7 @@ pub struct NativeReplacementPreparationAttempt {
 }
 #[derive(Clone)]
 pub struct NativeReplacementPrepared {
+    request: Arc<ReplacementPreparationRequest>,
     // Minted only by the actual once-owned preparation capture below. Cloning
     // this value through Allocated/Started retains exact resource-free identity.
     capture_identity: Arc<()>,
@@ -83,19 +85,20 @@ mod telephone;
 pub use telephone::{
     TelephoneAudioResources, TelephoneConnectionRuntimeObservation, TelephoneConnectionSnapshot,
     TelephoneMediaOrigin, TelephoneMediaRead, TelephoneNativeMediaRead, TelephoneNativeSignalRead,
-    TelephoneReplacementAllocated, TelephoneReplacementAttempt,
-    TelephoneReplacementAudienceCapture, TelephoneReplacementCommitAttempt,
-    TelephoneReplacementCommitPreparation, TelephoneReplacementCommitUncertain,
-    TelephoneReplacementCommitted, TelephoneReplacementMediaOrigin, TelephoneReplacementMediaRead,
-    TelephoneReplacementPhase, TelephoneReplacementPhaseAttempt, TelephoneReplacementPhaseCapture,
-    TelephoneReplacementPolicy, TelephoneReplacementRead, TelephoneReplacementResourcesAttempt,
+    TelephoneProgrammeCut, TelephoneProgrammeEpoch, TelephoneProgrammeLease,
+    TelephoneProgrammePeer, TelephoneProgrammePreparation, TelephoneReplacementAllocated,
+    TelephoneReplacementAttempt, TelephoneReplacementAudienceCapture,
+    TelephoneReplacementCommitAttempt, TelephoneReplacementCommitPreparation,
+    TelephoneReplacementCommitUncertain, TelephoneReplacementCommitted,
+    TelephoneReplacementMediaOrigin, TelephoneReplacementMediaRead, TelephoneReplacementPhase,
+    TelephoneReplacementPhaseAttempt, TelephoneReplacementPhaseCapture, TelephoneReplacementPolicy,
+    TelephoneReplacementRead, TelephoneReplacementResourcesAttempt,
     TelephoneReplacementResourcesCapture, TelephoneReplacementSceneRead,
-    TelephoneProgrammeCut, TelephoneProgrammeEpoch, TelephoneProgrammeLease, TelephoneProgrammePeer,
-    TelephoneProgrammePreparation,
     TelephoneReplacementSubmitted, TelephoneReplacementUncertain, TelephoneReplacementWriteRead,
     TelephoneSignalDirection, TelephoneSignalRead,
 };
 redacted!(
+    ReplacementConfirmation,
     NativeReplacementPreparationLease,
     NativeReplacementPreparationAttempt,
     NativeReplacementPrepared
@@ -104,6 +107,7 @@ impl NativeReplacementPreparationLease {
     fn snapshot(&self) -> Self {
         Self {
             selection: self.selection.clone(),
+            request: self.request.clone(),
             reservation: self.reservation.clone(),
             attempt: self.attempt.clone(),
             effect: self.effect.clone(),
@@ -120,7 +124,13 @@ impl NativeReplacementPreparationLease {
         self.expires
     }
     pub fn plan(&self) -> Result<serde_json::Value> {
-        serde_json::from_str(&self.plan).map_err(|_| Error::storage())
+        // The original host already owns the exact supplied policy. Only
+        // this move-bound preparation can materialize its live Core intent.
+        let mut value: serde_json::Value =
+            serde_json::from_str(&self.plan).map_err(|_| Error::storage())?;
+        value["confirmation"] =
+            serde_json::to_value(&self.request.confirmation).map_err(|_| Error::storage())?;
+        Ok(value)
     }
 }
 impl NativeReplacementPrepared {
@@ -152,6 +162,7 @@ impl NativeReplacementPreparationAttempt {
         }
         let origin = &self.lease.selection.origin;
         Ok(NativeReplacementPrepared {
+            request: self.lease.request.clone(),
             capture_identity: Arc::new(()),
             selection: self.lease.selection.clone(),
             owner: origin.owner.clone(),
@@ -184,16 +195,49 @@ fn validate_request(request: &ReplacementPreparationRequest) -> Result<()> {
     }
     Ok(())
 }
+fn policy_binding(
+    selection: &NativeReplacementSelection,
+) -> crate::protected_sdp::policy::Binding<'_> {
+    let o = &selection.origin;
+    crate::protected_sdp::policy::Binding {
+        record: &o.record,
+        credential: &o.credential,
+        digest: &o.digest,
+        runtime: &o.runtime,
+    }
+}
+/// Verify the actual Core result before substituting the exact reference
+/// belonging to this attempt. A wire-supplied reference proves no result.
+fn protect_confirmation(
+    prepared: &NativeReplacementPrepared,
+    expected: &serde_json::Value,
+    movement: &mut serde_json::Value,
+) -> Result<()> {
+    if let ReplacementConfirmation::AnsweredDtmf { .. } = &prepared.request.confirmation {
+        let actual =
+            serde_json::to_value(&prepared.request.confirmation).map_err(|_| Error::storage())?;
+        if movement["confirmation"] != actual || !expected["confirmation"]["reference"].is_string()
+        {
+            return Err(conflict());
+        }
+        movement["confirmation"] = expected["confirmation"].clone();
+    }
+    Ok(())
+}
 fn plan(
     store: &Store,
     c: &Connection,
     selection: &NativeReplacementSelection,
     request: &ReplacementPreparationRequest,
     runtime: &str,
-) -> Result<serde_json::Value> {
+    stage: bool,
+) -> Result<(
+    serde_json::Value,
+    Option<crate::protected_sdp::parent::Object>,
+)> {
     validate_request(request)?;
     let ctx = selection.context(store, c)?;
-    plan_with_packet_context(store, c, selection, request, runtime, &ctx)
+    plan_with_packet_context(store, c, selection, request, runtime, &ctx, stage)
 }
 // Context is borrowed only during an exact-version packet capture. This is
 // pure plan construction, never an authority proof or reusable media grant.
@@ -204,7 +248,11 @@ fn plan_with_packet_context(
     request: &ReplacementPreparationRequest,
     runtime: &str,
     ctx: &crate::NativeReplacementContext,
-) -> Result<serde_json::Value> {
+    stage: bool,
+) -> Result<(
+    serde_json::Value,
+    Option<crate::protected_sdp::parent::Object>,
+)> {
     validate_request(request)?;
     let candidate = &request.candidate_connection_id;
     if candidate == &ctx.source_connection_id
@@ -247,7 +295,8 @@ fn plan_with_packet_context(
             serde_json::to_value(&request.telephone_policy).map_err(|_| Error::storage())?;
         result["telephone_route"] = route;
     }
-    Ok(result)
+    let protected = policy_binding(selection).protect(c, &mut result, stage)?;
+    Ok((result, protected))
 }
 fn local_owner(
     store: &Store,
@@ -270,7 +319,7 @@ fn bound(
 ) -> Result<rows::Saved> {
     let origin = &lease.selection.origin;
     local_owner(store, &origin.owner, &origin.runtime)?;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.reservation_id=?2 AND s.attempt_id=?3 AND s.effect_id=?4 AND n.runtime_epoch=?5 AND n.credential_id=?6 AND n.plan_digest=?7 AND n.plan_json=?8 AND n.selection_json=?9 AND n.expires_at=?10 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at)",params![origin.record,lease.reservation,lease.attempt,lease.effect,origin.runtime,origin.credential,lease.hash,lease.plan,lease.selected,lease.expires],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN current_native_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.reservation_id=?2 AND s.attempt_id=?3 AND s.effect_id=?4 AND n.runtime_epoch=?5 AND n.credential_id=?6 AND n.plan_digest=?7 AND n.plan_json=?8 AND n.selection_json=?9 AND n.expires_at=?10 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at)",params![origin.record,lease.reservation,lease.attempt,lease.effect,origin.runtime,origin.credential,lease.hash,lease.plan,lease.selected,lease.expires],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !exact || crate::now() >= lease.expires {
         return Err(Error::forbidden());
     }
@@ -292,7 +341,7 @@ impl Store {
         let (cid, owner, mutation) = self.native_replacement_bookkeeping_scopes(c, record)?;
         let enrolled: bool = crate::authority_facts::one(
             c,
-            "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1)",
+            "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM client_enrollments e JOIN current_native_operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1)",
             rusqlite::params![record],
             |row| row.get(0),
         )?;
@@ -347,7 +396,10 @@ impl Store {
             crate::AuthorityScope::conversation(&cid, crate::AuthorityMode::Write)?,
         ];
         if row.telephone_commit_attempt {
-            scopes.push(crate::AuthorityScope::record(record, crate::AuthorityMode::Write)?);
+            scopes.push(crate::AuthorityScope::record(
+                record,
+                crate::AuthorityMode::Write,
+            )?);
         }
         // Same transitive footprint as the persistent operations trigger. A
         // matching enrollment can depend on this exact operation even though
@@ -355,7 +407,7 @@ impl Store {
         // replacement, but never silently omit a present dependent subject.
         let subjects = crate::authority_facts::all(
             c,
-            "SELECT /*rows of operation ?1*/ e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1",
+            "SELECT /*rows of operation ?1*/ e.identity_id FROM client_enrollments e JOIN current_native_operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1",
             rusqlite::params![record],
             |r| r.get::<_, String>(0),
         )?;
@@ -436,6 +488,8 @@ impl Store {
         read: NativeReplacementPreparationRead,
         request: ReplacementPreparationRequest,
     ) -> Result<Option<NativeReplacementPreparationLease>> {
+        let owner = self.require_runtime_owner()?;
+        let _standalone = owner.standalone_replacement()?;
         validate_request(&request)?;
         let fresh_target = read.context().candidate_connection_id.is_none()
             && request.candidate_connection_id
@@ -495,15 +549,26 @@ impl Store {
             started,
         )) = existing
         {
-            let (_, encoded) = digest(&plan(self, &tx, &selection, &request, &runtime)?)?;
+            let (retry, protected) = plan(self, &tx, &selection, &request, &runtime, false)?;
+            let (computed, encoded) = digest(&retry)?;
             if old_plan != encoded || old_selected != selected {
                 return Err(conflict());
+            }
+            if computed != hash {
+                return Err(Error::storage());
+            }
+            if protected.is_some() {
+                let vault = crate::protected_sdp::vault(&tx)?;
+                policy_binding(&selection)
+                    .verify(&vault, &retry)?
+                    .ok_or_else(Error::storage)?;
             }
             if started || row.record.state != OperationState::Preparing || expires <= crate::now() {
                 return Ok(None);
             }
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(Some(NativeReplacementPreparationLease {
+                request: Arc::new(request),
                 selection,
                 reservation,
                 attempt,
@@ -529,19 +594,19 @@ impl Store {
             if !claimed {
                 return Err(conflict());
             }
-            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_candidates q JOIN connections v ON v.id=q.candidate_connection_id JOIN connection_offers m ON m.connection_id=v.id WHERE q.operation_record_id=?1 AND v.id=?2 AND v.state='retired' AND v.generation=json_extract(q.claim_json,'$.generation')+1 AND v.observed_runtime_id IS NULL AND v.readiness_json IS NULL AND m.runtime_connection_id=json_extract(q.claim_json,'$.core') AND ?3+1>=v.generation)",params![origin.record,request.candidate_connection_id,context.source_generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_candidates q JOIN current_native_connections v ON v.id=q.candidate_connection_id JOIN current_native_offers m ON m.connection_id=v.id WHERE q.operation_record_id=?1 AND v.id=?2 AND v.state='retired' AND v.generation=json_extract(q.claim_json,'$.generation')+1 AND v.observed_runtime_id IS NULL AND v.readiness_json IS NULL AND m.runtime_connection_id=json_extract(q.claim_json,'$.core') AND ?3+1>=v.generation)",params![origin.record,request.candidate_connection_id,context.source_generation],|r|r.get(0)).map_err(|_|Error::storage())?;
             if !valid {
                 return Err(conflict());
             }
         } else {
             self.require_unclaimed_name(&tx, &request.candidate_connection_id)?;
-            let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1) OR EXISTS(SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)",[&request.candidate_connection_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1) OR EXISTS(SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)",[&request.candidate_connection_id],|r|r.get(0)).map_err(|_|Error::storage())?;
             if used {
                 return Err(conflict());
             }
         }
         let runtime = format!("cre_{}", uuid::Uuid::new_v4());
-        let value = plan(self, &tx, &selection, &request, &runtime)?;
+        let (value, protected) = plan(self, &tx, &selection, &request, &runtime, true)?;
         let (hash, encoded) = digest(&value)?;
         if encoded.len() > 32768 || selected.len() > 32768 {
             return Err(invalid());
@@ -590,8 +655,15 @@ impl Store {
         tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id) VALUES(?1,'prepare',?2,?3)",params![origin.record,attempt,effect]).map_err(|_|Error::storage())?;
         native_handoffs::touch(&tx, &origin.record, self)?;
         drop(permit);
-        tx.commit().map_err(|_| Error::storage())?;
+        let custody = crate::protected_sdp::parent::Pending::prepare(
+            &tx,
+            &origin.record,
+            crate::protected_sdp::parent::Purpose::Confirmation,
+            protected.into_iter().collect(),
+        )?;
+        crate::protected_sdp::parent::commit(self, tx, custody, expires)?;
         Ok(Some(NativeReplacementPreparationLease {
+            request: Arc::new(request),
             selection,
             reservation,
             attempt,
@@ -663,6 +735,8 @@ impl Store {
         NativeReplacementPreparationAttempt,
         NativeReplacementPreparationRead,
     )> {
+        let owner = self.require_runtime_owner()?;
+        let _standalone = owner.standalone_replacement()?;
         read.limit(lease.expires.min(original_until))
             .map_err(|e| preparation_refused("begin-interval", e))?;
         if read.selection().snapshot() != lease.selection.snapshot()
@@ -701,31 +775,21 @@ impl Store {
             .origin
             .require(self, &tx)
             .map_err(|e| preparation_refused("begin-original", e))?;
-        let saved = lease.plan()?;
-        let request = ReplacementPreparationRequest {
-            candidate_connection_id: saved["candidate_connection_id"]
-                .as_str()
-                .ok_or_else(invalid)?
-                .into(),
-            participant_revision: saved["expected_preparation"]["participant_revision"]
-                .as_u64()
-                .ok_or_else(invalid)?,
-            timeout_seconds: saved["timeout_seconds"]
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or_else(invalid)?,
-            telephone_policy: saved
-                .get("telephone_policy")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(|_| Error::storage())?,
-            confirmation: serde_json::from_value(saved["confirmation"].clone())
-                .map_err(|_| invalid())?,
-        };
+        let saved: serde_json::Value =
+            serde_json::from_str(&lease.plan).map_err(|_| Error::storage())?;
+        if matches!(
+            lease.request.confirmation,
+            ReplacementConfirmation::AnsweredDtmf { .. }
+        ) {
+            let vault = crate::protected_sdp::vault(&tx)?;
+            policy_binding(&lease.selection)
+                .verify(&vault, &saved)?
+                .ok_or_else(Error::storage)?;
+        }
         let runtime = saved["candidate_runtime_id"].as_str().ok_or_else(invalid)?;
-        if plan(self, &tx, &lease.selection, &request, runtime)
+        if plan(self, &tx, &lease.selection, &lease.request, runtime, false)
             .map_err(|e| preparation_refused("begin-plan", e))?
+            .0
             != saved
         {
             return Err(conflict());
@@ -817,7 +881,7 @@ impl Store {
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, lease.record_id())?;
         admission::require_row(self, &held, &row)?;
-        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND n.plan_json=?5 AND n.selection_json=?6 AND s.phase='prepare' AND s.attempt_id=?7 AND s.effect_id=?8 AND s.started=0 AND e.attempt=0 AND e.state IN ('prepared','failed'))",params![lease.record_id(),lease.selection.origin.runtime,lease.reservation,lease.hash,lease.plan,lease.selected,lease.attempt,lease.effect],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id JOIN current_native_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND n.plan_json=?5 AND n.selection_json=?6 AND s.phase='prepare' AND s.attempt_id=?7 AND s.effect_id=?8 AND s.started=0 AND e.attempt=0 AND e.state IN ('prepared','failed'))",params![lease.record_id(),lease.selection.origin.runtime,lease.reservation,lease.hash,lease.plan,lease.selected,lease.attempt,lease.effect],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::new(
                 "reconciliation-required",
@@ -1016,7 +1080,7 @@ fn prepared_recording_state(
     c: &Connection,
     receipt: &NativeReplacementPrepared,
 ) -> Result<(Option<String>, String, bool)> {
-    let saved:Option<(Option<String>,String,bool)>=c.query_row("SELECT s.observation_json,e.state,COALESCE((n.expires_at>?7 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND NOT EXISTS(SELECT 1 FROM native_replacement_steps later WHERE later.operation_record_id=n.operation_record_id AND later.phase!='prepare')),0) FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.phase='prepare' AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,crate::now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+    let saved:Option<(Option<String>,String,bool)>=c.query_row("SELECT s.observation_json,e.state,COALESCE((n.expires_at>?7 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND NOT EXISTS(SELECT 1 FROM native_replacement_steps later WHERE later.operation_record_id=n.operation_record_id AND later.phase!='prepare')),0) FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.phase='prepare' AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,crate::now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
     saved.ok_or_else(Error::forbidden)
 }
 // The caller may inspect this before acquiring authority and again under its
@@ -1056,7 +1120,7 @@ fn recovery_disposition_at(
              JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id
                AND s.phase='commit' AND s.started=1 AND s.attempt_id=t.attempt_id
                AND s.effect_id=t.effect_id AND s.observation_json=t.observation_json
-             JOIN operation_effects e ON e.id=t.effect_id AND e.operation_record_id=t.operation_record_id
+             JOIN current_native_effects e ON e.id=t.effect_id AND e.operation_record_id=t.operation_record_id
              WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.audience_json IS NOT NULL
                AND e.state='confirmed')",
             params![row.record.record_id, runtime], |r| r.get(0),
@@ -1184,10 +1248,12 @@ impl Store {
         let row = rows::by_record(&tx, &receipt.record)?;
         admission::require_row(self, &held, &row)?;
         // A begun allocation or start is held in memory until the switch-over.
-        let advanced = ["allocate", "start"]
-            .iter()
-            .any(|phase| self.replacement_setup.step(&receipt.record, phase).is_some());
-        let exact:bool=!advanced && tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json=?7 AND s.started=1) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase!='prepare' AND started=1)",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let advanced = ["allocate", "start"].iter().any(|phase| {
+            self.replacement_setup
+                .step(&receipt.record, phase)
+                .is_some()
+        });
+        let exact:bool=!advanced && tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN current_native_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.observation_json=?7 AND s.started=1) AND NOT EXISTS(SELECT 1 FROM native_replacement_steps WHERE operation_record_id=?1 AND phase!='prepare' AND started=1)",params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::new(
                 "reconciliation-required",
@@ -1195,7 +1261,7 @@ impl Store {
             ));
         }
         let cleanup = format!("nrc_{}", receipt.attempt);
-        let already:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1 AND operation_record_id=?2 AND compensates_effect_id=?3 AND state='confirmed')",params![cleanup,receipt.record,receipt.effect],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let already:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_effects WHERE id=?1 AND operation_record_id=?2 AND compensates_effect_id=?3 AND state='confirmed')",params![cleanup,receipt.record,receipt.effect],|r|r.get(0)).map_err(|_|Error::storage())?;
         if already {
             return Ok(row.record);
         }

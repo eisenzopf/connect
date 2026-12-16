@@ -2,13 +2,16 @@
 pub(crate) mod policy;
 mod private_candidate;
 mod write;
-use crate::{canonical_runtime::Runtime, Service, SessionInitialization, SessionInitializer};
+use crate::{
+    canonical_runtime::Runtime, HostedSessionJob, Service, SessionInitialization,
+    SessionInitializer,
+};
 use connect_protocol::{session_control::Action, Error, Result};
 use connect_store::InitialTelephonePolicy;
+use rvoip_core::staged_streams::StreamControlError;
 use rvoip_core::{
     adapter::*, ids::*, orchestrator::participant_control::*, participant_transitions::*, Transport,
 };
-use rvoip_core::staged_streams::StreamControlError;
 use rvoip_sip::{SipAdapter, SipInitialCallObservation, SipOriginateContext};
 use std::{
     collections::BTreeMap,
@@ -34,7 +37,7 @@ struct State {
     closed: bool,
     unconfirmed: bool,
     jobs: tokio::task::JoinSet<Result<()>>,
-    active: BTreeMap<String, (String, CancellationToken)>,
+    active: BTreeMap<String, HostedSessionJob>,
     private: BTreeMap<String, tokio::sync::watch::Receiver<private_candidate::Outcome>>,
 }
 pub(crate) struct Host {
@@ -49,15 +52,17 @@ pub(crate) struct Host {
 struct Active {
     host: Weak<Host>,
     key: String,
+    done: tokio::sync::watch::Sender<bool>,
 }
-impl Drop for Active {
-    fn drop(&mut self) {
+impl Active {
+    fn confirmed(self) {
         if let Some(h) = self.host.upgrade() {
             h.state
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .active
                 .remove(&self.key);
+            self.done.send_replace(true);
         }
     }
 }
@@ -151,79 +156,118 @@ impl Service {
 }
 struct Initializer(Arc<Host>);
 impl Initializer {
-    fn initialize_body<'a>(&'a self, invocation: SessionInitialization) -> crate::back_reference::Work<'a, Result<()>> {
+    fn initialize_body<'a>(
+        &'a self,
+        invocation: SessionInitialization,
+    ) -> crate::back_reference::Work<'a, Result<()>> {
         Box::pin(async move {
-        let host = &self.0;
-        let runtime = host.runtime.upgrade().ok_or_else(Error::forbidden)?;
-        if matches!(
-            invocation.request.action,
-            Action::End { .. } | Action::Cancel { .. }
-        ) {
-            let state = host.state.lock().map_err(|_| Error::storage())?;
-            for (sid, cancel) in state.active.values() {
-                if sid == &invocation.request.session_id {
-                    cancel.cancel();
+            let host = &self.0;
+            let runtime = host.runtime.upgrade().ok_or_else(Error::forbidden)?;
+            if matches!(
+                invocation.request.action,
+                Action::End { .. } | Action::Cancel { .. }
+            ) {
+                let state = host.state.lock().map_err(|_| Error::storage())?;
+                for job in state.active.values() {
+                    if job.belongs_to(
+                        &invocation.request.conversation_id,
+                        &invocation.request.session_id,
+                    ) {
+                        job.cancel();
+                    }
                 }
+                return Ok(());
             }
-            return Ok(());
-        }
-        let Action::Invite { .. } = &invocation.request.action else {
-            return Ok(());
-        };
-        let members = runtime
-            .media
-            .store
-            .initial_telephone_invitees(&invocation.credential_id, &invocation.request)?;
-        for profile in &host.profiles {
-            let Some(member) = members.iter().find(|m| m.identity_id == profile.identity) else {
-                continue;
+            let Action::Invite { .. } = &invocation.request.action else {
+                return Ok(());
             };
-            let key = format!(
-                "{}:{}:{}",
-                invocation.credential_id, invocation.request.operation_id, member.participant_id
-            );
-            let mut state = host.state.lock().map_err(|_| Error::storage())?;
-            if state.closed || host.stop.is_cancelled() {
-                return Err(Error::forbidden());
+            let members = runtime
+                .media
+                .store
+                .initial_telephone_invitees(&invocation.credential_id, &invocation.request)?;
+            for profile in &host.profiles {
+                let Some(member) = members.iter().find(|m| m.identity_id == profile.identity)
+                else {
+                    continue;
+                };
+                let key = format!(
+                    "{}:{}:{}",
+                    invocation.credential_id,
+                    invocation.request.operation_id,
+                    member.participant_id
+                );
+                let mut state = host.state.lock().map_err(|_| Error::storage())?;
+                if state.closed
+                    || host.stop.is_cancelled()
+                    || !runtime.media.store.session_hosts_open(
+                        &invocation.request.conversation_id,
+                        &invocation.request.session_id,
+                    )?
+                {
+                    return Err(Error::forbidden());
+                }
+                while let Some(result) = state.jobs.try_join_next() {
+                    state.unconfirmed |= !matches!(result, Ok(Ok(())));
+                }
+                if state.active.contains_key(&key) {
+                    continue;
+                }
+                if state.active.len() >= host.capacity {
+                    return Err(Error::new(
+                        "capacity-exceeded",
+                        "Initial telephone job capacity exhausted",
+                    ));
+                }
+                let cancel = host.stop.child_token();
+                let (job, done) = HostedSessionJob::start(
+                    &invocation.request.conversation_id,
+                    &invocation.request.session_id,
+                    cancel.clone(),
+                );
+                state.active.insert(key.clone(), job);
+                let active = Active {
+                    host: Arc::downgrade(host),
+                    key,
+                    done,
+                };
+                let route = profile.route.clone();
+                let request = invocation.clone();
+                let target = member.participant_id.clone();
+                let runner = Runner {
+                    runtime: host.runtime.clone(),
+                    adapter: host.adapter.clone(),
+                };
+                state.jobs.spawn(async move {
+                let result = runner.run(request, target, route, cancel).await;
+                if let Err(error) = &result {
+                    tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Initial telephone job stopped");
+                } else {
+                    active.confirmed();
+                }
+                result
+            });
             }
-            while let Some(result) = state.jobs.try_join_next() {
-                state.unconfirmed |= !matches!(result, Ok(Ok(())));
-            }
-            if state.active.contains_key(&key) {
-                continue;
-            }
-            if state.active.len() >= host.capacity {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Initial telephone job capacity exhausted",
-                ));
-            }
-            let cancel = host.stop.child_token();
-            state.active.insert(
-                key.clone(),
-                (invocation.request.session_id.clone(), cancel.clone()),
-            );
-            let active = Active {
-                host: Arc::downgrade(host),
-                key,
-            };
-            let route = profile.route.clone();
-            let request = invocation.clone();
-            let target = member.participant_id.clone();
-            let runner = Runner {
-                runtime: host.runtime.clone(),
-                adapter: host.adapter.clone(),
-            };
-            state.jobs.spawn(async move {let _active=active;let result=runner.run(request,target,route,cancel).await;if let Err(error)=&result{tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Initial telephone job stopped");}result});
-        }
-        Ok(())
-    })
+            Ok(())
+        })
     }
 }
 #[async_trait::async_trait]
 impl SessionInitializer for Initializer {
     async fn initialize(&self, invocation: SessionInitialization) -> Result<()> {
         self.initialize_body(invocation).await
+    }
+    async fn release_session(&self, cid: &str, sid: &str) -> Result<()> {
+        let jobs = self
+            .0
+            .state
+            .lock()
+            .map_err(|_| Error::storage())?
+            .active
+            .values()
+            .filter(|job| job.belongs_to(cid, sid))
+            .cloned()
+            .collect();
+        HostedSessionJob::release(jobs).await
     }
     fn cancel(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -363,8 +407,7 @@ impl Runner {
         let store = runtime.media.store.clone();
         let observer_stop = cancel.clone();
         let packet_observers = crate::canonical_consultation::store_call(move || {
-            store
-                .retain_packet_observers_until(deadline.into_std(), || observer_stop.is_cancelled())
+            store.retain_packet_observers_until(deadline.into_std(), observer_stop.cancelled())
         })
         .await?;
         let sid = SessionId::from_string(origin.source().session_id.clone());
@@ -569,8 +612,13 @@ impl Runner {
             .await?;
         let admission_read = loop {
             if let Err(error) = leg.enroll_snapshot_route(&runtime.media.store, None) {
-                if matches!(error, StreamControlError::NotReady | StreamControlError::MetadataBusy)
-                    && tokio::time::Instant::now() < deadline && !cancel.is_cancelled() && !runtime.stop.is_cancelled() {
+                if matches!(
+                    error,
+                    StreamControlError::NotReady | StreamControlError::MetadataBusy
+                ) && tokio::time::Instant::now() < deadline
+                    && !cancel.is_cancelled()
+                    && !runtime.stop.is_cancelled()
+                {
                     tokio::time::sleep(Duration::from_millis(2)).await;
                     continue;
                 }
@@ -757,7 +805,8 @@ impl Runner {
             }) {
                 Ok(true) => {
                     #[cfg(feature = "test-support")]
-                    leg.watcher_turns.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    leg.watcher_turns
+                        .fetch_add(1, std::sync::atomic::Ordering::Release);
                 }
                 Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
                     // Named signal authority is independent of media/codec

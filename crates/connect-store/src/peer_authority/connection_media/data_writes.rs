@@ -48,9 +48,11 @@ impl NativeDataWriter {
     pub(super) fn from_origin(origin: &NativeMediaOrigin) -> Self {
         Self {
             attempt: match &origin.attempt {
-                NativeMediaAdmission::Session(_) | NativeMediaAdmission::Runtime(_) => Target::Session {
-                    record: origin.offer_record_id().to_owned(),
-                },
+                NativeMediaAdmission::Session(_) | NativeMediaAdmission::Runtime(_) => {
+                    Target::Session {
+                        record: origin.offer_record_id().to_owned(),
+                    }
+                }
                 other => Target::Ledger(other.clone()),
             },
             owner: origin.owner.clone(),
@@ -76,6 +78,76 @@ impl NativeDataWriter {
         }
         Ok(owner)
     }
+    fn journal(
+        &self,
+        store: &Store,
+        owner: &Arc<InstallationOwnership>,
+        operation: &str,
+        message: &str,
+        source: &str,
+        disposition: Option<WriteDisposition>,
+    ) -> Result<()> {
+        use crate::transitions::native_command::writes;
+        let mut c = store.try_connection()?;
+        let tx = c
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let active = match &self.attempt {
+            Target::Ledger(attempt) => {
+                if disposition.is_none() {
+                    attempt.current(&tx, store)?;
+                } else {
+                    attempt.historical(&tx, store)?;
+                }
+                None
+            }
+            Target::Session { record } if disposition.is_none() => {
+                let origin = store
+                    .session_origins(&self.conversation, &self.session)?
+                    .into_iter()
+                    .find(|o| {
+                        o.offer_record_id() == record
+                            && o.connection_id() == self.connection
+                            && o.runtime_connection_id() == self.runtime_connection
+                            && o.participant_id() == self.participant
+                            && o.membership_epoch() == self.epoch
+                            && o.generation() == self.generation
+                    })
+                    .ok_or_else(Error::forbidden)?;
+                if !origin.session_active().is_some_and(|a| a.data_ready()) {
+                    return Err(Error::forbidden());
+                }
+                Some(origin)
+            }
+            Target::Session { .. } => None,
+        };
+        let target = writes::Target {
+            record: self.attempt.record_id().into(),
+            connection: self.connection.clone(),
+            core: self.runtime_connection.clone(),
+            participant: self.participant.clone(),
+            epoch: self.epoch,
+            generation: self.generation,
+        };
+        writes::observe(
+            store,
+            tx,
+            owner,
+            target,
+            &self.conversation,
+            &self.session,
+            operation,
+            message,
+            source,
+            disposition,
+            || {
+                active.as_ref().is_none_or(|o| {
+                    o.session_offer_live() == Some(true)
+                        && o.session_active().is_some_and(|a| a.data_ready())
+                })
+            },
+        )
+    }
     /// Exact historical source message and target incarnation; do not check
     /// today's credentials, membership or connection lifecycle here.
     fn source(
@@ -87,7 +159,7 @@ impl NativeDataWriter {
         source: &str,
     ) -> Result<(String, bool)> {
         self.attempt.ledger()?.historical(c, store)?;
-        let record: Option<(String,bool)> = c.query_row("SELECT o.record_id,EXISTS(SELECT 1 FROM native_data_recipients r WHERE r.operation_record_id=o.record_id AND r.participant_id=?9 AND r.membership_epoch=?10) FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN native_data_messages d ON d.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN connection_offers m ON m.connection_id=o.connection_id JOIN native_admission_sources target ON target.record_id=?1 JOIN native_admission_sources t ON t.operation_record_id=target.record_id WHERE o.operation_id=?2 AND d.message_id=?3 AND m.runtime_connection_id=?4 AND o.conversation_id=?5 AND o.session_id=?6 AND n.effect_started=1 AND n.attempt_runtime=?7 AND e.state IN ('submitting','confirmed','unknown') AND o.state IN ('preparing','committing','completed','unknown') AND target.conversation_id=o.conversation_id AND target.session_id=o.session_id AND target.connection_id=?8 AND t.participant_id=?9 AND t.membership_epoch=?10 AND t.generation=?11 AND t.attempt_runtime=n.attempt_runtime", params![self.attempt.record_id(),operation,message,source,self.conversation,self.session,store.runtime_epoch(),self.connection,self.participant,self.epoch,self.generation], |r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let record: Option<(String,bool)> = c.query_row("SELECT o.record_id,EXISTS(SELECT 1 FROM current_native_data_recipients r WHERE r.operation_record_id=o.record_id AND r.participant_id=?9 AND r.membership_epoch=?10) FROM current_native_operations o JOIN current_native_stream_ops n ON n.operation_record_id=o.record_id JOIN current_native_data_messages d ON d.operation_record_id=o.record_id JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN current_native_offers m ON m.connection_id=o.connection_id JOIN current_native_sources target ON target.record_id=?1 JOIN current_native_sources t ON t.operation_record_id=target.record_id WHERE o.operation_id=?2 AND d.message_id=?3 AND m.runtime_connection_id=?4 AND o.conversation_id=?5 AND o.session_id=?6 AND n.effect_started=1 AND n.attempt_runtime=?7 AND e.state IN ('submitting','confirmed','unknown') AND o.state IN ('preparing','committing','completed','unknown') AND target.conversation_id=o.conversation_id AND target.session_id=o.session_id AND target.connection_id=?8 AND t.participant_id=?9 AND t.membership_epoch=?10 AND t.generation=?11 AND t.attempt_runtime=n.attempt_runtime", params![self.attempt.record_id(),operation,message,source,self.conversation,self.session,store.runtime_epoch(),self.connection,self.participant,self.epoch,self.generation], |r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
         record.ok_or_else(Error::forbidden)
     }
 }
@@ -133,9 +205,9 @@ fn finish(
             ))
         };
     }
-    let (owner,cid,sid,operation,message,source,connection,pid,epoch,generation): (String,String,String,String,String,String,String,String,u64,u64) = c.query_row("SELECT o.owner_id,o.conversation_id,o.session_id,o.operation_id,d.message_id,o.connection_id,target.connection_id,t.participant_id,t.membership_epoch,t.generation FROM operations o JOIN native_data_messages d ON d.operation_record_id=o.record_id JOIN native_admission_sources target ON target.record_id=?2 JOIN native_admission_sources t ON t.operation_record_id=target.record_id WHERE o.record_id=?1", params![record,target], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?))).map_err(|_|Error::storage())?;
+    let (owner,cid,sid,operation,message,source,connection,pid,epoch,generation): (String,String,String,String,String,String,String,String,u64,u64) = c.query_row("SELECT o.owner_id,o.conversation_id,o.session_id,o.operation_id,d.message_id,o.connection_id,target.connection_id,t.participant_id,t.membership_epoch,t.generation FROM current_native_operations o JOIN current_native_data_messages d ON d.operation_record_id=o.record_id JOIN current_native_sources target ON target.record_id=?2 JOIN current_native_sources t ON t.operation_record_id=target.record_id WHERE o.record_id=?1", params![record,target], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?))).map_err(|_|Error::storage())?;
     let event = format!("evt_{}", uuid::Uuid::new_v4().simple());
-    let (sender, sender_epoch): (String, u64) = c.query_row("SELECT participant_id,membership_epoch FROM native_stream_operations WHERE operation_record_id=?1", [record], |r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+    let (sender, sender_epoch): (String, u64) = c.query_row("SELECT participant_id,membership_epoch FROM current_native_stream_ops WHERE operation_record_id=?1", [record], |r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
     let observed_at = crate::now();
     let value = WriteObservation {
         message_id: message.clone(),
@@ -194,6 +266,9 @@ impl Store {
         source: &str,
     ) -> Result<()> {
         let owner = writer.owner(self)?;
+        if owner.session_writer.get().is_some() {
+            return writer.journal(self, &owner, operation, message, source, None);
+        }
         writer.attempt.ledger()?;
         let mut c = self.try_connection()?;
         let tx = c
@@ -204,7 +279,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         writer.attempt.ledger()?.current(&tx, self)?;
-        let live: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN connections c ON c.id=?2 JOIN native_connection_lifetimes life ON life.operation_record_id=?3 WHERE o.record_id=?1 AND o.cancel_requested=0 AND o.expires_at>?4 AND o.state IN ('preparing','committing','completed') AND c.generation=?5 AND c.observed_runtime_id=?6 AND c.state IN ('ready','active') AND life.retired=0)", params![record,writer.connection,writer.attempt.record_id(),crate::now(),writer.generation,self.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
+        let live: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_operations o JOIN current_native_stream_ops n ON n.operation_record_id=o.record_id JOIN current_native_connections c ON c.id=?2 JOIN current_native_lifetimes life ON life.operation_record_id=?3 WHERE o.record_id=?1 AND o.cancel_requested=0 AND o.expires_at>?4 AND o.state IN ('preparing','committing','completed') AND c.generation=?5 AND c.observed_runtime_id=?6 AND c.state IN ('ready','active') AND life.retired=0)", params![record,writer.connection,writer.attempt.record_id(),crate::now(),writer.generation,self.runtime_epoch()], |r|r.get(0)).map_err(|_|Error::storage())?;
         if !live {
             return Err(Error::forbidden());
         }
@@ -231,10 +306,13 @@ impl Store {
         disposition: WriteDisposition,
     ) -> Result<()> {
         let owner = writer.owner(self)?;
-        writer.attempt.ledger()?;
         if target != writer.runtime_connection {
             return Err(Error::forbidden());
         }
+        if owner.session_writer.get().is_some() {
+            return writer.journal(self, &owner, operation, message, source, Some(disposition));
+        }
+        writer.attempt.ledger()?;
         let mut c = self.try_connection()?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -282,6 +360,9 @@ impl Store {
             ));
         }
         let owner = self.require_runtime_owner()?;
+        if owner.session_writer.get().is_some() {
+            return crate::transitions::native_command::writes::recover(self, &owner, limit);
+        }
         let mut c = self.connection()?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)

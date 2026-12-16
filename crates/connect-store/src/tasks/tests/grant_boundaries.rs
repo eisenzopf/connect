@@ -261,3 +261,66 @@ fn concurrent_matching_issuance_has_one_secret_and_changed_intent_conflicts() {
         "request-conflict"
     );
 }
+
+#[test]
+fn installed_grant_revocation_spends_no_extra_receipt_at_capacity_or_after_restart() {
+    use crate::session_control::ending::budget::pending;
+    let mut f = Fixture::new();
+    let writer = crate::artifacts::bind_test_writer(&f.store, &[&f.owner]);
+    let task = f.task();
+    let issued = grant(&f, &task);
+    let invocation = f
+        .store
+        .authenticate_task_grant(issued.expose_secret(), &issued.grant.binding)
+        .unwrap();
+    let (held, receipts) = {
+        let c = f.store.connection().unwrap();
+        (crate::tasks::budget::restore(&c).unwrap().1, pending(&c).1)
+    };
+    assert!(receipts > 0);
+    f.store.limits.operation_receipts = held + receipts;
+    assert_eq!(
+        f.store
+            .register_task_binding(
+                &f.key.id,
+                &task.id,
+                &binding("overflow", InvocationKind::Native)
+            )
+            .unwrap_err()
+            .code,
+        "capacity-exceeded"
+    );
+    assert!(f.store.task_invocation_grant(&invocation).is_ok());
+    for _ in 0..2 {
+        f.store
+            .revoke_task_grant(&f.key.id, &issued.grant.id)
+            .unwrap();
+        assert!(f.store.task_invocation_grant(&invocation).is_err());
+        assert_eq!(pending(&f.store.connection().unwrap()).1, receipts);
+    }
+    drop(invocation);
+    drop(writer);
+    let Fixture { _dir, store, .. } = f;
+    drop(store);
+    let store = Store::open(&_dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let transition = store
+        .session_capacity(crate::runtime_transition_journal())
+        .unwrap();
+    let writer = std::sync::Arc::new(
+        connect_durable::Durable::open(
+            store.path(),
+            connect_durable::Config {
+                installation_id: [4; 16],
+                id_secret: [3; 32],
+                transition_journal: Some(transition),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    store.bind_session_writer(&writer).unwrap();
+    assert_eq!(pending(&store.connection().unwrap()).1, receipts);
+    assert!(store
+        .authenticate_task_grant(issued.expose_secret(), &issued.grant.binding)
+        .is_err());
+}

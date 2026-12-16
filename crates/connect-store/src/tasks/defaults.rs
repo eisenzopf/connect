@@ -28,14 +28,18 @@ pub(super) fn request(
 ) -> Result<TaskRequest> {
     actor.require("task_create")?;
     let conversation = authorized_conversation(c, actor, &input.conversation_id)?;
-    let saved: Option<String> = c
-        .query_row(
-            "SELECT result_json FROM task_requests WHERE actor_id=?1 AND id=?2",
-            params![actor.identity_id, input.request_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
+    let saved: Option<String> =
+        if let Some((_, value)) = super::journal::prior(c, actor, &input.request_id, None)? {
+            Some(storage::json(&value)?)
+        } else {
+            c.query_row(
+                "SELECT result_json FROM task_requests WHERE actor_id=?1 AND id=?2",
+                params![actor.identity_id, input.request_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?
+        };
     let original = saved
         .map(|value| {
             match serde_json::from_str::<TaskOutcome>(&value).map_err(|_| Error::storage())? {

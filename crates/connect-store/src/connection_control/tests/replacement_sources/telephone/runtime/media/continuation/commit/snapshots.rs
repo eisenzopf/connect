@@ -274,55 +274,23 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
                 ],
             )
             .unwrap();
-        {
-            // Some calls have program audio before the first public appearance.
-            // Exercise that path and an already observed appearance separately.
-            let writer = f.controlled_conversation_writer(0);
-            let mut c = f.store.connection_with_authority(&writer).unwrap();
-            let tx = c.transaction().unwrap();
-            tx.execute(
-                "UPDATE sessions SET state=?2 WHERE id=?1",
-                rusqlite::params![
-                    sources[0].session_id(),
-                    if native_receives {
-                        "active"
-                    } else {
-                        "accepted"
-                    }
-                ],
-            )
+        let observed =
+            crate::connection_control::tests::replacement_sources::appearance::Appearance::new(
+                &f.store,
+                &sources[0],
+                native_receives,
+            );
+        let observer: Arc<dyn crate::RuntimeSessionMedia> = observed.clone();
+        f.store
+            .install_runtime_media(Arc::downgrade(&observer))
             .unwrap();
-            if native_receives {
-                crate::session_participant_lifecycle::observed_join(
-                    &tx,
-                    &f.store,
-                    &f.cid,
-                    sources[0].session_id(),
-                    sources[0].participant_id(),
-                    sources[0].membership_epoch(),
-                    sources[0].connection_id(),
-                    crate::now() * 1000,
-                )
-                .unwrap();
-            }
-            tx.commit().unwrap();
-        }
         let (attempt, captured) = attempt(&f, &origin, &sources, &key);
         let appearance = |store: &Store| {
-            store
-                .connection()
-                .unwrap()
-                .query_row(
-                    "SELECT count(*) FROM session_connected_presence WHERE session_id=?1
-                 AND participant_id=?2 AND membership_epoch=?3 AND state='joined'",
-                    rusqlite::params![
-                        sources[0].session_id(),
-                        sources[0].participant_id(),
-                        sources[0].membership_epoch(),
-                    ],
-                    |row| row.get::<_, usize>(0),
-                )
-                .unwrap()
+            usize::from(store.session_media().unwrap().joined(
+                sources[0].session_id(),
+                sources[0].participant_id(),
+                sources[0].membership_epoch(),
+            ))
         };
         assert_eq!(appearance(&f.store), usize::from(native_receives));
         let store = Arc::new(f.store);
@@ -335,7 +303,8 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
                     origin: &sources[1],
                     native_receives,
                     telephone_receives: true,
-                    native_audio: [crate::EstablishedRtpFormat::new("audio", "opus").unwrap()].into(),
+                    native_audio: [crate::EstablishedRtpFormat::new("audio", "opus").unwrap()]
+                        .into(),
                 }],
                 &AuthorityWait::new(Duration::from_secs(2)),
                 cut.clone(),
@@ -402,7 +371,10 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
             tx.commit().unwrap();
             drop(c);
             drop(metadata);
-            assert!(epoch.current(), "retiring the actual incumbent stopped its selected successor");
+            assert!(
+                epoch.current(),
+                "retiring the actual incumbent stopped its selected successor"
+            );
             let unchanged = programme.admit(Some(&sources[1])).unwrap();
             assert!(unchanged.permits_native_receive() && unchanged.permits_telephone_receive());
             let observation_missing: bool = store
@@ -476,6 +448,7 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
             .prepare_telephone_programme_publication(&captured, &programme)
             .unwrap();
         assert_eq!(appearance(&store), 1);
+        assert!(observed.active());
         assert_eq!(
             projected.snapshot().connection_id,
             attempt.snapshot().connection_id
@@ -521,32 +494,48 @@ fn staged_sip_control_distinguishes_record_contention_from_revoked_unprojected_r
         let cut = Arc::new(ControlledProgrammeCut::default());
         let programme = enroll(Instant::now() + Duration::from_secs(2), || {
             store.stage_telephone_programme(
-                &attempt, &[], &AuthorityWait::new(Duration::from_secs(2)), cut.clone(),
+                &attempt,
+                &[],
+                &AuthorityWait::new(Duration::from_secs(2)),
+                cut.clone(),
             )
         });
         cut.0.store(true, std::sync::atomic::Ordering::Release);
         let original = programme.admit(None).unwrap().packet_epoch();
         if receipt_recorded {
-            store.record_telephone_programme_committed(&capture, &programme).unwrap();
+            store
+                .record_telephone_programme_committed(&capture, &programme)
+                .unwrap();
         }
         let persist = || {
             if receipt_recorded {
-                store.prepare_telephone_programme_publication(&capture, &programme).map(|_| ())
+                store
+                    .prepare_telephone_programme_publication(&capture, &programme)
+                    .map(|_| ())
             } else {
-                store.record_telephone_programme_committed(&capture, &programme).map(|_| ())
+                store
+                    .record_telephone_programme_committed(&capture, &programme)
+                    .map(|_| ())
             }
         };
         let (record, _, _) = attempt.attempt_binding();
         let exact = crate::AuthorityScope::record(record, crate::AuthorityMode::Write).unwrap();
-        let writer = store.acquire_authority(&[exact], &AuthorityWait::new(Duration::from_secs(2))).unwrap();
+        let writer = store
+            .acquire_authority(&[exact], &AuthorityWait::new(Duration::from_secs(2)))
+            .unwrap();
         assert_eq!(persist().unwrap_err().code, "authority-busy");
         assert!(original.current());
         drop(writer);
         // A different mutation is legitimate and keeps running for all of
         // revocation and journal reconciliation. It cannot own this cut.
-        let other = crate::AuthorityScope::record("sibling-operation", crate::AuthorityMode::Write).unwrap();
-        let _sibling = store.acquire_authority(&[other], &AuthorityWait::new(Duration::from_secs(2))).unwrap();
-        store.revoke(&store.revalidate(&f.admin).unwrap(), &key).unwrap();
+        let other = crate::AuthorityScope::record("sibling-operation", crate::AuthorityMode::Write)
+            .unwrap();
+        let _sibling = store
+            .acquire_authority(&[other], &AuthorityWait::new(Duration::from_secs(2)))
+            .unwrap();
+        store
+            .revoke(&store.revalidate(&f.admin).unwrap(), &key)
+            .unwrap();
         assert!(!original.current());
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -556,7 +545,9 @@ fn staged_sip_control_distinguishes_record_contention_from_revoked_unprojected_r
                 "authority-busy" if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                _ => panic!("recorded={receipt_recorded}, original revoked, control returned {error:?}"),
+                _ => panic!(
+                    "recorded={receipt_recorded}, original revoked, control returned {error:?}"
+                ),
             }
         }
         assert_eq!(programme.admit(None).err().unwrap().code, "forbidden");
@@ -565,7 +556,7 @@ fn staged_sip_control_distinguishes_record_contention_from_revoked_unprojected_r
             WHERE p.operation_record_id=t.operation_record_id) FROM telephone_replacement_commits t
             WHERE t.operation_record_id=?1", [record], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
-        assert_eq!((observed,published),(receipt_recorded,false));
+        assert_eq!((observed, published), (receipt_recorded, false));
         watcher.shutdown().unwrap();
     }
 }

@@ -15,10 +15,13 @@ pub use initial_telephone::{
 };
 pub(crate) mod consultation_source;
 pub use consultation_source::{NativeConsultationOrigin, NativeConsultationTarget};
+pub(crate) mod handoff_control;
 pub(crate) mod handoff_model;
 mod handoff_source;
 mod handoff_status;
+use crate::runtime_membership::topology::attempts::control as native_control;
 pub(crate) use handoff_status::OperationSql;
+pub(crate) mod native_command;
 pub(crate) mod native_replacements;
 pub(crate) use native_replacements::{
     joined_presence_until,
@@ -68,6 +71,7 @@ pub use native_handoffs::{
 };
 mod native_consultations;
 mod native_offers;
+pub(crate) mod private_execution;
 pub(crate) use native_offers::replay_scopes as native_offer_replay_scopes;
 mod native_returns;
 pub(crate) use native_consultations::settle_after_provider_closed;
@@ -164,14 +168,7 @@ pub(crate) fn digest(value: &serde_json::Value) -> Result<(String, String)> {
     Ok((hex::encode(Sha256::digest(json.as_bytes())), json))
 }
 fn capacity(c: &Connection, store: &Store, extra: u64) -> Result<()> {
-    let used: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if !crate::tasks::budget::receipts(c, store.limits.operation_receipts, used, extra)? {
+    if !crate::tasks::budget::receipts(c, store.limits.operation_receipts, extra)? {
         return Err(Error::new(
             "capacity-exceeded",
             "Durable operation receipt capacity exceeded",
@@ -186,6 +183,27 @@ impl Store {
         credential: &str,
         request: TransitionRequest,
     ) -> Result<OperationRecord> {
+        if matches!(request.intent, TransitionIntent::Replace { .. }) {
+            if let Some(route) = self.replacement_route()? {
+                let mut command = TransitionCommand {
+                    operation_id: request.operation_id,
+                    conversation_id: request.conversation_id,
+                    session_id: request.session_id,
+                    connection_id: request.connection_id,
+                    expected_revision: request.expected_revision,
+                    intent: request.intent,
+                    payload_extensions: request.payload_extensions,
+                };
+                command.normalize()?;
+                return self.route_replacement(
+                    route,
+                    credential,
+                    command,
+                    Some(request.expires_at),
+                    None,
+                );
+            }
+        }
         self.admit_transition_inner(credential, request, None, None)
     }
     /// A canonical HTTP command selects a bounded server expiry only on first
@@ -196,6 +214,11 @@ impl Store {
         mut command: TransitionCommand,
     ) -> Result<OperationRecord> {
         command.normalize()?;
+        if matches!(command.intent, TransitionIntent::Replace { .. }) {
+            if let Some(route) = self.replacement_route()? {
+                return self.route_replacement(route, credential, command, None, None);
+            }
+        }
         let authority =
             self.transition_admission_authority(credential, &command.clone().with_expiry(1), None)?;
         let expires_at = {
@@ -227,6 +250,11 @@ impl Store {
         peer: &crate::PeerAuthorityGuard,
     ) -> Result<OperationRecord> {
         command.normalize()?;
+        if matches!(command.intent, TransitionIntent::Replace { .. }) {
+            if let Some(route) = self.replacement_route()? {
+                return self.route_replacement(route, credential, command, None, Some(peer));
+            }
+        }
         let expires_at = {
             let c = self.connection()?;
             self.require_peer_transition(&c, peer, credential, &command)?;
@@ -256,10 +284,23 @@ impl Store {
         peer: Option<&crate::PeerAuthorityGuard>,
     ) -> Result<OperationRecord> {
         request.normalize()?;
+        // A host may have been mounted between the initial route lookup and
+        // this transaction. In that case only a fresh routed call can issue.
+        let standalone_owner = if matches!(request.intent, TransitionIntent::Replace { .. }) {
+            self.runtime_ownership.permit(&self.path)?
+        } else {
+            None
+        };
+        let _standalone = standalone_owner
+            .as_ref()
+            .map(|o| o.standalone_replacement())
+            .transpose()?;
         let authority = self.transition_admission_authority(credential, &request, held)?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
-        let replay_only = {
+        let replay_only = if !intent_birth::endpoint(&request) {
+            false
+        } else {
             let actor = actor_from_connection(&c, credential)?;
             match rows::find(
                 &c,
@@ -302,6 +343,25 @@ impl Store {
                     "gone",
                     "Operation result expired; this ID cannot execute again",
                 ));
+            }
+            if native_control::admission(&tx, &old.record.record_id)?.is_some() {
+                let mut saved = old;
+                let change = handoff_control::recover(&tx, self, &mut saved, &authority)?;
+                let result = rows::view(&tx, &actor, saved)?;
+                let expires = actor
+                    .expires_at
+                    .min(actor_from_connection(&tx, credential)?.expires_at);
+                if let Some(peer) = peer {
+                    self.require_peer_source(&tx, peer, credential)?;
+                }
+                let approve = || handoff_control::current(expires, peer, None);
+                if let Some(pending) = change {
+                    pending.commit(self, tx, approve)?;
+                } else {
+                    approve()?;
+                    tx.commit().map_err(|_| Error::storage())?;
+                }
+                return Ok(result);
             }
             if replay_only {
                 if !intent_birth::accepted_replay(&tx, &old, self)? {
@@ -378,6 +438,31 @@ impl Store {
             ));
         }
         let record = format!("opr_{}", uuid::Uuid::new_v4());
+        let resources = handoff_control::reservations(&tx, &tenant, &request)?;
+        if matches!(
+            request.intent,
+            TransitionIntent::Handoff { .. }
+                | TransitionIntent::Consult { .. }
+                | TransitionIntent::ConsultReturn { .. }
+        ) && crate::runtime_membership::topology::attempts::installed(&tx)
+        {
+            let pending = handoff_control::admit(
+                self, &tx, &request, tenant, &actor, record, hash, intent, sources, resources,
+            )?;
+            let result = pending.result();
+            let expires = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            if let Some(peer) = peer {
+                self.require_peer_source(&tx, peer, credential)?;
+            }
+            fault("admit:before-commit", &request.operation_id);
+            pending.commit(self, tx, || {
+                handoff_control::current(expires, peer, engagement.as_ref())
+            })?;
+            fault("admit:after-commit", &request.operation_id);
+            return Ok(result);
+        }
         let birth =
             if intent_birth::eligible(&tx, &actor, &request, self)? {
                 Some(self.authority_writer_boundary.replacement_intent_birth(
@@ -396,32 +481,15 @@ impl Store {
         if let Some(incarnation) = &sources.session_incarnation {
             Self::journal_session_owner_admission(&tx, &record, &actor.identity_id, incarnation)?;
         }
-        native_returns::admitted(&tx, self, &actor, &request, &record, &hash)?;
-        let mut resources = vec![("session", request.session_id.as_str())];
-        if let Some(cid) = &request.connection_id {
-            resources.push(("connection", cid));
-        }
-        resources.push(("connection", request.intent.retained()));
-        if let TransitionIntent::Handoff {
-            role_scope: RoleScope::Conversation,
-            ..
-        } = request.intent
-        {
-            resources.push(("conversation", &request.conversation_id));
-        }
-        for (kind, id) in resources {
-            let old:Option<(String,u64,String)>=tx.query_row("SELECT r.operation_record_id,r.fencing_generation,o.state FROM operation_resources r JOIN operations o ON o.record_id=r.operation_record_id WHERE r.tenant_id=?1 AND r.resource_kind=?2 AND r.resource_id=?3",params![tenant,kind,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
-            if old.as_ref().is_some_and(|(_, g, s)| {
-                *g >= 9007199254740991
-                    || !["completed", "cancelled", "failed"].contains(&s.as_str())
-            }) && !old.as_ref().is_some_and(|(id,g,_)|*g<9007199254740991 && matches!(&request.intent,TransitionIntent::ConsultReturn{consultation_record_id,..} if id==consultation_record_id)) {
-                return Err(conflict());
-            }
-            let generation = old.map(|(_, g, _)| g + 1).unwrap_or(1);
+        let private_execution =
+            native_returns::admitted(&tx, self, &actor, &request, &record, &hash)?;
+        for (kind, id, generation) in resources {
             tx.execute("INSERT INTO operation_resources VALUES(?1,?2,?3,?4,?5) ON CONFLICT(tenant_id,resource_kind,resource_id) DO UPDATE SET operation_record_id=excluded.operation_record_id,fencing_generation=excluded.fencing_generation",params![record,tenant,kind,id,generation]).map_err(|_|Error::storage())?;
         }
         rows::event(&tx, &record, "operation_accepted", self)?;
-        actor_from_connection(&tx, credential)?;
+        let expires = actor
+            .expires_at
+            .min(actor_from_connection(&tx, credential)?.expires_at);
         if let Some(peer) = peer {
             self.require_peer_source(&tx, peer, credential)?;
         }
@@ -431,11 +499,10 @@ impl Store {
             return Err(Error::forbidden());
         }
         drop(birth);
-        if engagement.is_some_and(|witness| !witness.current()) {
-            return Err(Error::forbidden());
-        }
         fault("admit:before-commit", &request.operation_id);
-        tx.commit().map_err(|_| Error::storage())?;
+        private_execution::commit_if(self, tx, private_execution, || {
+            handoff_control::current(expires.min(request.expires_at), peer, engagement.as_ref())
+        })?;
         fault("admit:after-commit", &request.operation_id);
         Ok(result)
     }

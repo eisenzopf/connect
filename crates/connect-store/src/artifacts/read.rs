@@ -1,5 +1,5 @@
 //! Authorized blob reads allocate and read only the requested byte window.
-use super::{expired, invalid, metadata, valid_blob_name};
+use super::{expired, invalid, verification::open_blob};
 use crate::Store;
 use base64::engine::general_purpose::STANDARD;
 use connect_protocol::{ArtifactChunk, Error, Operation, Result};
@@ -17,17 +17,11 @@ pub(crate) fn get_chunk(
     if limit == 0 || limit > store.limits.artifact_chunk_bytes {
         return Err(invalid("Artifact chunk limit exceeds configured bounds"));
     }
-    let artifact = metadata(c, conversation_id, artifact_id)?;
+    let (artifact, revision) = super::registry(c)?.metadata(conversation_id, artifact_id)?;
     if artifact.state != "ready" || expired(&artifact) || offset > artifact.size {
         return Err(Error::forbidden());
     }
-    let (blob_name, revision): (String, u64) = c
-        .query_row(
-            "SELECT blob_name,state_revision FROM artifacts WHERE id=?1",
-            [artifact_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|_| Error::storage())?;
+    let blob_name = super::final_blob_name(artifact_id)?;
     let mut windows = store.uploads.windows.lock().map_err(|_| Error::storage())?;
     if !windows
         .get(artifact_id)
@@ -87,7 +81,7 @@ impl Store {
             } => (conversation_id, artifact_id, *offset, *limit),
             _ => return Ok(None),
         };
-        let snapshot = (|| {
+        let snapshot: Result<_> = (|| {
             let mut connection = self.connection()?;
             let c = connection.transaction().map_err(|_| Error::storage())?;
             let Some(actor) = authorize(&c)? else {
@@ -105,7 +99,8 @@ impl Store {
                     id,
                 )?;
             }
-            let artifact = metadata(&c, conversation, id)?;
+            let registry = super::registry(&c)?;
+            let (artifact, revision) = registry.metadata(conversation, id)?;
             if artifact.state != "ready"
                 || expired(&artifact)
                 || offset > artifact.size
@@ -114,15 +109,11 @@ impl Store {
             {
                 return Ok(None);
             }
-            let (name,revision,tenant):(String,u64,String)=c.query_row(
-                "SELECT a.blob_name,a.state_revision,c.tenant_id FROM artifacts a JOIN conversations c ON c.id=a.conversation_id WHERE a.id=?1",
-                [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
-            if !valid_blob_name(&name) {
-                return Err(Error::storage());
-            }
-            Ok(Some((artifact, name, revision, tenant)))
+            let name = super::final_blob_name(id)?;
+            let tenant = crate::transitions::authority::tenant(&c, &actor)?;
+            Ok(Some((artifact, name, revision, tenant, registry)))
         })();
-        let (artifact, name, revision, tenant) = match snapshot {
+        let (artifact, name, revision, tenant, registry) = match snapshot {
             Ok(Some(v)) => v,
             Ok(None) => return Ok(None),
             Err(e) if e.code != "storage-unavailable" => return Ok(None),
@@ -134,20 +125,8 @@ impl Store {
         let length = (artifact.size - offset).min(u64::from(limit));
         let data = (|| {
             if self.is_ephemeral() {
-                let mut reader = self
-                    .uploads
-                    .database
-                    .reader(std::time::Duration::from_secs(2))?;
                 encoded_window(offset, length, |at, n| {
-                    let mut bytes = vec![0; n];
-                    super::verification::read_sql_chunk(
-                        &mut reader,
-                        &artifact,
-                        revision,
-                        at,
-                        &mut bytes,
-                    )?;
-                    Ok(bytes)
+                    registry.memory_window(id, revision, at, n)
                 })
             } else {
                 let mut file = open_blob(self, &name, artifact.size)?;
@@ -213,15 +192,6 @@ fn encoded_window(
         encoder.finish().map_err(|_| Error::storage())?;
     }
     String::from_utf8(output).map_err(|_| Error::storage())
-}
-
-fn open_blob(store: &Store, blob_name: &str, size: u64) -> Result<std::fs::File> {
-    let path = store.blob_directory.join(blob_name);
-    let metadata = std::fs::symlink_metadata(&path).map_err(|_| Error::storage())?;
-    if !metadata.file_type().is_file() || metadata.len() != size {
-        return Err(Error::storage());
-    }
-    std::fs::File::open(path).map_err(|_| Error::storage())
 }
 
 fn read_at(reader: &mut (impl Read + Seek), offset: u64, length: usize) -> io::Result<Vec<u8>> {

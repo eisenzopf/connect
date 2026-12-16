@@ -3,7 +3,7 @@
 //! submitted as a client command or used to grant a new participant epoch.
 use super::*;
 use crate::canonical_runtime::Runtime as Server;
-use connect_protocol::Error;
+use connect_protocol::{session_control::SessionView, Error};
 use connect_store::ConfirmedTopology;
 
 #[derive(Serialize, Deserialize)]
@@ -11,9 +11,71 @@ use connect_store::ConfirmedTopology;
 pub(super) struct Movement {
     pub(super) effect: ConfirmedTopology,
     pub(super) issuer: Member,
+    // The same append is the public Session receipt. A later lifecycle event
+    // cannot change the view that this operation actually published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) receipt: Option<SessionView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared: Vec<Member>,
 }
 
 impl Movement {
+    pub(super) fn validate(&self, at: i64) -> Result<(), Refusal> {
+        let change = &self.effect;
+        match (&change.control, &self.receipt) {
+            (None, None) if change.handoff.is_none() && self.shared.is_empty() => Ok(()),
+            (Some(control), Some(receipt))
+                if !control.operation.is_empty()
+                    && control.original_digest.len() == 64
+                    && control
+                        .original_digest
+                        .bytes()
+                        .all(|c| c.is_ascii_hexdigit())
+                    && control.result["session_revision"].as_u64()
+                        == Some(receipt.topology_revision)
+                    && control.participant == self.issuer.participant
+                    && control.epoch == self.issuer.epoch
+                    && matches!(
+                        control.action.as_str(),
+                        "session.handoff" | "session.consult" | "session.consult.return"
+                    )
+                    && (control.action == "session.handoff") == change.handoff.is_some()
+                    && receipt.id == change.session
+                    && receipt.conversation_id == change.conversation
+                    && change.base.checked_add(1) == Some(receipt.topology_revision)
+                    && receipt.updated_at == at.div_euclid(1000) =>
+            {
+                Ok(())
+            }
+            _ => Err(Refusal::WrongScope),
+        }
+    }
+
+    fn deliveries(
+        &self,
+        dir: &Directory,
+        stamp: &MembershipStamp,
+    ) -> Result<Vec<Delivery>, Refusal> {
+        let mut deliveries = recipients(dir, stamp)?;
+        let mut seen: std::collections::HashSet<_> =
+            deliveries.iter().map(|d| d.recipient_k).collect();
+        for reader in &self.shared {
+            if seen.insert(reader.principal) {
+                deliveries.push(Delivery {
+                    recipient_k: reader.principal,
+                    membership_epoch: Some(
+                        reader
+                            .epoch
+                            .try_into()
+                            .map_err(|_| Refusal::InvalidRequest)?,
+                    ),
+                    projection: 2,
+                });
+            }
+        }
+        Ok(deliveries)
+    }
+
     fn stage(
         &self,
         runtime: &Runtime,
@@ -22,6 +84,7 @@ impl Movement {
         now: u64,
         at: i64,
     ) -> Result<Option<(SlotRef, MembershipStamp, Fact)>, Refusal> {
+        self.validate(at)?;
         let change = &self.effect;
         let actor = dir.member(&change.issuer)?;
         if !actor.same_appearance(&self.issuer)
@@ -75,7 +138,7 @@ impl Movement {
         else {
             return Ok(None);
         };
-        let deliveries = recipients(dir, &stamp).inspect_err(|_| {
+        let deliveries = self.deliveries(dir, &stamp).inspect_err(|_| {
             let _ = runtime.finish_membership(&stamp, now, MembershipWrite::RolledBack);
         })?;
         Ok(Some((
@@ -110,6 +173,22 @@ impl Movement {
         seq: i64,
         now: u64,
     ) -> Result<(), Refusal> {
+        if let Some(receipt) = &self.receipt {
+            let mut before = views
+                .session(&self.effect.session)
+                .ok_or(Refusal::Conflict)?;
+            // Main-session election spans other slots and is restored separately.
+            before.is_main = receipt.is_main;
+            before.topology_revision = before
+                .topology_revision
+                .checked_add(1)
+                .ok_or(Refusal::Conflict)?;
+            before.revision = before.revision.checked_add(1).ok_or(Refusal::Conflict)?;
+            before.updated_at = entry.occurred_ms.div_euclid(1000);
+            if before != *receipt {
+                return Err(Refusal::Conflict);
+            }
+        }
         let (_, stamp, mut expected) = self
             .stage(runtime, dir, k, now, entry.occurred_ms)?
             .ok_or(Refusal::Conflict)?;
@@ -211,11 +290,10 @@ impl Writer {
             .lookup_address(&dir, &id)
             .map_err(host::refused)?
             .ok_or_else(Error::forbidden)?;
-        let movement = Movement { effect, issuer };
         let at = chrono::Utc::now().timestamp_millis();
         let grants = grants::Grants::acquire(&dir, &id, &[]).map_err(host::refused)?;
         let mut session = self.views.snapshot(&dir, k).map_err(host::refused)?.session;
-        if session.topology_revision != movement.effect.base {
+        if session.topology_revision != effect.base {
             return Err(Error::new("conflict", "Stale movement"));
         }
         session.topology_revision = session
@@ -224,6 +302,21 @@ impl Writer {
             .ok_or_else(Error::storage)?;
         session.revision = session.revision.checked_add(1).ok_or_else(Error::storage)?;
         session.updated_at = at.div_euclid(1000);
+        let receipt = effect.control.as_ref().map(|_| session.clone());
+        let shared = if receipt.is_some() {
+            dir.history
+                .get(&effect.session)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let movement = Movement {
+            effect,
+            issuer,
+            receipt,
+            shared,
+        };
         let (slot, stamp, mut fact) = movement
             .stage(&self.runtime, &dir, k, tick(self.clock), at)
             .map_err(host::refused)?
@@ -325,12 +418,68 @@ mod movement_tests {
                 conversation: "room".into(),
                 issuer: "id1".into(),
                 record: "move".into(),
+                control: Some(connect_store::ConfirmedControl {
+                    cancellation: None,
+                    action: "session.consult".into(),
+                    operation: "consult-op".into(),
+                    participant: "pid1".into(),
+                    epoch: 1,
+                    previous: 2,
+                    original_digest: "a".repeat(64),
+                    result: serde_json::json!({"session_revision":2}),
+                    preparing: true,
+                }),
                 base: 1,
                 handoff: None,
             },
             d.receipts.clone().try_read_owned().unwrap(),
             current,
         )
+    }
+
+    #[tokio::test]
+    async fn topology_progress_must_follow_the_same_issuer_and_revision_through_restart() {
+        for fault in ["none", "lost", "swapped", "wrong recipient", "wrong epoch"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let w = writer(&tmp.path().join("movement.sqlite"));
+            let d = room();
+            accepted(&w, &d).await;
+            let mut staged = stage(&w, &d, || true).unwrap();
+            let mut movement: Movement = serde_json::from_slice(&staged.fact.body).unwrap();
+            assert_eq!(movement.receipt.as_ref(), Some(&staged.session));
+            assert!(movement.validate(staged.fact.occurred_ms).is_ok());
+            let mut group = vec![staged.fact.clone()];
+            group.extend(movement.effect.progress(&staged.fact).unwrap());
+            assert_eq!(group.len(), 3);
+            assert_eq!(group[1].revision, Some(3));
+            assert_eq!(group[2].revision, Some(4));
+            movement.effect.control.as_mut().unwrap().preparing = false;
+            let recovered = movement.effect.progress(&staged.fact).unwrap();
+            assert_eq!(recovered.len(), 1);
+            assert_eq!(recovered[0].revision, Some(3));
+            match fault {
+                "lost" => {
+                    group.pop();
+                }
+                "swapped" => group.swap(1, 2),
+                "wrong recipient" => group[2].deliveries[0].recipient_k = 2,
+                "wrong epoch" => group[1].deliveries[0].membership_epoch = Some(7),
+                _ => {}
+            }
+            staged.precommit.take().unwrap()().unwrap();
+            let seq = w
+                .journal
+                .write(move |tx| tx.append_session_facts(&group))
+                .await
+                .unwrap()
+                .value[0];
+            staged.finish.take().unwrap()(Ok(Some(seq))).unwrap();
+            assert_eq!(
+                Catalog::load_registered(&w.journal, 3).await.is_ok(),
+                fault == "none",
+                "{fault}",
+            );
+        }
     }
 
     #[tokio::test]
@@ -401,6 +550,7 @@ mod movement_tests {
             "room".into(),
             close_journal::Record {
                 scope: scope.clone(),
+                expected_revision: None,
                 status: connect_store::RuntimeConversationClose::Closing,
                 finalize: None,
             },

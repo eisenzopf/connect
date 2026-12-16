@@ -64,7 +64,7 @@ impl Store {
         ) {
             return Err(Error::forbidden());
         }
-        let saved:Option<(bool,bool,String,u64)>=tx.query_row("SELECT n.started,n.applied_json IS NOT NULL,e.state,e.attempt FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.runtime_epoch=?4 AND n.plan_digest=?5",params![proof.record,proof.attempt,proof.effect,proof.runtime,proof.hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+        let saved:Option<(bool,bool,String,u64)>=tx.query_row("SELECT n.started,n.applied_json IS NOT NULL,e.state,e.attempt FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.runtime_epoch=?4 AND n.plan_digest=?5",params![proof.record,proof.attempt,proof.effect,proof.runtime,proof.hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
         let (started, applied, state, attempt) = saved.ok_or_else(Error::forbidden)?;
         if started || applied {
             return Ok(false);
@@ -78,7 +78,22 @@ impl Store {
         if state == "cancelled" {
             return Ok(false);
         }
-        tx.execute("UPDATE operation_effects SET state='cancelled' WHERE id=?1 AND state='prepared' AND attempt=0",[&proof.effect]).map_err(|_|Error::storage())?;
+        if crate::transitions::native_control::admission(&tx, &proof.record)?.is_some() {
+            let problem = serde_json::json!({"code":"native-consultation-preflight-stopped","source":"native-consultation"});
+            let spent = crate::transitions::private_execution::provider::spent(&tx, &proof.record)?;
+            let pending = crate::transitions::native_control::settle(
+                self,
+                &tx,
+                &row,
+                (!spent).then_some(problem),
+                None,
+            )?;
+            pending.commit(self, tx, || Ok(()))?;
+            return Ok(true);
+        }
+        if !crate::transitions::private_execution::owns(&tx, &proof.record)? {
+            tx.execute("UPDATE operation_effects SET state='cancelled' WHERE id=?1 AND state='prepared' AND attempt=0",[&proof.effect]).map_err(|_|Error::storage())?;
+        }
         let next = if rows::unsettled(&tx, &proof.record)? {
             OperationState::Unknown
         } else {
@@ -96,7 +111,7 @@ impl Store {
 /// settle only a previously abandoned no-IO native preparation, never a possible
 /// audience submission or an unconfirmed provider shutdown.
 pub(crate) fn settle_after_provider_closed(c: &Connection, root: &str) -> Result<()> {
-    let safe:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1 AND n.started=0 AND n.applied_json IS NULL AND e.state='cancelled' AND e.attempt=0)",[root],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let safe:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1 AND n.started=0 AND n.applied_json IS NULL AND e.state='cancelled' AND e.attempt=0)",[root],|r|r.get(0)).map_err(|_|Error::storage())?;
     if safe && !rows::unsettled(c, root)? {
         c.execute(
             "UPDATE operations SET state='failed' WHERE record_id=?1 AND state='unknown'",

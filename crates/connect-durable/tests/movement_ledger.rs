@@ -14,9 +14,10 @@ async fn one_move_is_one_admission_one_attempt_and_one_addressed_settlement() {
     let path = db("move");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let accept = d.write(move |tx| admit(tx, fx)).await.unwrap();
     let h = accepted(accept.value);
-    reserved::reject_foreign_followups(&d, session_journal::SUBJECT_MOVEMENT).await;
+    reserved::reject_foreign_followups(&d, base, session_journal::SUBJECT_MOVEMENT).await;
     let setup_steps = prepare(&d, &h).await;
     let begin = d.write(move |tx| issue(tx, &h)).await.unwrap();
     let (h, k) = begin.value;
@@ -58,13 +59,17 @@ async fn one_move_is_one_admission_one_attempt_and_one_addressed_settlement() {
     let replay = d.write(move |tx| admit(tx, fx)).await.unwrap();
     assert_eq!(replay.cost.data_statements(), 0);
     assert!(matches!(replay.value,Accept::Replay(row) if row==done.value));
-    let facts = d.read(|r| r.session_recovery(0, 10)).await.unwrap().value;
+    let facts = d
+        .read(move |r| r.session_recovery(base, 10))
+        .await
+        .unwrap()
+        .value;
     assert_eq!(facts.len(), 9);
     assert_eq!(
         facts[8].fact.phase,
         Phase::Settlement {
-            original_seq: 1,
-            attempt_seq: 8,
+            original_seq: base + 1,
+            attempt_seq: base + 8,
             terminal: true
         }
     );
@@ -85,6 +90,7 @@ async fn group_denial_and_wrong_recipient_epoch_restore_the_original_attempt() {
     let path = db("move-denied");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     assert!(d
         .write(move |tx| {
             let h = accepted(admit(tx, fx)?);
@@ -92,14 +98,14 @@ async fn group_denial_and_wrong_recipient_epoch_restore_the_original_attempt() {
         })
         .await
         .is_err());
-    assert_eq!(count(&path, "durable_journal_facts"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), base);
     let h = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
     prepare(&d, &h).await;
     let (h, k) = d.write(move |tx| issue(tx, &h)).await.unwrap().value;
     let h = Arc::new(h);
     let stale = h.clone();
     assert!(d.write(move |tx| finish(tx, &stale, k, 3)).await.is_err());
-    assert_eq!(count(&path, "durable_journal_facts"), 8);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 8);
     assert_eq!(
         d.read(move |r| r.effect(k))
             .await
@@ -126,21 +132,25 @@ async fn group_denial_and_wrong_recipient_epoch_restore_the_original_attempt() {
     d.close();
     let d = installed(&path);
     assert_eq!(d.counters().live_operations, 1);
-    let facts = d.read(|r| r.session_recovery(0, 11)).await.unwrap().value;
+    let facts = d
+        .read(move |r| r.session_recovery(base, 11))
+        .await
+        .unwrap()
+        .value;
     assert_eq!(facts.len(), 11);
     assert_eq!(
         facts[8].fact.phase,
         Phase::Settlement {
-            original_seq: 1,
-            attempt_seq: 8,
+            original_seq: base + 1,
+            attempt_seq: base + 8,
             terminal: false
         }
     );
     assert_eq!(
         facts[10].fact.phase,
         Phase::Settlement {
-            original_seq: 1,
-            attempt_seq: 10,
+            original_seq: base + 1,
+            attempt_seq: base + 10,
             terminal: true
         }
     );
@@ -151,6 +161,7 @@ async fn restart_after_issue_records_uncertainty_without_resubmission() {
     let path = db("move-recover");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let h = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
     prepare(&d, &h).await;
     let (h, k) = d.write(move |tx| issue(tx, &h)).await.unwrap().value;
@@ -175,7 +186,7 @@ async fn restart_after_issue_records_uncertainty_without_resubmission() {
         d.read(move |r| r.unfinished_effects()).await.unwrap().value[0].state,
         EffectState::Unknown
     );
-    assert_eq!(count(&path, "durable_journal_facts"), 9);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 9);
 }
 
 #[tokio::test]
@@ -183,6 +194,7 @@ async fn setup_requires_matching_generation_binding_and_a_committed_ticket() {
     let path = db("setup");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let h = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
     let key = Arc::new(d.ids().encode(h.op()));
     let id = key.clone();
@@ -207,7 +219,7 @@ async fn setup_requires_matching_generation_binding_and_a_committed_ticket() {
         })
         .await
         .is_err());
-    assert_eq!(count(&path, "durable_journal_facts"), 1);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 1);
     for step in [Step::Prepare, Step::Allocate] {
         let id = key.clone();
         let ticket = d
@@ -239,7 +251,7 @@ async fn setup_requires_matching_generation_binding_and_a_committed_ticket() {
             .is_err());
     }
     assert!(d.write(move |tx| issue(tx, &h)).await.is_err());
-    assert_eq!(count(&path, "durable_journal_facts"), 5);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 5);
 }
 
 #[tokio::test]
@@ -247,6 +259,7 @@ async fn a_crash_during_private_setup_cannot_mean_interrupted_or_authorize_anoth
     let path = db("setup-crash");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let h = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
     let key = d.ids().encode(h.op());
     let ticket = d
@@ -276,13 +289,17 @@ async fn a_crash_during_private_setup_cannot_mean_interrupted_or_authorize_anoth
         d.wait_outcome(op).await.unwrap().state,
         OperationState::Unknown
     );
-    let page = d.read(|r| r.session_recovery(0, 8)).await.unwrap().value;
+    let page = d
+        .read(move |r| r.session_recovery(base, 8))
+        .await
+        .unwrap()
+        .value;
     assert_eq!(page.len(), 3);
     assert_eq!(
         page[2].fact.phase,
         Phase::Unknown {
-            original_seq: 1,
-            attempt_seq: 2
+            original_seq: base + 1,
+            attempt_seq: base + 2
         }
     );
 }
@@ -292,6 +309,7 @@ async fn changed_record_or_duplicate_delivery_cannot_authorize_publication() {
     let path = db("move-record");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let h = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
     let op = h.op();
     for duplicate in [false, true] {
@@ -314,7 +332,7 @@ async fn changed_record_or_duplicate_delivery_cannot_authorize_publication() {
             .await
             .is_err());
     }
-    assert_eq!(count(&path, "durable_journal_facts"), 1);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 1);
     assert_eq!(count(&path, "durable_journal_deliveries"), 0);
     assert_eq!(
         d.read(move |r| r.operation_by_key(op))
@@ -332,6 +350,7 @@ async fn interrupted_move_retains_one_original_and_requires_new_authority_and_se
     let path = db("move-retry");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let stale = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
     let op = stale.op();
     prepare(&d, &stale).await;
@@ -357,7 +376,7 @@ async fn interrupted_move_retains_one_original_and_requires_new_authority_and_se
         .execute_batch("DROP TRIGGER refuse_interruption")
         .unwrap();
     drop(connection);
-    assert_eq!(count(&path, "durable_journal_facts"), 7);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 7);
     assert_eq!(count(&path, "durable_journal_deliveries"), 0);
     assert_eq!(
         d.read(move |r| r.operation_by_key(op))
@@ -396,7 +415,7 @@ async fn interrupted_move_retains_one_original_and_requires_new_authority_and_se
         })
         .await;
     assert!(matches!(denied, Err(Error::Forbidden(_))));
-    assert_eq!(count(&path, "durable_journal_facts"), 8);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 8);
     assert_eq!(
         d.read(move |r| r.operation_by_key(op)).await.unwrap().value,
         Some(interrupted.value)
@@ -425,11 +444,20 @@ async fn interrupted_move_retains_one_original_and_requires_new_authority_and_se
     assert!(d.write(move |tx| issue(tx, &stale)).await.is_err());
     let unchecked = h.clone();
     assert!(d.write(move |tx| issue(tx, &unchecked)).await.is_err());
-    assert_eq!(count(&path, "durable_journal_facts"), 9);
-    let evidence = d.read(|r| r.session_recovery(7, 4)).await.unwrap().value;
+    assert_eq!(count(&path, "durable_journal_facts"), base + 9);
+    let evidence = d
+        .read(move |r| r.session_recovery(base + 7, 4))
+        .await
+        .unwrap()
+        .value;
     assert_eq!(evidence.len(), 2);
     for entry in &evidence {
-        assert_eq!(entry.fact.phase, Phase::Observation { original_seq: 1 });
+        assert_eq!(
+            entry.fact.phase,
+            Phase::Observation {
+                original_seq: base + 1
+            }
+        );
     }
     assert!(!movement_ledger::is_admission(&evidence[0]).unwrap());
     assert!(movement_ledger::is_admission(&evidence[1]).unwrap());
@@ -451,7 +479,7 @@ async fn interrupted_move_retains_one_original_and_requires_new_authority_and_se
     assert!(matches!(replay.value, Accept::Replay(row) if row == done));
     assert_eq!(replay.cost.data_statements(), 0);
     assert_eq!(d.counters().live_operations, 1);
-    assert_eq!(count(&path, "durable_journal_facts"), 17);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 17);
     assert_eq!(count(&path, "durable_journal_deliveries"), 2);
     assert_eq!(count(&path, "durable_operations"), 0);
 }
@@ -484,6 +512,7 @@ async fn cancelled_start_cannot_authorize_a_cut_or_retry_even_if_final_delivery_
     let path = db("cancelled-start");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let h = Arc::new(accepted(
         d.write(move |tx| admit(tx, fx)).await.unwrap().value,
     ));
@@ -495,13 +524,18 @@ async fn cancelled_start_cannot_authorize_a_cut_or_retry_even_if_final_delivery_
         .await
         .unwrap();
     assert_eq!(settled.cost.data_statements(), 1);
-    let page = d.read(|r| r.session_recovery(5, 3)).await.unwrap().value;
+    let page = d
+        .read(move |r| r.session_recovery(base + 5, 3))
+        .await
+        .unwrap()
+        .value;
     assert_eq!(page.len(), 2);
+    assert_eq!(page[0].seq, base + 6);
     let fact = &page[1].fact;
     assert_eq!(
         fact.phase,
         Phase::Settlement {
-            original_seq: 1,
+            original_seq: base + 1,
             attempt_seq: page[0].seq,
             terminal: false,
         }
@@ -538,7 +572,7 @@ async fn cancelled_start_cannot_authorize_a_cut_or_retry_even_if_final_delivery_
             .await,
         Err(Error::Invalid("missing movement delivery"))
     ));
-    assert_eq!(count(&path, "durable_journal_facts"), 7);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 7);
     assert_eq!(count(&path, "durable_journal_deliveries"), 0);
     d.close();
 
@@ -580,7 +614,7 @@ async fn cancelled_start_cannot_authorize_a_cut_or_retry_even_if_final_delivery_
         .unwrap()
         .value
         .is_empty());
-    assert_eq!(count(&path, "durable_journal_facts"), 8);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 8);
     assert_eq!(count(&path, "durable_journal_deliveries"), 1);
 }
 
@@ -590,6 +624,7 @@ async fn cancelled_start_and_terminal_cancel_commit_together_or_recover_unknown(
         let path = db("cancelled-start-batch");
         let d = installed(&path);
         let fx = fixture(&d).await;
+        let base = fixture_tip(&d, fx).await;
         let h = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
         let op = h.op();
         let id = d.ids().encode(op);
@@ -615,7 +650,7 @@ async fn cancelled_start_and_terminal_cancel_commit_together_or_recover_unknown(
             external
                 .execute_batch("DROP TRIGGER reject_cancel")
                 .unwrap();
-            assert_eq!(count(&path, "durable_journal_facts"), 6);
+            assert_eq!(count(&path, "durable_journal_facts"), base + 6);
         } else {
             assert_eq!(result.unwrap().cost.data_statements(), 2);
         }
@@ -745,13 +780,14 @@ async fn movement_requires_a_provisioned_tenant_at_admission_and_recovery() {
     let path = db("movement-owner-tenant");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let other = provisioned(&d, "other-tenant", "other-owner").await;
     let wrong = Fixture {
         owner: PrincipalKey::new(fx.tenant, other.get()),
         ..fx
     };
     assert!(d.write(move |tx| admit(tx, wrong)).await.is_err());
-    assert_eq!(count(&path, "durable_journal_facts"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), base);
     assert!(matches!(
         d.write(move |tx| admit(tx, fx)).await.unwrap().value,
         Accept::New(_)

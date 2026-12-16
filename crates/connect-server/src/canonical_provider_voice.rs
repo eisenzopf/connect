@@ -5,7 +5,7 @@ use connect_connector_api::{
     VoiceConnector,
 };
 use connect_protocol::{events::ProviderCallState, session_control::Action, Error, Result};
-use connect_service::{Service, SessionInitialization, SessionInitializer};
+use connect_service::{HostedSessionJob, Service, SessionInitialization, SessionInitializer};
 use connect_store::{
     ProviderSessionVoiceAction as ActionKind, ProviderSessionVoiceDispatch as Dispatch,
     ProviderSessionVoiceOrigin as Origin, ProviderSessionVoicePolicy as Policy,
@@ -72,7 +72,7 @@ struct State {
     role: Option<Arc<Role>>,
     jobs: tokio::task::JoinSet<Result<()>>,
     scans: tokio::task::JoinSet<Result<()>>,
-    active: BTreeMap<Key, (String, CancellationToken)>,
+    active: BTreeMap<Key, HostedSessionJob>,
     resolutions: tokio::task::JoinSet<Result<()>>,
     resolving: BTreeSet<Key>,
 }
@@ -83,21 +83,6 @@ struct Host {
     state: Mutex<State>,
     draining: tokio::sync::Mutex<()>,
     capacity: usize,
-}
-struct Active {
-    host: Weak<Host>,
-    key: Key,
-}
-impl Drop for Active {
-    fn drop(&mut self) {
-        if let Some(h) = self.host.upgrade() {
-            h.state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .active
-                .remove(&self.key);
-        }
-    }
 }
 pub struct Worker {
     host: Arc<Host>,
@@ -366,13 +351,22 @@ impl Host {
         );
         self.queue(
             key,
+            origin.conversation_id().into(),
             origin.session_id().into(),
+            recovered,
             move |store, role, cancel| async move {
                 run(store, role, origin, profile, cancel, recovered).await
             },
         )
     }
-    fn queue<F, Fut>(self: &Arc<Self>, key: Key, sid: String, build: F) -> Result<()>
+    fn queue<F, Fut>(
+        self: &Arc<Self>,
+        key: Key,
+        cid: String,
+        sid: String,
+        recovered: bool,
+        build: F,
+    ) -> Result<()>
     where
         F: FnOnce(Arc<Store>, Arc<Role>, CancellationToken) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<()>> + Send + 'static,
@@ -382,7 +376,12 @@ impl Host {
             .lock()
             .map_err(|_| Error::new("storage-unavailable", "Provider host state unavailable"))?;
         Self::reap(&mut state);
-        if state.closed || self.stop.is_cancelled() {
+        // Recovery reattaches original obligations before the host is
+        // registered. Live enqueue must serialize with the release snapshot.
+        if state.closed
+            || self.stop.is_cancelled()
+            || (!recovered && !self.store.session_hosts_open(&cid, &sid)?)
+        {
             return Err(Error::forbidden());
         }
         if state.active.contains_key(&key) {
@@ -396,13 +395,20 @@ impl Host {
         }
         let role = state.role.as_ref().cloned().ok_or_else(Error::forbidden)?;
         let cancel = self.stop.child_token();
-        state.active.insert(key.clone(), (sid, cancel.clone()));
-        let active = Active {
-            host: Arc::downgrade(self),
-            key,
-        };
+        let (job, done) = HostedSessionJob::start(&cid, &sid, cancel.clone());
+        state.active.insert(key.clone(), job);
+        let host = Arc::downgrade(self);
         let store = self.store.clone();
-        state.jobs.spawn(async move{let _active=active;let result=build(store,role,cancel).await;if let Err(error)=&result{tracing::debug!(target:"connect_server::canonical_provider_voice",code=%error.code,"Provider Session job retained unresolved work");}result});
+        state.jobs.spawn(async move {
+            let result = build(store, role, cancel).await;
+            if let Err(error) = &result {
+                tracing::debug!(target:"connect_server::canonical_provider_voice",code=%error.code,"Provider Session job retained unresolved work");
+            } else if let Some(host) = host.upgrade() {
+                host.state.lock().map_err(|_| Error::storage())?.active.remove(&key);
+                done.send_replace(true);
+            }
+            result
+        });
         Ok(())
     }
 }
@@ -466,6 +472,19 @@ impl Host {
 struct Initializer(Arc<Host>);
 #[async_trait::async_trait]
 impl SessionInitializer for Initializer {
+    async fn release_session(&self, cid: &str, sid: &str) -> Result<()> {
+        let jobs = self
+            .0
+            .state
+            .lock()
+            .map_err(|_| Error::storage())?
+            .active
+            .values()
+            .filter(|job| job.belongs_to(cid, sid))
+            .cloned()
+            .collect();
+        HostedSessionJob::release(jobs).await
+    }
     async fn resolve_incoming_voice(
         &self,
         credential: String,
@@ -482,9 +501,12 @@ impl SessionInitializer for Initializer {
             let state = host.state.lock().map_err(|_| {
                 Error::new("storage-unavailable", "Provider host state unavailable")
             })?;
-            for (sid, cancel) in state.active.values() {
-                if sid == &invocation.request.session_id {
-                    cancel.cancel();
+            for job in state.active.values() {
+                if job.belongs_to(
+                    &invocation.request.conversation_id,
+                    &invocation.request.session_id,
+                ) {
+                    job.cancel();
                 }
             }
             return Ok(());
@@ -522,9 +544,10 @@ impl SessionInitializer for Initializer {
                 pid.clone(),
             );
             let sid = invocation.request.session_id.clone();
+            let cid = invocation.request.conversation_id.clone();
             let profile = profile.clone();
             let invocation = invocation.clone();
-            host.queue(key,sid,move|store,role,cancel|async move{
+            host.queue(key,cid,sid,false,move|store,role,cancel|async move{
                 let prepare_store=store.clone();let policy=profile.policy.clone();
                 let origin=match database(move||prepare_store.prepare_provider_session_voice(&invocation.credential_id,invocation.request,&pid,policy)).await {Ok(o)=>o,Err(error)=>{tracing::debug!(target:"connect_server::canonical_provider_voice",code=%error.code,"Provider invitation refused before dispatch");return Ok(());}};
                 run(store,role,origin,profile,cancel,false).await

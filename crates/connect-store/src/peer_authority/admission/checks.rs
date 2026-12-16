@@ -2,6 +2,20 @@
 use super::*;
 
 fn device(c: &Connection, meta: &CredentialMetadata, d: &PeerDeviceClaim) -> Result<()> {
+    if let Some(index) = crate::operations::application::installed(c) {
+        if let Some(issued) = index.resources.device(&d.id)? {
+            return if !issued.revoked
+                && issued.identity == meta.actor.identity_id
+                && issued.tenant == meta.tenant_id
+                && issued.spec.kind == d.kind
+                && issued.spec.platform == d.platform
+            {
+                Ok(())
+            } else {
+                Err(Error::forbidden())
+            };
+        }
+    }
     let valid: bool = c.query_row_cached("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND tenant_id=?3 AND kind=?4 AND platform=?5 AND revoked=0)", params![d.id,meta.actor.identity_id,meta.tenant_id,d.kind,d.platform],|r|r.get(0)).map_err(|_|Error::storage())?;
     if valid {
         Ok(())
@@ -47,7 +61,7 @@ pub(super) fn checked_for_admission(
 ) -> Result<Checked> {
     collect(
         store,
-        c,
+        Some(c),
         req,
         Check::Admission { recover_due },
         replacement,
@@ -56,7 +70,42 @@ pub(super) fn checked_for_admission(
     )
 }
 
+pub(super) fn resident_receipt(
+    store: &Store,
+    req: &PeerAuthorityRequest,
+    subject: runtime_replacement::Subject<'_>,
+    entries: Vec<(CredentialMetadata, PeerSigningKey)>,
+) -> Result<Checked> {
+    collect(
+        store,
+        None,
+        req,
+        Check::Installed(entries.into_iter()),
+        Some(subject),
+        false,
+        None,
+    )
+}
+
+pub(super) fn resident_session(
+    store: &Store,
+    req: &PeerAuthorityRequest,
+    context: &session_admission::Context<'_>,
+    entries: Vec<(CredentialMetadata, PeerSigningKey)>,
+) -> Result<Checked> {
+    collect(
+        store,
+        None,
+        req,
+        Check::Installed(entries.into_iter()),
+        None,
+        false,
+        Some(context),
+    )
+}
+
 enum Check {
+    Installed(std::vec::IntoIter<(CredentialMetadata, PeerSigningKey)>),
     Admission { recover_due: bool },
     HeldPage,
 }
@@ -75,16 +124,16 @@ impl Store {
         ) {
             return Err(Error::forbidden());
         }
-        let checked = collect(self, c, req, Check::HeldPage, None, false, None)?;
+        let checked = collect(self, Some(c), req, Check::HeldPage, None, false, None)?;
         Ok((checked.metadata, checked.scopes))
     }
 }
 
 fn collect(
     store: &Store,
-    c: &Connection,
+    c: Option<&Connection>,
     req: &PeerAuthorityRequest,
-    check: Check,
+    mut check: Check,
     replacement: Option<runtime_replacement::Subject<'_>>,
     session_offer: bool,
     runtime_session: Option<&session_admission::Context<'_>>,
@@ -102,14 +151,29 @@ fn collect(
     for (index, credential) in req.credentials.iter().enumerate() {
         // Collect the exact Device and credential in a single fresh row
         // both when discovering scopes and when checking under the fences.
-        let (meta, key) = crate::peer_credentials::signed_credential(
-            c,
-            credential,
-            result.as_ref().map(|(prior, _)| prior),
-            &req.device,
-            &req.key_id,
-            &req.algorithm,
-        )?;
+        let prior: Option<&CredentialMetadata> = result.as_ref().map(|(prior, _)| prior);
+        let (meta, key) = if let Check::Installed(entries) = &mut check {
+            let (meta, key) = entries.next().ok_or_else(Error::forbidden)?;
+            if meta.actor.credential_id != *credential
+                || prior.is_some_and(|p| {
+                    p.actor.identity_id != meta.actor.identity_id
+                        || p.tenant_id != meta.tenant_id
+                        || p.installation_id != meta.installation_id
+                })
+            {
+                return Err(Error::forbidden());
+            }
+            (meta, key)
+        } else {
+            crate::peer_credentials::signed_credential(
+                c.ok_or_else(Error::storage)?,
+                credential,
+                prior,
+                &req.device,
+                &req.key_id,
+                &req.algorithm,
+            )?
+        };
         if key.identity_id != meta.actor.identity_id || key.device_id != req.device.id {
             return Err(Error::forbidden());
         }
@@ -136,12 +200,28 @@ fn collect(
         {
             credential_sources.signed(&meta, req);
         }
-        match &req.command {
-            _ if runtime_session.is_some() => {
-                let context = runtime_session.ok_or_else(Error::forbidden)?;
-                context.authorize(&meta, &req.command)?;
-                credential_sources.exact_metadata(&meta.actor);
+        if let Some(context) = runtime_session {
+            context.authorize(&meta, &req.command)?;
+            credential_sources.exact_metadata(&meta.actor);
+            result = Some((meta, key));
+            continue;
+        }
+        let Some(c) = c else {
+            let subject = replacement.ok_or_else(Error::forbidden)?;
+            credential_sources.signed(&meta, req);
+            credential_sources.exact_metadata(&meta.actor);
+            let generation = subject.receipt_generation(store, &req.command, &meta)?;
+            if membership
+                .as_ref()
+                .is_some_and(|g: &crate::runtime_membership::Generation| !g.current())
+            {
+                return Err(Error::forbidden());
             }
+            membership = Some(generation);
+            result = Some((meta, key));
+            continue;
+        };
+        match &req.command {
             _ if replacement.is_some() => {
                 let (extra, deadline, generation) = replacement
                     .ok_or_else(Error::forbidden)?
@@ -278,7 +358,7 @@ fn collect(
                 if let Some(context) = crate::connection_control::private_consultation::current(
                     store, c, intent, None,
                 )? {
-                    let exact:bool=c.query_row_cached("SELECT device_id=?2 FROM native_consultation_legs WHERE connection_id=?1", params![intent.connection_id,req.device.id],|r|r.get(0)).map_err(|_|Error::storage())?;
+                    let exact:bool=c.query_row_cached("SELECT device_id=?2 FROM issued_native_consultation_legs WHERE connection_id=?1", params![intent.connection_id,req.device.id],|r|r.get(0)).map_err(|_|Error::storage())?;
                     if !exact {
                         return Err(Error::forbidden());
                     }
@@ -353,7 +433,10 @@ fn collect(
                 )?);
             }
             PeerCommand::Operation(claim) => {
-                let source = if let Some(signal) = store.signal_claim(c, &meta.actor, claim)? {
+                let source = if let Some(ice) = store.ice_claim(c, &meta.actor, claim)? {
+                    membership = Some(ice.membership);
+                    ice.scopes
+                } else if let Some(signal) = store.signal_claim(c, &meta.actor, claim)? {
                     membership = Some(signal.membership);
                     signal.scopes
                 } else if recover_due {

@@ -1,5 +1,9 @@
 //! Retain a proven local business rejection without inventing a physical slot.
 use super::*;
+pub(super) enum Rejected {
+    Stored(OperationRecord),
+    Staged(String, Box<native_command::Admission>),
+}
 impl Store {
     pub(super) fn rejected_native_preparation_at(
         &self,
@@ -9,7 +13,7 @@ impl Store {
         wire: &OfferIntent,
         hash: &str,
         json: &str,
-    ) -> Result<Option<OperationRecord>> {
+    ) -> Result<Option<Rejected>> {
         let actor = actor_from_connection(c, credential)?;
         let preparation = connect_protocol::connection_control::PrepareRequest::new(
             wire.clone(),
@@ -68,6 +72,35 @@ impl Store {
         if expires <= crate::now() {
             return Err(Error::forbidden());
         }
+        if native_command::installed(c) {
+            let base = native_command::Admission {
+                tenant: private.tenant,
+                issuer: actor.identity_id.clone(),
+                operation: wire.operation_id.clone(),
+                command: "connection.offer".into(),
+                session: wire.session_id.clone(),
+                conversation: wire.conversation_id.clone(),
+                connection: wire.connection_id.clone(),
+                participant: pid.clone(),
+                epoch: *epoch,
+                generation: 0,
+                expected: wire.expected_revision,
+                digest: hash.to_owned(),
+                intent: json.to_owned(),
+                credential: credential.to_owned(),
+                key: proof.request.key_id.clone(),
+                device: proof.key.device_id.clone(),
+                runtime: self.runtime_epoch().into(),
+                source_expires: proof.expires_at(),
+                expires,
+                resources: saved.resources.clone(),
+                source: native_command::Source::Refused {
+                    preparation: private.record.record_id,
+                    problem: serde_json::to_value(problem).map_err(|_| Error::storage())?,
+                },
+            };
+            return Ok(Some(Rejected::Staged(record, Box::new(base))));
+        }
         crate::operations::namespace::insert!(
             c,
             "digest,command_type,conversation_id,session_id,expected_revision,intent_json,state,problem_json,created_at,updated_at,expires_at",
@@ -90,7 +123,11 @@ impl Store {
         let row = rows::by_record(c, &record)?;
         covered(self, proof, &row)?;
         rows::event(c, &record, "operation_updated", self)?;
-        Ok(Some(rows::view(c, &actor, rows::by_record(c, &record)?)?))
+        Ok(Some(Rejected::Stored(rows::view(
+            c,
+            &actor,
+            rows::by_record(c, &record)?,
+        )?)))
     }
 }
 
@@ -113,7 +150,10 @@ impl Store {
             let c = self.connection()?;
             self.require_peer_source(&c, proof, credential)?;
             let actor = actor_from_connection(&c, credential)?;
-            c.query_row_cached("SELECT EXISTS(SELECT 1 FROM operations WHERE owner_id=?1 AND operation_id IN (?2,?3))", params![actor.identity_id,wire.operation_id,preparation.preparation_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?
+            let tenant = authority::tenant(&c, &actor)?;
+            rows::find(&c, &tenant, &actor.identity_id, &wire.operation_id)?.is_some()
+                || rows::find(&c, &tenant, &actor.identity_id, &preparation.preparation_id)?
+                    .is_some()
         };
         if exists {
             return self.accept_native_offer_with_peer(credential, proof);
@@ -216,7 +256,7 @@ impl Store {
         {
             return Err(conflict());
         }
-        let source:Option<(bool,String,String,String)>=c.query_row_cached("SELECT effect_started,credential_id,key_id,device_id FROM native_offer_operations WHERE operation_record_id=?1", [&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+        let source:Option<(bool,String,String,String)>=c.query_row_cached("SELECT effect_started,credential_id,key_id,device_id FROM current_native_admissions WHERE operation_record_id=?1", [&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
         let (started, original, key, device) = source.ok_or_else(Error::forbidden)?;
         if started
             || original != credential
@@ -301,7 +341,7 @@ impl Store {
         if row.record.state == OperationState::Failed {
             let saved: Option<String> = tx
                 .query_row_cached(
-                    "SELECT problem_json FROM operations WHERE record_id=?1",
+                    "SELECT problem_json FROM current_native_operations WHERE record_id=?1",
                     [&row.record.record_id],
                     |r| r.get(0),
                 )
@@ -316,6 +356,26 @@ impl Store {
                 return Err(Error::forbidden());
             }
             self.prepared_connection_at(&tx, credential, &proof)?;
+            if let Some(cmd) = native_command::get(&tx, &row.record.record_id)? {
+                let change = native_command::Change::Finish {
+                    state: OperationState::Failed,
+                    effect: None,
+                    result: None,
+                    problem: Some(serde_json::from_str(&problem).map_err(|_| Error::storage())?),
+                };
+                return native_command::commit(
+                    self,
+                    tx,
+                    &row.record.record_id,
+                    change,
+                    Some(native_command::Media::retired(&cmd, 0)),
+                    None,
+                    || {
+                        wait.check()?;
+                        native_command::authorize(&proof)
+                    },
+                );
+            }
             tx.execute_cached(
                 "UPDATE operations SET problem_json=?2 WHERE record_id=?1",
                 params![row.record.record_id, problem],

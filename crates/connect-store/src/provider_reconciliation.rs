@@ -61,13 +61,16 @@ fn authorization(
         connector,
         connect_connector_api::manifest::ConnectorOperation::MessageStatus,
     )?;
-    let source: String = c
-        .query_row(
+    let source: String = if let Some(j) = crate::messages::journal::providers::job(c, id)? {
+        j.credential
+    } else {
+        c.query_row(
             "SELECT credential_id FROM provider_jobs WHERE id=?1",
             [id],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     let sender = actor_from_connection(c, &source)?;
     let delegate = actor_from_connection(c, &job.route.credential_id)?;
     // Observation cannot create a new effect. Terminal tasks/SMS STOP do not

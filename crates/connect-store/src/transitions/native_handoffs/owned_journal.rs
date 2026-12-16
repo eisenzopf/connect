@@ -26,7 +26,43 @@ fn reserve(
     // Bind the signed original to this runtime once. The WHERE conditions
     // guard operation identity, cancellation and durable uncertainty. Rust
     // alone decided the Session roles, topology and six directed edges.
-    let changed = tx
+    let installed = attempts::installed(&tx);
+    let mut pending = None;
+    let basis = native_control::admission(&tx, &origin.record)?;
+    let changed = if let Some(base) = &basis {
+        let row = rows::unlisted(&tx, &origin.record)?;
+        if !base.model.as_ref().is_some_and(|(h, data)| {
+            handoff_model::incarnation(h, data) == Some(owner.incarnation())
+        }) || row.owner != actor.identity_id
+            || row.digest != origin.digest
+            || row.tenant != origin.tenant()
+            || row.record.session_id.as_ref() != Some(&origin.request.session_id)
+            || row.record.cancel_requested
+            || row.tombstoned
+            || base.expires <= now
+            || !matches!(
+                row.record.state,
+                OperationState::Accepted | OperationState::Preparing
+            )
+        {
+            return Ok(None);
+        }
+        usize::from(admission::untouched_handoff(&row))
+    } else if installed {
+        // The original's admission model is immutable. The reservation fact
+        // owns the first lease generation and exact pre-dispatch deadline.
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM handoff_operations o
+             WHERE record_id=?1 AND state='accepted' AND ledger_version=1 AND tombstoned=0
+               AND cancel_requested=0 AND lease_owner IS NULL AND expires_at>?2
+               AND digest=?3 AND owner_id=?4 AND tenant_id=?5 AND session_id=?6
+               AND command_type='session.handoff' AND worker_generation=0
+               AND EXISTS(SELECT 1 FROM handoff_admissions b WHERE b.source='native-session-owner-admission'
+                   AND b.source_event_id=?1 AND b.operation_record_id=?1 AND connect_handoff_model_supported(b.digest,b.data_json))
+               AND connect_attempt_steps_v1(o.record_id)=0)",
+            params![origin.record,now,origin.digest,actor.identity_id,origin.tenant(),origin.request.session_id],
+            |r| r.get::<_,usize>(0)).map_err(|_|Error::storage())?
+    } else {
+        tx
         .execute(
             "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
          worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0,
@@ -36,7 +72,7 @@ fn reserve(
            AND digest=?6 AND owner_id=?7 AND tenant_id=?8 AND session_id=?9
            AND command_type='session.handoff' AND worker_generation<9007199254740990
            AND revision<9007199254740990
-           AND EXISTS(SELECT 1 FROM operation_observations b WHERE b.source='native-session-owner-admission'
+           AND EXISTS(SELECT 1 FROM handoff_admissions b WHERE b.source='native-session-owner-admission'
                AND b.source_event_id=?1 AND b.operation_record_id=?1 AND connect_handoff_model_supported(b.digest,b.data_json))
            AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE operation_record_id=?1)",
             params![
@@ -51,27 +87,62 @@ fn reserve(
                 origin.request.session_id
             ],
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     if changed == 0 {
         // A retry can recover only the exact unstarted original. The old
         // attempt, effect and deadline are never replaced or extended.
-        let prior: Option<(String,String,i64)> = tx.query_row(
-            "SELECT n.attempt_id,n.effect_id,o.lease_expires_at FROM native_handoffs n
-             JOIN operations o ON o.record_id=n.operation_record_id
-             JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
-             WHERE o.record_id=?1 AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0
-               AND o.worker_runtime=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND o.digest=?4
-               AND n.credential_id=?5 AND o.lease_owner=n.attempt_id AND o.lease_expires_at>?6
+        let prior: Option<(String, String, i64)> = if basis.is_some() {
+            attempts::physical(&tx, &origin.record)?.and_then(|(b, started, observed)| {
+                (!started
+                    && observed.is_none()
+                    && b.worker == store.transition_runtime
+                    && b.runtime == origin.runtime
+                    && b.credential == origin.credential
+                    && b.until > now
+                    && b.hash == hash
+                    && b.plan == encoded
+                    && b.selection == selected)
+                    .then(|| (b.attempt.clone(), b.effect.clone(), b.until))
+            })
+        } else {
+            tx.query_row(
+            "SELECT n.attempt_id,n.effect_id,n.lease_expires_at FROM issued_native_handoffs n
+             JOIN handoff_operations o ON o.record_id=n.operation_record_id
+             JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+             WHERE o.record_id=?1 AND n.operation_state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0
+               AND n.worker_runtime=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND o.digest=?4
+               AND n.credential_id=?5 AND n.lease_owner=n.attempt_id AND n.lease_expires_at>?6
                AND n.started=0 AND e.state='prepared' AND e.attempt=0 AND n.plan_digest=?7
                AND n.plan_json=?8 AND n.selection_json=?9 AND o.owner_id=?10 AND o.tenant_id=?11
-               AND EXISTS(SELECT 1 FROM operation_observations b WHERE b.source='native-session-owner-admission'
+               AND EXISTS(SELECT 1 FROM handoff_admissions b WHERE b.source='native-session-owner-admission'
                    AND b.source_event_id=?1 AND b.operation_record_id=?1 AND connect_handoff_model_supported(b.digest,b.data_json))",
             params![origin.record,store.transition_runtime,origin.runtime,origin.digest,origin.credential,
                     now,hash,encoded,selected,actor.identity_id,origin.tenant()],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-        ).optional().map_err(|_| Error::storage())?;
+        ).optional().map_err(|_| Error::storage())?
+        };
         let Some(prior) = prior else { return Ok(None) };
         (attempt, effect, expires) = prior;
+    } else if installed {
+        pending = Some(attempts::stage(
+            store,
+            &tx,
+            &origin.record,
+            &attempt,
+            &effect,
+            AttemptStep::Reserve(AttemptBinding {
+                credential: origin.credential.clone(),
+                runtime: origin.runtime.clone(),
+                worker: store.transition_runtime.clone(),
+                until: expires,
+                attempt: attempt.clone(),
+                effect: effect.clone(),
+                plan: encoded.clone(),
+                selection: selected.clone(),
+                hash: hash.clone(),
+            }),
+        )?);
     } else {
         tx.execute(
             "INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state)
@@ -122,8 +193,13 @@ fn reserve(
     // All precommit failures roll back without occupying the in-memory plan.
     // Reserve while the SQL writes are still invisible and the exact writer is
     // held. A COMMIT error retains the original because its outcome is unknown.
-    let reservation = owner.reserve(origin, &hash, expiry)?;
-    tx.commit().map_err(|_| Error::storage())?;
+    let reservation = if let Some(p) = pending {
+        p.commit(store, tx, || owner.reserve(origin, &hash, expiry))?
+    } else {
+        let reservation = owner.reserve(origin, &hash, expiry)?;
+        tx.commit().map_err(|_| Error::storage())?;
+        reservation
+    };
     Ok(Some(NativeHandoffLease {
         prepared_writer_scopes: Some(scopes),
         session_owner: Some(reservation),
@@ -166,7 +242,7 @@ impl Store {
             crate::AuthorityMode::Write,
         )?);
         let scopes = crate::AuthorityScope::merged(&scopes)?;
-        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock();
         let held = self.acquire_authority(&scopes, &wait)?;
         let authority_us = started.elapsed().as_micros() as u64;
         let mut c = self.connection_with_authority(&held)?;

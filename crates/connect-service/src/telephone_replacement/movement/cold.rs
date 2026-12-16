@@ -1,5 +1,6 @@
 //! Grant-free cold preparation for the existing native-to-telephone mode.
 use super::*;
+use crate::canonical_consultation::MovementWait;
 use crate::canonical_replacement::{read_cold_planning, select_cold_replacement_plan};
 use rvoip_core::orchestrator::participant_control::{
     ManagedAudioDeviceReplacementPlan, ParticipantControlError, PreparedManagedCut,
@@ -21,9 +22,12 @@ impl Runtime {
         until: tokio::time::Instant,
     ) -> Result<ColdCommit> {
         let cancel = root.handle.cancellation();
-        let plan = select_cold_replacement_plan(until, [&self.stop, &cancel], || {
-            self.core.plan_staged_device_replacement(&root.handle, None)
-        })
+        let plan = select_cold_replacement_plan(
+            until,
+            MovementWait::new(&self.media.store),
+            [&self.stop, &cancel],
+            || self.core.plan_staged_device_replacement(&root.handle, None),
+        )
         .await?;
         let context = started
             .policy
@@ -31,6 +35,8 @@ impl Runtime {
             .map_err(|_| Error::forbidden())?;
         let route_resource = context.capture_managed_route_resource();
         let mut metadata: Option<Arc<connect_store::TelephoneReplacementCommitPreparation>> = None;
+        let mut movement_events = MovementWait::new(&self.media.store);
+        movement_events.arm()?;
         loop {
             if self.stop.is_cancelled()
                 || cancel.is_cancelled()
@@ -39,38 +45,45 @@ impl Runtime {
                 return Err(Error::forbidden());
             }
             let original_metadata = metadata.clone();
-            let (mut i, roles, prepared) = read_cold_planning(until, [&self.stop, &cancel], || {
-                let original_metadata = original_metadata.clone();
-                let plan = plan.clone();
-                let cancel = &cancel;
-                Box::pin(async move {
-                    let roles = tokio::select! { biased;
-                        _=self.stop.cancelled()=>return Err(Error::forbidden()),
-                        _=cancel.cancelled()=>return Err(Error::forbidden()),
-                        _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
-                        roles=root.role_projection.lock()=>roles,
-                    };
-                    let i = self
-                        .telephone_scene_until(root, started, Phase::Commit(plan), until)
-                        .await?;
-                    let read = i.read.clone();
-                    let store = self.media.store.clone();
-                    let prepared = if let Some(prepared) = original_metadata {
-                        let same = prepared.clone();
-                        store_call(move || {
-                            store.revalidate_prepared_telephone_replacement_commit(&same, &read)
-                        })
-                        .await?;
-                        prepared
-                    } else {
-                        Arc::new(
-                            store_call(move || store.prepare_telephone_replacement_commit(&read))
+            let (mut i, roles, prepared) = read_cold_planning(
+                until,
+                MovementWait::new(&self.media.store),
+                [&self.stop, &cancel],
+                || {
+                    let original_metadata = original_metadata.clone();
+                    let plan = plan.clone();
+                    let cancel = &cancel;
+                    Box::pin(async move {
+                        let roles = tokio::select! { biased;
+                            _=self.stop.cancelled()=>return Err(Error::forbidden()),
+                            _=cancel.cancelled()=>return Err(Error::forbidden()),
+                            _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
+                            roles=root.role_projection.lock()=>roles,
+                        };
+                        let i = self
+                            .telephone_scene_until(root, started, Phase::Commit(plan), until)
+                            .await?;
+                        let read = i.read.clone();
+                        let store = self.media.store.clone();
+                        let prepared = if let Some(prepared) = original_metadata {
+                            let same = prepared.clone();
+                            store_call(move || {
+                                store.revalidate_prepared_telephone_replacement_commit(&same, &read)
+                            })
+                            .await?;
+                            prepared
+                        } else {
+                            Arc::new(
+                                store_call(move || {
+                                    store.prepare_telephone_replacement_commit(&read)
+                                })
                                 .await?,
-                        )
-                    };
-                    Ok((i, roles, prepared))
-                })
-            })
+                            )
+                        };
+                        Ok((i, roles, prepared))
+                    })
+                },
+            )
             .await?;
             // Record the first successful immutable preparation across any
             // later busy Core/SIP route read in this original cut.
@@ -103,7 +116,8 @@ impl Runtime {
                     let retry = failure.is_busy();
                     failure.finish();
                     if retry {
-                        self.managed_cut_metadata_pause(until, &cancel).await?;
+                        self.managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                            .await?;
                         continue;
                     }
                     return Err(Error::forbidden());
@@ -111,7 +125,8 @@ impl Runtime {
                 Ok(Err(ParticipantControlError::Media(
                     StreamControlError::MetadataBusy | StreamControlError::Backpressure,
                 ))) => {
-                    self.managed_cut_metadata_pause(until, &cancel).await?;
+                    self.managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                        .await?;
                     continue;
                 }
                 Ok(Err(_)) => return Err(Error::forbidden()),

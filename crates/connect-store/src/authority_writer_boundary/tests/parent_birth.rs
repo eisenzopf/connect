@@ -161,42 +161,31 @@ fn public_invited_provider_session_and_pending_call_preserve_original_read_and_r
 #[test]
 fn invited_session_birth_is_exact_kind_shape_and_never_old_parent_extension() {
     let p = fixture();
-    let old = invited(&p, "old-session");
+    // A call birth can never allocate a Session. An installed Session
+    // receives an immutable owner receipt instead of a transient SQL permit.
     let c = p.f.store.connection().unwrap();
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert!(p
-        .f
-        .store
-        .authority_writer_boundary
-        .new_invited_session_birth(&c, &old.id, &p.cid)
-        .is_err());
     let birth =
         p.f.store
             .authority_writer_boundary
-            .new_invited_session_birth(&c, "fresh-session", &p.cid)
+            .new_call_birth(&c, "fresh-session", &p.cid)
             .unwrap();
-    assert!(matched(&c, "invited-session", "fresh-session", &p.cid));
-    assert!(!matched(&c, "call", "fresh-session", &p.cid));
-    assert!(!matched(&c, "arbitrary", "fresh-session", &p.cid));
-    assert!(
-        insert_session(&c, &p, "fresh-session", "active").is_err(),
-        "initial birth cannot fabricate a ready/active grant"
-    );
-    assert!(
-        insert_call(&c, &p, "fresh-session").is_err(),
-        "one kind cannot borrow another namespace token"
-    );
-    insert_session(&c, &p, "fresh-session", "invited").unwrap();
+    assert!(matched(&c, "call", "fresh-session", &p.cid));
+    assert!(!matched(&c, "invited-session", "fresh-session", &p.cid));
+    for state in ["active", "invited"] {
+        assert!(insert_session(&c, &p, "fresh-session", state).is_err());
+    }
+    let old_id = "old-session";
     // The third participant is a valid current member, but was never selected
     // as initiator/invitee for either the original or the new Session.
-    for sid in [old.id.as_str(), "fresh-session"] {
+    for sid in [old_id, "fresh-session"] {
         assert!(c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) SELECT ?1,conversation_id,tenant_id,participant_id,membership_epoch,'participant','invited' FROM participants WHERE conversation_id=?2 AND identity_id=?3",rusqlite::params![sid,p.cid,p.third]).is_err());
     }
-    assert!(c.execute("INSERT OR REPLACE INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch) SELECT 'session',?1,conversation_id,participant_id,membership_epoch FROM participants WHERE conversation_id=?2 AND identity_id=?3",rusqlite::params![old.id,p.cid,p.third]).is_err());
+    assert!(c.execute("INSERT OR REPLACE INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch) SELECT 'session',?1,conversation_id,participant_id,membership_epoch FROM participants WHERE conversation_id=?2 AND identity_id=?3",rusqlite::params![old_id,p.cid,p.third]).is_err());
     assert!(c
         .execute(
             "UPDATE session_participants SET role='observer' WHERE session_id=?1",
-            [&old.id]
+            [&old_id]
         )
         .is_err());
     drop(birth);
@@ -208,53 +197,33 @@ fn invited_session_birth_is_exact_kind_shape_and_never_old_parent_extension() {
 
 #[test]
 fn parent_birth_hooks_reject_commit_and_rollback_stale_nonce_for_each_kind() {
-    for kind in ["call", "invited-session"] {
+    {
+        let kind = "call";
         let p = fixture();
         let c = p.f.store.connection().unwrap();
         c.execute_batch("BEGIN DEFERRED").unwrap();
-        let denied = if kind == "call" {
+        let denied =
             p.f.store
                 .authority_writer_boundary
-                .new_call_birth(&c, "fresh-parent", &p.cid)
-        } else {
-            p.f.store
-                .authority_writer_boundary
-                .new_invited_session_birth(&c, "fresh-parent", &p.cid)
-        };
+                .new_call_birth(&c, "fresh-parent", &p.cid);
         assert!(denied.is_err());
         c.execute_batch("ROLLBACK").unwrap();
         c.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let old = if kind == "call" {
+        let old =
             p.f.store
                 .authority_writer_boundary
                 .new_call_birth(&c, "fresh-parent", &p.cid)
-                .unwrap()
-        } else {
-            p.f.store
-                .authority_writer_boundary
-                .new_invited_session_birth(&c, "fresh-parent", &p.cid)
-                .unwrap()
-        };
-        if kind == "call" {
-            insert_call(&c, &p, "fresh-parent").unwrap();
-        } else {
-            insert_session(&c, &p, "fresh-parent", "invited").unwrap();
-        }
+                .unwrap();
+        insert_call(&c, &p, "fresh-parent").unwrap();
         assert!(c.execute_batch("COMMIT").is_err());
         assert!(c.is_autocommit());
         assert!(!matched(&c, kind, "fresh-parent", &p.cid));
         c.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let new = if kind == "call" {
+        let new =
             p.f.store
                 .authority_writer_boundary
                 .new_call_birth(&c, "fresh-parent", &p.cid)
-                .unwrap()
-        } else {
-            p.f.store
-                .authority_writer_boundary
-                .new_invited_session_birth(&c, "fresh-parent", &p.cid)
-                .unwrap()
-        };
+                .unwrap();
         drop(old);
         assert!(matched(&c, kind, "fresh-parent", &p.cid));
         drop(new);
@@ -277,17 +246,12 @@ fn parent_birth_refuses_foreign_connection_wrong_cid_and_raw_external_writer() {
         .authority_writer_boundary
         .new_call_birth(&other, "fresh", &p.cid)
         .is_err());
-    assert!(p
-        .f
-        .store
-        .authority_writer_boundary
-        .new_invited_session_birth(&other, "fresh", &p.cid)
-        .is_err());
     let birth =
         p.f.store
             .authority_writer_boundary
-            .new_invited_session_birth(&c, "fresh", &foreign.cid)
+            .new_call_birth(&c, "fresh", &foreign.cid)
             .unwrap();
+    assert!(insert_call(&c, &p, "fresh").is_err());
     assert!(insert_session(&c, &p, "fresh", "invited").is_err());
     drop(birth);
     c.execute_batch("ROLLBACK").unwrap();

@@ -6,12 +6,6 @@ use connect_durable as d;
 use std::sync::Arc;
 
 pub(super) fn open(store: &Store) -> Arc<d::Durable> {
-    let journal = d::TransitionJournal::new(
-        crate::register_runtime_journal_writer,
-        |c, k| crate::conversation_id_in(c, k).map_err(|_| d::Error::Storage),
-        |c, rows| crate::append_runtime_journal_in(c, rows).map_err(|_| d::Error::Storage),
-        RuntimeJournalEntry::bound_bytes,
-    );
     let writer = Arc::new(
         d::Durable::open(
             store.path(),
@@ -22,7 +16,7 @@ pub(super) fn open(store: &Store) -> Arc<d::Durable> {
                 meter: true,
                 transition_journal: Some(
                     store
-                        .session_capacity(crate::register_session_end(journal))
+                        .session_capacity(crate::runtime_transition_journal())
                         .unwrap(),
                 ),
                 ..Default::default()

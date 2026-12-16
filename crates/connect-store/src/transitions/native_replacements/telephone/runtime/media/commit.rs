@@ -60,12 +60,17 @@ impl TelephoneReplacementCommitAttempt {
 
     pub fn committed(
         self: &Arc<Self>,
-        movement: serde_json::Value,
+        mut movement: serde_json::Value,
         stream: &str,
         stream_revision: u64,
         audience: TelephoneReplacementAudienceCapture,
     ) -> Result<TelephoneReplacementCommitted> {
         let p = &self.resources.attempt.origin.submitted.attempt.prepared;
+        crate::transitions::native_replacements::protect_confirmation(
+            p,
+            &self.snapshot.expected_movement,
+            &mut movement,
+        )?;
         if movement != self.snapshot.expected_movement
             || stream != self.snapshot.media.stream_id
             || audience.record != p.record
@@ -324,7 +329,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         admission::require_row(self, &held, &row)?;
-        let saved:Option<(Option<String>,Option<String>,String)>=tx.query_row("SELECT t.observation_json,t.audience_json,e.state FROM telephone_replacement_commits t JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id AND s.phase='commit' AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id AND s.started=1 JOIN operation_effects e ON e.id=t.effect_id WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        let saved:Option<(Option<String>,Option<String>,String)>=tx.query_row("SELECT t.observation_json,t.audience_json,e.state FROM telephone_replacement_commits t JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id AND s.phase='commit' AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id AND s.started=1 JOIN current_native_effects e ON e.id=t.effect_id WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
         let (old, audience, state) = saved.ok_or_else(Error::forbidden)?;
         let recorded_at = crate::now();
         let mut ledger = None;
@@ -360,7 +365,7 @@ impl Store {
             )
             .map_err(|_| Error::storage())?;
             for (connection, generation, before, after) in capture.values.values() {
-                tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?5 AND EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![connection,generation,p.runtime,after,before]).map_err(|_|Error::storage())?;
+                tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?5 AND EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![connection,generation,p.runtime,after,before]).map_err(|_|Error::storage())?;
             }
         } else {
             if old.is_some() {
@@ -433,8 +438,8 @@ impl TelephoneReplacementCommitted {
              JOIN native_replacements n ON n.operation_record_id=t.operation_record_id
              JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id
              AND s.phase='commit' AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id
-             JOIN operation_effects e ON e.id=t.effect_id AND e.operation_record_id=t.operation_record_id
-             JOIN operations o ON o.record_id=t.operation_record_id
+             JOIN current_native_effects e ON e.id=t.effect_id AND e.operation_record_id=t.operation_record_id
+             JOIN current_native_operations o ON o.record_id=t.operation_record_id
              WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND n.runtime_epoch=?2
              AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5
              AND t.observation_json IS NULL AND s.started=1 AND s.observation_json IS NULL

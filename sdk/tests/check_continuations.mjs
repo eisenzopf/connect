@@ -52,6 +52,13 @@ export function checkReferenceCommands(client) {
    schema:contract.saved_reference.schema,command,operation_id:'original',scope:cases.scopes[allowed[0]],
   };
   const reject=(value,expected=kind)=>assert.throws(()=>client.operations.restore(value,expected),{kind:'validation'},command);
+  for(const key of contract.saved_reference.fields) {
+   const missing={...original};
+   delete missing[key];
+   reject(missing);
+   reject({...original,[key]:false});
+  }
+  for(const key of contract.saved_reference.scope_fields) reject({...original,scope:{...original.scope,[key]:false}});
   for(const [name,scope] of Object.entries(cases.scopes)) {
    const value={...original,scope};
    if(!allowed.includes(name)) {reject(value);continue;}

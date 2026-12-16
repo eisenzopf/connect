@@ -1619,6 +1619,91 @@ fn preparation_effect_state(store: &Store, record: &str) -> (u64, u64, u64) {
     ).unwrap()
 }
 
+fn before_mount() -> (
+    std::sync::Arc<Fixture>,
+    String,
+    TransitionCommand,
+    NativeReplacementOrigin,
+    [std::sync::Arc<crate::NativeMediaOrigin>; 2],
+) {
+    let (f, command, sources) = Fixture::standalone_replacement_pair();
+    let key = key(&f);
+    f.store
+        .admit_transition_command(&key, command.clone())
+        .unwrap();
+    let origin = f
+        .store
+        .native_replacement_origin(&key, command.clone())
+        .unwrap();
+    (f, key, command, origin, sources)
+}
+
+struct MountedReplacement;
+impl crate::RuntimeReplacementAdmission for MountedReplacement {
+    fn admit(
+        &self,
+        _: &crate::CredentialMetadata,
+        _: TransitionCommand,
+        _: Option<i64>,
+        _: Option<&crate::PeerAuthorityGuard>,
+    ) -> connect_protocol::Result<connect_protocol::transitions::OperationRecord> {
+        panic!("a stale preparation cannot create a new mounted command")
+    }
+}
+
+#[test]
+fn mounting_the_session_owner_invalidates_an_existing_standalone_read() {
+    let (f, key, command, origin, sources) = before_mount();
+    let read = f
+        .store
+        .try_native_replacement_preparation_read(
+            &origin,
+            &crate::NativeReplacementSourceOrigin::Native(sources[0].clone()),
+            &sources[1],
+        )
+        .unwrap();
+    assert!(read.current());
+    f.store
+        .install_replacement_admission(std::sync::Arc::new(MountedReplacement))
+        .unwrap();
+    assert!(!read.current());
+    assert!(f
+        .store
+        .prepare_native_replacement(read, request())
+        .is_err_and(|e| e.code == "forbidden"));
+    assert!(f
+        .store
+        .native_replacement_origin(&key, command)
+        .is_err_and(|e| e.code == "forbidden"));
+    assert_eq!(
+        preparation_effect_state(&f.store, origin.record_id()),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn mounting_the_session_owner_bars_an_already_reserved_preparation_from_starting() {
+    let (f, _, _, origin, sources) = before_mount();
+    let lease = prepare(&f, &origin, &sources);
+    let read = f
+        .store
+        .native_replacement_preparation_attempt_read(&lease)
+        .unwrap();
+    assert!(read.current());
+    f.store
+        .install_replacement_admission(std::sync::Arc::new(MountedReplacement))
+        .unwrap();
+    assert!(!read.current());
+    assert!(f
+        .store
+        .begin_native_replacement_preparation(&lease, read)
+        .is_err_and(|e| e.code == "forbidden"));
+    assert_eq!(
+        preparation_effect_state(&f.store, origin.record_id()),
+        (1, 0, 0)
+    );
+}
+
 #[test]
 fn preparation_reservation_releases_writer_during_primary_sql_reacquire() {
     let (f, _, _, origin, sources) = setup();

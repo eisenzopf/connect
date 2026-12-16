@@ -154,6 +154,7 @@ impl NativeMediaOrigin {
         }
         let key = self.active_peer_key(live, &metadata);
         let proof = PeerAuthorityGuard {
+            controller_pair: None,
             session_admission: None,
 
             offer_issuer: None,

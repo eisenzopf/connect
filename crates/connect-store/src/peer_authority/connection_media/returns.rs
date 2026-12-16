@@ -219,7 +219,7 @@ impl NativeReturnSelection {
         {
             return Err(Error::forbidden());
         }
-        let context:serde_json::Value=c.query_row("SELECT context_selection_json FROM native_consultation_returns WHERE operation_record_id=?1",[&self.origin.record],|r|r.get::<_,String>(0)).map_err(|_|Error::storage()).and_then(|s|serde_json::from_str(&s).map_err(|_|Error::storage()))?;
+        let context:serde_json::Value=c.query_row("SELECT context_selection_json FROM issued_native_returns WHERE operation_record_id=?1",[&self.origin.record],|r|r.get::<_,String>(0)).map_err(|_|Error::storage()).and_then(|s|serde_json::from_str(&s).map_err(|_|Error::storage()))?;
         let selected_ids = self
             .sources
             .iter()
@@ -240,7 +240,7 @@ impl NativeReturnSelection {
             let ended = if port.get("source_kind").is_some() {
                 Store::recorded_sip_departure(c, port, &self.origin.runtime)?
             } else {
-                c.query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN connections v ON v.id=l.connection_id JOIN connection_offers m ON m.connection_id=v.id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed') AND v.participant_id=?4 AND v.membership_epoch=?5 AND m.runtime_connection_id=?6)",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,self.origin.runtime,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?
+                c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_connections v ON v.id=l.connection_id JOIN current_native_offers m ON m.connection_id=v.id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed') AND v.participant_id=?4 AND v.membership_epoch=?5 AND m.runtime_connection_id=?6)",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,self.origin.runtime,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?
             };
             if !ended {
                 return Err(Error::new(
@@ -300,7 +300,7 @@ impl NativeReturnSelection {
             ));
         }
         for source in &self.sources {
-            let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
+            let revision:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
             if revision >= 9_007_199_254_740_990 {
                 return Err(Error::forbidden());
             }
@@ -346,7 +346,7 @@ fn resolve(
     let mut expires_at = (crate::now() + 5)
         .min(actor.expires_at)
         .min(selection.origin.request.expires_at);
-    let (_original_primary,candidate,context):(String,String,String)=c.query_row("SELECT l.primary_connection_id,l.connection_id,n.context_selection_json FROM native_consultation_returns n JOIN consultation_candidate_bindings l ON l.operation_record_id=n.consultation_record_id WHERE n.operation_record_id=?1",[&selection.origin.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
+    let (_original_primary,candidate,context):(String,String,String)=c.query_row("SELECT l.primary_connection_id,l.connection_id,n.context_selection_json FROM issued_native_returns n JOIN consultation_candidate_bindings l ON l.operation_record_id=n.consultation_record_id WHERE n.operation_record_id=?1",[&selection.origin.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
     let context: serde_json::Value =
         serde_json::from_str(&context).map_err(|_| Error::storage())?;
     let primary =

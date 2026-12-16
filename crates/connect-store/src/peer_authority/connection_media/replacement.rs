@@ -164,7 +164,14 @@ impl NativeReplacementPreparationRead {
         self.expires_at
     }
     pub fn current(&self) -> bool {
-        crate::now() < self.expires_at && self.source.current() && self.retained.current()
+        // This read belongs to the standalone coordinator. A caller can
+        // retain it across mount, so check the shared installation here too.
+        let owner = &self.retained.owner;
+        owner.session_writer.get().is_none()
+            && owner.replacement_admission.get().is_none()
+            && crate::now() < self.expires_at
+            && self.source.current()
+            && self.retained.current()
     }
 }
 /// Immutable source pins, never an owned authority interval.

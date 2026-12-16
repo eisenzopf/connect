@@ -14,6 +14,8 @@ mod installed;
 pub(super) use installed::Record;
 #[path = "close_journal/ordered.rs"]
 mod ordered;
+#[path = "close_journal/status.rs"]
+mod status;
 pub(super) use driver::Command;
 pub(super) use ordered::{Cut, Ordered};
 
@@ -38,6 +40,9 @@ struct Reservation {
     issuer: String,
     epoch: u64,
     options: CloseOptions,
+    // Authenticated protocol of this cut. Absence of a child receipt in
+    // a reservation predating write-before-IO cannot prove non-issuance.
+    end_attempts: EndAttempts,
     // Each operation is the original end of the exact Session generation.
     children: Vec<(String, u64, String)>,
     // Only the original active appearances. No history shares, profile
@@ -46,6 +51,11 @@ struct Reservation {
     tenant_label: String,
     roster: Vec<Member>,
     witness: String,
+}
+
+#[derive(Serialize, Deserialize)]
+enum EndAttempts {
+    BeforeExternalIo,
 }
 
 pub(super) struct Checkpoint<'a> {
@@ -172,6 +182,7 @@ impl Checkpoint<'_> {
             issuer: issuer.into(),
             epoch: plan.scope.epoch,
             options,
+            end_attempts: EndAttempts::BeforeExternalIo,
             children,
             owner: dir.owner_identity.as_str().into(),
             tenant_label: dir.tenant_label.clone(),
@@ -407,6 +418,8 @@ impl Reservation {
     fn release(&self, first: &Fact, row: &Fact) -> Result<Child, Refusal> {
         let body: Body = serde_json::from_slice(&row.body).map_err(|_| Refusal::InvalidRequest)?;
         let id = &body.request.operation_id;
+        // Catalog restores only a verified terminal settlement to this
+        // original form. Never accept an unverified raw settlement.
         if row.tenant_k != first.tenant_k
             || row.conversation_k != first.conversation_k
             || row.subject_kind != SUBJECT_SESSION

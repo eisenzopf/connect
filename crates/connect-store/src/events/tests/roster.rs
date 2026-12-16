@@ -19,7 +19,7 @@ fn trace(sql: &str) {
     let mut reads = READS.get();
     if sql.contains("SELECT p.identity_id,p.participant_id,p.kind,p.role,p.membership_epoch,") {
         reads.rosters += 1;
-    } else if sql.contains("SELECT record_id FROM operations WHERE owner_id=") {
+    } else if sql.contains("SELECT created_at,record_id FROM operations WHERE owner_id=") {
         reads.owners += 1;
     } else if sql.contains("tenant_id,owner_id,digest,intent_json,ledger_version,tombstoned,") {
         reads.operations += 1;
@@ -306,4 +306,66 @@ fn decision_depth_and_cycle_are_bounded_before_rendering_or_publishing_a_page() 
             assert!(f.store.events.snapshots.lock().unwrap().is_empty());
         }
     }
+}
+
+#[test]
+fn journal_originals_share_snapshot_order_and_stay_in_the_issuer_and_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let alice = store.create_identity("alice").unwrap().id;
+    let bob = store.create_identity("bob").unwrap().id;
+    let alice_key = store
+        .issue(&alice, Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let bob_key = store
+        .issue(&bob, Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let _writer = crate::artifacts::bind_test_writer(&store, &[&alice, &bob]);
+    store.load_runtime_memberships().unwrap();
+    let create = |id: &str| {
+        let cmd = Operation::Create {
+            request_id: id.into(),
+            request: connect_protocol::conversations::CreateRequest::persistent(vec![bob.clone()]),
+        };
+        let Outcome::Conversation(room) = store.execute(&alice_key, &cmd).unwrap() else {
+            panic!()
+        };
+        room.id
+    };
+    let first = create("open-first");
+    let _other = create("open-other");
+    let send = Operation::Send {
+        request_id: "send-first".into(),
+        conversation_id: first.clone(),
+        message: MessageDraft::text_all("visible only in the original room"),
+    };
+    store.execute(&alice_key, &send).unwrap();
+    store.execute(&alice_key, &send).unwrap();
+    let capture = |key: &str| {
+        store
+            .conversation_snapshot(
+                key,
+                &first,
+                SnapshotQuery {
+                    page: None,
+                    limit: Some(100),
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .filter_map(|item| match item {
+                SnapshotItem::Operation(op) => Some((op.created_at, op.record_id, op.operation_id)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let seen = capture(&alice_key);
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0] < seen[1]);
+    assert!(seen.iter().any(|v| v.2 == "open-first"));
+    assert!(seen.iter().any(|v| v.2 == "send-first"));
+    assert!(capture(&bob_key).is_empty());
 }

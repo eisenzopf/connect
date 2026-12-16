@@ -1,8 +1,9 @@
 //! Exact private ICE negotiation custody. This module never calls an engine.
 use super::*;
 use crate::protected_sdp::{
-    ice::{evidence, proposal_scope, protect_proposal},
-    vault,
+    ice::{evidence, proposal_scope, protect_proposal, Binding, Evidence},
+    journal::{Address, Change, Receipt, Source, State},
+    offer_scope, Vault,
 };
 use connect_protocol::{provisioning::EndpointTransport, webrtc_ice_restart as wire};
 
@@ -40,126 +41,476 @@ impl NativeStreamLease {
         self.ice_restart.as_ref()
     }
 }
-pub(super) fn load(c: &Connection, record: &str) -> Result<NativeIceRestart> {
-    let held = evidence(c, vault(c)?.as_ref(), record)?;
-    Ok(NativeIceRestart {
-        expected: held.expected,
-        previous: held.previous,
-        proposed: held.proposed,
-        local: held.local,
-        answer: held.answer,
-    })
-}
-
-pub(super) struct Candidate {
-    expected: u64,
-    previous: String,
-    proposed: String,
-    initialize: bool,
-}
-
-// Stage the exact candidate under its original namespace. No logical replay
-// may manufacture a new reference or substitute its own baseline.
-pub(super) fn prepare(
-    c: &Connection,
-    intent: &Intent,
-    record: &str,
-    source: &crate::NativeStreamProjection,
-    tenant: &str,
-    owner: &str,
-    hash: &str,
-) -> Result<(String, Candidate)> {
-    if source.connection.endpoint_transport != EndpointTransport::Webrtc {
-        return Err(Error::new(
-            "unsupported-media-profile",
-            "ICE restart requires the original WebRTC peer",
-        ));
-    }
-    let update = wire::parse_update(&intent.payload)?;
-    let generation = source.connection.connection.generation;
-    let objects = vault(c)?;
-    let current: Option<(u64, String, Option<String>)> = c
-        .query_row(
-            "SELECT ice_generation,remote_offer,last_record_id FROM native_webrtc_ice_state
-         WHERE parent_record_id=?1 AND connection_id=?2 AND connection_generation=?3",
-            params![source.parent_record_id, intent.connection_id, generation],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?;
-    let expected = update.details.expected_ice_generation;
-    if expected != current.as_ref().map_or(0, |entry| entry.0) {
-        return Err(conflict());
-    }
-    let initialize = current.is_none();
-    let previous = if expected == 0 {
-        let original: String = c.query_row(
-            "SELECT json_extract(offer_json,'$.substrate_setup.sdp') FROM connection_offers WHERE connection_id=?1 AND operation_id=?2",
-            params![intent.connection_id,source.parent_operation_id], |r| r.get(0)
-        ).map_err(|_|Error::storage())?;
-        if current.is_some_and(|(_, previous, last)| previous != original || last.is_some()) {
-            return Err(Error::storage());
-        }
-        let remote = source.connection.offer["substrate_setup"]["sdp"]
-            .as_str()
-            .ok_or_else(Error::storage)?;
-        wire::validate_restart_candidate(remote, &update.details.setup.sdp)?;
-        original
-    } else {
-        let (_, previous, last) = current.ok_or_else(Error::storage)?;
-        let held = evidence(c, &objects, &last.ok_or_else(Error::storage)?)?;
-        if held.expected + 1 != expected || held.proposed_ref != previous || held.answer.is_none() {
-            return Err(Error::storage());
-        }
-        wire::validate_restart_candidate(&held.proposed, &update.details.setup.sdp)?;
-        previous
-    };
-    let scope = proposal_scope(
-        tenant,
-        owner,
-        record,
-        hash,
-        &source.parent_record_id,
-        generation,
-    );
-    let (retained, proposed) = protect_proposal(&objects, &scope, intent)?;
-    Ok((
-        retained,
-        Candidate {
-            expected,
-            previous,
-            proposed,
-            initialize,
-        },
-    ))
-}
-
-pub(super) fn accept(
-    c: &Connection,
-    intent: &Intent,
-    record: &str,
-    source: &crate::NativeStreamProjection,
-    candidate: Candidate,
-) -> Result<()> {
-    if candidate.initialize {
-        c.execute("INSERT INTO native_webrtc_ice_state(parent_record_id,connection_id,connection_generation,ice_generation,remote_offer) VALUES(?1,?2,?3,0,?4)", params![source.parent_record_id,intent.connection_id,source.connection.connection.generation,candidate.previous]).map_err(|_|Error::storage())?;
-    }
-    c.execute("INSERT INTO native_webrtc_ice_operations(operation_record_id,parent_record_id,expected_ice_generation,previous_remote_offer,proposed_remote_offer) VALUES(?1,?2,?3,?4,?5)", params![record,source.parent_record_id,candidate.expected,candidate.previous,candidate.proposed]).map_err(|_|Error::storage())?;
-    let held = load(c, record)?;
-    if Some(held.proposed.as_str()) != intent.payload["details"]["setup"]["sdp"].as_str() {
-        return Err(conflict());
-    }
-    Ok(())
-}
 fn sdp(value: &str) -> Result<()> {
     if !value.starts_with("v=0\r\n") || value.len() > wire::MAX_SDP_BYTES || value.contains('\0') {
         return Err(invalid());
     }
     Ok(())
 }
+use crate::runtime_membership::Generation;
+use std::sync::Arc;
+
+impl From<Evidence> for NativeIceRestart {
+    fn from(held: Evidence) -> Self {
+        Self {
+            expected: held.expected,
+            previous: held.previous,
+            proposed: held.proposed,
+            local: held.local,
+            answer: held.answer,
+        }
+    }
+}
+
+fn verify(proof: &PeerAuthorityGuard, membership: &Generation) -> Result<()> {
+    if !proof.current() || !membership.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
+fn lookup(
+    c: &Connection,
+    store: &Store,
+    credential: &str,
+    proof: &PeerAuthorityGuard,
+    objects: &Vault,
+) -> Result<Option<(Arc<Receipt>, Generation)>> {
+    store.require_peer_source(c, proof, credential)?;
+    let actor = actor_from_connection(c, credential)?;
+    let wire = intent(proof)?;
+    if !wire.is_ice_restart() {
+        return Err(Error::forbidden());
+    }
+    let Some(r) = objects.ice.find(&actor.identity_id, &wire.operation_id)? else {
+        return Ok(None);
+    };
+    let b = &r.source.binding;
+    let (scopes, membership) = r.authorize(c, &actor)?;
+    if !store.authority_covers(Store::peer_scopes(proof), &scopes)
+        || objects.ice_peer(credential, proof)? != r.source.peer
+    {
+        return Err(Error::forbidden());
+    }
+    if stored_intent(store, &b.tenant, &b.owner, wire)?.0 != b.digest {
+        return Err(conflict());
+    }
+    verify(proof, &membership)?;
+    Ok(Some((r, membership)))
+}
+
+pub(super) fn record(
+    c: &Connection,
+    store: &Store,
+    credential: &str,
+    proof: &PeerAuthorityGuard,
+) -> Result<Option<OperationRecord>> {
+    let objects = store.ice_vault()?;
+    let Some((r, membership)) = lookup(c, store, credential, proof, &objects)? else {
+        return Ok(None);
+    };
+    let view = r.view()?;
+    verify(proof, &membership)?;
+    Ok(Some(view))
+}
+
+fn announce(store: &Store, r: &Receipt, view: &OperationRecord) {
+    store.announce_runtime_operation(
+        &r.source.binding.owner,
+        &view.operation_id,
+        &view.record_id,
+        view.state.as_str(),
+        view.revision,
+        false,
+    );
+}
+
+pub(super) fn admit(
+    store: &Store,
+    credential: &str,
+    proof: &PeerAuthorityGuard,
+) -> Result<OperationRecord> {
+    let objects = store.ice_vault()?;
+    let wire = intent(proof)?;
+    let c = store.connection()?;
+    if let Some(view) = record(&c, store, credential, proof)? {
+        return Ok(view);
+    }
+    let actor = actor_from_connection(&c, credential)?;
+    let tenant = authority::tenant(&c, &actor)?;
+    let owner = actor.identity_id.clone();
+    if rows::find(&c, &tenant, &owner, &wire.operation_id)?.is_some() {
+        return Err(conflict());
+    }
+    crate::operations::reject_control_id(&c, &actor, &wire.operation_id)?;
+    let parent = store.native_stream_projection_at(&c, &actor, proof)?;
+    if parent.connection.endpoint_transport != EndpointTransport::Webrtc {
+        return Err(Error::new(
+            "unsupported-media-profile",
+            "ICE restart requires the original WebRTC peer",
+        ));
+    }
+    if wire.expected_revision != Some(parent.stream_revision) {
+        return Err(conflict());
+    }
+    let lifetime = parent.connection.session_lifetime.clone();
+    let (resources, parent_expiry) = if let Some(current) = lifetime.ice_parent()? {
+        current
+    } else {
+        // Existing direct native offers retain their original source readers.
+        // A Session-owned peer takes the Rust path above.
+        let (resources,expiry,occupied):(String,i64,bool)=c.query_row(
+            "SELECT resources_json,source_expires_at,EXISTS(SELECT 1 FROM current_native_stream_ops WHERE parent_record_id=?1 AND closed=0)
+             FROM current_native_sources WHERE operation_record_id=?1",[&parent.parent_record_id],
+             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
+        if occupied {
+            return Err(conflict());
+        }
+        (
+            serde_json::from_str(&resources).map_err(|_| Error::storage())?,
+            expiry,
+        )
+    };
+    let runtime = store.require_runtime_owner()?;
+    let d = runtime
+        .session_directories
+        .live(&wire.conversation_id)?
+        .filter(|d| d.current() && !d.closed && d.tenant == tenant)
+        .ok_or_else(Error::forbidden)?;
+    let m = d.resolve(&owner)?;
+    let connection = &parent.connection.connection;
+    if m.member.identity_id != owner
+        || m.member.participant_id != connection.participant_id
+        || m.member.membership_epoch != connection.membership_epoch
+        || !m.member.active
+    {
+        return Err(Error::forbidden());
+    }
+    let membership = runtime.memberships.signal_issuer(
+        &actor,
+        &wire.conversation_id,
+        &wire.session_id,
+        &connection.participant_id,
+        connection.membership_epoch,
+    )?;
+    let address = Address {
+        tenant: d.tenant_k,
+        actor: m.principal_k,
+        conversation: d.conversation_k,
+    };
+    let created = crate::now();
+    let expires = (created + 30).min(proof.expires_at()).min(parent_expiry);
+    if expires <= created {
+        return Err(Error::forbidden());
+    }
+    let record = format!("opr_{}", uuid::Uuid::new_v4());
+    let hash = stored_intent(store, &tenant, &owner, wire)?.0;
+    let generation = connection.generation;
+    let update = wire::parse_update(&wire.payload)?;
+    let expected = update.details.expected_ice_generation;
+    let (previous_scope, previous) = match objects.ice.head(&parent.parent_record_id)? {
+        Some(last) => {
+            let prior = &last.source.binding;
+            if prior.expected + 1 != expected
+                || prior.generation != generation
+                || prior.connection != wire.connection_id
+                || last.source.peer != objects.ice_peer(credential, proof)?
+                || last.source.runtime != store.runtime_epoch()
+                || last.source.core_connection != parent.connection.runtime_connection_id
+            {
+                return Err(conflict());
+            }
+            let held = last.evidence(&objects)?;
+            if held.answer.is_none() {
+                return Err(Error::storage());
+            }
+            wire::validate_restart_candidate(&held.proposed, &update.details.setup.sdp)?;
+            (prior.scope(), prior.proposed.clone())
+        }
+        None => {
+            if expected != 0 {
+                return Err(conflict());
+            }
+            let remote = parent.connection.offer["substrate_setup"]["sdp"]
+                .as_str()
+                .ok_or_else(Error::storage)?;
+            wire::validate_restart_candidate(remote, &update.details.setup.sdp)?;
+            let scope = offer_scope(
+                &owner,
+                &parent.parent_operation_id,
+                &wire.conversation_id,
+                &wire.session_id,
+                &wire.connection_id,
+            );
+            let reference = objects.stage(&scope, remote)?;
+            (scope, reference)
+        }
+    };
+    let scope = proposal_scope(
+        &tenant,
+        &owner,
+        &record,
+        &hash,
+        &parent.parent_record_id,
+        generation,
+    );
+    let (retained, proposed) = protect_proposal(&objects, &scope, wire)?;
+    let source = Source {
+        binding: Binding {
+            tenant,
+            owner,
+            record,
+            digest: hash,
+            parent: parent.parent_record_id,
+            generation,
+            operation: wire.operation_id.clone(),
+            conversation: wire.conversation_id.clone(),
+            session: wire.session_id.clone(),
+            connection: wire.connection_id.clone(),
+            revision: parent.stream_revision,
+            intent: serde_json::from_str(&retained).map_err(|_| Error::storage())?,
+            attempt: None,
+            effect: None,
+            runtime: None,
+            expected,
+            previous,
+            proposed,
+            local: None,
+            answer: None,
+        },
+        parent_operation: parent.parent_operation_id,
+        previous_scope,
+        participant: connection.participant_id.clone(),
+        epoch: connection.membership_epoch,
+        resources,
+        runtime: store.runtime_epoch().into(),
+        core_connection: parent.connection.runtime_connection_id,
+        peer: objects.ice_peer(credential, proof)?,
+        created,
+        expires,
+    };
+    verify(proof, &membership)?;
+    objects
+        .ice
+        .reserve(&source, &lifetime, store.limits().operation_receipts)?;
+    drop(c);
+    let live = membership.clone();
+    let slot = lifetime.clone();
+    let r = objects
+        .ice
+        .admit(store, &objects, source, address, lifetime, move || {
+            live.current() && slot.ice_current() && d.current() && crate::now() < expires
+        })?;
+    let view = r.view()?;
+    announce(store, &r, &view);
+    verify(proof, &membership)?;
+    Ok(view)
+}
+
+fn live(
+    store: &Store,
+    c: &Connection,
+    credential: &str,
+    proof: &PeerAuthorityGuard,
+    r: &Receipt,
+) -> Result<crate::NativeStreamProjection> {
+    let actor = actor_from_connection(c, credential)?;
+    let p = store.native_stream_projection_at(c, &actor, proof)?;
+    let s = &r.source;
+    let b = &s.binding;
+    if s.runtime != store.runtime_epoch()
+        || crate::now() >= s.expires
+        || p.parent_record_id != b.parent
+        || p.connection.connection.generation != b.generation
+        || p.connection.runtime_connection_id != s.core_connection
+        || p.stream_revision != b.revision
+        || p.connection.session_lifetime != r.lifetime
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(p)
+}
+
+pub(super) fn begin(
+    store: &Store,
+    credential: &str,
+    proof: &PeerAuthorityGuard,
+) -> Result<Option<(NativeStreamLease, OperationRecord)>> {
+    let objects = store.ice_vault()?;
+    let c = store.connection()?;
+    let (r, membership) =
+        lookup(&c, store, credential, proof, &objects)?.ok_or_else(Error::forbidden)?;
+    if r.view()?.state != OperationState::Accepted {
+        return Ok(None);
+    }
+    live(store, &c, credential, proof, &r)?;
+    drop(c);
+    let mut state = r.lock()?;
+    if state.status != OperationState::Accepted {
+        return Ok(None);
+    }
+    let s = &r.source;
+    let b = &s.binding;
+    let attempt = format!("sattempt_{}", uuid::Uuid::new_v4().simple());
+    let effect = format!("seffect_{}", uuid::Uuid::new_v4().simple());
+    let held = evidence(&objects, b, &s.previous_scope)?;
+    let expires = s.expires.min(proof.expires_at());
+    let pin = membership.clone();
+    let slot = r.lifetime.clone();
+    r.advance(
+        store,
+        &objects,
+        &mut state,
+        Change::Start {
+            attempt: attempt.clone(),
+            effect: effect.clone(),
+        },
+        move || pin.current() && slot.ice_current() && crate::now() < expires,
+    )?;
+    let view = r.record(&state)?;
+    let lease = NativeStreamLease {
+        record: b.record.clone(),
+        attempt,
+        effect,
+        runtime: s.runtime.clone(),
+        parent: b.parent.clone(),
+        connection: b.connection.clone(),
+        core_connection: s.core_connection.clone(),
+        generation: b.generation,
+        expected_revision: b.revision,
+        expires_at: s.expires,
+        command: Command::Update,
+        requested_revision: Some(b.revision),
+        data_message: None,
+        quality_interval_ms: None,
+        gate_payload: None,
+        capability_payload: None,
+        ice_restart: Some(held.into()),
+    };
+    drop(state);
+    announce(store, &r, &view);
+    verify(proof, &membership)?;
+    Ok(Some((lease, view)))
+}
+
+fn exact(store: &Store, lease: &NativeStreamLease, state: &State) -> Result<()> {
+    let b = &state.binding;
+    if lease.ice_restart.is_none()
+        || store.runtime_epoch() != lease.runtime
+        || b.record != lease.record
+        || b.attempt.as_ref() != Some(&lease.attempt)
+        || b.effect.as_ref() != Some(&lease.effect)
+        || b.runtime.as_ref() != Some(&lease.runtime)
+        || b.parent != lease.parent
+        || b.connection != lease.connection
+        || b.generation != lease.generation
+        || b.revision != lease.expected_revision
+        || state.blocked
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
+pub(super) fn validate(
+    store: &Store,
+    c: &Connection,
+    credential: &str,
+    proof: &PeerAuthorityGuard,
+    lease: Option<&NativeStreamLease>,
+) -> Result<(crate::NativeStreamProjection, i64)> {
+    let objects = store.ice_vault()?;
+    let (r, membership) =
+        lookup(c, store, credential, proof, &objects)?.ok_or_else(Error::forbidden)?;
+    let source = live(store, c, credential, proof, &r)?;
+    let state = r.lock()?;
+    if let Some(lease) = lease {
+        exact(store, lease, &state)?;
+        if state.status != OperationState::Preparing
+            || source.connection.runtime_connection_id != lease.core_connection
+        {
+            return Err(Error::forbidden());
+        }
+    } else if state.status != OperationState::Accepted || state.blocked {
+        return Err(Error::forbidden());
+    }
+    verify(proof, &membership)?;
+    Ok((source, r.source.expires))
+}
+
+pub(super) fn refuse(
+    store: &Store,
+    credential: &str,
+    proof: &PeerAuthorityGuard,
+) -> Result<OperationRecord> {
+    let objects = store.ice_vault()?;
+    let c = store.connection()?;
+    let (r, membership) =
+        lookup(&c, store, credential, proof, &objects)?.ok_or_else(Error::forbidden)?;
+    if r.view()?.state == OperationState::Failed && r.lock()?.attempt_seq.is_none() {
+        return r.view();
+    }
+    live(store, &c, credential, proof, &r)?;
+    drop(c);
+    let mut state = r.lock()?;
+    let pin = membership.clone();
+    let expires = r.source.expires.min(proof.expires_at());
+    r.advance(store, &objects, &mut state, Change::Refused, move || {
+        pin.current() && crate::now() < expires
+    })?;
+    let view = r.record(&state)?;
+    drop(state);
+    announce(store, &r, &view);
+    verify(proof, &membership)?;
+    Ok(view)
+}
+
+pub(super) fn settle(
+    store: &Store,
+    lease: &NativeStreamLease,
+    generation: Option<u64>,
+    uncertain: bool,
+    slot: Option<connect_durable::worker::WriteSlot>,
+) -> Result<OperationRecord> {
+    let objects = store.ice_vault()?;
+    let r = objects.ice.by_record(&lease.record)?;
+    let mut state = r.lock()?;
+    exact(store, lease, &state)?;
+    let change = if uncertain {
+        if state.status.terminal() || state.status == OperationState::Unknown {
+            return r.record(&state);
+        }
+        Change::Uncertain
+    } else if let Some(generation) = generation {
+        let ice = lease.ice_restart.as_ref().ok_or_else(conflict)?;
+        let saved = evidence(&objects, &state.binding, &r.source.previous_scope)?;
+        if saved.answer.is_none()
+            || saved.answer != ice.answer
+            || saved.local != ice.local
+            || saved.proposed != ice.proposed
+            || saved.previous != ice.previous
+            || saved.expected + 1 != generation
+        {
+            return Err(conflict());
+        }
+        if state.status == OperationState::Completed {
+            return r.record(&state);
+        }
+        Change::Committed(generation)
+    } else {
+        if state.status == OperationState::Failed {
+            return r.record(&state);
+        }
+        Change::NoEffect
+    };
+    r.advance_in(store, &objects, &mut state, change, slot, || true)?;
+    let view = r.record(&state)?;
+    drop(state);
+    announce(store, &r, &view);
+    Ok(view)
+}
+
 impl Store {
-    /// Trusted host capture of the actual original peer's descriptions before
-    /// restart IO. This saves historical metadata, never a physical IO grant.
     pub fn capture_native_ice_baseline(
         &self,
         lease: &mut NativeStreamLease,
@@ -172,65 +523,9 @@ impl Store {
         if remote != ice.previous || ice.local.as_deref().is_some_and(|v| v != local) {
             return Err(conflict());
         }
-        // The trusted runtime captures this from the same admitted original
-        // RTC peer under its exclusive slot BEFORE any restart engine IO.
-        // Candidate admission alone never authorizes removing a mapping that
-        // was actually negotiated in this original answer.
         wire::validate_negotiated_offer_change(&ice.previous, local, &ice.proposed)?;
-        let owner = self.require_runtime_owner()?;
-        let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let row = outcomes::exact(&tx, self, lease)?;
-        if !matches!(
-            row.record.state,
-            OperationState::Preparing | OperationState::Unknown
-        ) {
-            return Err(conflict());
-        }
-        let last: Option<String> = tx
-            .query_row(
-                "SELECT last_record_id FROM native_webrtc_ice_state WHERE parent_record_id=?1",
-                [&lease.parent],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        let previous = last
-            .map(|r| load(&tx, &r)?.answer.ok_or_else(Error::storage))
-            .transpose()?;
-        if previous.as_deref().is_some_and(|v| v != local) {
-            return Err(conflict());
-        }
-        let objects = vault(&tx)?;
-        let held = evidence(&tx, &objects, &lease.record)?;
-        if held.previous != remote || held.proposed != ice.proposed {
-            return Err(conflict());
-        }
-        if let Some(prior) = held.local {
-            if prior != local {
-                return Err(conflict());
-            }
-        } else {
-            let reference = objects.stage(&held.local_scope, local)?;
-            if tx.execute("UPDATE native_webrtc_ice_operations SET previous_local_answer=?2 WHERE operation_record_id=?1 AND previous_local_answer IS NULL",params![lease.record,reference]).map_err(|_|Error::storage())? != 1 {
-                return Err(conflict());
-            }
-        }
-        let saved = load(&tx, &lease.record)?;
-        if saved.previous != remote || saved.local.as_deref() != Some(local) {
-            return Err(conflict());
-        }
-        if !owner.current() {
-            return Err(Error::forbidden());
-        }
-        tx.commit().map_err(|_| Error::storage())?;
-        lease.ice_restart = Some(saved);
-        Ok(())
+        self.capture_ice(lease, local, false)
     }
-    /// Trusted host capture of the actual gathered answer. Call before reply
-    /// delivery; a lost observer can read this exact answer without new IO.
-    /// It is not evidence of nominated ICE, media readiness or completion.
     pub fn capture_native_ice_answer(
         &self,
         lease: &mut NativeStreamLease,
@@ -242,78 +537,70 @@ impl Store {
         if ice.answer.as_deref().is_some_and(|v| v != answer) {
             return Err(conflict());
         }
-        let owner = self.require_runtime_owner()?;
-        let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        let row = outcomes::exact(&tx, self, lease)?;
+        self.capture_ice(lease, answer, true)
+    }
+    fn capture_ice(&self, lease: &mut NativeStreamLease, text: &str, answer: bool) -> Result<()> {
+        let objects = self.ice_vault()?;
+        let r = objects.ice.by_record(&lease.record)?;
+        let mut state = r.lock()?;
+        exact(self, lease, &state)?;
         if !matches!(
-            row.record.state,
+            state.status,
             OperationState::Preparing | OperationState::Unknown
         ) {
             return Err(conflict());
         }
-        let objects = vault(&tx)?;
-        let held = evidence(&tx, &objects, &lease.record)?;
-        if held.local != ice.local || held.local.is_none() || held.proposed != ice.proposed {
+        let ice = lease.ice_restart.as_ref().ok_or_else(conflict)?;
+        let mut held = evidence(&objects, &state.binding, &r.source.previous_scope)?;
+        if held.previous != ice.previous
+            || held.proposed != ice.proposed
+            || (answer && held.local != ice.local)
+        {
             return Err(conflict());
         }
-        if let Some(prior) = held.answer {
-            if prior != answer {
+        if !answer {
+            if let Some(prior) = objects.ice.head(&lease.parent)? {
+                if prior.evidence(&objects)?.answer.as_deref() != Some(text) {
+                    return Err(conflict());
+                }
+            }
+        }
+        let (saved, scope) = if answer {
+            (&held.answer, &held.answer_scope)
+        } else {
+            (&held.local, &held.local_scope)
+        };
+        if let Some(prior) = saved {
+            if prior != text {
                 return Err(conflict());
             }
         } else {
-            let reference = objects.stage(&held.answer_scope, answer)?;
-            if tx.execute("UPDATE native_webrtc_ice_operations SET answer_sdp=?2 WHERE operation_record_id=?1 AND answer_sdp IS NULL",params![lease.record,reference]).map_err(|_|Error::storage())? != 1 {
-                return Err(conflict());
-            }
+            let reference = objects.stage(scope, text)?;
+            let change = if answer {
+                Change::Answer(reference)
+            } else {
+                Change::Baseline(reference)
+            };
+            r.advance(self, &objects, &mut state, change, || true)?;
+            held = evidence(&objects, &state.binding, &r.source.previous_scope)?;
         }
-        let saved = load(&tx, &lease.record)?;
-        if saved.answer.as_deref() != Some(answer) || saved.local != ice.local {
-            return Err(conflict());
-        }
-        if !owner.current() {
-            return Err(Error::forbidden());
-        }
-        tx.commit().map_err(|_| Error::storage())?;
-        lease.ice_restart = Some(saved);
+        lease.ice_restart = Some(held.into());
         Ok(())
     }
-    /// Reauthorize the original request and its current audience before reading
-    /// private negotiation metadata. No source/attempt is created on replay.
+    /// Successful disclosure requires the same signed owner, exact request,
+    /// current credential and original membership through the read.
     pub fn native_ice_answer_with_peer(
         &self,
         credential: &str,
         proof: &PeerAuthorityGuard,
     ) -> Result<Option<String>> {
-        if !intent(proof)?.is_ice_restart() {
-            return Err(Error::forbidden());
-        }
+        let objects = self.ice_vault()?;
         let c = self.connection()?;
-        let row = checked_row(&c, self, credential, proof)?;
-        let saved = load(&c, &row.record.record_id)?;
-        self.require_peer_source(&c, proof, credential)?;
-        Ok(saved.answer)
+        let (r, membership) =
+            lookup(&c, self, credential, proof, &objects)?.ok_or_else(Error::forbidden)?;
+        drop(c);
+        let answer = r.evidence(&objects)?.answer;
+        verify(proof, &membership)?;
+        Ok(answer)
     }
-}
-pub(super) fn complete(c: &Connection, lease: &NativeStreamLease, generation: u64) -> Result<()> {
-    let ice = lease.ice_restart.as_ref().ok_or_else(conflict)?;
-    let saved = evidence(c, vault(c)?.as_ref(), &lease.record)?;
-    if generation != ice.expected + 1
-        || saved.expected != ice.expected
-        || saved.previous != ice.previous
-        || saved.proposed != ice.proposed
-        || saved.local != ice.local
-        || saved.answer != ice.answer
-        || saved.answer.is_none()
-    {
-        return Err(conflict());
-    }
-    c.execute("UPDATE native_webrtc_ice_operations SET committed=1 WHERE operation_record_id=?1 AND committed=0",[&lease.record]).map_err(|_|Error::storage())?;
-    let changed=c.execute("UPDATE native_webrtc_ice_state SET ice_generation=?2,remote_offer=?3,last_record_id=?4 WHERE parent_record_id=?1 AND ice_generation=?5 AND remote_offer=?6",params![lease.parent,generation,saved.proposed_ref,lease.record,ice.expected,saved.previous_ref]).map_err(|_|Error::storage())?;
-    if changed != 1 {
-        return Err(conflict());
-    }
-    Ok(())
 }

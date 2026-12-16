@@ -18,7 +18,7 @@ struct Appender<Entry> {
 /// durable crate need not depend on that writer or copy its entry format.
 #[derive(Clone)]
 pub struct TransitionJournal {
-    pub(crate) register: fn(&Connection) -> bool,
+    pub(crate) register: Arc<dyn Fn(&Connection) -> bool + Send + Sync>,
     conversation: fn(&Connection, i64) -> Result<Option<String>>,
     append: Arc<dyn Any + Send + Sync>,
     pub(crate) movement: bool,
@@ -41,7 +41,7 @@ impl TransitionJournal {
         bytes: fn(&Entry) -> usize,
     ) -> Self {
         Self {
-            register,
+            register: Arc::new(register),
             conversation,
             append: Arc::new(Appender {
                 write,
@@ -54,6 +54,17 @@ impl TransitionJournal {
             capacity: None,
             ending: None,
         }
+    }
+
+    /// Install the host's connection-local bindings after the journal guard.
+    /// Runs once when the ordered writer opens, before any jobs can append.
+    pub fn with_writer_setup(
+        mut self,
+        setup: impl Fn(&Connection) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let register = self.register;
+        self.register = Arc::new(move |c| register(c) && setup(c));
+        self
     }
 
     /// Register the installed Store's sealed owner projection. A native
@@ -162,7 +173,10 @@ impl Tx<'_> {
                     .iter()
                     .map(append.bytes)
                     .fold(self.bytes, usize::saturating_add);
-                Ok(())
+                match self.record_ordinary(count as u64) {
+                    Ok(()) => Ok(()),
+                    Err(error) => self.poison(error),
+                }
             }
             Ok(_) => self.poison(Error::Conflict("journal ID already in use")),
             Err(err) => self.poison(err),

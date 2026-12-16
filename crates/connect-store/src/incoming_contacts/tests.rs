@@ -13,10 +13,14 @@ struct F {
 }
 impl F {
     fn new() -> Self {
+        Self::opening(|_, _, _| {})
+    }
+    fn opening(bind: impl FnOnce(&Store, &str, &str)) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let s = Store::initialize(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap();
         let owner = s.create_identity("root").unwrap().id;
         let peer = s.create_identity("peer").unwrap().id;
+        bind(&s, &owner, &peer);
         let root = s
             .issue(&owner, Scope::operator(), crate::now() + 600)
             .unwrap()
@@ -96,6 +100,45 @@ impl F {
             .query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0))
             .unwrap()
     }
+}
+#[test]
+fn incoming_voice_binds_the_current_journal_credential_to_the_account_owner() {
+    let mut writer = None;
+    let f = F::opening(|store, owner, peer| {
+        writer = Some(crate::artifacts::bind_test_writer(store, &[owner, peer]));
+    });
+    let _writer = writer.unwrap();
+    let wrong =
+        f.s.issue(&f.peer, Scope::operator(), crate::now() + 600)
+            .unwrap()
+            .id;
+    let mut capture = f.proof("incoming-voice", "call");
+    capture.source.kind = IncomingContactKind::Voice;
+    capture.source.provider = "vapi";
+    capture.payload = json!({"kind":"voice","provider_id":"call"});
+    let hold = f.save(&capture).unwrap();
+    assert_eq!(f.save(&capture).unwrap(), hold);
+    assert_eq!(f.count("incoming_contact_audit"), 1);
+    assert_eq!(f.count("main.credentials"), 0);
+    let audit = |actor: &str, credential: &str, at: i64| {
+        f.s.connection().unwrap().execute(
+            "INSERT INTO incoming_contact_audit(hold_id,event_type,actor_identity_id,actor_credential_id,created_at)
+             VALUES(?1,'held',?2,?3,?4)",
+            params![hold, actor, credential, at],
+        )
+    };
+    assert!(audit(&f.owner, &wrong, crate::now()).is_err());
+    assert!(audit(&f.peer, &wrong, crate::now()).is_err());
+    assert!(audit(&f.owner, "missing", crate::now()).is_err());
+    assert!(audit(&f.owner, &f.root, crate::now() + 601).is_err());
+    f.s.reject_incoming_contact(&f.root, "decline", &hold, 0, "Unresolved ambiguity")
+        .unwrap();
+    let actor = f.s.revalidate(&f.root).unwrap();
+    f.s.revoke(&actor, &f.root).unwrap();
+    assert!(audit(&f.owner, &f.root, crate::now()).is_err());
+    assert!(f.save(&capture).is_err());
+    assert_eq!(f.count("incoming_contact_rejections"), 1);
+    assert_eq!(f.count("incoming_contact_audit"), 2);
 }
 #[test]
 fn account_custody_holding_is_private_and_does_not_create_communication() {

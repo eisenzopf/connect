@@ -66,10 +66,16 @@ mod tests {
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let wait = connect_store::AuthorityWait::new(Duration::ZERO);
         let stop = tokio_util::sync::CancellationToken::new();
-        let result = super::super::admission::read_busy(deadline, &wait, stop.cancelled(), || {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            std::future::ready(Ok(()))
-        })
+        let result = super::super::admission::read_busy(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            deadline,
+            &wait,
+            stop.cancelled(),
+            || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::future::ready(Ok(()))
+            },
+        )
         .await;
         assert_eq!(result.unwrap_err().code, "timeout");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);

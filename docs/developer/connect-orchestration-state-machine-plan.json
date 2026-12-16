@@ -2412,10 +2412,12 @@
         "decision_dependency": null,
         "production_bindings": [
           {
-            "path": "crates/connect-store/src/transitions/handoff_source/owned.rs",
-            "symbol": "digest(&handoff_model::admission(incarnation))",
+            "stable_path": "crates/connect-store/src/transitions/handoff_source/owned.rs",
+            "stable_symbol": "digest(&handoff_model::admission(incarnation))",
+            "path": "crates/connect-store/src/transitions/handoff_control.rs",
+            "symbol": "digest(&handoff_model::admission(id))",
             "boundary": "Signed native Session owner admission",
-            "entry_point": "The normal handoff command records the selected model version, SHA-256, Store schema and owner incarnation when it admits the original."
+            "entry_point": "The installed handoff command binds the selected model version, SHA-256, Store schema and owner incarnation to the original native control admission in the journal."
           },
           {
             "path": "crates/connect-store/src/transitions/handoff_model.rs",
@@ -2762,7 +2764,8 @@
           },
           {
             "path": "crates/connect-service/src/canonical_replacement/public_video/ready.rs",
-            "symbol": "root.handle.freeze_receive_drain",
+            "stable_symbol": "root.handle.freeze_receive_drain",
+            "symbol": ".freeze_receive_drain(",
             "boundary": "Original B Ready with connect/receiver-overlap/2 selected",
             "entry_point": "The signed Ready freezes the presented track set and a 500 ms drain capped by the grant, and starts the bounded takeover watcher."
           },
@@ -10714,10 +10717,10 @@
     "alignment": "connect-contract-master.html",
     "findings": "connect-contract-gaps.json",
     "sdk_paths": "connect-sdk-routes.json",
-    "alignment_status": "53 tracked findings. 19 corrected at source (ALIGN-001, ALIGN-003, ALIGN-005, ALIGN-006, ALIGN-007, ALIGN-009, ALIGN-010, ALIGN-014, ALIGN-031, ALIGN-032, ALIGN-038, ALIGN-039, ALIGN-040, ALIGN-042, ALIGN-043, ALIGN-044, ALIGN-047, ALIGN-048, ALIGN-053). 34 still require changes or verification, including 7 P1. No gate change.",
+    "alignment_status": "53 tracked findings. 43 corrected at source. 10 remain open, including 3 P1s. Combined verification is in progress. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "60088511abb55019b0a3e387fd13b2835b8020cc452027e0e118d844763c9f34",
+    "validation_requirements_sha256": "cfa5e8714c8069d3c11b56d3009ce0b1baaaa9d6d344e2f03f4d00ab618c00be",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",

@@ -47,6 +47,8 @@ fn movement_inbox_checks_the_original_appearance_and_both_current_grants() {
     c.execute_batch(
         "CREATE TABLE connections(id,session_id);
          CREATE TABLE connection_offers(connection_id,offer_json);
+         CREATE TEMP VIEW current_native_connections AS SELECT * FROM main.connections;
+         CREATE TEMP VIEW current_native_offers AS SELECT * FROM main.connection_offers;
          CREATE TABLE consultation_candidate_bindings(connection_id,audience_json);",
     )
     .unwrap();

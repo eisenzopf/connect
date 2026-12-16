@@ -1,6 +1,9 @@
 //! Never park the role coordinator behind an authority reader that needs it.
+use crate::canonical_consultation::MovementWait;
 use connect_protocol::{Error, Result};
-use std::{future::Future, time::Duration};
+use std::future::Future;
+#[cfg(test)]
+use std::time::Duration;
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
 
@@ -31,8 +34,9 @@ pub(super) fn core_plan_error(
 }
 
 /// Only fresh, effect-free metadata belongs in this closure. A refused read
-/// releases the coordinator and every partial reader before the next poll.
+/// releases the coordinator and every partial reader before waiting for a release.
 pub(super) async fn read<'a, T, F, Fut>(
+    mut events: MovementWait<'_>,
     roles: &'a Mutex<()>,
     stop: &CancellationToken,
     until: tokio::time::Instant,
@@ -43,6 +47,7 @@ where
     Fut: Future<Output = Result<T>>,
 {
     loop {
+        events.arm()?;
         if stop.is_cancelled() {
             return Err(Error::forbidden());
         }
@@ -60,7 +65,7 @@ where
         if tokio::time::Instant::now() >= until {
             return Err(busy());
         }
-        match current().await {
+        match events.turn(current()).await {
             Ok(value) => {
                 if stop.is_cancelled() {
                     return Err(Error::forbidden());
@@ -80,7 +85,7 @@ where
                 tokio::select! { biased;
                     _ = stop.cancelled() => return Err(Error::forbidden()),
                     _ = tokio::time::sleep_until(until) => return Err(error),
-                    _ = tokio::time::sleep(Duration::from_millis(20)) => {},
+                    _ = events.changed(true) => {},
                 }
             }
             Err(error) => return Err(error),
@@ -153,6 +158,7 @@ mod tests {
         let stop = CancellationToken::new();
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let work = read(
+            MovementWait::Inject(true),
             &roles,
             &stop,
             tokio::time::Instant::now() + Duration::from_secs(1),
@@ -166,7 +172,6 @@ mod tests {
             },
         );
         let observer = async {
-            tokio::task::yield_now().await;
             let _available = tokio::time::timeout(Duration::from_millis(10), roles.lock())
                 .await
                 .unwrap();
@@ -195,23 +200,29 @@ mod tests {
             let attempted = tokio::sync::Notify::new();
             let calls = AtomicUsize::new(0);
             let cutoff = tokio::time::Instant::now() + Duration::from_secs(1);
-            let work = read(&roles, &stop, cutoff, || async {
-                assert!(
-                    tokio::time::Instant::now() < cutoff,
-                    "same original interval"
-                );
-                let reader = store.try_acquire_authority(std::slice::from_ref(&read_scope))?;
-                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                    attempted.notify_one();
-                    // This actual partial Reader is owned by this failed
-                    // metadata future. It and the coordinator must both drop
-                    // before the existing twenty-millisecond retry pause.
-                    let _partial = reader;
-                    Err(core_plan_error(StreamControlError::MetadataBusy.into()))
-                } else {
-                    Ok(reader)
-                }
-            });
+            let work = read(
+                MovementWait::Inject(true),
+                &roles,
+                &stop,
+                cutoff,
+                || async {
+                    assert!(
+                        tokio::time::Instant::now() < cutoff,
+                        "same original interval"
+                    );
+                    let reader = store.try_acquire_authority(std::slice::from_ref(&read_scope))?;
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        attempted.notify_one();
+                        // This actual partial Reader is owned by this failed
+                        // metadata future. It and the coordinator must both drop
+                        // before waiting for the next release.
+                        let _partial = reader;
+                        Err(core_plan_error(StreamControlError::MetadataBusy.into()))
+                    } else {
+                        Ok(reader)
+                    }
+                },
+            );
             let observe = async {
                 attempted.notified().await;
                 let role = tokio::time::timeout_at(cutoff, roles.lock())
@@ -254,6 +265,7 @@ mod tests {
         let stop = CancellationToken::new();
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let result = read(
+            MovementWait::Inject(true),
             &roles,
             &stop,
             tokio::time::Instant::now() + Duration::from_secs(1),
@@ -268,6 +280,7 @@ mod tests {
         assert!(roles.try_lock().is_ok());
         stop.cancel();
         let result = read(
+            MovementWait::Inject(true),
             &roles,
             &stop,
             tokio::time::Instant::now() + Duration::from_secs(1),
@@ -280,6 +293,7 @@ mod tests {
         .await;
         assert_eq!(result.err().unwrap().code, "forbidden");
         let result = read(
+            MovementWait::Inject(true),
             &roles,
             &CancellationToken::new(),
             tokio::time::Instant::now(),
@@ -303,10 +317,16 @@ mod tests {
         let stop = CancellationToken::new();
         let calls = AtomicUsize::new(0);
         let cutoff = tokio::time::Instant::now() + Duration::from_millis(70);
-        let result = read(&roles, &stop, cutoff, || async {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Err::<(), _>(core_plan_error(StreamControlError::MetadataBusy.into()))
-        })
+        let result = read(
+            MovementWait::Inject(true),
+            &roles,
+            &stop,
+            cutoff,
+            || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err::<(), _>(core_plan_error(StreamControlError::MetadataBusy.into()))
+            },
+        )
         .await;
         assert_eq!(result.err().unwrap().code, "authority-busy");
         assert!(calls.load(Ordering::SeqCst) > 1);
@@ -329,6 +349,7 @@ mod tests {
             let original = std::sync::Mutex::new(Some(mapped));
             calls.store(0, Ordering::SeqCst);
             let result = read(
+                MovementWait::Inject(true),
                 &roles,
                 &stop,
                 tokio::time::Instant::now() + Duration::from_secs(1),
@@ -367,16 +388,22 @@ mod tests {
         tokio::time::sleep_until(original_until).await;
         drop(writer);
         let entered = std::sync::atomic::AtomicUsize::new(0);
-        let result = read(&roles, &stop, original_until, || async {
-            entered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            store.acquire_authority(
-                &[
-                    AuthorityScope::identity("original-preparation-owner", AuthorityMode::Read)
-                        .unwrap(),
-                ],
-                &AuthorityWait::new(Duration::from_secs(1)),
-            )
-        })
+        let result = read(
+            MovementWait::Inject(true),
+            &roles,
+            &stop,
+            original_until,
+            || async {
+                entered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                store.acquire_authority(
+                    &[
+                        AuthorityScope::identity("original-preparation-owner", AuthorityMode::Read)
+                            .unwrap(),
+                    ],
+                    &AuthorityWait::new(Duration::from_secs(1)),
+                )
+            },
+        )
         .await;
         assert!(result.is_err());
         assert_eq!(entered.load(std::sync::atomic::Ordering::Relaxed), 0);
@@ -401,6 +428,7 @@ mod tests {
         stop.cancel();
         let entered = std::sync::atomic::AtomicUsize::new(0);
         let result = read(
+            MovementWait::Inject(true),
             &roles,
             &stop,
             tokio::time::Instant::now() + Duration::from_secs(1),

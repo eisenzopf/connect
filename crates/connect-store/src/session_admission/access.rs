@@ -227,18 +227,30 @@ impl Store {
         let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let (directory, guard, gateway) = self.session_inputs(cid, request, &wait)?;
         let owner = self.require_runtime_owner()?;
-        let db = self.try_connection_with_wait(&wait)?;
-        let metadata = crate::authority_facts::steady(&db, |c| {
-            crate::peer_credentials::credential_metadata(c, credential)
-        })?;
-        drop(db);
+        let resident = owner
+            .session_writer
+            .get()
+            .map(|binding| binding.direct.session_caller(self, credential))
+            .transpose()?
+            .flatten();
+        let (metadata, witness) = match resident {
+            Some(current) => current,
+            None => {
+                let db = self.try_connection_with_wait(&wait)?;
+                crate::authority_facts::steady(&db, |c| {
+                    let metadata = crate::peer_credentials::credential_metadata(c, credential)?;
+                    let witness =
+                        crate::peer_authority::credential_witness::session_http(&owner, &metadata)?;
+                    Ok((metadata, witness))
+                })?
+            }
+        };
         match purpose {
             HttpSession::Command(command) => {
                 directory.command(&metadata, gateway.as_ref().map_or(command, |g| &g.request))?;
             }
             HttpSession::Target(scope) => metadata.actor.require(scope)?,
         }
-        let witness = crate::peer_authority::credential_witness::session_http(&owner, &metadata)?;
         wait.check()?;
         // Release admission readers before the physical join. Credential
         // and directory witnesses remain live through the final check.
@@ -265,6 +277,87 @@ impl Store {
             credential,
             &request.conversation_id,
             HttpSession::Command(request),
+        )
+    }
+
+    /// Return a fresh, authorized audience for a journaled close. The
+    /// Conversation owner supplies the immutable receipt and issuer epoch.
+    pub fn runtime_close_status(
+        &self,
+        credential: &str,
+        claim: &PeerOperationClaim,
+        original: &str,
+        cid: &str,
+        peer: Option<&PeerAuthorityGuard>,
+        http: Option<&crate::RuntimeHttpCredential>,
+    ) -> Result<(
+        RuntimeSessionAdmission,
+        connect_protocol::conversations::Conversation,
+    )> {
+        let proof =
+            if let Some(peer) = peer {
+                if http.is_some() {
+                    return Err(Error::forbidden());
+                }
+                self.held_runtime_scope(credential, peer, cid, None,
+                |command| matches!(command, crate::PeerCommand::Operation(held) if held == claim))?
+            } else if let Some(grant) = http {
+                let metadata = grant.current_metadata(self)?;
+                if metadata.actor.credential_id != credential {
+                    return Err(Error::forbidden());
+                }
+                metadata.actor.require("operation.get")?;
+                let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+                let (directory, guard) = self.hold_runtime_directory(cid, &wait)?;
+                wait.check()?;
+                RuntimeSessionAdmission::bind(
+                    directory,
+                    metadata,
+                    grant.witness(),
+                    guard,
+                    None,
+                    None,
+                    None,
+                )?
+            } else {
+                self.admit_session_http(credential, cid, HttpSession::Target("operation.get"))?
+            };
+        proof.authorize_close_status(&proof.actor, claim, original)?;
+        let close = self.session_media()?.conversation_close(cid)?;
+        let view = proof.closed_conversation(close)?;
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        Ok((proof, view))
+    }
+
+    /// Reuse only this invocation's live HTTP authentication. The directory
+    /// still owns the current issuer, participant and membership epoch.
+    pub fn runtime_http_session_get(
+        &self,
+        admission: &crate::RuntimeHttpCredential,
+        credential: &str,
+        claim: &PeerOperationClaim,
+        conversation: &str,
+        session: &str,
+    ) -> Result<RuntimeSessionAdmission> {
+        require_get(claim, conversation, session)?;
+        let metadata = admission.current_metadata(self)?;
+        if metadata.actor.credential_id != credential {
+            return Err(Error::forbidden());
+        }
+        metadata.actor.require("operation.get")?;
+        let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        let (directory, guard) = self.hold_runtime_directory(conversation, &wait)?;
+        wait.check()?;
+        RuntimeSessionAdmission::bind(
+            directory,
+            metadata,
+            admission.witness(),
+            guard,
+            None,
+            None,
+            None,
         )
     }
 
@@ -413,4 +506,84 @@ impl RuntimeSessionAdmission {
         }
         require_target_scope(claim, cid, sid)
     }
+}
+
+#[test]
+fn installed_http_get_includes_admission_and_rejects_a_revoked_witness_without_sql() {
+    use connect_protocol::{conversations::CreateRequest, Limits, Operation, Outcome};
+    use std::cell::Cell;
+    thread_local! { static SQL: Cell<usize> = const { Cell::new(0) }; }
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::initialize(&dir.path().join("authority.sqlite3"), Limits::default()).unwrap();
+    let owner = store.create_identity("owner").unwrap().id;
+    let peer = store.create_identity("peer").unwrap().id;
+    let issue = || {
+        store
+            .issue(&owner, crate::Scope::operator(), crate::now() + 600)
+            .unwrap()
+    };
+    let admin = issue();
+    let reader = issue();
+    let _writer = crate::artifacts::bind_test_writer(&store, &[&owner, &peer]);
+    let command = Operation::Create {
+        request_id: "room-open".into(),
+        request: CreateRequest::persistent(vec![peer]),
+    };
+    let Outcome::Conversation(room) = store.execute(&admin.id, &command).unwrap() else {
+        panic!()
+    };
+    let participant = room
+        .participants
+        .iter()
+        .find(|p| p.identity_id == owner)
+        .unwrap();
+    let claim = PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: "invite".into(),
+        },
+        conversation_id: Some(room.id.clone()),
+        session_id: Some("session".into()),
+        connection_id: None,
+    };
+    let actor = store.authenticate(&admin.token).unwrap();
+    let directory = store.runtime_session_directory(&room.id).unwrap();
+    store
+        .connection()
+        .unwrap()
+        .trace(Some(|_| SQL.set(SQL.get() + 1)));
+    SQL.set(0);
+    let get = |token: &crate::RuntimeHttpCredential| {
+        store.runtime_http_session_get(token, &reader.id, &claim, &room.id, "session")
+    };
+    for _ in 0..2 {
+        let (_, token) = store.admit_http_credential(&reader.token).unwrap();
+        assert_eq!(
+            get(&token.unwrap()).unwrap().member.participant_id,
+            participant.participant_id
+        );
+        let by_id = store
+            .runtime_session_get_member(&reader.id, &claim, &room.id, "session", None)
+            .unwrap();
+        assert!(by_id.current());
+        assert_eq!(by_id.member.participant_id, participant.participant_id);
+    }
+    let (_, token) = store.admit_http_credential(&reader.token).unwrap();
+    let held = token.unwrap();
+    assert!(directory.current());
+    assert_eq!(
+        SQL.get(),
+        0,
+        "resident bearer, exact issuer and room checks must all be in memory"
+    );
+    store.revoke(&actor, &reader.id).unwrap();
+    SQL.set(0);
+    assert!(get(&held).is_err());
+    assert_eq!(
+        SQL.get(),
+        0,
+        "loss of authority must invalidate a retained witness immediately"
+    );
+    store.connection().unwrap().trace(None);
+    assert!(store.admit_http_credential(&reader.token).is_err());
 }

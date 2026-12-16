@@ -125,7 +125,13 @@ impl Store {
                         .next()
                         .and_then(|s| s.strip_prefix("conversation-journal:"))
                         .ok_or_else(Error::forbidden)?;
-                    let sequence:u64=tx.query_row("SELECT sequence FROM visible_journal WHERE id=?1 AND recipient=?2 AND conversation_id=?3 AND source_id=?4",params![event,actor.identity_id,session.conversation_id,source.source_id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+                    let sequence = crate::context::task_rank(
+                        &tx,
+                        &actor,
+                        &session.conversation_id,
+                        event,
+                        &source.source_id,
+                    )?;
                     crate::context::authorize_export_event(
                         &tx,
                         &actor,

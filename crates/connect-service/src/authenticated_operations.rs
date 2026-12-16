@@ -26,6 +26,9 @@ impl Service {
         if binding.is_some_and(|binding| !binding.matches(principal)) {
             return Err(Error::forbidden());
         }
+        if let Some((binding, grant)) = binding.and_then(|b| b.http.as_ref().map(|g| (b, g))) {
+            return binding.check_http_metadata(grant.current_metadata(&self.store)?, principal);
+        }
         let binding = binding.cloned();
         let principal = principal.clone();
         let store = self.store.clone();

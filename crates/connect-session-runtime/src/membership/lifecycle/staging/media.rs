@@ -77,12 +77,12 @@ impl Session {
     }
     /// Bind an explicit end to the live roster and physical incarnation.
     /// Only this proposal may clear the terminal fence after its receipt.
-    pub fn fence_staged_end(
+    pub fn reserve_staged_end(
         &mut self,
         stamp: &MembershipStamp,
         actor: &Actor,
         expected: Option<u64>,
-    ) -> Result<(EndTurn, Vec<Effect>), Refusal> {
+    ) -> Result<EndTurn, Refusal> {
         self.with_membership(|owner, s| {
             if stamp.issuer() != &actor.identity
                 || s.owner_tick() >= stamp.deadline()
@@ -114,11 +114,28 @@ impl Session {
             {
                 return Err(Refusal::WrongState);
             }
+            if proposal.issuing_end {
+                return Err(Refusal::Unavailable);
+            }
+            proposal.issuing_end = true;
+            Ok(turn)
+        })
+    }
+
+    /// Consume the selected end only after the physical issue is durable.
+    pub fn fence_staged_end(&mut self, stamp: &MembershipStamp) -> Result<Vec<Effect>, Refusal> {
+        self.with_membership(|owner, s| {
+            let proposal = owner.exact(stamp)?;
+            proposal.check_base(s)?;
+            if !proposal.issuing_end || stamp.end_issue().is_none() || proposal.submitted {
+                return Err(Refusal::WrongState);
+            }
+            proposal.issuing_end = false;
             let token = Arc::new(());
             proposal.end_fence = Some(token.clone());
             let effects = s.end();
             s.terminal_commit = Some(token);
-            Ok((turn, effects))
+            Ok(effects)
         })
     }
 

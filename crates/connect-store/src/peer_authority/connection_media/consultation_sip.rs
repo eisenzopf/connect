@@ -86,15 +86,15 @@ impl Store {
         let text = |key: &str| binding[key].as_str().ok_or_else(Error::storage);
         match snapshot {
             SipSnapshot::InitialSip { .. } => c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM initial_telephone_operations n JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.parent_kind='invitation' AND a.accepted=1 AND a.acceptance_kind='public-session')",
+                "SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.parent_kind='invitation' AND a.accepted=1 AND a.acceptance_kind='public-session')",
                 [text("record_id")?], |r|r.get(0),
             ).map_err(|_| Error::storage()),
             SipSnapshot::PrivateInitialSip { consultation_record_id, .. } => c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM initial_telephone_operations n
-                 JOIN operations child ON child.record_id=n.operation_record_id
-                 JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
-                 JOIN initial_telephone_private_acceptances own ON own.operation_record_id=n.operation_record_id
-                 JOIN sip_consultation_reservations reserved ON reserved.operation_record_id=n.parent_record_id AND reserved.connection_id=child.connection_id
+                "SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n
+                 JOIN private_execution_operations child ON child.record_id=n.operation_record_id
+                 JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
+                 JOIN issued_initial_telephone_private_acceptances own ON own.operation_record_id=n.operation_record_id
+                 JOIN issued_sip_consultation_reservations reserved ON reserved.operation_record_id=n.parent_record_id AND reserved.connection_id=child.connection_id
                  WHERE n.operation_record_id=?1 AND n.parent_kind='consultation' AND n.parent_record_id=?2
                  AND child.connection_id=?3 AND n.runtime_connection_id=?4 AND n.sip_call_id=?5
                  AND a.accepted=1 AND a.acceptance_kind='private-connection' AND a.acceptance_record_id=n.operation_record_id
@@ -127,7 +127,7 @@ impl Store {
         let epoch = binding["membership_epoch"]
             .as_u64()
             .ok_or_else(Error::storage)?;
-        let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND participant_id=?2 AND membership_epoch=?3 AND identity_id=?4 AND endpoint_id=?5 AND (observed_runtime_id=?6 OR observed_runtime_id IS NULL) AND generation>=?7 AND state IN ('retired','failed'))",params![snapshot.connection_id(),text("participant_id")?,epoch,text("identity_id")?,text("endpoint_id")?,runtime,generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND participant_id=?2 AND membership_epoch=?3 AND identity_id=?4 AND endpoint_id=?5 AND (observed_runtime_id=?6 OR observed_runtime_id IS NULL) AND generation>=?7 AND state IN ('retired','failed'))",params![snapshot.connection_id(),text("participant_id")?,epoch,text("identity_id")?,text("endpoint_id")?,runtime,generation],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Ok(false);
         }
@@ -136,13 +136,13 @@ impl Store {
                 if generation != 1 || !Self::initial_sip_snapshot_kind_matches(c, binding)? {
                     return Ok(false);
                 }
-                c.query_row("SELECT EXISTS(SELECT 1 FROM initial_telephone_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND o.connection_id=?2 AND n.attempt_runtime=?3 AND n.runtime_connection_id=?4 AND n.sip_call_id=?5 AND n.signaling_started=1 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NOT NULL)",params![text("record_id")?,text("connection_id")?,runtime,text("runtime_connection_id")?,text("sip_call_id")?],|r|r.get(0)).map_err(|_|Error::storage())
+                c.query_row("SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n JOIN private_execution_operations o ON o.record_id=n.operation_record_id JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND o.connection_id=?2 AND n.attempt_runtime=?3 AND n.runtime_connection_id=?4 AND n.sip_call_id=?5 AND n.signaling_started=1 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NOT NULL)",params![text("record_id")?,text("connection_id")?,runtime,text("runtime_connection_id")?,text("sip_call_id")?],|r|r.get(0)).map_err(|_|Error::storage())
             }
             SipSnapshot::EstablishedSip { .. } => {
                 if generation < 2 {
                     return Ok(false);
                 }
-                c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN operations o ON o.record_id=l.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.runtime_epoch=?3 AND l.generation=?4 AND l.retired=1 AND n.candidate_runtime_id=?5 AND json_extract(t.descriptor_json,'$.media.call_id')=?6)",params![text("record_id")?,text("connection_id")?,runtime,generation,text("runtime_connection_id")?,text("sip_call_id")?],|r|r.get(0)).map_err(|_|Error::storage())
+                c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=l.operation_record_id AND o.state='completed' JOIN current_native_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.runtime_epoch=?3 AND l.generation=?4 AND l.retired=1 AND n.candidate_runtime_id=?5 AND json_extract(t.descriptor_json,'$.media.call_id')=?6)",params![text("record_id")?,text("connection_id")?,runtime,generation,text("runtime_connection_id")?,text("sip_call_id")?],|r|r.get(0)).map_err(|_|Error::storage())
             }
         }
     }
@@ -252,7 +252,7 @@ impl Store {
             scopes.extend(needed);
             expiry = expiry.min(until);
         }
-        let mut q=c.prepare("SELECT p.runtime_connection_id FROM initial_telephone_operations p JOIN initial_telephone_answers a ON a.operation_record_id=p.operation_record_id JOIN operations o ON o.record_id=p.operation_record_id JOIN connections v ON v.id=o.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND p.attempt_runtime=?3 AND v.observed_runtime_id=?3 AND v.generation=1 AND v.state IN ('ready','active') AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL").map_err(|_|Error::storage())?;
+        let mut q=c.prepare("SELECT p.runtime_connection_id FROM issued_initial_telephone_operations p JOIN issued_initial_telephone_answers a ON a.operation_record_id=p.operation_record_id JOIN private_execution_operations o ON o.record_id=p.operation_record_id JOIN current_native_connections v ON v.id=o.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND p.attempt_runtime=?3 AND v.observed_runtime_id=?3 AND v.generation=1 AND v.state IN ('ready','active') AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL").map_err(|_|Error::storage())?;
         let mut expected = q
             .query_map(params![conversation, session, store.runtime_epoch()], |r| {
                 r.get::<_, String>(0)
@@ -260,7 +260,7 @@ impl Store {
             .map_err(|_| Error::storage())?
             .collect::<rusqlite::Result<BTreeSet<_>>>()
             .map_err(|_| Error::storage())?;
-        let mut q=c.prepare("SELECT n.candidate_runtime_id FROM telephone_connection_lifetimes l JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN operations o ON o.record_id=l.operation_record_id JOIN connections v ON v.id=l.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND l.runtime_epoch=?3 AND v.observed_runtime_id=?3 AND v.generation=l.generation AND v.state IN ('ready','active') AND l.retired=0 AND o.state='completed'").map_err(|_|Error::storage())?;
+        let mut q=c.prepare("SELECT n.candidate_runtime_id FROM telephone_connection_lifetimes l JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=l.operation_record_id JOIN current_native_connections v ON v.id=l.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND l.runtime_epoch=?3 AND v.observed_runtime_id=?3 AND v.generation=l.generation AND v.state IN ('ready','active') AND l.retired=0 AND o.state='completed'").map_err(|_|Error::storage())?;
         let established = q
             .query_map(params![conversation, session, store.runtime_epoch()], |r| {
                 r.get::<_, String>(0)
@@ -431,7 +431,7 @@ pub(super) fn validate_revisions(
     plan: &serde_json::Value,
 ) -> Result<()> {
     for source in sources {
-        let current:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
+        let current:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
         if plan["expected_receiver_revisions"][source.runtime_connection_id()].as_u64()
             != Some(current)
         {

@@ -14,6 +14,7 @@ fn expired() -> Error {
 /// Each retry must derive fresh authority and exact resource metadata. The
 /// original absolute budget and cancellation owner never change.
 pub(crate) async fn read<T, F, Fut, Cancel>(
+    events: crate::canonical_consultation::MovementWait<'_>,
     until: Instant,
     wait: &AuthorityWait,
     cancelled: Cancel,
@@ -24,7 +25,7 @@ where
     Fut: Future<Output = Result<T>>,
     Cancel: Future<Output = ()>,
 {
-    read_with(until, wait, cancelled, current, |error| {
+    read_with(events, until, wait, cancelled, current, |error| {
         matches!(
             error.code.as_str(),
             "authority-busy" | "storage-unavailable"
@@ -38,6 +39,7 @@ where
 /// The same cancellation owner is passed into every original Store task; read
 /// joins that task before returning cancellation/expiry or retrying admission.
 pub(crate) async fn read_start<T, F, Fut, Cancel>(
+    events: crate::canonical_consultation::MovementWait<'_>,
     original_deadline: Instant,
     cancelled: Cancel,
     mut current: F,
@@ -49,7 +51,7 @@ where
 {
     let wait = AuthorityWait::new(original_deadline.saturating_duration_since(Instant::now()));
     let _cancel_wait = wait.cancel_on_drop();
-    read(original_deadline, &wait, cancelled, || {
+    read(events, original_deadline, &wait, cancelled, || {
         current(wait.clone())
     })
     .await
@@ -59,6 +61,7 @@ where
 /// storage outage is not a reason to repeat provenance issuance or the reply read.
 /// The caller must retain its exact original attempt/read and submit no effect.
 pub(super) async fn read_busy<T, F, Fut, Cancel>(
+    events: crate::canonical_consultation::MovementWait<'_>,
     until: Instant,
     wait: &AuthorityWait,
     cancelled: Cancel,
@@ -69,13 +72,14 @@ where
     Fut: Future<Output = Result<T>>,
     Cancel: Future<Output = ()>,
 {
-    read_with(until, wait, cancelled, current, |error| {
+    read_with(events, until, wait, cancelled, current, |error| {
         error.code == "authority-busy"
     })
     .await
 }
 
 async fn read_with<T, F, Fut, Cancel>(
+    mut events: crate::canonical_consultation::MovementWait<'_>,
     until: Instant,
     wait: &AuthorityWait,
     cancelled: Cancel,
@@ -99,22 +103,26 @@ where
         if Instant::now() >= until {
             return Err(expired());
         }
-        let observed = current();
-        tokio::pin!(observed);
-        let result = tokio::select! { biased;
-            _ = &mut cancelled => {
-                wait.cancel();
-                // The metadata closure owns its blocking Store task. Join it
-                // and drop any late reader before the physical owner cleans up.
-                let _ = observed.await;
-                return Err(Error::forbidden());
-            },
-            _ = tokio::time::sleep_until(until) => {
-                wait.cancel();
-                let _ = observed.await;
-                return Err(expired());
-            },
-            result = &mut observed => result,
+        events.arm()?;
+        let result = {
+            let observed = events.turn(current());
+            tokio::pin!(observed);
+            let result = tokio::select! { biased;
+                _ = &mut cancelled => {
+                    wait.cancel();
+                    // The metadata closure owns its blocking Store task. Join it
+                    // and drop any late reader before the physical owner cleans up.
+                    let _ = observed.await;
+                    return Err(Error::forbidden());
+                },
+                _ = tokio::time::sleep_until(until) => {
+                    wait.cancel();
+                    let _ = observed.await;
+                    return Err(expired());
+                },
+                result = &mut observed => result,
+            };
+            result
         };
         // Cancellation/expiry during the final metadata poll cannot promote
         // that result into a grant for stream negotiation.
@@ -132,7 +140,7 @@ where
                 tokio::select! { biased;
                     _ = &mut cancelled => return Err(Error::forbidden()),
                     _ = tokio::time::sleep_until(until) => return Err(expired()),
-                    _ = tokio::time::sleep(Duration::from_millis(20)) => {},
+                    _ = events.changed(true) => {},
                 }
             }
             Err(error) => return Err(error),
@@ -165,16 +173,22 @@ mod tests {
             let stop = CancellationToken::new();
             let until = Instant::now() + Duration::from_secs(1);
             let wait = AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-            let admitted = read(until, &wait, stop.cancelled(), || async {
-                let attempt = calls.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(dropped.load(Ordering::SeqCst), attempt);
-                let fresh = Reader(dropped.clone());
-                if attempt == 0 {
-                    Err(Error::new(code, "Original metadata is busy"))
-                } else {
-                    Ok((attempt, fresh))
-                }
-            })
+            let admitted = read(
+                crate::canonical_consultation::MovementWait::Inject(true),
+                until,
+                &wait,
+                stop.cancelled(),
+                || async {
+                    let attempt = calls.fetch_add(1, Ordering::SeqCst);
+                    assert_eq!(dropped.load(Ordering::SeqCst), attempt);
+                    let fresh = Reader(dropped.clone());
+                    if attempt == 0 {
+                        Err(Error::new(code, "Original metadata is busy"))
+                    } else {
+                        Ok((attempt, fresh))
+                    }
+                },
+            )
             .await
             .unwrap();
             assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -191,13 +205,19 @@ mod tests {
         let stop = CancellationToken::new();
         let until = Instant::now() + Duration::from_secs(1);
         let wait = AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let result: Result<()> = read(until, &wait, stop.cancelled(), || async {
-            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                Err(Error::new("authority-busy", "Original metadata is busy"))
-            } else {
-                Err(Error::forbidden())
-            }
-        })
+        let result: Result<()> = read(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            until,
+            &wait,
+            stop.cancelled(),
+            || async {
+                if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(Error::new("authority-busy", "Original metadata is busy"))
+                } else {
+                    Err(Error::forbidden())
+                }
+            },
+        )
         .await;
         assert_eq!(result.unwrap_err().code, "forbidden");
         assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -209,10 +229,16 @@ mod tests {
         let stop = CancellationToken::new();
         let until = Instant::now() + Duration::from_secs(1);
         let wait = AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let result: Result<()> = read(until, &wait, stop.cancelled(), || async {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Err(Error::new("conflict", "Original target changed"))
-        })
+        let result: Result<()> = read(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            until,
+            &wait,
+            stop.cancelled(),
+            || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(Error::new("conflict", "Original target changed"))
+            },
+        )
         .await;
         assert_eq!(result.unwrap_err().code, "conflict");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -226,12 +252,18 @@ mod tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let until = Instant::now() + Duration::from_secs(1);
         let wait = AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let admission = read(until, &wait, stop.cancelled(), || async {
-            let reader = Reader(dropped.clone());
-            started.notify_one();
-            release.notified().await;
-            Ok(reader)
-        });
+        let admission = read(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            until,
+            &wait,
+            stop.cancelled(),
+            || async {
+                let reader = Reader(dropped.clone());
+                started.notify_one();
+                release.notified().await;
+                Ok(reader)
+            },
+        );
         let cancel = async {
             started.notified().await;
             stop.cancel();
@@ -248,10 +280,16 @@ mod tests {
         let calls = AtomicUsize::new(0);
         let until = Instant::now();
         let wait = AuthorityWait::new(Duration::ZERO);
-        let result: Result<()> = read(until, &wait, stop.cancelled(), || async {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        })
+        let result: Result<()> = read(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            until,
+            &wait,
+            stop.cancelled(),
+            || async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        )
         .await;
         assert_eq!(result.unwrap_err().code, "timeout");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -263,13 +301,19 @@ mod tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let until = Instant::now() + Duration::from_millis(10);
         let wait = AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let result = read(until, &wait, stop.cancelled(), || async {
-            let reader = Reader(dropped.clone());
-            // One synchronous metadata poll can cross the original deadline
-            // before the runtime gets a chance to advance its timer wheel.
-            std::thread::sleep(Duration::from_millis(20));
-            Ok(reader)
-        })
+        let result = read(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            until,
+            &wait,
+            stop.cancelled(),
+            || async {
+                let reader = Reader(dropped.clone());
+                // One synchronous metadata poll can cross the original deadline
+                // before the runtime gets a chance to advance its timer wheel.
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(reader)
+            },
+        )
         .await;
         assert_eq!(result.err().unwrap().code, "timeout");
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
@@ -281,11 +325,17 @@ mod tests {
         let dropped = Arc::new(AtomicUsize::new(0));
         let until = Instant::now() + Duration::from_millis(20);
         let wait = AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let result = read(until, &wait, stop.cancelled(), || async {
-            let reader = Reader(dropped.clone());
-            tokio::time::sleep_until(until).await;
-            Ok(reader)
-        })
+        let result = read(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            until,
+            &wait,
+            stop.cancelled(),
+            || async {
+                let reader = Reader(dropped.clone());
+                tokio::time::sleep_until(until).await;
+                Ok(reader)
+            },
+        )
         .await;
         assert_eq!(result.err().unwrap().code, "timeout");
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
@@ -309,18 +359,24 @@ mod start_metadata_tests {
         let until = Instant::now() + Duration::from_secs(1);
         let wait = AuthorityWait::new(Duration::from_secs(1));
         let stop = CancellationToken::new();
-        let result = read_busy(until, &wait, stop.cancelled(), || {
-            assert_eq!(std::ptr::addr_of!(attempt) as usize, address);
-            let observed = observations.fetch_add(1, Ordering::SeqCst);
-            std::future::ready(if observed == 0 {
-                Err(Error::new(
-                    "authority-busy",
-                    "Original primary SQL mutex is excluded",
-                ))
-            } else {
-                Ok(attempt.0)
-            })
-        })
+        let result = read_busy(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            until,
+            &wait,
+            stop.cancelled(),
+            || {
+                assert_eq!(std::ptr::addr_of!(attempt) as usize, address);
+                let observed = observations.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(if observed == 0 {
+                    Err(Error::new(
+                        "authority-busy",
+                        "Original primary SQL mutex is excluded",
+                    ))
+                } else {
+                    Ok(attempt.0)
+                })
+            },
+        )
         .await
         .unwrap();
         assert_eq!(result, 42);
@@ -340,10 +396,16 @@ mod start_metadata_tests {
             let until = Instant::now() + Duration::from_secs(1);
             let wait = AuthorityWait::new(Duration::from_secs(1));
             let stop = CancellationToken::new();
-            let result: Result<()> = read_busy(until, &wait, stop.cancelled(), || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                std::future::ready(Err(Error::new(code, "Exact original refusal")))
-            })
+            let result: Result<()> = read_busy(
+                crate::canonical_consultation::MovementWait::Inject(true),
+                until,
+                &wait,
+                stop.cancelled(),
+                || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    std::future::ready(Err(Error::new(code, "Exact original refusal")))
+                },
+            )
             .await;
             assert_eq!(result.unwrap_err().code, code);
             assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -356,11 +418,17 @@ mod start_metadata_tests {
         let calls = AtomicUsize::new(0);
         let until = Instant::now() + Duration::from_secs(1);
         let wait = AuthorityWait::new(Duration::from_secs(1));
-        let result: Result<()> = read_busy(until, &wait, stop.cancelled(), || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            stop.cancel();
-            std::future::ready(Err(Error::new("authority-busy", "Original exclusion")))
-        })
+        let result: Result<()> = read_busy(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            until,
+            &wait,
+            stop.cancelled(),
+            || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                stop.cancel();
+                std::future::ready(Err(Error::new("authority-busy", "Original exclusion")))
+            },
+        )
         .await;
         assert_eq!(result.unwrap_err().code, "forbidden");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -397,13 +465,18 @@ mod fresh_start_tests {
         let began = Instant::now();
         let deadline = began + Duration::from_secs(5);
         let stop = CancellationToken::new();
-        let result = read_start(deadline, stop.cancelled(), |_| async {
-            calls.fetch_add(1, Ordering::SeqCst);
-            let _current = state
-                .try_lock()
-                .map_err(|_| Error::new("authority-busy", "Original state owner is pending"))?;
-            Ok(17u64) // Immutable original-attempt attribution; no effect here.
-        })
+        let result = read_start(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            deadline,
+            stop.cancelled(),
+            |_| async {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let _current = state
+                    .try_lock()
+                    .map_err(|_| Error::new("authority-busy", "Original state owner is pending"))?;
+                Ok(17u64) // Immutable original-attempt attribution; no effect here.
+            },
+        )
         .await;
         let joined = match tokio::time::timeout(Duration::from_secs(1), &mut owner).await {
             Ok(value) => value.is_ok(),
@@ -431,6 +504,7 @@ mod fresh_start_tests {
         let starts = AtomicUsize::new(0);
         let stop = CancellationToken::new();
         let result: Result<()> = read_start(
+            crate::canonical_consultation::MovementWait::Inject(true),
             Instant::now() + Duration::from_millis(50),
             stop.cancelled(),
             |_| async {
@@ -444,6 +518,7 @@ mod fresh_start_tests {
         .await;
         assert_eq!(result.unwrap_err().code, "timeout");
         let result: Result<()> = read_start(
+            crate::canonical_consultation::MovementWait::Inject(true),
             Instant::now() + Duration::from_secs(5),
             stop.cancelled(),
             |_| async {
@@ -466,6 +541,7 @@ mod fresh_start_tests {
         let starts = AtomicUsize::new(0);
         let stop = CancellationToken::new();
         let result: Result<()> = read_start(
+            crate::canonical_consultation::MovementWait::Inject(true),
             Instant::now() + Duration::from_secs(5),
             stop.cancelled(),
             |_| async {

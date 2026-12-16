@@ -15,7 +15,7 @@ use rusqlite::{Connection, OptionalExtension};
 // SQL admission and fair file admission, not the following transaction duration.
 pub(crate) fn passive_projection_wait() -> AuthorityWait {
     AuthorityWait::new(std::time::Duration::from_millis(5))
-        .poll_every(std::time::Duration::from_micros(100))
+        .on_unlock()
         .observe_projection()
 }
 use std::{path::Path, sync::Arc};
@@ -187,15 +187,18 @@ impl Store {
         )
     }
     pub(crate) fn credential_owner(&self, credential: &str) -> Result<String> {
-        self.connection()?
-            .query_row(
-                "SELECT identity_id FROM credentials WHERE id=?1",
-                [credential],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)
+        let c = self.connection()?;
+        if let Some(grant) = crate::identity::grants::find(&c, credential)? {
+            return Ok(grant.identity.clone());
+        }
+        c.query_row(
+            "SELECT identity_id FROM credentials WHERE id=?1",
+            [credential],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| Error::storage())?
+        .ok_or_else(Error::forbidden)
     }
     pub(crate) fn provisioning_authority(
         &self,
@@ -238,26 +241,21 @@ impl Store {
                     Some(identity_id.clone())
                 }
                 ProvisioningCommand::VerifyEndpoint { endpoint_id, .. }
-                | ProvisioningCommand::RevokeEndpoint { endpoint_id, .. } => Some(owner(
-                    &c,
-                    "SELECT identity_id FROM endpoints WHERE id=?1",
-                    endpoint_id,
-                )?),
-                ProvisioningCommand::RevokeDevice { device_id, .. } => Some(owner(
-                    &c,
-                    "SELECT identity_id FROM devices WHERE id=?1",
-                    device_id,
-                )?),
-                ProvisioningCommand::RevokeCredential { credential_id, .. } => Some(owner(
-                    &c,
-                    "SELECT identity_id FROM credentials WHERE id=?1",
-                    credential_id,
-                )?),
-                ProvisioningCommand::RevokeSigningKey { key_id, .. } => Some(owner(
-                    &c,
-                    "SELECT identity_id FROM peer_signing_keys WHERE key_id=?1",
-                    key_id,
-                )?),
+                | ProvisioningCommand::RevokeEndpoint { endpoint_id, .. } => Some(match crate::provisioning::resources::parent(&c,"endpoint",endpoint_id)?{
+                    Some(id)=>id,
+                    None=>owner(&c,"SELECT identity_id FROM endpoints WHERE id=?1",endpoint_id)?
+                }),
+                ProvisioningCommand::RevokeDevice { device_id, .. } => Some(match crate::provisioning::resources::parent(&c,"device",device_id)?{
+                    Some(id)=>id,
+                    None=>owner(&c,"SELECT identity_id FROM devices WHERE id=?1",device_id)?
+                }),
+                ProvisioningCommand::RevokeCredential { credential_id, .. } => Some(
+                    crate::identity::grants::owner(&c,credential_id)?.ok_or_else(Error::forbidden)?
+                ),
+                ProvisioningCommand::RevokeSigningKey { key_id, .. } => Some(match crate::provisioning::resources::parent(&c,"signing-key",key_id)?{
+                    Some(id)=>id,
+                    None=>owner(&c,"SELECT identity_id FROM peer_signing_keys WHERE key_id=?1",key_id)?
+                }),
             };
             if let Some(identity) = target {
                 crate::provisioning::require_identity(&c, &actor, &tenant, &identity, false)?;
@@ -297,14 +295,18 @@ pub(crate) fn conversation_scopes(
     mode: AuthorityMode,
 ) -> Result<Vec<AuthorityScope>> {
     let mut scopes = vec![AuthorityScope::conversation(cid, mode)?];
-    let members = {
+    let members = if let Some(rows) = crate::membership::journal::active(c, cid)? {
+        rows.into_iter()
+            .map(|(m, _)| m.identity_id)
+            .collect::<Vec<_>>()
+    } else {
         let mut st=c.prepare_cached("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id LIMIT 1024").map_err(|_|Error::storage())?;
         let rows = st
             .query_map([cid], |r| r.get::<_, String>(0))
             .map_err(|_| Error::storage())?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())
-    }?;
+            .map_err(|_| Error::storage())?
+    };
     if members.len() >= 1023 {
         return Err(Error::new(
             "capacity-exceeded",

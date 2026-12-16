@@ -1,13 +1,38 @@
+pub(crate) mod direct;
+pub(crate) mod grants;
 use crate::{now, random_secret, verifier, Store};
 use connect_protocol::{Error, Identity, Result};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// Owned by one bearer admission. Only the exact installation and still
+/// live provisioning generation can consume this credential. The Session
+/// owner separately matches the command, appearance and original.
+#[derive(Clone)]
+pub struct RuntimeHttpCredential {
+    metadata: Arc<crate::CredentialMetadata>,
+    witness: crate::RuntimeCredentialWitness,
+}
+
+impl RuntimeHttpCredential {
+    pub fn current_metadata(&self, store: &Store) -> Result<&crate::CredentialMetadata> {
+        if !self.witness.current_in(store) {
+            return Err(Error::forbidden());
+        }
+        Ok(&self.metadata)
+    }
+
+    pub(crate) fn witness(&self) -> crate::RuntimeCredentialWitness {
+        self.witness.clone()
+    }
+}
 
 // Messaging, voice/session control and task ownership need more than 32
 // explicit permissions together. Keep issuance bounded without requiring '*'.
 const MAX_CREDENTIAL_OPERATIONS: usize = 64;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
     pub operations: Vec<String>,
@@ -204,9 +229,14 @@ impl Store {
         expires_at: i64,
     ) -> Result<IssuedCredential> {
         let _authority = self.write_identity_authority(identity_id)?;
-        let connection = self.connection()?;
+        let mut connection = self.connection()?;
         connection.bind_available_mutation_authority(self, &_authority)?;
-        issue_on_connection(&connection, identity_id, scope, expires_at)
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let issued = issue_on_connection(self, tx, identity_id, scope, expires_at, expires_at)?;
+        direct::Directory::publish_local(self, &connection, identity_id, &issued)?;
+        Ok(issued)
     }
     /// Local administration validates current authority inside the issuance transaction.
     pub fn issue_as(
@@ -222,9 +252,17 @@ impl Store {
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        actor_from_connection(&tx, &actor.credential_id)?.require("admin")?;
-        let credential = issue_on_connection(&tx, identity_id, scope, expires_at)?;
-        tx.commit().map_err(|_| Error::storage())?;
+        let admin = actor_from_connection(&tx, &actor.credential_id)?;
+        admin.require("admin")?;
+        let credential = issue_on_connection(
+            self,
+            tx,
+            identity_id,
+            scope,
+            expires_at,
+            admin.expires_at.min(expires_at),
+        )?;
+        direct::Directory::publish_local(self, &connection, identity_id, &credential)?;
         Ok(credential)
     }
 
@@ -232,12 +270,89 @@ impl Store {
     /// from the same authorization snapshot. No credential material is retained.
     pub fn authenticate_metadata(&self, token: &str) -> Result<crate::CredentialMetadata> {
         let digest = bearer_digest(token)?;
+        let owner = self.runtime_ownership.permit(&self.path)?;
+        if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
+            if let Some(grant) = binding.direct.admit(self, &digest)? {
+                grant.current_metadata(self)?;
+                return Arc::try_unwrap(grant.metadata).map_err(|_| Error::storage());
+            }
+        }
         let connection = self.connection()?;
         crate::peer_credentials::metadata_for_verifier(&connection, &digest)
     }
 
+    /// Capture the direct bearer and its exact loss dependencies during
+    /// authentication. The grant stays on this invocation. Administration,
+    /// enrollment and delegation retain their specialized revalidation.
+    pub fn admit_http_credential(
+        &self,
+        token: &str,
+    ) -> Result<(
+        Arc<crate::CredentialMetadata>,
+        Option<RuntimeHttpCredential>,
+    )> {
+        let owner = self.runtime_ownership.permit(&self.path)?;
+        let digest = bearer_digest(token)?;
+        if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
+            if let Some(grant) = binding.direct.admit(self, &digest)? {
+                grant.current_metadata(self)?;
+                // Enrolled clients still pass through the transport
+                // and browser-origin guards on every invocation.
+                if grant.metadata.enrollment.is_some() {
+                    return Ok((grant.metadata, None));
+                }
+                return Ok((grant.metadata.clone(), Some(grant)));
+            }
+        }
+        let seen = crate::authority_facts::Seen::begin(owner.clone());
+        let mut metadata = {
+            let c = self.connection()?;
+            Arc::new(crate::peer_credentials::metadata_for_verifier(&c, &digest)?)
+        };
+        let Some(owner) = owner else {
+            return Ok((metadata, None));
+        };
+        if metadata.user_authorization.is_some() || metadata.enrollment.is_some() {
+            return Ok((metadata, None));
+        }
+        // Verify the read-to-pin interval. A writer overlapping the
+        // verifier lookup may have retired the old credential generation.
+        // Take one current read under its identity fence in that case.
+        let actor = &metadata.actor;
+        let scope =
+            crate::AuthorityScope::identity(&actor.identity_id, crate::AuthorityMode::Read)?;
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        let _held = self.acquire_authority(&[scope], &wait)?;
+        if !seen.is_some_and(|seen| seen.holds()) {
+            let c = self.try_connection_with_wait(&wait)?;
+            let current = crate::peer_credentials::metadata_for_verifier(&c, &digest)?;
+            if current.actor.identity_id != actor.identity_id
+                || current.actor.credential_id != actor.credential_id
+                || current.user_authorization.is_some()
+                || current.enrollment.is_some()
+            {
+                return Err(Error::forbidden());
+            }
+            metadata = Arc::new(current);
+        }
+        let witness = crate::peer_authority::credential_witness::session_http(&owner, &metadata)?;
+        let grant = RuntimeHttpCredential {
+            metadata: metadata.clone(),
+            witness,
+        };
+        wait.check()?;
+        grant.current_metadata(self)?;
+        Ok((metadata, Some(grant)))
+    }
+
     pub fn authenticate(&self, token: &str) -> Result<Actor> {
         let digest = bearer_digest(token)?;
+        let owner = self.runtime_ownership.permit(&self.path)?;
+        if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
+            if let Some(grant) = binding.direct.admit(self, &digest)? {
+                return Ok(grant.current_metadata(self)?.actor.clone());
+            }
+        }
         let connection = self.connection()?;
         lookup::for_verifier(&connection, &digest, now())
     }
@@ -313,10 +428,29 @@ impl Store {
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        actor_from_connection(&tx, &admin.credential_id)?.require("admin")?;
+        let current = actor_from_connection(&tx, &admin.credential_id)?;
+        current.require("admin")?;
+        if let Some(grant) = grants::find(&tx, credential)? {
+            if grant.identity != identity || grant.revoked {
+                return Err(Error::forbidden());
+            }
+            grants::change_scope(self, tx, &grant, operations, current.expires_at)?;
+            return direct::Directory::refresh_subject(&connection, identity);
+        }
+        if crate::operations::application::installed(&tx).is_some() {
+            grants::change_bootstrap_scope(
+                self,
+                tx,
+                identity,
+                credential,
+                operations,
+                current.expires_at,
+            )?;
+            return direct::Directory::refresh_subject(&connection, identity);
+        }
         let changed = tx
             .execute(
-                "UPDATE credentials SET operations=?3 WHERE id=?1 AND identity_id=?2 AND revoked=0",
+                "UPDATE main.credentials SET operations=?3 WHERE id=?1 AND identity_id=?2 AND revoked=0",
                 params![
                     credential,
                     identity,
@@ -327,7 +461,8 @@ impl Store {
         if changed != 1 {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())
+        tx.commit().map_err(|_| Error::storage())?;
+        direct::Directory::refresh_subject(&connection, identity)
     }
 
     pub fn revoke(&self, actor: &Actor, id: &str) -> Result<()> {
@@ -344,15 +479,27 @@ impl Store {
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        actor_from_connection(&tx, &actor.credential_id)?.require("admin")?;
+        let admin = actor_from_connection(&tx, &actor.credential_id)?;
+        admin.require("admin")?;
+        if let Some(grant) = grants::find(&tx, id)? {
+            if grant.identity != owner {
+                return Err(Error::forbidden());
+            }
+            grants::local_revoke(self, tx, &grant, admin.expires_at)?;
+            return direct::Directory::retire(&connection, id);
+        }
+        if crate::operations::application::installed(&tx).is_some() {
+            grants::revoke_bootstrap(self, tx, id, &owner, admin.expires_at)?;
+            return direct::Directory::retire(&connection, id);
+        }
         let changed = tx
-            .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [id])
+            .execute("UPDATE main.credentials SET revoked=1 WHERE id=?1", [id])
             .map_err(|_| Error::storage())?;
         if changed != 1 {
             return Err(Error::forbidden());
         };
         tx.commit().map_err(|_| Error::storage())?;
-        Ok(())
+        direct::Directory::retire(&connection, id)
     }
 }
 fn create_identity_on_connection(
@@ -376,7 +523,7 @@ fn create_identity_on_connection(
         capabilities: vec!["messaging".into()],
     };
     match connection.execute(
-        "INSERT INTO identities(id,alias,capabilities) VALUES(?1,?2,?3)",
+        "INSERT INTO main.identities(id,alias,capabilities) VALUES(?1,?2,?3)",
         params![
             identity.id,
             alias,
@@ -427,10 +574,12 @@ pub(crate) fn base_actor_from_connection_at(
 pub(crate) mod lookup;
 
 fn issue_on_connection(
-    connection: &rusqlite::Connection,
+    store: &Store,
+    connection: rusqlite::Transaction<'_>,
     identity_id: &str,
     scope: Scope,
     expires_at: i64,
+    until: i64,
 ) -> Result<IssuedCredential> {
     let exists: bool = connection
         .query_row(
@@ -458,6 +607,21 @@ fn issue_on_connection(
         id: uuid::Uuid::new_v4().to_string(),
         token: random_secret(),
     };
-    connection.execute("INSERT INTO credentials(id,identity_id,verifier,operations,recipients,expires_at,issued_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![issued.id,identity_id,verifier(&issued.token),serde_json::to_string(&scope.operations).map_err(|_|Error::storage())?,serde_json::to_string(&scope.recipients).map_err(|_|Error::storage())?,expires_at,now()]).map_err(|_|Error::storage())?;
+    if crate::operations::application::installed(&connection).is_some() {
+        if let Some(grant) = grants::Issued::prepare(
+            &connection,
+            &issued.id,
+            identity_id,
+            scope.clone(),
+            now(),
+            expires_at,
+            &verifier(&issued.token),
+        )? {
+            grants::local_issue(store, connection, grant, until)?;
+            return Ok(issued);
+        }
+    }
+    connection.execute("INSERT INTO main.credentials(id,identity_id,verifier,operations,recipients,expires_at,issued_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![issued.id,identity_id,verifier(&issued.token),serde_json::to_string(&scope.operations).map_err(|_|Error::storage())?,serde_json::to_string(&scope.recipients).map_err(|_|Error::storage())?,expires_at,now()]).map_err(|_|Error::storage())?;
+    connection.commit().map_err(|_| Error::storage())?;
     Ok(issued)
 }

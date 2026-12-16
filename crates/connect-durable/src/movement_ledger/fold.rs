@@ -466,9 +466,12 @@ impl Ledger {
             SUBJECT_RECEIPT, SUBJECT_RETENTION,
         };
         let mut deliveries = 0u64;
+        let mut application_receipts = 0u64;
         // A legacy tombstone can precede or follow a purported journal
         // owner. Reject collisions in either order without another scan.
         let mut legacy = std::collections::HashSet::new();
+        use crate::movement::history::History;
+        let mut pending_history: Option<(i64, History)> = None;
         crate::session_journal::restore_names(
             sql,
             *keys,
@@ -476,10 +479,168 @@ impl Ledger {
             retained,
             |entry, originals, retained| {
                 let f = &entry.fact;
+                let prior = pending_history.take();
+                if prior.as_ref().is_some_and(|(seq, _)| *seq != entry.seq) {
+                    return Err(BAD);
+                }
+                let native_message = History::verify(prior.as_ref().map(|(_, v)| v), f)?;
+                if let Some(history) = History::required(f)? {
+                    pending_history = Some((entry.seq.checked_add(1).ok_or(BAD)?, history));
+                }
                 match f.subject_kind {
+                    crate::session_journal::SUBJECT_CREDENTIAL_GRANT
+                    | crate::session_journal::SUBJECT_PROTECTED_PARENT => {
+                        if !f.deliveries.is_empty()
+                            || f.conversation_k.is_none()
+                                != (f.subject_kind
+                                    == crate::session_journal::SUBJECT_CREDENTIAL_GRANT)
+                            || f.session_k.is_some()
+                            || !matches!(f.phase, crate::session_journal::Phase::Immediate { .. })
+                        {
+                            return Err(BAD);
+                        }
+                        return Ok(());
+                    }
+                    crate::session_journal::SUBJECT_PRIVATE_CONSULTATION
+                    | crate::session_journal::SUBJECT_NATIVE_CONTROL
+                    | crate::session_journal::SUBJECT_ASSISTANT_LIFECYCLE
+                    | crate::session_journal::SUBJECT_PROVIDER_EFFECT
+                    | crate::session_journal::SUBJECT_RELEASE_CUSTODY
+                    | crate::session_journal::SUBJECT_NATIVE_COMMAND
+                    | crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
+                    | crate::session_journal::SUBJECT_CONNECTION_PREPARATION
+                    | crate::session_journal::SUBJECT_TOPOLOGY_PROGRESS
+                    | crate::session_journal::SUBJECT_NATIVE_ATTEMPT
+                    | crate::session_journal::SUBJECT_ROLE_CHANGE
+                    | crate::session_journal::SUBJECT_HISTORY_SOURCE
+                    | crate::session_journal::SUBJECT_MEMBERSHIP
+                    | crate::session_journal::SUBJECT_MESSAGE
+                    | crate::session_journal::SUBJECT_RECEIPT_STATE
+                    | crate::session_journal::SUBJECT_ARTIFACT
+                    | crate::session_journal::SUBJECT_ARTIFACT_RANGE
+                    | crate::session_journal::SUBJECT_TASK_GRANT
+                    | crate::session_journal::SUBJECT_RECORD_OBJECT
+                    | crate::session_journal::SUBJECT_RECORD
+                    | crate::session_journal::SUBJECT_PROVISIONING
+                    | crate::session_journal::SUBJECT_PROVIDER_JOB
+                    | crate::session_journal::SUBJECT_TASK_REPLY
+                    | crate::session_journal::SUBJECT_WORK => {
+                        // Each application reducer separately validates the
+                        // exact issuer and delivery audience. Charge once.
+                        // A recovery or refusal settles an existing handoff.
+                        // Only admission and separate decisions claim a new ID.
+                        let settlement = f.subject_kind
+                            == crate::session_journal::SUBJECT_NATIVE_CONTROL
+                            && serde_json::from_slice::<serde_json::Value>(&f.body)
+                                .map_err(|_| BAD)?["data"]["change"]
+                                .get("settle")
+                                .is_some();
+                        let continuation = f.subject_kind
+                            == crate::session_journal::SUBJECT_NATIVE_COMMAND
+                            && f.revision != Some(1)
+                            && serde_json::from_slice::<serde_json::Value>(&f.body)
+                                .map_err(|_| BAD)?["data"]["change"]
+                                .get("cancel")
+                                .is_none();
+                        if !settlement
+                            && !continuation
+                            && !native_message
+                            && f.subject_kind != crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
+                            && !f.is_task_grant_revocation()
+                            && !f.is_record_policy()
+                            && !matches!(
+                                f.subject_kind,
+                                crate::session_journal::SUBJECT_TOPOLOGY_PROGRESS
+                                    | crate::session_journal::SUBJECT_NATIVE_ATTEMPT
+                                    | crate::session_journal::SUBJECT_PRIVATE_CONSULTATION
+                                    | crate::session_journal::SUBJECT_HISTORY_SOURCE
+                                    | crate::session_journal::SUBJECT_ROLE_CHANGE
+                                    | crate::session_journal::SUBJECT_ASSISTANT_LIFECYCLE
+                                    | crate::session_journal::SUBJECT_PROVIDER_EFFECT
+                                    | crate::session_journal::SUBJECT_RELEASE_CUSTODY
+                                    | crate::session_journal::SUBJECT_PROVIDER_JOB
+                            )
+                            && !(f.subject_kind == crate::session_journal::SUBJECT_PROVISIONING
+                                && f.revision == Some(2)
+                                && matches!(&f.phase, crate::session_journal::Phase::Immediate{mutation_id,..}
+                                    if mutation_id.starts_with("enrollment_progress_")))
+                        {
+                            application_receipts =
+                                application_receipts.checked_add(1).ok_or(BAD)?;
+                        }
+                        let private_work =
+                            u64::from(f.subject_kind == crate::session_journal::SUBJECT_WORK)
+                                + crate::session_journal::reply_event_charge(f)? as u64;
+                        deliveries = deliveries
+                            .checked_add(f.deliveries.len() as u64 + private_work)
+                            .ok_or(BAD)?;
+                        return Ok(());
+                    }
+                    crate::session_journal::SUBJECT_TASK_EFFECT => {
+                        // Effect events remain private, but consume the same
+                        // event budget as ordinary task activity. The task
+                        // reducer separately authenticates the full envelope.
+                        #[derive(serde::Deserialize)]
+                        struct Envelope {
+                            decision: Decision,
+                        }
+                        #[derive(serde::Deserialize)]
+                        struct Decision {
+                            events: Vec<serde::de::IgnoredAny>,
+                            lifecycle: Vec<serde::de::IgnoredAny>,
+                        }
+                        let saved: Envelope = serde_json::from_slice(&f.body).map_err(|_| BAD)?;
+                        let count = saved.decision.events.len();
+                        if !f.deliveries.is_empty()
+                            || !(1..=3).contains(&count)
+                            || saved.decision.lifecycle.len() > 2
+                        {
+                            return Err(BAD);
+                        }
+                        deliveries = deliveries
+                            .checked_add((count + saved.decision.lifecycle.len()) as u64)
+                            .ok_or(BAD)?;
+                        return Ok(());
+                    }
+                    crate::session_journal::SUBJECT_DIRECTORY => {
+                        return ledger.directory.restore(
+                            entry,
+                            ledger.ids.as_ref().ok_or(BAD)?,
+                            installation,
+                            keys,
+                            originals,
+                        );
+                    }
+                    crate::session_journal::SUBJECT_INVITATION => {
+                        let op = OpKey(f.subject_k);
+                        if legacy.contains(&op)
+                            || ledger.record(op).is_some()
+                            || ledger.retention.expired.contains(&op)
+                        {
+                            return Err(BAD);
+                        }
+                        ledger.invitations.restore(
+                            entry,
+                            &ledger.directory,
+                            ledger.ids.as_ref().ok_or(BAD)?,
+                            installation,
+                        )?;
+                        keys.seq = keys.seq.max(ledger.invitations.last_cursor);
+                        if f.subject_k > tally.closed_op_k {
+                            *accepted.entry(f.tenant_k).or_default() += 1;
+                        }
+                        if f.subject_k > keys.op {
+                            keys.op = f.subject_k;
+                            keys.operation_tail_removed = true;
+                        }
+                        deliveries = deliveries
+                            .checked_add(f.deliveries.len() as u64)
+                            .ok_or(BAD)?;
+                        return Ok(());
+                    }
                     SUBJECT_EXPIRY => {
                         let op = OpKey(f.subject_k);
-                        if ledger.by_key.contains_key(&op) || !legacy.insert(op) {
+                        if ledger.record(op).is_some() || !legacy.insert(op) {
                             return Err(BAD);
                         }
                         return Ok(());
@@ -500,7 +661,9 @@ impl Ledger {
                     SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_RECEIPT => {}
                     _ => return Ok(()),
                 }
-                if legacy.contains(&OpKey(f.subject_k)) {
+                if legacy.contains(&OpKey(f.subject_k))
+                    || ledger.invitations.record(OpKey(f.subject_k)).is_some()
+                {
                     return Err(BAD);
                 }
                 if ledger.retention.expired.contains(&OpKey(f.subject_k)) {
@@ -557,6 +720,9 @@ impl Ledger {
                 Ok(())
             },
         )?;
+        if pending_history.is_some() {
+            return Err(BAD);
+        }
         if retained.high > keys.op {
             keys.op = retained.high;
             keys.operation_tail_removed = true;
@@ -574,6 +740,7 @@ impl Ledger {
         if let Some(budget) = budget {
             budget.restore_deliveries(
                 deliveries,
+                application_receipts,
                 &mut ledger.by_key.values().filter_map(|record| {
                     // Private library receipts have no delivery audience.
                     // Rebuild only holds that admission actually reserved.

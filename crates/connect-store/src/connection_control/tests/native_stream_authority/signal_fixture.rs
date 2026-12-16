@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 
 mod movement;
 mod registration;
-pub(super) use registration::native_pair;
+pub(super) use registration::{native_pair, CodecPair};
 
 pub(super) struct Setup {
     pub f: Arc<Fixture>,
@@ -55,6 +55,7 @@ impl Store {
 enum RoomKind {
     Signal { telephone: bool },
     NativePair,
+    CodecPair,
     Movement,
     Device,
 }
@@ -71,7 +72,7 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
     let telephone = matches!(kind, RoomKind::Signal { telephone: true });
     let movement = matches!(kind, RoomKind::Movement);
     let device = matches!(kind, RoomKind::Device);
-    let pair = matches!(kind, RoomKind::NativePair);
+    let pair = matches!(kind, RoomKind::NativePair | RoomKind::CodecPair);
     let mut f = Fixture::provisioned(
         vec!["audio".into(), "video".into()],
         [
@@ -90,6 +91,14 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
         "operation.cancel".into(),
         "dtmf.send".into(),
     ]);
+    if matches!(kind, RoomKind::CodecPair) {
+        scope.operations.retain(|op| {
+            !matches!(
+                op.as_str(),
+                "connection.update" | "stream.subscribe" | "stream.unsubscribe"
+            )
+        });
+    }
     if device {
         scope = Scope::collaboration(vec!["*".into()]);
     }
@@ -213,6 +222,25 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
 }
 
 impl Fixture {
+    pub(in crate::connection_control::tests) fn ice_room(
+        sdp: &str,
+    ) -> (Arc<Self>, PeerAuthorityRequest, String) {
+        let Setup {
+            f, native, request, ..
+        } = setup_offer(false, Some(sdp));
+        (f, request, native.offer_record_id().into())
+    }
+    pub(in crate::connection_control::tests) fn restore_ice(
+        &self,
+        store: &Store,
+    ) -> (
+        Arc<connect_durable::Durable>,
+        Arc<dyn crate::RuntimeSessionMedia>,
+    ) {
+        let writer = signal_writer(store);
+        let owner = restore(store, &self.signal_history);
+        (writer, owner)
+    }
     // Keep the real Session roster and installed observer for cursor checks.
     // The fixture issues no physical offer or control.
     pub(in crate::connection_control::tests) fn device_journal_room() -> Arc<Self> {

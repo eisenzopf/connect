@@ -27,7 +27,12 @@ impl Store {
         if self.has_terminal_records()? {
             return Ok(Some(crate::now()));
         }
-        next(&*self.connection()?, crate::now())
+        let c = self.connection()?;
+        let at = crate::now();
+        Ok(next(&c, at)?
+            .into_iter()
+            .chain(objects::next(&c, at)?)
+            .min())
     }
 }
 

@@ -25,6 +25,12 @@ pub(super) fn read(
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
+    let index = super::effect_journal::installed(c);
+    let (maximum, legacy, mut merged) = if let Some(index) = &index {
+        index.page(&task.id, position, limit, maximum)?
+    } else {
+        (maximum, position, Vec::new())
+    };
     if position > maximum {
         return Err(Error::new(
             "invalid-request",
@@ -33,7 +39,7 @@ pub(super) fn read(
     }
     let mut statement = c.prepare("SELECT sequence,id,actor_id,created_at,data_json FROM task_events WHERE task_id=?1 AND sequence>?2 ORDER BY sequence LIMIT ?3").map_err(|_| Error::storage())?;
     let rows = statement
-        .query_map(params![task.id, position, limit], |r| {
+        .query_map(params![task.id, legacy, limit], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -48,6 +54,10 @@ pub(super) fn read(
     let mut bytes = 0;
     for row in rows {
         let (sequence, id, actor_id, created_at, data) = row.map_err(|_| Error::storage())?;
+        let sequence = match &index {
+            Some(index) => index.rank(sequence)?,
+            None => sequence,
+        };
         let mut data: TaskEventData = serde_json::from_str(&data).map_err(|_| Error::storage())?;
         // Inbox projects effect metadata. The explicitly authorized effect read
         // retrieves outcomes; large artifact chunks cannot stall catch-up here.
@@ -62,6 +72,11 @@ pub(super) fn read(
             created_at,
             data,
         };
+        merged.push(event);
+    }
+    merged.sort_unstable_by_key(|event| event.sequence);
+    for event in merged.into_iter().take(limit as usize) {
+        let sequence = i64::try_from(event.sequence).map_err(|_| Error::storage())?;
         let length = storage::json(&event)?.len();
         if bytes + length > TASK_CONTEXT_BYTES {
             break;

@@ -12,6 +12,9 @@ impl Store {
         credential: &str,
         claim: crate::PeerOperationClaim,
     ) -> Result<OperationRecord> {
+        if let Some(record) = self.ice_get(credential, &claim, None, None)? {
+            return Ok(record);
+        }
         if let Some(record) = self.signal_get(credential, &claim, None, None)? {
             return Ok(record);
         }
@@ -85,7 +88,11 @@ impl Store {
         // Signal status uses its own installed receipt and authority. Resolve
         // it before classifying operations that can have a video projection.
         if let Some(operation) =
-            self.signal_get(credential, claim, peer.map(Self::peer_scopes), peer)?
+            if let Some(ice) = self.ice_get(credential, claim, peer.map(Self::peer_scopes), peer)? {
+                Some(ice)
+            } else {
+                self.signal_get(credential, claim, peer.map(Self::peer_scopes), peer)?
+            }
         {
             return Ok((
                 crate::PublicVideoOperationSnapshot {
@@ -165,6 +172,9 @@ impl Store {
             session_id: None,
             connection_id: None,
         };
+        if let Some(record) = self.ice_get(credential, &claim, held, peer)? {
+            return Ok(record);
+        }
         if let Some(record) = self.signal_get(credential, &claim, held, peer)? {
             return Ok(record);
         }
@@ -347,8 +357,71 @@ impl Store {
                     "Current authority is busy; retry the same logical operation",
                 ));
             }
+            if native_command::get(&tx, &row.record.record_id)?.is_some() {
+                let due = if row.native {
+                    native_offers::recovery_disposition(&tx, &row, self)?
+                } else {
+                    native_streams::recovery_disposition(&tx, &row, self)?
+                };
+                if due.is_some() {
+                    self.observed_operation(
+                        &tx,
+                        credential,
+                        &actor,
+                        row.clone(),
+                        peer,
+                        &authority,
+                        projection.as_mut(),
+                    )?;
+                    let record = native_command::recover(self, tx, &row, &authority, || {
+                        handoff_control::current(actor.expires_at, peer, None)
+                    })?;
+                    if let Some(projection) = &mut projection {
+                        *projection.recovered = true;
+                        if let Some(snapshot) = projection.snapshot.as_mut() {
+                            snapshot.operation = record.clone();
+                        }
+                    }
+                    return Ok(record);
+                }
+            }
+            if let Some(parent) = private_execution::sip::parent(&tx, &row.record.record_id)? {
+                if private_execution::sip::due(&tx, self, &row.record.record_id)? {
+                    if !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?) {
+                        return Err(admission::native_recovery_busy());
+                    }
+                    let id = row.record.record_id.clone();
+                    self.observed_operation(
+                        &tx,
+                        credential,
+                        &actor,
+                        row,
+                        peer,
+                        &authority,
+                        projection.as_mut(),
+                    )?;
+                    private_execution::sip::commit_if(
+                        self,
+                        tx,
+                        &parent,
+                        private_execution::sip::Action::Fence,
+                        || handoff_control::current(actor.expires_at, peer, None),
+                    )?;
+                    let result = rows::by_record(&c, &id)?.record;
+                    if let Some(projection) = &mut projection {
+                        *projection.recovered = true;
+                        if let Some(snapshot) = projection.snapshot.as_mut() {
+                            snapshot.operation = result.clone();
+                        }
+                    }
+                    return Ok(result);
+                }
+            }
             let previous_revision = row.record.revision;
-            if row.native_handoff {
+            let mut pending = None;
+            if native_control::admission(&tx, &row.record.record_id)?.is_some() {
+                pending = handoff_control::recover(&tx, self, &mut row, &authority)?;
+            } else if row.native_handoff {
                 if let Some(started) = native_handoffs::recovery_started(&tx, &row, self)? {
                     if !self.authority_covers(&authority, &admission::mutation_row_scopes(&row)?) {
                         return Err(admission::native_recovery_busy());
@@ -372,7 +445,13 @@ impl Store {
                 &authority,
                 projection.as_mut(),
             )?;
-            tx.commit().map_err(|_| Error::storage())?;
+            if let Some(pending) = pending {
+                pending.commit(self, tx, || {
+                    handoff_control::current(actor.expires_at, peer, None)
+                })?;
+            } else {
+                tx.commit().map_err(|_| Error::storage())?;
+            }
             return Ok(result);
         }
         let own = own.ok_or_else(invalid)?;
@@ -405,7 +484,7 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|_| Error::storage())?;
-        if decision {
+        if decision || native_control::decision(&tx, &row.record.record_id)?.is_some() {
             return Err(invalid());
         }
         if let OperationAction::Reconcile {
@@ -428,6 +507,115 @@ impl Store {
         // Reserve the decision identity before building the target event.
         // Both records commit together or disappear together on failure.
         let record = format!("opr_{}", uuid::Uuid::new_v4());
+        if let Some(parent) = private_execution::sip::parent(&tx, &row.record.record_id)? {
+            if !matches!(action, OperationAction::Cancel { .. }) {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "A private call needs attributed runtime observations",
+                ));
+            }
+            let (state, disposition) =
+                private_execution::sip::cancel_state(&tx, &row.record.record_id)?;
+            let decision = native_control::Decision {
+                record: record.clone(),
+                command: scope.into(),
+                operation: own.to_string(),
+                digest: hash,
+                intent,
+                result: serde_json::json!({"target_operation_id":target,"state_at_decision":state,"disposition":disposition,"evidence_id":null}),
+            };
+            let until = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            private_execution::sip::commit_if(
+                self,
+                tx,
+                &parent,
+                private_execution::sip::Action::Cancel(decision),
+                || handoff_control::current(until, peer, None),
+            )?;
+            return Ok(rows::by_record(&c, &record)?.record);
+        }
+        if let Some(original) = native_command::get(&tx, &row.record.record_id)? {
+            if !matches!(action, OperationAction::Cancel { .. }) {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "Native effects require attributed runtime observations",
+                ));
+            }
+            let media = (row.native && !row.record.state.terminal() && original.dispatch.is_none())
+                .then(|| native_command::Media::retired(&original, 0));
+            let decision = native_command::Decision {
+                id: record,
+                operation: own.clone(),
+                digest: hash,
+                intent,
+            };
+            let until = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            return native_command::commit(
+                self,
+                tx,
+                &row.record.record_id,
+                native_command::Change::Cancel(decision),
+                media,
+                None,
+                || handoff_control::current(until, peer, None),
+            );
+        }
+
+        if native_control::admission(&tx, &row.record.record_id)?.is_some() {
+            let (state, disposition) = if row.record.state.terminal() {
+                (row.record.state, "already_terminal")
+            } else if !matches!(action, OperationAction::Cancel { .. }) {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "Native exchange requires attributed local runtime evidence",
+                ));
+            } else if row.record.state == OperationState::Unknown
+                || row.record.effects.iter().any(|e| e.attempt != 0)
+                || private_execution::sip::outstanding(&tx, &row.record.record_id)?
+                || (row.native_provider
+                    && private_execution::provider::spent(&tx, &row.record.record_id)?)
+            {
+                (OperationState::Unknown, "reconciliation_required")
+            } else {
+                (OperationState::Cancelled, "cancelled_before_commit")
+            };
+            let result = serde_json::json!({"target_operation_id":target,"state_at_decision":state,
+                "disposition":disposition,"evidence_id":match &action{OperationAction::Reconcile{evidence_id,..}=>Some(evidence_id),_=>None}});
+            let pending = native_control::settle(
+                self,
+                &tx,
+                &row,
+                None,
+                Some(native_control::Decision {
+                    record,
+                    command: scope.into(),
+                    operation: own.to_string(),
+                    digest: hash,
+                    intent,
+                    result,
+                }),
+            )?;
+            let expires = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            if let Some(peer) = peer {
+                self.require_peer_source(&tx, peer, credential)?;
+            }
+            let result = pending.result();
+            let stage = if scope == "operation.cancel" {
+                "decision-cancel"
+            } else {
+                "decision-reconcile"
+            };
+            fault(&format!("{stage}:before-commit"), target);
+            pending.commit(self, tx, || handoff_control::current(expires, peer, None))?;
+            fault(&format!("{stage}:after-commit"), target);
+            return Ok(result);
+        }
         let initial_revision = row.record.revision;
         let mut disposition = "already_terminal";
         if !row.record.state.terminal() {
@@ -445,12 +633,18 @@ impl Store {
                     } else if row.native {
                         disposition = native_offers::cancel(&tx, &row, self, &record)?;
                     } else {
+                        if row.native_handoff {
+                            crate::runtime_membership::topology::attempts::recovery_worker(
+                                &tx,
+                                &row.record.record_id,
+                            )?;
+                        }
                         tx.execute(
                             "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                             [&row.record.record_id],
                         )
                         .map_err(|_| Error::storage())?;
-                        let handoff_started = row.native_handoff && tx.query_row("SELECT started FROM native_handoffs WHERE operation_record_id=?1",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
+                        let handoff_started = row.native_handoff && tx.query_row("SELECT started FROM issued_native_handoffs WHERE operation_record_id=?1",[&row.record.record_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
                         // ORCH-OPERATION/cancel-uncertain requires evidence. Absence of
                         // an effect row cannot prove an unknown attempt was never sent.
                         let next = if row.record.state == OperationState::Unknown
@@ -481,7 +675,13 @@ impl Store {
                             )?;
                             row = rows::by_record(&tx, &row.record.record_id)?;
                         }
-                        if next == OperationState::Cancelled {
+                        if next == OperationState::Cancelled
+                            && !(row.native_handoff
+                                && crate::runtime_membership::topology::attempts::owns(
+                                    &tx,
+                                    &row.record.record_id,
+                                )?)
+                        {
                             tx.execute("UPDATE operation_effects SET state='cancelled' WHERE operation_record_id=?1 AND state='prepared'",[&row.record.record_id]).map_err(|_|Error::storage())?;
                         }
                         rows::change_linked(&tx, &row, next, None, self, Some(&record))?;

@@ -280,11 +280,79 @@ pub(crate) fn current_projection(
     // The initial projection additionally requires an entirely unobserved slot.
     // Future packet reads use the same current facts, including later revisions,
     // while the sealed origin below fences the exact generation and ownership.
-    let row: Option<Row> = crate::authority_facts::row(c, "SELECT o.runtime_connection_id,o.offer_json,e.device_id,e.address,e.capabilities_json,n.state,n.generation,n.revision,e.transport FROM connections n JOIN connection_offers o ON o.connection_id=n.id JOIN endpoints e ON e.id=n.endpoint_id AND e.identity_id=n.identity_id JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE n.id=?1 AND n.session_id=?2 AND n.participant_id=?3 AND n.membership_epoch=?4 AND n.identity_id=?5 AND n.endpoint_id=?6 AND n.state IN ('preparing','ready','active') AND (n.observed_runtime_id IS NULL OR n.observed_runtime_id=?10) AND (?9=0 OR (n.state='preparing' AND n.generation=1 AND n.revision=0 AND n.observed_runtime_id IS NULL AND n.readiness_json IS NULL)) AND e.transport IN ('quic','webtransport','webrtc') AND e.verification_state='verified' AND e.device_id=?7 AND o.operation_id=?8",
+    let row = if let Some(prepared) =
+        crate::connection_control::preparation::get(c, &intent.connection_id)?
+    {
+        let value = &prepared.value;
+        if prepared.owner != actor.identity_id
+            || value.session_id != intent.session_id
+            || value.conversation_id != intent.conversation_id
+            || value.participant_id != member.participant_id
+            || value.membership_epoch != member.membership_epoch
+            || prepared.operation_id != intent.operation_id
+            || value.endpoint_id != endpoint_id
+            || value.state != "preparing"
+            || value.generation != 1
+            || value.revision != 0
+        {
+            return Err(Error::forbidden());
+        }
+        let observed = crate::transitions::native_command::capture(c, &intent.connection_id)?;
+        if observed.as_ref().is_some_and(|m| {
+            initial
+                || m.generation != value.generation
+                || m.runtime.as_deref() != Some(runtime_epoch)
+                || !matches!(m.state.as_str(), "ready" | "active")
+        }) {
+            return Err(Error::forbidden());
+        }
+        let directory =
+            crate::operations::application::installed(c).ok_or_else(Error::forbidden)?;
+        let (address, endpoint_caps, transport) = if let Some(e) =
+            directory.resources.endpoint(endpoint_id)?
+        {
+            if !e.verified()
+                || e.device.tenant != prepared.tenant
+                || e.device.identity != actor.identity_id
+                || e.device.spec.id != device_id
+                || directory
+                    .resources
+                    .device(device_id)?
+                    .is_some_and(|d| d.revoked)
+            {
+                return Err(Error::forbidden());
+            }
+            (
+                e.address,
+                serde_json::to_string(&e.capabilities).map_err(|_| Error::storage())?,
+                e.transport.as_str().to_owned(),
+            )
+        } else {
+            crate::authority_facts::row(c,"SELECT e.address,e.capabilities_json,e.transport FROM endpoints e
+                JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0
+                WHERE e.id=?1 AND e.identity_id=?2 AND e.tenant_id=?3 AND e.verification_state='verified' AND e.device_id=?4",
+                params![endpoint_id,actor.identity_id,prepared.tenant,device_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.ok_or_else(Error::forbidden)?
+        };
+        Row {
+            runtime: prepared.runtime_connection_id.clone(),
+            offer: prepared.offer.to_string(),
+            device: device_id.to_owned(),
+            address,
+            endpoint_caps,
+            transport,
+            generation: value.generation,
+            state: observed
+                .as_ref()
+                .map_or_else(|| value.state.clone(), |m| m.state.clone()),
+            revision: observed.as_ref().map_or(value.revision, |m| m.revision),
+        }
+    } else {
+        let row: Option<Row> = crate::authority_facts::row(c, "SELECT o.runtime_connection_id,o.offer_json,e.device_id,e.address,e.capabilities_json,n.state,n.generation,n.revision,e.transport FROM current_native_connections n JOIN current_native_offers o ON o.connection_id=n.id JOIN endpoints e ON e.id=n.endpoint_id AND e.identity_id=n.identity_id JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE n.id=?1 AND n.session_id=?2 AND n.participant_id=?3 AND n.membership_epoch=?4 AND n.identity_id=?5 AND n.endpoint_id=?6 AND n.state IN ('preparing','ready','active') AND (n.observed_runtime_id IS NULL OR n.observed_runtime_id=?10) AND (?9=0 OR (n.state='preparing' AND n.generation=1 AND n.revision=0 AND n.observed_runtime_id IS NULL AND n.readiness_json IS NULL)) AND e.transport IN ('quic','webtransport','webrtc') AND e.verification_state='verified' AND e.device_id=?7 AND o.operation_id=?8",
         params![intent.connection_id,intent.session_id,member.participant_id,member.membership_epoch,actor.identity_id,endpoint_id,device_id,intent.operation_id,initial,runtime_epoch],
         |r| Ok(Row {runtime:r.get(0)?,offer:r.get(1)?,device:r.get(2)?,address:r.get(3)?,endpoint_caps:r.get(4)?,state:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,transport:r.get(8)?}),
     )?;
-    let row = row.ok_or_else(Error::forbidden)?;
+        row.ok_or_else(Error::forbidden)?
+    };
     let appearance = crate::runtime_membership::adapters::require(
         c,
         &intent.session_id,
@@ -309,7 +377,7 @@ pub(crate) fn current_projection(
         crate::connection_control::handoff_preparation::current(c, actor, intent)?;
     let private =
         crate::connection_control::private_consultation::context(c, intent, Some(endpoint_id))?;
-    let publication_suspended = crate::authority_facts::one(c, "SELECT /*completed replacements only*/ EXISTS(SELECT 1 FROM native_private_content_floors f JOIN native_consultation_attempts n ON n.operation_record_id=f.operation_record_id WHERE f.connection_id=?1 AND f.is_candidate=0 AND n.started=0)", params![&intent.connection_id], |r| r.get(0))?;
+    let publication_suspended = crate::authority_facts::one(c, "SELECT /*completed replacements only*/ EXISTS(SELECT 1 FROM native_private_content_floors f JOIN issued_native_consultations n ON n.operation_record_id=f.operation_record_id WHERE f.connection_id=?1 AND f.is_candidate=0 AND n.started=0)", params![&intent.connection_id], |r| r.get(0))?;
     let mut endpoint_capabilities: Vec<String> =
         serde_json::from_str(&row.endpoint_caps).map_err(|_| Error::storage())?;
     if private.is_some()

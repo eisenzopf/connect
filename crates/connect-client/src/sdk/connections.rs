@@ -229,6 +229,8 @@ impl Session {
             "handoff_preparation",
             "replacement_preparation",
             "replacement_media",
+            "handoff_receipt_track",
+            "webrtc_video_receive_reservation",
             "substrate_setup",
         ]
         .iter()

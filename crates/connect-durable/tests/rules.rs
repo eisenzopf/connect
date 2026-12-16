@@ -30,6 +30,7 @@ async fn o1_operation_id_is_1_to_128_bytes_and_longer_is_refused() {
     let path = db("o1");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     for (what, len) in [("empty", 0usize), ("129 bytes", 129), ("4 KiB", 4096)] {
         let id = vec![0xA5u8; len];
         let error = durable
@@ -55,7 +56,7 @@ async fn o1_operation_id_is_1_to_128_bytes_and_longer_is_refused() {
     assert_eq!(record.operation_id.len(), 128);
     assert_eq!(record.op, handle.op());
     assert_eq!(count(&path, "durable_operations"), 0);
-    assert_eq!(count(&path, "durable_journal_facts"), 1);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 1);
 }
 
 #[tokio::test]
@@ -63,6 +64,7 @@ async fn o2_terminal_reserve_is_required_for_native_and_null_otherwise() {
     let path = db("o2");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     let error = durable
         .write(move |tx| {
             tx.accept(AcceptIntent {
@@ -105,7 +107,7 @@ async fn o2_terminal_reserve_is_required_for_native_and_null_otherwise() {
     );
     durable.close();
     assert_eq!(count(&path, "durable_operations"), 0);
-    assert_eq!(count(&path, "durable_journal_facts"), 1);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 1);
     let durable = open(&path);
     let restored = stored(&durable, fx, b"op-3")
         .await
@@ -258,6 +260,7 @@ async fn o6_replay_of_a_finished_operation_returns_its_outcome_without_writing()
     let path = db("o6");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     let handle = accept(&durable, fx, "op-1").await;
     durable
         .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some(b"created:c-9"))))
@@ -277,7 +280,7 @@ async fn o6_replay_of_a_finished_operation_returns_its_outcome_without_writing()
     assert_eq!(done.cost.data_statements(), 0);
     assert_eq!(count(&path, "durable_operations"), 0);
     assert_eq!(count(&path, "durable_operation_outcomes"), 0);
-    assert_eq!(count(&path, "durable_journal_facts"), 2);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 2);
     assert_eq!(count(&path, "durable_journal_deliveries"), 0);
     durable.close();
     let recovered = open(&path);
@@ -929,6 +932,7 @@ async fn e2_begin_effect_writes_submitting_and_marks_the_operation_committing() 
     let path = db("e2");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     let mut handle = accept(&durable, fx, "op-1").await;
     let done = durable
         .write(move |tx| tx.begin_effect(&mut handle, effect()))
@@ -936,7 +940,7 @@ async fn e2_begin_effect_writes_submitting_and_marks_the_operation_committing() 
         .expect("begin");
     assert_eq!(done.cost.data_statements(), 1);
     assert_eq!(count(&path, "durable_external_effects"), 0);
-    assert_eq!(count(&path, "durable_journal_facts"), 2);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 2);
     let record = stored(&durable, fx, b"op-1").await.expect("row");
     assert_eq!(record.state, OperationState::Committing);
     // Committed as Submitting before the write returned.
@@ -1508,13 +1512,17 @@ async fn m2_a_stale_base_revision_is_refused_with_a_typed_error() {
         .await
         .expect_err("stale");
     assert_eq!(error, Error::Stale { current: 1 });
-    // Loading keeps nothing: the stale check is the conditional UPDATE.
+    // Snapshot and stale checks consult the same Rust-owned revision.
     let snapshot = durable
         .load_conversation(fx.conversation)
         .await
         .expect("load");
     assert_eq!(snapshot.value.revision, 1);
-    assert_eq!(snapshot.cost.data_statements(), 3, "one query per table");
+    assert_eq!(
+        snapshot.cost.data_statements(),
+        0,
+        "in-memory membership snapshot"
+    );
     let error = durable
         .write(move |tx| tx.member_role(write(fx, fx.owner, 0), Role::Member))
         .await
@@ -1523,14 +1531,14 @@ async fn m2_a_stale_base_revision_is_refused_with_a_typed_error() {
     assert_eq!(
         durable.live_sizes().await.expect("sizes"),
         LiveSizes { tenants: 0 },
-        "a load keeps no entry"
+        "a snapshot adds no operation or delivery tenant"
     );
     let done = durable
         .write(move |tx| tx.member_role(write(fx, fx.owner, 1), Role::Moderator))
         .await
         .expect("current");
     assert_eq!(done.value, 2);
-    assert_eq!(done.cost.data_statements(), 2, "revision UPDATE + record");
+    assert_eq!(done.cost.data_statements(), 1, "one directory append");
     // A rolled-back write rolls the raised revision back with it.
     let error = durable
         .write(move |tx| {
@@ -1544,9 +1552,8 @@ async fn m2_a_stale_base_revision_is_refused_with_a_typed_error() {
         .write(move |tx| tx.member_role(write(fx, fx.owner, 2), Role::Member))
         .await
         .expect("revision 2 is still current");
-    // The revision is raised first. A record that is then refused poisons
-    // the job, so even a closure that swallows the refusal cannot commit
-    // the raised revision without its record.
+    // An invalid admission poisons its job even if the caller swallows
+    // the error. The in-memory revision must still be unchanged.
     let error = durable
         .write(move |tx| {
             let refused = tx.member_admit(write(fx, fx.owner, 3), Role::Member, 1);
@@ -1569,8 +1576,7 @@ async fn m2_a_stale_base_revision_is_refused_with_a_typed_error() {
         .await
         .expect_err("still 3");
     assert_eq!(error, Error::Stale { current: 3 });
-    // A conversation key in a reserved block with no row is NotFound; the
-    // miss read is the only read, and only on refusal.
+    // An unused conversation key inside a reserved block is NotFound.
     let unknown = MemberWrite {
         conversation: fx.new_conversation_key(),
         ..write(fx, fx.owner, 0)
@@ -1658,7 +1664,7 @@ async fn m6_invitations_close_once_and_expiry_is_computed() {
         .write(move |tx| tx.invitation_issue(write(fx, fx.owner, 0), Role::Member, 1_000))
         .await
         .expect_err("already expired");
-    assert_eq!(error, Error::Invalid("invitation expiry"));
+    assert_eq!(error, Error::Invalid("invitation expiry or key"));
     let (invite, revision) = durable
         .write(move |tx| tx.invitation_issue(write(fx, fx.owner, 0), Role::Member, soon))
         .await
@@ -1757,6 +1763,7 @@ async fn w1_a_failing_job_does_not_fail_the_others_in_its_group() {
     let path = db("w1");
     let durable = std::sync::Arc::new(open(&path));
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     let (hold, blocker) = running_blocker(&durable);
     let mut pending = Vec::new();
     for n in 0..10 {
@@ -1765,7 +1772,7 @@ async fn w1_a_failing_job_does_not_fail_the_others_in_its_group() {
             .try_write(move |tx| {
                 let handle = tx.accept(intent(fx, &id)).map(accepted)?;
                 if n % 3 == 0 {
-                    // Fails after its INSERT ran: only its savepoint rolls back.
+                    // Only this job's provisional admission rolls back.
                     return Err(Error::Invalid("job failed"));
                 }
                 Ok(handle)
@@ -1792,7 +1799,7 @@ async fn w1_a_failing_job_does_not_fail_the_others_in_its_group() {
     }
     assert_eq!(committed, 6);
     assert_eq!(count(&path, "durable_operations"), 0);
-    assert_eq!(count(&path, "durable_journal_facts"), 6);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 6);
     assert_eq!(durable.counters().live_operations, 6);
     // Keys stayed dense across the rolled-back savepoints.
     let c = rusqlite::Connection::open(&path).expect("open");
@@ -2313,7 +2320,11 @@ async fn m9_the_load_bounds_are_exact() {
     let snapshot = load(c).await.expect("256 invitations load");
     assert_eq!(snapshot.invitations.len(), 256);
     let c = bounded_conversation(&durable, fx, &pool, 1, 0, 257).await;
-    assert_eq!(load(c).await, refused, "257 pending invitations");
+    assert_eq!(
+        load(c).await,
+        Err(Error::Invalid("conversation exceeds the invitation bounds")),
+        "257 pending invitations"
+    );
 }
 
 /// G5 condition: the owner-epoch check is inside `finish_kept`, and
@@ -2360,6 +2371,7 @@ async fn a_later_effect_cannot_bypass_the_committing_revision() {
     let path = db("continued-effect");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     let handle = accept(&durable, fx, "op-1").await;
     let (mut handle, first) = durable
         .write(move |tx| tx.begin_effect_kept(&handle, effect()))
@@ -2381,7 +2393,7 @@ async fn a_later_effect_cannot_bypass_the_committing_revision() {
         .await;
     assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
     assert_eq!(count(&path, "durable_external_effects"), 0);
-    assert_eq!(count(&path, "durable_journal_facts"), 4);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 4);
     assert_eq!(
         stored(&durable, fx, b"op-1")
             .await
@@ -2397,6 +2409,7 @@ async fn a_rolled_back_begin_does_not_advance_the_kept_handle() {
     let path = db("aborted-begin");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     let handle = Arc::new(accept(&durable, fx, "op-1").await);
     let failed = handle.clone();
     let aborted = durable
@@ -2406,7 +2419,7 @@ async fn a_rolled_back_begin_does_not_advance_the_kept_handle() {
         })
         .await;
     assert!(matches!(aborted, Err(Error::Storage)));
-    assert_eq!(count(&path, "durable_journal_facts"), 1);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 1);
     assert_eq!(count(&path, "durable_external_effects"), 0);
     assert_eq!(
         stored(&durable, fx, b"op-1")
@@ -2422,7 +2435,7 @@ async fn a_rolled_back_begin_does_not_advance_the_kept_handle() {
         .value;
     assert_eq!(next.revision(), 2);
     assert_eq!(count(&path, "durable_external_effects"), 0);
-    assert_eq!(count(&path, "durable_journal_facts"), 2);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 2);
 }
 
 #[tokio::test]
@@ -2475,6 +2488,7 @@ async fn private_receipt_refuses_a_principal_bound_to_another_tenant() {
     let path = db("private-owner");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     let other = provisioned(&durable, "tenant-2", "principal-2").await;
     let crossed = PrincipalKey::new(other.tenant(), fx.owner.get());
     let rejected = durable
@@ -2485,7 +2499,7 @@ async fn private_receipt_refuses_a_principal_bound_to_another_tenant() {
         })
         .await;
     assert!(rejected.is_err());
-    assert_eq!(count(&path, "durable_journal_facts"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), base);
     let _ = accept(&durable, fx, "crossed").await;
-    assert_eq!(count(&path, "durable_journal_facts"), 1);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 1);
 }

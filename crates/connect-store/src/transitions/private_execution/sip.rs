@@ -1,0 +1,1597 @@
+//! Initial SIP calls bind to exactly one invitation or private consultation.
+//! Reservation, signaling, answer and observed readiness carry distinct
+//! authority. Only same-call absence retires a submitted provider claim.
+use super::*;
+use crate::runtime_membership::topology::attempts::control::{self as native_control, Parent};
+use crate::{
+    InitialTelephoneParent, InitialTelephonePolicy as Policy, InitialTelephoneSource as Source,
+};
+use connect_durable::session_journal::Delivery;
+use connect_protocol::events::ConnectionState;
+use rusqlite::{functions::FunctionFlags, Error as SqlError};
+use serde_json::{json, Value};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Start {
+    pub source: Source,
+    pub policy: Policy,
+    pub credential: String,
+    pub operation: String,
+    pub record: String,
+    pub digest: String,
+    pub intent: String,
+    pub expires: i64,
+    pub worker: String,
+    audience: Vec<(i64, String, String, u64)>,
+    public: Option<Invitation>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invitation {
+    connection: String,
+    tenant: String,
+    runtime: String,
+    origin: Origin,
+}
+impl Start {
+    pub(crate) fn new(
+        c: &Connection,
+        source: Source,
+        policy: Policy,
+        credential: String,
+        operation: String,
+        record: String,
+        digest: String,
+        intent: String,
+        expires: i64,
+        worker: String,
+    ) -> Result<Self> {
+        let identities = source
+            .audience
+            .iter()
+            .map(|m| m.identity_id.as_str())
+            .collect::<Vec<_>>();
+        let keys=crate::authority_facts::all(c,
+            "SELECT i.durable_principal_k FROM json_each(?1) j JOIN identities i ON i.id=j.value ORDER BY j.key",
+            params![serde_json::to_string(&identities).map_err(err)?],|r|r.get::<_,i64>(0))?;
+        if keys.len() != source.audience.len() {
+            return Err(Error::forbidden());
+        }
+        let audience = source
+            .audience
+            .iter()
+            .zip(keys)
+            .map(|(m, key)| {
+                (
+                    key,
+                    m.identity_id.clone(),
+                    m.participant_id.clone(),
+                    m.membership_epoch,
+                )
+            })
+            .collect();
+        Ok(Self {
+            source,
+            policy,
+            credential,
+            operation,
+            record,
+            digest,
+            intent,
+            expires,
+            worker,
+            audience,
+            public: None,
+        })
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Action {
+    Prepare(Box<Start>),
+    Discard,
+    Allocate(String),
+    Allocated(String, String),
+    Signal(String),
+    Observe {
+        observation: String,
+        codec: String,
+        topology: Option<u64>,
+    },
+    Accept(String),
+    Reject,
+    Answer {
+        codec: String,
+        observation: String,
+        accepted: bool,
+    },
+    Ready(String),
+    Receive(String),
+    Abandon,
+    Retire(String),
+    Fence,
+    Cancel(native_control::Decision),
+}
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Notice {
+    pub connection: ConnectionState,
+    pub audience: Vec<(i64, String, String, u64)>,
+    pub private: bool,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Data {
+    origin: Origin,
+    at: i64,
+    revision: i64,
+    previous: [u8; 32],
+    action: Action,
+    progress: Option<Progress>,
+    notice: Option<Notice>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Signed {
+    sip: Data,
+    seal: [u8; 32],
+}
+
+#[derive(Clone)]
+struct Child {
+    start: Arc<Start>,
+    name: String,
+    runtime: String,
+    tenant: String,
+    created: i64,
+    at: i64,
+    revision: i64,
+    seal: [u8; 32],
+    state: OperationState,
+    attempt: Option<String>,
+    core: Option<String>,
+    call: Option<String>,
+    effect: Option<String>,
+    answer: Option<String>,
+    codec: Option<String>,
+    answered: Option<i64>,
+    accepted: bool,
+    topology: Option<u64>,
+    acceptance: Option<String>,
+    connected: Option<String>,
+    ready: Option<i64>,
+    retired: Option<i64>,
+    closure: Option<String>,
+    receives: HashMap<String, String>,
+    events: Vec<String>,
+    cancelled: bool,
+}
+#[derive(Default)]
+pub(super) struct Directory {
+    children: HashMap<String, Arc<Child>>,
+    discarded: HashSet<String>,
+    names: HashMap<(String, String, String), String>,
+    records: HashMap<String, String>,
+    outstanding: std::collections::BTreeSet<(i64, String)>,
+    snapshots: HashMap<(String, String), Vec<(i64, String)>>,
+    invitations: HashMap<(String, String), String>,
+    decisions: HashMap<String, (String, native_control::Decision, i64, String)>,
+}
+impl Directory {
+    pub(super) fn releases(&self) -> impl Iterator<Item = (String, String, String)> + '_ {
+        self.children
+            .values()
+            .filter(|v| v.effect.is_some() && v.retired.is_none())
+            .map(|v| {
+                (
+                    v.start.source.conversation_id.clone(),
+                    v.start.source.session_id.clone(),
+                    format!("sip:{}", v.start.record),
+                )
+            })
+    }
+    pub(super) fn spent(&self, id: &str) -> bool {
+        self.children
+            .get(id)
+            .is_some_and(|v| v.attempt.is_some() && v.retired.is_none())
+    }
+    fn publish(&mut self, d: Data, next: Option<Child>, seal: [u8; 32]) {
+        let id = d.origin.id.clone();
+        if let Some(mut child) = next {
+            child.seal = seal;
+            let r = &child.start;
+            let scope = (
+                r.source.caller.identity_id.clone(),
+                r.source.conversation_id.clone(),
+            );
+            if !self.children.contains_key(&id) {
+                self.snapshots
+                    .entry(scope.clone())
+                    .or_default()
+                    .push((child.created, r.record.clone()));
+            }
+            if child.state.terminal() || child.state == OperationState::Unknown {
+                self.outstanding.remove(&(r.expires, id.clone()));
+            } else {
+                self.outstanding.insert((r.expires, id.clone()));
+            }
+            self.names.insert(
+                (
+                    child.tenant.clone(),
+                    r.source.caller.identity_id.clone(),
+                    r.operation.clone(),
+                ),
+                r.record.clone(),
+            );
+            if let Action::Cancel(decision) = &d.action {
+                self.snapshots
+                    .entry(scope)
+                    .or_default()
+                    .push((d.at, decision.record.clone()));
+                self.names.insert(
+                    (
+                        child.tenant.clone(),
+                        r.source.caller.identity_id.clone(),
+                        decision.operation.clone(),
+                    ),
+                    decision.record.clone(),
+                );
+                self.decisions.insert(
+                    decision.record.clone(),
+                    (r.record.clone(), decision.clone(), d.at, d.event()),
+                );
+            }
+            if r.public.is_some() {
+                self.invitations.insert(
+                    (
+                        r.source.parent.record_id().to_owned(),
+                        r.source.target.participant_id.clone(),
+                    ),
+                    r.record.clone(),
+                );
+            }
+            self.records.insert(r.record.clone(), id.clone());
+            self.children.insert(id, Arc::new(child));
+        } else {
+            self.discarded.insert(id);
+        }
+    }
+}
+impl Data {
+    fn event(&self) -> String {
+        format!(
+            "private_exec_sip_{}_{}",
+            hex::encode(Sha256::digest(self.origin.id.as_bytes())),
+            self.revision
+        )
+    }
+    fn sign(&self, key: &Signer) -> Result<[u8; 32]> {
+        let mut mac = key.clone();
+        mac.update(&serde_json::to_vec(&("connect-private-sip/v1", self)).map_err(err)?);
+        Ok(mac.finalize().into_bytes().into())
+    }
+    fn fact(&self, body: Vec<u8>) -> Result<Fact> {
+        let o = &self.origin;
+        if o.restore
+            || o.tenant <= 0
+            || o.actor <= 0
+            || o.room <= 0
+            || self.at <= 0
+            || !(1..=9_007_199_254_740_991).contains(&self.revision)
+        {
+            return Err(Error::storage());
+        }
+        let mut deliveries = vec![];
+        if let Some(p) = &self.progress {
+            deliveries.push(Delivery {
+                recipient_k: o.actor,
+                membership_epoch: Some(i64::try_from(p.epoch).map_err(err)?),
+                projection: 1,
+            });
+            if let Some(n) = &self.notice {
+                deliveries.clear();
+                for (key, _, _, epoch) in &n.audience {
+                    if *key <= 0 || *epoch == 0 {
+                        return Err(Error::storage());
+                    }
+                    deliveries.push(Delivery {
+                        recipient_k: *key,
+                        membership_epoch: Some(i64::try_from(*epoch).map_err(err)?),
+                        projection: 1,
+                    });
+                }
+                deliveries.sort_by_key(|d| d.recipient_k);
+                if n.private && deliveries.len() != 2
+                    || !(2..=256).contains(&deliveries.len())
+                    || deliveries
+                        .windows(2)
+                        .any(|w| w[0].recipient_k == w[1].recipient_k)
+                {
+                    return Err(Error::storage());
+                }
+            }
+        } else if !matches!(self.action, Action::Discard) || self.notice.is_some() {
+            return Err(Error::storage());
+        }
+        Ok(Fact {
+            tenant_k: o.tenant,
+            actor_k: o.actor,
+            conversation_k: Some(o.room),
+            session_k: None,
+            subject_kind: SUBJECT_PRIVATE_CONSULTATION,
+            subject_k: session_address(o.tenant, o.actor, &o.id),
+            occurred_ms: self.at.checked_mul(1000).ok_or_else(Error::storage)?,
+            revision: Some(
+                self.progress
+                    .as_ref()
+                    .map_or(self.revision, |p| p.revision as i64),
+            ),
+            phase: Phase::Immediate {
+                mutation_id: self.event(),
+                digest: Sha256::digest(&body).into(),
+            },
+            deliveries,
+            body,
+        })
+    }
+}
+pub(super) fn handles(entry: &Entry) -> bool {
+    matches!(&entry.fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("private_exec_sip_"))
+}
+fn decode(entry: &Entry) -> Result<Signed> {
+    let e: Signed = serde_json::from_slice(&entry.fact.body).map_err(err)?;
+    if e.sip.fact(entry.fact.body.clone())? != entry.fact {
+        return Err(Error::storage());
+    }
+    Ok(e)
+}
+pub(super) fn check(entry: &Entry) -> Result<()> {
+    decode(entry).map(|_| ())
+}
+pub(crate) fn projection(body: &[u8]) -> Result<Option<(Progress, String, Option<Notice>)>> {
+    let Ok(s) = serde_json::from_slice::<Signed>(body) else {
+        return Ok(None);
+    };
+    let id = s.sip.event();
+    Ok(Some((
+        s.sip.progress.ok_or_else(Error::storage)?,
+        id,
+        s.sip.notice,
+    )))
+}
+fn validate_target(c: &Connection, start: &Start, tenant: i64) -> Result<()> {
+    if let Some(v) = &start.public {
+        let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations c ON c.tenant_id=i.tenant_id
+            WHERE i.id=?1 AND c.id=?2 AND i.tenant_id=?3 AND i.durable_tenant_k=?4 AND i.durable_principal_k=?5 AND c.conversation_k=?6)",
+            params![start.source.caller.identity_id,start.source.conversation_id,v.tenant,v.origin.tenant,v.origin.actor,v.origin.room],|r|r.get(0)).map_err(err)?;
+        if !valid {
+            return Err(Error::storage());
+        }
+    }
+    let valid: bool = c
+        .query_row(
+            "SELECT NOT EXISTS (
+        SELECT 1 FROM json_each(?1) j LEFT JOIN identities i ON i.id=json_extract(j.value,'$[1]')
+        AND i.durable_principal_k=json_extract(j.value,'$[0]') AND i.durable_tenant_k=?2
+        WHERE i.id IS NULL)",
+            params![serde_json::to_string(&start.audience).map_err(err)?, tenant],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if !valid {
+        return Err(Error::storage());
+    }
+    Ok(())
+}
+type Outcome = (Option<Child>, Option<Progress>, Option<Notice>);
+impl State {
+    fn sip_step(&self, a: &Basis, d: &Data) -> Result<Outcome> {
+        let p = &a.progress;
+        let id = &p.record;
+        let leg = &a.leg;
+        let at = d.at;
+        let old = self.sip.children.get(id);
+        if self.sip.discarded.contains(id)
+            || leg.sip_policy.is_none()
+            || d.origin != a.origin
+            || at < a.created
+            || self.providers.contains_key(id)
+            || d.previous != old.map_or([0; 32], |v| v.seal)
+            || d.revision != old.map_or(1, |v| v.revision + 1)
+            || old.is_some_and(|v| {
+                v.retired.is_some() && !matches!(d.action, Action::Cancel(_)) || at < v.at
+            })
+        {
+            return Err(Error::storage());
+        }
+        let active = p.state == OperationState::Accepted
+            && !self.records.contains_key(id)
+            && at < a.expires
+            && old.is_none_or(|v| {
+                at < v.start.expires && !v.state.terminal() && v.state != OperationState::Unknown
+            });
+        let mut v = match (&d.action, old) {
+            (Action::Discard, None) => return Ok((None, None, None)),
+            (Action::Prepare(start), None) if active => {
+                let r = start.as_ref();
+                let s = &r.source;
+                let mut members = s
+                    .audience
+                    .iter()
+                    .map(|m| {
+                        (
+                            m.identity_id.clone(),
+                            m.participant_id.clone(),
+                            m.membership_epoch,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                members.sort();
+                let mut keys = r
+                    .audience
+                    .iter()
+                    .map(|(_, identity, pid, e)| (identity.clone(), pid.clone(), *e))
+                    .collect::<Vec<_>>();
+                keys.sort();
+                let op = if a.private {
+                    format!(
+                        "tpinit_{}",
+                        hex::encode(Sha256::digest(format!("{}\0{}", id, leg.connection)))
+                    )
+                } else {
+                    format!(
+                        "tinit_{}",
+                        hex::encode(Sha256::digest(format!(
+                            "{}\0{}",
+                            s.parent.record_id(),
+                            s.target.participant_id
+                        )))
+                    )
+                };
+                let (digest, intent) = crate::transitions::digest(
+                    &json!({"parent":s.parent,"target":s.target.participant_id,"policy":r.policy}),
+                )?;
+                if a.private == r.public.is_some()
+                    || a.private
+                        && !matches!(&s.parent,InitialTelephoneParent::Consultation{record_id,connection_id} if record_id==id && *connection_id==leg.connection)
+                    || !a.private
+                        && self.sip.invitations.contains_key(&(
+                            s.parent.record_id().into(),
+                            s.target.participant_id.clone(),
+                        ))
+                    || s.caller.identity_id != p.issuer
+                    || s.caller.participant_id != p.participant
+                    || s.caller.membership_epoch != p.epoch
+                    || s.conversation_id != p.conversation
+                    || s.session_id != p.session
+                    || r.credential != leg.credential
+                    || s.endpoint_id != leg.endpoint
+                    || s.endpoint_revision != leg.revision
+                    || s.device_id != leg.device
+                    || s.target.participant_id != leg.participant
+                    || s.target.membership_epoch != leg.epoch
+                    || !s.audience.contains(&s.target)
+                    || a.private && s.audience.len() != 2
+                    || keys != members
+                    || serde_json::to_string(&members).map_err(err)? != leg.audience
+                    || serde_json::to_string(&r.policy).map_err(err)?.as_str()
+                        != leg.sip_policy.as_deref().ok_or_else(Error::storage)?
+                    || r.policy.endpoint_id != s.endpoint_id
+                    || r.digest != digest
+                    || r.intent != intent
+                    || r.operation != op
+                    || r.record.is_empty()
+                    || r.worker.is_empty()
+                    || r.expires <= at
+                    || r.expires > a.expires
+                    || self.sip.records.contains_key(&r.record)
+                    || self
+                        .sip
+                        .names
+                        .contains_key(&(a.tenant.clone(), p.issuer.clone(), op))
+                {
+                    return Err(Error::storage());
+                }
+                Child {
+                    start: Arc::new(r.clone()),
+                    name: leg.connection.clone(),
+                    runtime: a.runtime.clone(),
+                    tenant: a.tenant.clone(),
+                    created: at,
+                    at,
+                    revision: 1,
+                    seal: [0; 32],
+                    state: OperationState::Accepted,
+                    attempt: None,
+                    core: None,
+                    call: None,
+                    effect: None,
+                    answer: None,
+                    codec: None,
+                    answered: None,
+                    accepted: false,
+                    topology: None,
+                    acceptance: None,
+                    connected: None,
+                    ready: None,
+                    retired: None,
+                    closure: None,
+                    receives: HashMap::new(),
+                    events: vec![],
+                    cancelled: false,
+                }
+            }
+            (action, Some(old)) => {
+                let mut v = old.as_ref().clone();
+                match action {
+                    Action::Allocate(t) if active && v.attempt.is_none() && !t.is_empty() => {
+                        v.attempt = Some(t.clone());
+                        v.state = OperationState::Preparing;
+                    }
+                    Action::Allocated(core, call)
+                        if active
+                            && v.attempt.is_some()
+                            && v.call.is_none()
+                            && !core.is_empty()
+                            && !call.is_empty() =>
+                    {
+                        v.core = Some(core.clone());
+                        v.call = Some(call.clone());
+                    }
+                    Action::Signal(effect)
+                        if active
+                            && v.call.is_some()
+                            && v.effect.is_none()
+                            && !effect.is_empty() =>
+                    {
+                        v.effect = Some(effect.clone());
+                    }
+                    Action::Answer {
+                        codec,
+                        observation,
+                        accepted,
+                    } if a.private
+                        && v.effect.is_some()
+                        && v.answer.is_none()
+                        && (!*accepted || active)
+                        && !codec.is_empty()
+                        && json(observation)?.is_object() =>
+                    {
+                        v.answer = Some(observation.clone());
+                        v.codec = Some(codec.clone());
+                        v.answered = Some(at);
+                        v.accepted = *accepted;
+                        if !v.accepted {
+                            v.state = OperationState::Unknown
+                        }
+                    }
+                    Action::Observe {
+                        observation,
+                        codec,
+                        topology,
+                    } if !a.private && v.effect.is_some() && v.answer.is_none() => {
+                        v.answer = Some(observation.clone());
+                        v.codec = Some(codec.clone());
+                        v.answered = Some(at);
+                        v.topology = *topology;
+                        if topology.is_none() {
+                            v.state = OperationState::Unknown;
+                        }
+                    }
+                    Action::Accept(operation)
+                        if !a.private
+                            && active
+                            && v.answer.is_some()
+                            && v.topology.is_some()
+                            && !v.accepted
+                            && operation == &format!("answer_{}", v.start.record) =>
+                    {
+                        v.acceptance = Some(operation.clone());
+                        v.accepted = true;
+                    }
+                    Action::Reject
+                        if !a.private
+                            && v.state == OperationState::Preparing
+                            && v.answer.is_some()
+                            && !v.accepted =>
+                    {
+                        v.state = OperationState::Unknown;
+                    }
+                    Action::Ready(details) if active && v.accepted && v.ready.is_none() => {
+                        let x = json(details)?;
+                        if x["connection_id"] != v.name
+                            || x["membership_epoch"] != leg.epoch
+                            || x["participant_id"] != leg.participant
+                            || x["device_id"] != leg.device
+                            || x["endpoint_id"] != leg.endpoint
+                            || x["generation"] != 1
+                            || a.private
+                                && (x["private_audio"] != true
+                                    || x["private_consultation_record_id"] != *id
+                                    || x["runtime_connection_id"].as_str() != v.core.as_deref()
+                                    || x["call_id"].as_str() != v.call.as_deref()
+                                    || x["stream_revision"] != 2)
+                            || !a.private
+                                && (x.get("private_audio").is_some()
+                                    || x["stream_revision"].as_u64().is_none())
+                            || x["codec"].as_str() != v.codec.as_deref()
+                        {
+                            return Err(Error::storage());
+                        }
+                        v.connected = Some(details.clone());
+                        v.ready = Some(at);
+                        v.state = OperationState::Completed;
+                    }
+                    Action::Receive(details)
+                        if !a.private
+                            && v.ready.is_some()
+                            && v.state == OperationState::Completed =>
+                    {
+                        let x = json(details)?;
+                        let pid = x["participant_id"].as_str().ok_or_else(Error::storage)?;
+                        if x["kind"] != "original-participant-receive"
+                            || x["generation"] != 1
+                            || x["runtime_connection_id"].as_str() != v.core.as_deref()
+                            || x["call_id"].as_str() != v.call.as_deref()
+                            || !x["streams"].as_array().is_some_and(|s| s.len() == 1)
+                            || pid == v.start.source.target.participant_id
+                            || !v
+                                .start
+                                .audience
+                                .iter()
+                                .any(|(_, _, p, e)| p == pid && x["membership_epoch"] == *e)
+                            || v.receives
+                                .insert(pid.to_string(), details.clone())
+                                .is_some()
+                        {
+                            return Err(Error::storage());
+                        }
+                    }
+                    Action::Abandon if v.effect.is_none() => {
+                        v.retired = Some(at);
+                        v.state = OperationState::Failed;
+                    }
+                    Action::Retire(details) if v.effect.is_some() => {
+                        let x = json(details)?;
+                        if x["kind"] != "owned-runtime-absent"
+                            || x["generation"] != 1
+                            || x["runtime_connection_id"].as_str() != v.core.as_deref()
+                            || x["call_id"].as_str() != v.call.as_deref()
+                        {
+                            return Err(Error::storage());
+                        }
+                        v.retired = Some(at);
+                        v.closure = Some(details.clone());
+                        if !v.state.terminal() {
+                            v.state = OperationState::Failed;
+                        }
+                    }
+                    Action::Cancel(decision) => {
+                        let value = json(&decision.intent)?;
+                        let (digest, intent) = crate::transitions::digest(&value)?;
+                        let (state, disposition) = v.cancel_state();
+                        let expected = json!({"target_operation_id":v.start.operation,"state_at_decision":state,"disposition":disposition,"evidence_id":null});
+                        if decision.record.is_empty()
+                            || decision.command != "operation.cancel"
+                            || decision.digest != digest
+                            || intent != decision.intent
+                            || decision.result != expected
+                            || value["target_operation_id"] != v.start.operation
+                            || decision.operation.is_empty()
+                            || self.sip.records.contains_key(&decision.record)
+                            || self.sip.decisions.contains_key(&decision.record)
+                            || self.sip.names.contains_key(&(
+                                v.tenant.clone(),
+                                p.issuer.clone(),
+                                decision.operation.clone(),
+                            ))
+                        {
+                            return Err(Error::storage());
+                        }
+                        if !v.state.terminal() {
+                            v.cancelled = true;
+                            v.state = state;
+                            if state == OperationState::Cancelled {
+                                v.retired = Some(at);
+                            }
+                        }
+                    }
+                    Action::Fence if !v.state.terminal() && v.state != OperationState::Unknown => {
+                        if v.effect.is_some() {
+                            v.state = OperationState::Unknown;
+                        } else {
+                            v.state = OperationState::Failed;
+                            v.retired = Some(at);
+                        }
+                    }
+                    _ => return Err(Error::storage()),
+                }
+                v
+            }
+            _ => return Err(Error::storage()),
+        };
+        if let Some(answer) = &v.answer {
+            let x = json(answer)?;
+            if answer.len() > 4096
+                || x["kind"] != "answered"
+                || x["runtime_connection_id"].as_str() != v.core.as_deref()
+                || x["call_id"].as_str() != v.call.as_deref()
+                || x["codec"].as_str() != v.codec.as_deref()
+                || v.codec
+                    .as_ref()
+                    .is_none_or(|c| c.is_empty() || c.len() > 64)
+            {
+                return Err(Error::storage());
+            }
+        }
+        v.at = at;
+        v.revision = d.revision;
+        let notice = if matches!(d.action, Action::Ready(_) | Action::Retire(_))
+            && v.answered.is_some()
+        {
+            let retired = v.retired.is_some();
+            Some(Notice {
+                private: a.private,
+                audience: v.start.audience.clone(),
+                connection: ConnectionState {
+                    connection_id: v.name.clone(),
+                    session_id: p.session.clone(),
+                    endpoint_id: leg.endpoint.clone(),
+                    participant_id: leg.participant.clone(),
+                    membership_epoch: leg.epoch,
+                    device_id: leg.device.clone(),
+                    state: if retired { "retired" } else { "ready" }.into(),
+                    generation: if retired { 2 } else { 1 },
+                    revision: v.connection_revision(),
+                    stream_revision: if retired {
+                        None
+                    } else {
+                        json(v.connected.as_deref().ok_or_else(Error::storage)?)?["stream_revision"]
+                            .as_u64()
+                    },
+                    replaces: None,
+                },
+            })
+        } else {
+            None
+        };
+        let mut progress = p.clone();
+        progress.record = v.start.record.clone();
+        progress.operation = v.start.operation.clone();
+        progress.original_digest = v.start.digest.clone();
+        progress.command = "connection.offer".into();
+        progress.revision = d.revision as u64;
+        progress.previous = progress.revision - 1;
+        progress.state = v.state;
+        progress.result = None;
+        progress.preparing = v.state == OperationState::Preparing;
+        if let Action::Cancel(decision) = &d.action {
+            progress.record = decision.record.clone();
+            progress.operation = decision.operation.clone();
+            progress.original_digest = decision.digest.clone();
+            progress.command = decision.command.clone();
+            progress.state = OperationState::Completed;
+            progress.revision = 1;
+            progress.previous = 0;
+            progress.preparing = false;
+        } else if notice.is_none() || v.start.audience.iter().any(|(_, i, _, _)| *i == p.issuer) {
+            v.events.push(d.event());
+        }
+        Ok((Some(v), Some(progress), notice))
+    }
+    pub(super) fn restore_sip(
+        &mut self,
+        c: &Connection,
+        entry: &Entry,
+        w: &Signer,
+        controls: &native_control::State,
+        media: &mut media::Index,
+    ) -> Result<()> {
+        let env = decode(entry)?;
+        let d = env.sip;
+        let parent = self.call_basis(
+            controls.parent(&d.origin.id).as_ref(),
+            &d.origin.id,
+            &d.action,
+        )?;
+        if d.sign(w)? != env.seal {
+            return Err(Error::storage());
+        }
+        if let Action::Prepare(start) = &d.action {
+            validate_target(c, start, d.origin.tenant)?;
+        }
+        let (child, p, notice) = self.sip_step(&parent, &d)?;
+        if p != d.progress || notice != d.notice {
+            return Err(Error::storage());
+        }
+        if let Some(projection) = receive_update(&d, child.as_ref(), media)? {
+            media.insert(projection.connection.clone(), projection);
+        }
+        self.sip.publish(d, child, env.seal);
+        Ok(())
+    }
+}
+pub(crate) fn installed(c: &Connection, id: &str) -> Result<bool> {
+    Ok(native_control::parent(c, id)?.is_some())
+}
+pub(crate) fn commit(
+    store: &Store,
+    tx: rusqlite::Transaction<'_>,
+    id: &str,
+    action: Action,
+) -> Result<()> {
+    commit_if(store, tx, id, action, || Ok(()))
+}
+pub(crate) fn commit_if(
+    store: &Store,
+    tx: rusqlite::Transaction<'_>,
+    id: &str,
+    action: Action,
+    approve: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let owner = store.require_runtime_owner()?;
+    let index = owner.private_executions.get().ok_or_else(Error::storage)?;
+    let parent = native_control::parent(&tx, id)?;
+    let writer = owner
+        .session_writer
+        .get()
+        .and_then(|b| b.durable.upgrade())
+        .ok_or_else(Error::storage)?;
+    let at = crate::now();
+    let fence = matches!(action, Action::Fence | Action::Cancel(_));
+    let (d, child) = {
+        let s = index.0.read().map_err(err)?;
+        let old = s.sip.children.get(id);
+        let parent = s.call_basis(parent.as_ref(), id, &action)?;
+        if !fence && parent.runtime != store.runtime_epoch() {
+            return Err(Error::forbidden());
+        }
+        let d = Data {
+            origin: parent.origin.clone(),
+            at,
+            previous: old.map_or([0; 32], |v| v.seal),
+            revision: old.map_or(1, |v| v.revision + 1),
+            action,
+            progress: None,
+            notice: None,
+        };
+        let (next, progress, notice) = s.sip_step(&parent, &d)?;
+        (
+            Data {
+                progress,
+                notice,
+                ..d
+            },
+            next,
+        )
+    };
+    let until = match &d.action {
+        Action::Prepare(_)
+        | Action::Allocate(_)
+        | Action::Allocated(..)
+        | Action::Signal(_)
+        | Action::Answer { accepted: true, .. }
+        | Action::Ready(_)
+        | Action::Accept(_) => child.as_ref().ok_or_else(Error::storage)?.start.expires,
+        _ => i64::MAX,
+    };
+    if let Action::Prepare(start) = &d.action {
+        validate_target(&tx, start, d.origin.tenant)?;
+    }
+    if let Some(p) = &d.progress {
+        store
+            .authority_writer_boundary
+            .movement_notice(crate::OperationStateChange {
+                owner_id: p.issuer.clone(),
+                operation_id: p.operation.clone(),
+                record_id: p.record.clone(),
+                state: p.state.as_str().into(),
+                revision: p.revision,
+                conversation_id: Some(p.conversation.clone()),
+                session_id: Some(p.session.clone()),
+                progress: true,
+            })?;
+    }
+    if fence
+        || matches!(
+            d.action,
+            Action::Retire(_)
+                | Action::Abandon
+                | Action::Answer {
+                    accepted: false,
+                    ..
+                }
+        )
+    {
+        store.authority_writer_boundary.stage_handoff_control(id)?;
+    }
+    let receive = matches!(d.action, Action::Receive(_));
+    if receive {
+        store
+            .authority_writer_boundary
+            .stage_observed_stream(&child.as_ref().ok_or_else(Error::storage)?.name)?;
+    }
+    let env = Signed {
+        seal: d.sign(&index.1)?,
+        sip: d,
+    };
+    let fact = env.sip.fact(serde_json::to_vec(&env).map_err(err)?)?;
+    let tx = MovementTransaction::new(tx);
+    let debit = store.reserve_journal_deliveries(&tx, fact.deliveries.len())?;
+    writer.append_application(&tx, &fact).map_err(err)?;
+    approve()?;
+    let mut s = index.0.write().map_err(err)?;
+    if !owner.current()
+        || crate::now() >= until
+        || s.sip.discarded.contains(id)
+        || s.sip.children.get(id).map_or([0; 32], |v| v.seal) != env.sip.previous
+    {
+        return Err(Error::forbidden());
+    }
+    let mut streams = if receive {
+        Some(media::directory(&owner)?.write().map_err(err)?)
+    } else {
+        None
+    };
+    let update = if let Some(m) = streams.as_ref() {
+        receive_update(&env.sip, child.as_ref(), m)?
+    } else {
+        None
+    };
+    if matches!(env.sip.action, Action::Signal(_)) {
+        let p = env.sip.progress.as_ref().ok_or_else(Error::storage)?;
+        store.hold_telephone_provider(&p.conversation, &p.session, &p.record, false)?;
+    }
+    let retiring = env
+        .sip
+        .progress
+        .clone()
+        .filter(|_| matches!(env.sip.action, Action::Retire(_)));
+    tx.commit().map_err(err)?;
+    debit.committed();
+    if let (Some(index), Some(entry)) = (streams.as_mut(), update) {
+        index.insert(entry.connection.clone(), entry);
+    }
+    s.sip.publish(env.sip, child, env.seal);
+    drop(s);
+    if let Some(p) = retiring {
+        store.retire_provider_release(&p.conversation, &p.session, format!("sip:{}", p.record))?;
+    }
+    Ok(())
+}
+fn read<T>(c: &Connection, f: impl FnOnce(&Directory) -> Option<T>) -> Result<Option<T>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    let Some(index) = owner.private_executions.get() else {
+        return Ok(None);
+    };
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    let s = index.0.read().map_err(err)?;
+    Ok(f(&s.sip))
+}
+pub(crate) fn find(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Option<String>> {
+    read(c, |d| {
+        d.names
+            .get(&(tenant.into(), owner.into(), id.into()))
+            .cloned()
+    })
+}
+fn causal_page(ids: &[String]) -> (Vec<String>, u64) {
+    (
+        ids.iter().take(100).cloned().collect(),
+        ids.len().saturating_sub(100) as u64,
+    )
+}
+pub(crate) fn events(c: &Connection, id: &str) -> Result<Option<(Vec<String>, u64)>> {
+    read(c, |d| {
+        Some(causal_page(&d.children.get(d.records.get(id)?)?.events))
+    })
+}
+pub(crate) fn parent(c: &Connection, id: &str) -> Result<Option<String>> {
+    read(c, |d| d.records.get(id).cloned())
+}
+pub(crate) fn outstanding(c: &Connection, id: &str) -> Result<bool> {
+    Ok(read(c, |d| Some(d.spent(id)))?.unwrap_or(false))
+}
+impl Child {
+    fn cancel_state(&self) -> (OperationState, &'static str) {
+        if self.state.terminal() {
+            (self.state, "already_terminal")
+        } else if self.effect.is_some() {
+            (OperationState::Unknown, "reconciliation_required")
+        } else {
+            (OperationState::Cancelled, "cancelled_before_commit")
+        }
+    }
+    fn due(&self, store: &Store) -> bool {
+        !self.state.terminal()
+            && self.state != OperationState::Unknown
+            && (self.start.expires <= crate::now()
+                || (store.recover_foreign_runtime && self.runtime != store.runtime_epoch()))
+    }
+    fn connection_revision(&self) -> u64 {
+        1 + self.receives.len() as u64
+            + u64::from(
+                self.ready.is_some()
+                    || self.state == OperationState::Unknown
+                    || self.answer.is_some() && !self.accepted && self.retired.is_some(),
+            )
+            + u64::from(self.retired.is_some())
+    }
+    fn view(&self, kind: &str) -> Option<Value> {
+        let r = &self.start;
+        let s = &r.source;
+        let a = self.attempt.is_some();
+        let live = a && !self.state.terminal() && self.state != OperationState::Unknown;
+        let allocated = a.then_some(&self.runtime);
+        let submitted = self.effect.is_some();
+        Some(match kind {
+            "operations" => json!([
+                r.record,
+                self.tenant,
+                s.caller.identity_id,
+                r.operation,
+                r.digest,
+                "connection.offer",
+                s.conversation_id,
+                s.session_id,
+                self.name,
+                null,
+                r.intent,
+                self.state,
+                self.revision,
+                self.connected,
+                null,
+                false,
+                u64::from(a),
+                self.attempt.as_ref().filter(|_| live),
+                live.then_some(r.expires),
+                self.created,
+                self.at,
+                r.expires,
+                1,
+                live.then_some(&r.worker),
+                false,
+                self.cancelled
+            ]),
+            "phone" => json!([
+                r.record,
+                s.parent.record_id(),
+                if r.public.is_some() {
+                    "invitation"
+                } else {
+                    "consultation"
+                },
+                r.credential,
+                s.target.participant_id,
+                s.endpoint_id,
+                serde_json::to_string(s).ok()?,
+                serde_json::to_string(&r.policy).ok()?,
+                a,
+                self.attempt,
+                allocated,
+                self.core,
+                self.call,
+                submitted,
+                self.effect
+            ]),
+            "answers" if self.answered.is_some() => json!([
+                r.record,
+                self.answer,
+                self.codec,
+                self.answered,
+                self.topology,
+                self.accepted,
+                self.accepted
+                    .then_some(self.acceptance.as_ref().unwrap_or(&r.record)),
+                self.connected,
+                self.ready,
+                self.retired,
+                self.accepted.then_some(if r.public.is_some() {
+                    "public-session"
+                } else {
+                    "private-connection"
+                })
+            ]),
+            "consent" if self.accepted && r.public.is_none() => json!([
+                r.record,
+                s.parent.record_id(),
+                r.policy.endpoint_credential_id,
+                s.endpoint_id,
+                s.endpoint_revision,
+                s.target.participant_id,
+                s.target.membership_epoch,
+                self.codec,
+                serde_json::to_string(&s.audience).ok()?,
+                self.answered
+            ]),
+            "effects" if submitted => json!([
+                self.effect,
+                r.record,
+                "sip-initial",
+                r.record,
+                "none",
+                if self.answered.is_some() {
+                    "confirmed"
+                } else if self.retired.is_some() || self.state == OperationState::Unknown {
+                    "unknown"
+                } else {
+                    "submitting"
+                },
+                1,
+                null,
+                1,
+                self.call,
+                self.answer
+            ]),
+            "cleanup" if self.closure.is_some() => json!([
+                format!("{}-cleanup", r.record),
+                r.record,
+                "sip-initial",
+                format!("{}-cleanup", r.record),
+                "none",
+                "confirmed",
+                1,
+                self.effect,
+                1,
+                self.call,
+                self.closure
+            ]),
+            _ => return None,
+        })
+    }
+}
+pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> Result<()> {
+    let owner = owner.clone();
+    c.create_scalar_function(
+        "connect_private_calls_v1",
+        1,
+        FunctionFlags::SQLITE_UTF8,
+        move |ctx| {
+            let Some(owner) = owner.upgrade() else {
+                return Ok(String::from("[]"));
+            };
+            let Some(index) = owner.private_executions.get() else {
+                return Ok(String::from("[]"));
+            };
+            if !owner.current() {
+                return Err(SqlError::InvalidQuery);
+            }
+            crate::authority_facts::used_process_state();
+            let s = index.0.read().map_err(|_| SqlError::InvalidQuery)?;
+            let kind = ctx.get::<String>(0)?;
+            let rows = if kind == "connections" {
+                let mut list = vec![];
+                for (id, session, v) in s.links.phones() {
+                    let a: Vec<(String, String, u64)> =
+                        serde_json::from_str(&v.audience).map_err(|_| SqlError::InvalidQuery)?;
+                    let identity = &a
+                        .iter()
+                        .find(|m| m.1 == v.participant)
+                        .ok_or(SqlError::InvalidQuery)?
+                        .0;
+                    let child = s.sip.children.get(id);
+                    let retired =
+                        s.sip.discarded.contains(id) || child.is_some_and(|p| p.retired.is_some());
+                    let ready = !retired && child.is_some_and(|p| p.ready.is_some());
+                    let state = if retired {
+                        "retired"
+                    } else if ready {
+                        "ready"
+                    } else if child.is_some_and(|p| p.state == OperationState::Unknown) {
+                        "unknown"
+                    } else {
+                        "preparing"
+                    };
+                    let active = child.filter(|_| ready);
+                    list.push(json!([
+                        v.connection,
+                        session,
+                        v.participant,
+                        v.epoch,
+                        identity,
+                        v.tenant,
+                        v.endpoint,
+                        if retired { 2 } else { 1 },
+                        null,
+                        state,
+                        child.map_or(if retired { 2 } else { 1 }, |p| p.connection_revision()),
+                        active.map(|p| &p.runtime),
+                        active.and_then(|p| p.ready),
+                        active.and_then(|p| p.connected.as_ref())
+                    ]));
+                }
+                for p in s.sip.children.values().filter(|v| v.start.public.is_some()) {
+                    let v = &p.start.source;
+                    let retired = p.retired.is_some();
+                    let ready = !retired && p.ready.is_some();
+                    let state = if retired {
+                        "retired"
+                    } else if ready {
+                        "ready"
+                    } else if p.state == OperationState::Unknown {
+                        "unknown"
+                    } else {
+                        "preparing"
+                    };
+                    list.push(json!([
+                        p.name,
+                        v.session_id,
+                        v.target.participant_id,
+                        v.target.membership_epoch,
+                        v.target.identity_id,
+                        p.tenant,
+                        v.endpoint_id,
+                        if retired { 2 } else { 1 },
+                        null,
+                        state,
+                        p.connection_revision(),
+                        ready.then_some(&p.runtime),
+                        ready.then_some(p.ready),
+                        ready.then_some(&p.connected)
+                    ]));
+                }
+                list
+            } else {
+                s.sip
+                    .children
+                    .values()
+                    .filter_map(|p| p.view(&kind))
+                    .collect::<Vec<_>>()
+            };
+            serde_json::to_string(&rows).map_err(|_| SqlError::InvalidQuery)
+        },
+    )
+    .map_err(err)
+}
+pub(super) fn install(c: &Connection) -> Result<()> {
+    for (base, name, kind, width) in [
+        (
+            "initial_telephone_operations",
+            "issued_initial_telephone_operations",
+            "phone",
+            15,
+        ),
+        (
+            "initial_telephone_answers",
+            "issued_initial_telephone_answers",
+            "answers",
+            11,
+        ),
+        (
+            "initial_telephone_private_acceptances",
+            "issued_initial_telephone_private_acceptances",
+            "consent",
+            10,
+        ),
+        (
+            "external_operation_effects",
+            "issued_private_external_effects",
+            "effects",
+            11,
+        ),
+        ("", "issued_sip_child_operations", "operations", 26),
+        ("", "issued_sip_connections", "connections", 14),
+    ] {
+        let cols = (0..width)
+            .map(|i| format!("json_extract(item.value,'$[{i}]')"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut sql = format!("CREATE TEMP VIEW {name} AS ");
+        if !base.is_empty() {
+            sql.push_str(&format!("SELECT * FROM main.{base} UNION ALL "));
+        }
+        sql.push_str(&format!(
+            "SELECT {cols} FROM json_each(connect_private_calls_v1('{kind}')) item"
+        ));
+        if kind == "effects" {
+            sql.push_str(&format!(
+                " UNION ALL SELECT {cols} FROM json_each(connect_private_calls_v1('cleanup')) item"
+            ));
+        }
+        c.execute_batch(&sql).map_err(err)?;
+    }
+    Ok(())
+}
+pub(crate) fn decision(c: &Connection, id: &str) -> Result<Option<(String, String)>> {
+    read(c, |d| {
+        Some((d.decisions.get(id)?.0.clone(), "cancel".into()))
+    })
+}
+pub(crate) fn decision_row(
+    c: &Connection,
+    id: &str,
+    events: bool,
+) -> Result<Option<crate::transitions::rows::Saved>> {
+    let Some((target, d, at, event)) = read(c, |dir| dir.decisions.get(id).cloned())? else {
+        return Ok(None);
+    };
+    let mut row = crate::transitions::rows::unlisted(c, &target)?;
+    row.initial_telephone = false;
+    row.ledger = false;
+    row.native_decision = true;
+    row.intent = Some(d.intent);
+    row.digest = d.digest;
+    row.generation = 0;
+    row.lease_until = None;
+    row.worker = None;
+    row.runtime = None;
+    let r = &mut row.record;
+    r.operation_id = d.operation;
+    r.record_id = d.record;
+    r.command_type = d.command;
+    r.state = OperationState::Completed;
+    r.revision = 1;
+    r.connection_id = None;
+    r.created_at = at;
+    r.updated_at = at;
+    r.expires_at = None;
+    r.expected_revision = None;
+    r.cancel_requested = false;
+    r.effects.clear();
+    r.result = Some(d.result);
+    r.problem = None;
+    if events {
+        r.causal_event_ids = vec![event];
+    }
+    Ok(Some(row))
+}
+pub(crate) fn due(c: &Connection, store: &Store, id: &str) -> Result<bool> {
+    Ok(read(c, |d| Some(d.children.get(d.records.get(id)?)?.due(store)))?.unwrap_or(false))
+}
+pub(crate) fn due_ids(c: &Connection, store: &Store, limit: u32) -> Result<Vec<String>> {
+    Ok(read(c, |d| {
+        Some(
+            d.outstanding
+                .iter()
+                .take_while(|(at, _)| store.recover_foreign_runtime || *at <= crate::now())
+                .filter_map(|(_, id)| d.children.get(id))
+                .filter(|v| v.due(store))
+                .take(limit as usize)
+                .map(|v| v.start.record.clone())
+                .collect(),
+        )
+    })?
+    .unwrap_or_default())
+}
+pub(crate) fn cancel_state(c: &Connection, id: &str) -> Result<(OperationState, &'static str)> {
+    read(c, |d| {
+        Some(d.children.get(d.records.get(id)?)?.cancel_state())
+    })?
+    .ok_or_else(Error::forbidden)
+}
+impl Start {
+    pub(crate) fn on_invitation(
+        mut self,
+        c: &Connection,
+        connection: String,
+        tenant: String,
+        runtime: String,
+    ) -> Result<Self> {
+        let s = &self.source;
+        let (t,actor,room)=c.query_row(
+            "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k FROM identities i
+             JOIN conversations v ON v.id=?2 AND v.tenant_id=i.tenant_id WHERE i.id=?1 AND i.tenant_id=?3",
+            params![s.caller.identity_id,s.conversation_id,tenant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
+        let origin = Origin {
+            tenant: t,
+            actor,
+            room,
+            id: self.record.clone(),
+            hash: self.digest.clone(),
+            restore: false,
+            session: s.session_id.clone(),
+        };
+        self.public = Some(Invitation {
+            connection,
+            tenant,
+            runtime,
+            origin,
+        });
+        Ok(self)
+    }
+}
+struct Basis {
+    origin: Origin,
+    progress: Progress,
+    tenant: String,
+    runtime: String,
+    expires: i64,
+    leg: links::Candidate,
+    private: bool,
+    created: i64,
+}
+impl Basis {
+    fn from_invitation(r: &Start) -> Result<Self> {
+        let a = r.public.as_ref().ok_or_else(Error::storage)?;
+        let s = &r.source;
+        let o = &a.origin;
+        let InitialTelephoneParent::Invitation { record_id, request } = &s.parent else {
+            return Err(Error::storage());
+        };
+        if !matches!(
+            request.action,
+            connect_protocol::session_control::Action::Invite { .. }
+        ) || record_id.is_empty()
+            || request.session_id != s.session_id
+            || request.conversation_id != s.conversation_id
+            || o.restore
+            || o.id != r.record
+            || o.hash != r.digest
+            || o.session != s.session_id
+            || a.connection.is_empty()
+            || a.tenant.is_empty()
+            || a.runtime.is_empty()
+            || r.credential.is_empty()
+            || s.caller.identity_id == s.target.identity_id
+            || !s.audience.contains(&s.caller)
+            || !s.audience.contains(&s.target)
+            || !(2..=256).contains(&s.audience.len())
+        {
+            return Err(Error::storage());
+        }
+        let progress = Progress {
+            record: r.record.clone(),
+            operation: r.operation.clone(),
+            issuer: s.caller.identity_id.clone(),
+            command: "connection.offer".into(),
+            conversation: s.conversation_id.clone(),
+            session: s.session_id.clone(),
+            participant: s.caller.participant_id.clone(),
+            epoch: s.caller.membership_epoch,
+            state: OperationState::Accepted,
+            original_digest: r.digest.clone(),
+            previous: 0,
+            revision: 1,
+            result: None,
+            cancelled_by: None,
+            retirements: vec![],
+            preparing: false,
+        };
+        let mut participants = s
+            .audience
+            .iter()
+            .map(|m| {
+                (
+                    m.identity_id.clone(),
+                    m.participant_id.clone(),
+                    m.membership_epoch,
+                )
+            })
+            .collect::<Vec<_>>();
+        participants.sort();
+        let leg = links::Candidate {
+            connection: a.connection.clone(),
+            tenant: Some(a.tenant.clone()),
+            credential: r.credential.clone(),
+            primary: String::new(),
+            endpoint: s.endpoint_id.clone(),
+            revision: s.endpoint_revision,
+            device: s.device_id.clone(),
+            participant: s.target.participant_id.clone(),
+            epoch: s.target.membership_epoch,
+            audience: serde_json::to_string(&participants).map_err(err)?,
+            offer: None,
+            sip_policy: Some(serde_json::to_string(&r.policy).map_err(err)?),
+        };
+        Ok(Self {
+            origin: o.clone(),
+            progress,
+            tenant: a.tenant.clone(),
+            runtime: a.runtime.clone(),
+            expires: r.expires,
+            leg,
+            private: false,
+            created: 0,
+        })
+    }
+}
+impl State {
+    fn call_basis(&self, parent: Option<&Parent>, id: &str, action: &Action) -> Result<Basis> {
+        if let Some(parent) = parent {
+            if parent.progress.command != "session.consult" {
+                return Err(Error::storage());
+            }
+            let a = &parent.admission;
+            let leg = self
+                .links
+                .candidate(id)
+                .cloned()
+                .ok_or_else(Error::storage)?;
+            return Ok(Basis {
+                origin: super::control::origin(parent),
+                progress: parent.progress.clone(),
+                tenant: a.tenant.clone(),
+                runtime: a.runtime.clone(),
+                expires: a.expires,
+                leg,
+                private: true,
+                created: parent.created,
+            });
+        }
+        let r = if let Action::Prepare(start) = action {
+            start.as_ref()
+        } else {
+            self.sip
+                .children
+                .get(id)
+                .ok_or_else(Error::storage)?
+                .start
+                .as_ref()
+        };
+        if r.record != id {
+            return Err(Error::storage());
+        }
+        Basis::from_invitation(r)
+    }
+}
+pub(crate) fn reserved(c: &Connection, invite: &str, pid: &str) -> Result<bool> {
+    Ok(read(c, |d| {
+        Some(
+            d.invitations
+                .contains_key(&(invite.to_owned(), pid.to_owned())),
+        )
+    })?
+    .unwrap_or(false))
+}
+impl Index {
+    pub(crate) fn has_invitation(&self, invite: &str, pid: &str) -> Result<bool> {
+        let state = self.0.read().map_err(err)?;
+        Ok(state
+            .sip
+            .invitations
+            .contains_key(&(invite.to_owned(), pid.to_owned())))
+    }
+}
+fn receive_update(
+    d: &Data,
+    child: Option<&Child>,
+    media: &media::Index,
+) -> Result<Option<Arc<media::Projection>>> {
+    let Action::Receive(details) = &d.action else {
+        return Ok(None);
+    };
+    let v = child.ok_or_else(Error::storage)?;
+    let base = json(v.connected.as_deref().ok_or_else(Error::storage)?)?["stream_revision"]
+        .as_u64()
+        .ok_or_else(Error::storage)?;
+    let change = json(details)?;
+    media::sip_receive(
+        media,
+        &v.name,
+        &v.runtime,
+        base,
+        change["before"].as_u64().ok_or_else(Error::storage)?,
+        change["after"].as_u64().ok_or_else(Error::storage)?,
+    )
+    .map(Some)
+}
+pub(crate) fn received(c: &Connection, record: &str, pid: &str) -> Result<Option<String>> {
+    read(c, |d| {
+        d.children
+            .get(d.records.get(record)?)?
+            .receives
+            .get(pid)
+            .cloned()
+    })
+}
+pub(crate) fn snapshot_ids(
+    c: &Connection,
+    actor: &crate::Actor,
+    cid: &str,
+) -> Result<Vec<(i64, String)>> {
+    actor.require("operation.get")?;
+    Ok(read(c, |d| {
+        d.snapshots
+            .get(&(actor.identity_id.clone(), cid.to_owned()))
+            .cloned()
+    })?
+    .unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests;

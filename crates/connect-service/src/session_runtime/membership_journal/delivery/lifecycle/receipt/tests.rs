@@ -647,3 +647,6 @@ async fn crossed_label_epoch_or_role_cannot_publish_or_restore_a_join() {
         .sessions
         .is_empty());
 }
+
+#[path = "tests/native.rs"]
+mod native;

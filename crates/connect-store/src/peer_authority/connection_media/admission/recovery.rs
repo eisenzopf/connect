@@ -23,7 +23,7 @@ impl Store {
         let owner = self.require_runtime_owner()?;
         let rows = {
             let c = self.connection()?;
-            let mut s = c.prepare("SELECT n.operation_record_id,n.attempt_id,n.effect_id,n.attempt_runtime,r.candidate_connection_id,r.candidate_runtime_id,n.generation,o.conversation_id,o.session_id FROM native_replacement_lifetimes n JOIN native_replacements r ON r.operation_record_id=n.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id JOIN native_connection_lifetimes l ON l.operation_record_id=n.operation_record_id AND l.connection_id=r.candidate_connection_id AND l.runtime_epoch=n.attempt_runtime AND l.generation=n.generation WHERE n.attempt_runtime!=?1 AND l.retired=0 ORDER BY n.operation_record_id LIMIT ?2").map_err(|_| Error::storage())?;
+            let mut s = c.prepare("SELECT n.operation_record_id,n.attempt_id,n.effect_id,n.attempt_runtime,r.candidate_connection_id,r.candidate_runtime_id,n.generation,o.conversation_id,o.session_id FROM native_replacement_lifetimes n JOIN native_replacements r ON r.operation_record_id=n.operation_record_id JOIN current_native_operations o ON o.record_id=n.operation_record_id JOIN current_native_lifetimes l ON l.operation_record_id=n.operation_record_id AND l.connection_id=r.candidate_connection_id AND l.runtime_epoch=n.attempt_runtime AND l.generation=n.generation WHERE n.attempt_runtime!=?1 AND l.retired=0 ORDER BY n.operation_record_id LIMIT ?2").map_err(|_| Error::storage())?;
             let rows = s
                 .query_map(
                     params![self.runtime_epoch(), self.limits().connections + 1],

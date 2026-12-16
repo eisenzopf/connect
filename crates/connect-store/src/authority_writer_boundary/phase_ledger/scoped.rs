@@ -553,6 +553,7 @@ struct Facts {
     revision: i64,
     /// FinalReady only: the allocation, start and commit held in memory,
     /// which the plan writes, already confirmed, before the public rows.
+    protected_setup: Vec<&'static str>,
     setup: Vec<(
         &'static str,
         crate::transitions::native_replacements::setup_memory::Step,
@@ -588,6 +589,7 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
             session,
             revision,
             setup: Vec::new(),
+            protected_setup: Vec::new(),
             audience: None,
         });
     }
@@ -604,8 +606,9 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
     )?;
     // Derive the same sealed values independently from the held originals.
     // A projection plan cannot replace or repair missing setup evidence.
+    let mut protected_setup = Vec::new();
     for (phase, step) in &mut setup {
-        step.expected = crate::protected_sdp::replacement::expected(
+        let (expected, object) = crate::protected_sdp::replacement::protected(
             c,
             &p.key.record,
             phase,
@@ -614,6 +617,10 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
             &step.expected,
             false,
         )?;
+        if object.is_some() {
+            protected_setup.push(*phase);
+        }
+        step.expected = expected;
     }
     // The current operation, and in the same read the commit's rows: when
     // held in memory the plan writes them, so none may exist yet; else the
@@ -701,6 +708,7 @@ fn plan_facts(store: &Store, c: &Connection, p: &Plan<'_>) -> Result<Facts> {
         session,
         revision,
         setup,
+        protected_setup,
         audience,
     })
 }
@@ -749,6 +757,7 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
                 .find(|(_, s)| s.effect == id)
                 .ok_or_else(fail)?;
             if p.purpose != Purpose::FinalReady
+                || f.protected_setup.contains(phase)
                 || t.old.is_some()
                 || text(row, "operation_record_id")? != p.key.record
                 || text(row, "provider")? != format!("native-replacement-{phase}")
@@ -773,6 +782,7 @@ fn validate_transition(p: &Plan<'_>, f: &Facts, t: &Transition) -> Result<()> {
                 .find(|(name, _)| *name == phase)
                 .ok_or_else(fail)?;
             if p.purpose != Purpose::FinalReady
+                || f.protected_setup.contains(&phase)
                 || t.old.is_some()
                 || text(row, "operation_record_id")? != p.key.record
                 || text(row, "attempt_id")? != step.attempt

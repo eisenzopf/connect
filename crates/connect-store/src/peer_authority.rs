@@ -247,6 +247,7 @@ pub struct PeerAuthorityGuard {
     expires_at: i64,
     pub(crate) request: PeerAuthorityRequest,
     pub(crate) creation_id: Option<String>,
+    controller_pair: Option<Box<RuntimeController>>,
     replacement_record: Option<String>,
     offer_access: Option<OfferAccess>,
     native_member: Option<(String, u64)>,
@@ -295,6 +296,10 @@ impl PeerAuthorityGuard {
             && crate::now() < self.expires_at
             && self.membership.as_ref().is_none_or(|m| m.current())
             && self.session_admission.as_ref().is_none_or(|s| s.current())
+            && self
+                .credential_witness
+                .as_ref()
+                .is_none_or(RuntimeCredentialWitness::current)
     }
     /// Narrow an admitted proof to its validated source lifetime. This cannot
     /// extend the persisted credential/key deadline or grant another resource.

@@ -98,12 +98,15 @@ impl Runtime {
         let mut after_unpublished = false;
         let mut attempt: Option<connect_store::NativeReplacementCommitAttempt> = None;
         let mut invoked = false;
+        let mut movement_events =
+            crate::canonical_consultation::MovementWait::new(&self.media.store);
+        movement_events.arm()?;
         loop {
             let mut deferred = None;
             let mut cut_failure = None;
             // Per-turn controller/resource owners are captured BEFORE any
             // purpose Writer. They drop after its lexical frame, before pause.
-            let step: Result<Turn> = async {
+            let step: Result<Turn> = movement_events.turn(async {
                 if self.stop.is_cancelled()
                     || cancel.is_cancelled()
                     || tokio::time::Instant::now() >= until
@@ -546,7 +549,7 @@ impl Runtime {
                 drop(i);
                 drop(roles);
                 result
-            }
+            })
             .await;
             if let Some(failure) = deferred.take() {
                 failure.finish();
@@ -598,10 +601,12 @@ impl Runtime {
                         {
                             tracing::debug!(code = %error.code, "Original release test pause ended");
                         }
-                        if let Err(error) = root
-                            .public_video
-                            .enqueue_receiver_video_release(root, &adoption, &commit_effect, &self.stop)
-                        {
+                        if let Err(error) = root.public_video.enqueue_receiver_video_release(
+                            root,
+                            &adoption,
+                            &commit_effect,
+                            &self.stop,
+                        ) {
                             tracing::debug!(
                                 target: "connect_service::canonical_replacement",
                                 operation = %root.origin.request().operation_id,
@@ -641,7 +646,7 @@ impl Runtime {
                     };
                     if !begin_unknown && temporary(&error) && prepared.is_some() {
                         if self
-                            .managed_cut_metadata_pause(until, &cancel)
+                            .managed_cut_metadata_pause(until, &cancel, &mut movement_events)
                             .await
                             .is_ok()
                         {
@@ -667,7 +672,10 @@ impl Runtime {
                     );
                 }
             }
-            if let Err(error) = self.managed_cut_metadata_pause(until, &cancel).await {
+            if let Err(error) = self
+                .managed_cut_metadata_pause(until, &cancel, &mut movement_events)
+                .await
+            {
                 let observer = post.release();
                 drop(turn_resources.take());
                 drop(route_resource);

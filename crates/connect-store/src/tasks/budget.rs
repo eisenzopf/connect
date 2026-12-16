@@ -4,7 +4,8 @@ use rusqlite::Connection;
 
 // Both budgets promise one slot per live task or operation. The remaining
 // obligations differ. Count each contributor once in the caller's transaction.
-// No count survives the call. SQLite can use its COUNT fast path on both logs.
+// Only the bootstrap fold and unowned maintenance consult these counts.
+// Installed writers transfer the corresponding obligations at each mutation.
 macro_rules! charges {
     ($specific:literal) => {
         concat!(
@@ -42,7 +43,9 @@ const JOURNAL: &str = charges!(
 
 // The first explicit cancel decision needs a separate receipt.
 const RECEIPTS: &str = charges!(
-    "(SELECT COUNT(*) FROM native_admission_sources n
+    "(SELECT COUNT(*) FROM operations),
+     (SELECT COUNT(*) FROM task_requests),
+     (SELECT COUNT(*) FROM native_admission_sources n
         JOIN operations o ON o.record_id=n.operation_record_id
         WHERE o.state NOT IN ('completed','cancelled','failed') AND o.cancel_requested=0),
      (SELECT COUNT(*) FROM native_stream_operations n
@@ -59,12 +62,44 @@ fn outstanding(c: &Connection, sql: &'static str) -> Result<u64> {
             Ok(sum.and_then(|prior| prior.checked_add(n)))
         })
     })?
+    .ok_or_else(Error::storage)?
+    .checked_add(super::journal::outstanding(c)?)
     .ok_or_else(Error::storage)
 }
 
-/// Occupancy outside the Rust Session ledger, including outstanding cleanup.
+/// Cold reconstruction under exclusive writer custody.
+pub(crate) fn restore(c: &Connection) -> Result<(u64, u64)> {
+    Ok((outstanding(c, JOURNAL)?, outstanding(c, RECEIPTS)?))
+}
+
+fn live(c: &Connection) -> Result<Option<(u64, u64)>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    // An ordinary reader cannot borrow tentative capacity. Only the writer
+    // that excludes other debits is eligible for this admission path.
+    if c.transaction_state(Some(rusqlite::DatabaseName::Main))
+        .map_err(|_| Error::storage())?
+        != rusqlite::TransactionState::Write
+    {
+        return Ok(None);
+    }
+    let book = owner.facts().session_budget();
+    if book.activated() {
+        book.activate(c).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 pub(crate) fn journal_usage(c: &Connection) -> Result<u64> {
-    outstanding(c, JOURNAL)
+    match live(c)? {
+        Some((events, _)) => Ok(events),
+        None => outstanding(c, JOURNAL),
+    }
 }
 
 pub(crate) fn journal(c: &Connection, limit: u64, additional: u64) -> Result<bool> {
@@ -75,8 +110,13 @@ pub(crate) fn journal(c: &Connection, limit: u64, additional: u64) -> Result<boo
         .is_some_and(|n| n <= limit))
 }
 
-pub(crate) fn receipts(c: &Connection, limit: u64, consumed: u64, additional: u64) -> Result<bool> {
-    Ok(outstanding(c, RECEIPTS)?
+pub(crate) fn receipts(c: &Connection, limit: u64, additional: u64) -> Result<bool> {
+    let (_, consumed) = crate::session_control::ending::budget::pending(c);
+    let held = match live(c)? {
+        Some((_, receipts)) => receipts,
+        None => outstanding(c, RECEIPTS)?,
+    };
+    Ok(held
         .checked_add(consumed)
         .and_then(|n| n.checked_add(additional))
         .is_some_and(|n| n <= limit))

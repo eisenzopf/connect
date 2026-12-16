@@ -31,6 +31,12 @@ impl Store {
         authority::read(&tx, &actor, &row)?;
         admission::require_row(self, &authority, &row)?;
         row.require_handoff_model()?;
+        if native_control::admission(&tx, &row.record.record_id)?.is_some() {
+            if let Some(pending) = handoff_control::recover(&tx, self, &mut row, &authority)? {
+                pending.commit(self, tx, || Ok(()))?;
+            }
+            return Ok(None);
+        }
         recover_one(&tx, &row, &self.transition_runtime, self, &authority)?;
         row = rows::by_record(&tx, &row.record.record_id)?;
         if !row.ledger
@@ -153,15 +159,21 @@ impl Store {
     }
     /// Bounded startup/worker recovery. This settles no provider effect or live media.
     pub fn recover_transition_work(&self, limit: u32) -> Result<u32> {
+        if limit == 0 || limit > 1000 {
+            return Err(invalid());
+        }
+        let mut changed = handoff_control::recover_batch(self, limit)?;
+        if changed == limit {
+            return Ok(changed);
+        }
         let kind = admission::BatchKind::Recover;
-        let (ids, authority) = self.transition_batch_authority(kind, limit)?;
+        let (ids, authority) = self.transition_batch_authority(kind, limit - changed)?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let selected = self.transition_batch_rows(&tx, kind, &ids, &authority)?;
-        let mut changed = 0;
         for selected in selected {
             if recover_one(
                 &tx,
@@ -534,13 +546,7 @@ pub(super) fn completion_scope(
         ..
     } = request.intent
     {
-        let actual: u64 = c
-            .query_row_cached(
-                "SELECT revision FROM conversations WHERE id=?1",
-                [request.conversation_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
+        let actual = crate::membership::provisioned_revision(c, &request.conversation_id)?;
         if result.conversation_revision != expected_conversation_revision.map(|v| v + 1)
             || if committed {
                 Some(actual) != result.conversation_revision
@@ -648,6 +654,7 @@ impl Store {
         for row in &selected {
             let record = &row.id;
             let generation = row.generation;
+            crate::runtime_membership::topology::attempts::recovery_worker(&tx, record)?;
             let value = serde_json::json!({"record_id":record,"previous_worker_generation":generation,"fenced_worker_generation":generation.saturating_add(1).min(9007199254740991),"runtime":self.transition_runtime});
             let (hash, data) = digest(&value)?;
             tx.execute_cached(

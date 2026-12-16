@@ -50,6 +50,7 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
     let path = db("lifetime");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     probe.take();
     probe.take_appends();
     probe.take_samples();
@@ -191,14 +192,17 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
     assert_eq!(replay.value, Retirement::Replay);
     assert_eq!(replay.cost.data_statements(), 0);
     d.close();
-    assert_eq!(count(&path, "durable_journal_facts"), 5);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 5);
     assert_eq!(count(&path, "durable_journal_deliveries"), 4);
     let sql = rusqlite::Connection::open(&path).unwrap();
-    sql.execute(
-        "UPDATE durable_journal_facts SET occurred_ms=occurred_ms+1 WHERE seq=2",
-        [],
-    )
-    .unwrap();
+    assert_eq!(
+        sql.execute(
+            "UPDATE durable_journal_facts SET occurred_ms=occurred_ms+1 WHERE seq=?1",
+            [base + 2],
+        )
+        .unwrap(),
+        1
+    );
     drop(sql);
     assert!(Durable::open(&path, metered()).is_err());
 }

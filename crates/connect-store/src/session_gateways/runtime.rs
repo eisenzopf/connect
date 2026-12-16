@@ -62,8 +62,15 @@ impl Store {
                 continue;
             };
             let c = self.try_connection_with_wait(wait)?;
+            if let Some(endpoint) = issued_route(&c, cid, transport, &address)? {
+                extra.push(AuthorityScope::identity(
+                    &endpoint.route_owner,
+                    AuthorityMode::Read,
+                )?);
+                continue;
+            }
             let id:String=crate::authority_facts::row(&c,
-                "SELECT e.route_owner_id FROM endpoints e JOIN participants p ON p.identity_id=e.identity_id AND p.tenant_id=e.tenant_id
+                "SELECT e.route_owner_id FROM endpoints e JOIN connect_current_participants_v161 p ON p.identity_id=e.identity_id AND p.tenant_id=e.tenant_id
                  WHERE p.conversation_id=?1 AND p.active=1 AND e.transport=?2 AND e.address=?3 AND e.verification_state='verified' LIMIT 1",
                  params![cid,transport,address],|r|r.get(0))?.ok_or_else(Error::forbidden)?;
             extra.push(AuthorityScope::identity(&id, AuthorityMode::Read)?);

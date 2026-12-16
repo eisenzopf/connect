@@ -7,6 +7,19 @@ use rusqlite::{params, Connection};
 use serde_json::json;
 
 pub(super) fn policy(c: &Connection) -> Result<Policy> {
+    if let Some(owner) = crate::authority_facts::active_owner(c) {
+        if let Some(binding) = owner.session_writer.get() {
+            return binding.records.policy.current();
+        }
+        if let Some(policy) = owner
+            .startup_record_policy
+            .lock()
+            .map_err(|_| Error::storage())?
+            .clone()
+        {
+            return Ok(policy);
+        }
+    }
     let bytes: String = c
         .query_row(
             "SELECT policy_json FROM record_retention_settings WHERE singleton=1",
@@ -17,6 +30,24 @@ pub(super) fn policy(c: &Connection) -> Result<Policy> {
     let policy: Policy = serde_json::from_str(&bytes).map_err(|_| Error::storage())?;
     policy.validate()?;
     Ok(policy)
+}
+
+impl Installed {
+    fn retention_policy(&self) -> Result<Policy> {
+        let owner = self
+            .owner
+            .upgrade()
+            .filter(|o| o.current())
+            .ok_or_else(Error::storage)?;
+        if let Some(binding) = owner.session_writer.get() {
+            return binding.records.policy.current();
+        }
+        Ok(self
+            .standalone_retention
+            .read()
+            .map_err(|_| Error::storage())?
+            .clone())
+    }
 }
 
 pub(super) struct Pending {
@@ -35,11 +66,7 @@ impl Pending {
         }
         let retention = match &roster.record_retention {
             Some(policy) => policy.clone(),
-            None => index
-                .retention
-                .read()
-                .map_err(|_| Error::storage())?
-                .clone(),
+            None => index.retention_policy()?,
         };
         retention.validate()?;
         let mut members = roster.members.iter().collect::<Vec<_>>();
@@ -71,16 +98,22 @@ impl Pending {
 impl Store {
     pub fn runtime_record_retention(&self) -> Result<Policy> {
         let owner = self.require_runtime_owner()?;
-        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
-        let configured = index.retention.read().map_err(|_| Error::storage())?;
-        Ok(configured.clone())
+        owner
+            .memberships
+            .0
+            .get()
+            .ok_or_else(Error::storage)?
+            .retention_policy()
     }
 
     pub(crate) fn refresh_runtime_record_retention(&self, c: &Connection) -> Result<()> {
         if let Some(owner) = crate::authority_facts::active_owner(c) {
             if let Some(index) = owner.memberships.0.get() {
                 let current = policy(c)?;
-                *index.retention.write().map_err(|_| Error::storage())? = current;
+                *index
+                    .standalone_retention
+                    .write()
+                    .map_err(|_| Error::storage())? = current;
             }
         }
         Ok(())
@@ -119,10 +152,24 @@ impl Store {
                 &held,
                 std::slice::from_ref(&pending.conversation),
             )?;
-            let body = serde_json::to_string(&pending.snapshot).map_err(|_| Error::storage())?;
-            tx.execute("INSERT INTO session_record_intents(session_id,tenant_id,conversation_id,policy,snapshot_json)
+            if let Some(binding) = owner.session_writer.get() {
+                let writer = binding.durable.upgrade().ok_or_else(Error::storage)?;
+                let scope = crate::records::RecordScope {
+                    tenant_id: pending.tenant.clone(),
+                    conversation_id: pending.conversation.clone(),
+                    session_id: sid.clone(),
+                };
+                binding
+                    .records
+                    .vault
+                    .enqueue(&writer, scope, pending.snapshot.clone())?;
+            } else {
+                let body =
+                    serde_json::to_string(&pending.snapshot).map_err(|_| Error::storage())?;
+                tx.execute("INSERT INTO session_record_intents(session_id,tenant_id,conversation_id,policy,snapshot_json)
                 VALUES(?1,?2,?3,'connect-session-metadata-v1',?4) ON CONFLICT(session_id) DO NOTHING",
                 params![sid,pending.tenant,pending.conversation,body]).map_err(|_|Error::storage())?;
+            }
             tx.commit().map_err(|_| Error::storage())?;
             drop(c);
             let mut entries = index.directory.write().map_err(|_| Error::storage())?;

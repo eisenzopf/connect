@@ -20,11 +20,31 @@ pub struct PublicVapiTarget {
     pub routing: connect_store::DiscoveryRuntime,
     pub reachability: ReachabilityPolicy,
 }
+#[derive(Clone)]
 struct Job {
+    conversation: String,
+    session: String,
     acceptance: String,
     state: watch::Receiver<AssistantVapiStatus>,
-    task: JoinHandle<Result<()>>,
+    task: Arc<tokio::sync::Mutex<Option<JoinHandle<Result<()>>>>>,
     cleanup_unconfirmed: Arc<AtomicBool>,
+}
+impl Job {
+    // A close and a server drain may wait for the same original. Keep the
+    // handle in the slot across cancellation and retain a failed join.
+    async fn join_cleanup(&self) -> Result<()> {
+        let mut task = self.task.lock().await;
+        if let Some(handle) = task.as_mut() {
+            if handle.await.is_err() {
+                self.cleanup_unconfirmed.store(true, Ordering::Release);
+            }
+            *task = None;
+        }
+        if self.cleanup_unconfirmed.load(Ordering::Acquire) {
+            return Err(problem_error("public-provider-unconfirmed"));
+        }
+        Ok(())
+    }
 }
 pub struct PublicVapiCoordinator {
     service: Weak<Service>,
@@ -133,7 +153,11 @@ impl PublicVapiCoordinator {
             .get(&key(cid, sid, identity, epoch))
             .map(|j| {
                 let state = j.state.borrow().clone();
-                if j.task.is_finished() && !matches!(state, AssistantVapiStatus::Stopped { .. }) {
+                if j.task
+                    .try_lock()
+                    .is_ok_and(|task| task.as_ref().is_none_or(|h| h.is_finished()))
+                    && !matches!(state, AssistantVapiStatus::Stopped { .. })
+                {
                     AssistantVapiStatus::Stopped {
                         problem: Some("storage-unavailable".into()),
                     }
@@ -230,6 +254,8 @@ impl SessionInitializer for PublicVapiCoordinator {
         // The status selector is stable for a membership epoch. A new
         // acceptance in that epoch needs fresh offer, stream and context IDs.
         let acceptance = invocation.request.operation_id.clone();
+        let conversation = invocation.request.conversation_id.clone();
+        let session = invocation.request.session_id.clone();
         let job_id = join.job_id().to_owned();
         let cleanup_unconfirmed = Arc::new(AtomicBool::new(false));
         let cleanup = cleanup_unconfirmed.clone();
@@ -277,14 +303,38 @@ impl SessionInitializer for PublicVapiCoordinator {
         jobs.insert(
             id,
             Job {
+                conversation,
+                session,
                 acceptance,
                 state: rx,
-                task,
+                task: Arc::new(tokio::sync::Mutex::new(Some(task))),
                 cleanup_unconfirmed,
             },
         );
         drop(jobs);
         self.published.notify_waiters();
+        Ok(())
+    }
+    async fn release_session(&self, cid: &str, sid: &str) -> Result<()> {
+        // The Store has revoked every matching AssistantJoin. The same
+        // jobs lock serializes this snapshot with the final join.claim().
+        let jobs = {
+            let jobs = self.jobs.lock().map_err(|_| Error::storage())?;
+            if self.stop.is_cancelled() {
+                return Err(problem_error("public-provider-unconfirmed"));
+            }
+            jobs.values()
+                .filter(|j| j.conversation == cid && j.session == sid)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let mut uncertain = false;
+        for job in jobs {
+            uncertain |= job.join_cleanup().await.is_err();
+        }
+        if uncertain || self.stop.is_cancelled() {
+            return Err(problem_error("public-provider-unconfirmed"));
+        }
         Ok(())
     }
     fn cancel(&self) {
@@ -303,24 +353,18 @@ impl PublicVapiCoordinator {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut failed = self.cleanup_unconfirmed.load(Ordering::Acquire);
         let mut problems = Vec::new();
-        while let Some((id, mut job)) = jobs.pop_first() {
-            match tokio::time::timeout_at(deadline, &mut job.task).await {
+        while let Some((id, job)) = jobs.pop_first() {
+            match tokio::time::timeout_at(deadline, job.join_cleanup()).await {
                 Ok(result) => {
-                    let unconfirmed =
-                        result.is_err() || job.cleanup_unconfirmed.load(Ordering::Acquire);
+                    let unconfirmed = result.is_err();
                     failed |= unconfirmed;
                     if unconfirmed {
                         // A later job can time out. Once this job leaves the
                         // map, its missing proof must survive every drain.
                         self.cleanup_unconfirmed.store(true, Ordering::Release);
-                        problems.push(
-                            match &result {
-                                Ok(Err(error)) => error.code.as_str(),
-                                Err(_) => "public-assistant-job-failed",
-                                _ => "public-provider-unconfirmed",
-                            }
-                            .to_owned(),
-                        );
+                        if let Err(error) = result {
+                            problems.push(error.code);
+                        }
                     }
                 }
                 Err(_) => {
@@ -526,6 +570,55 @@ mod drain_tests {
     use super::*;
 
     #[tokio::test]
+    async fn session_release_survives_a_cancelled_waiter_and_preserves_sibling_uncertainty() {
+        let (release, blocker) = oneshot::channel::<()>();
+        let waiting = tokio::spawn(async move { blocker.await.map_err(|_| Error::storage()) });
+        let other = tokio::spawn(async move { Err(Error::storage()) });
+        let mut jobs = BTreeMap::new();
+        for (cid, task, missing) in [("room", waiting, false), ("other", other, true)] {
+            jobs.insert(
+                cid.to_string(),
+                Job {
+                    conversation: cid.into(),
+                    session: "call".into(),
+                    acceptance: cid.into(),
+                    state: watch::channel(AssistantVapiStatus::Preparing).1,
+                    task: Arc::new(tokio::sync::Mutex::new(Some(task))),
+                    cleanup_unconfirmed: Arc::new(AtomicBool::new(missing)),
+                },
+            );
+        }
+        let host = PublicVapiCoordinator {
+            service: Weak::new(),
+            targets: Default::default(),
+            secrets: Arc::new(|_| Err(Error::forbidden())),
+            stop: CancellationToken::new(),
+            jobs: Mutex::new(jobs),
+            published: tokio::sync::Notify::new(),
+            draining: tokio::sync::Mutex::new(()),
+            cleanup_unconfirmed: AtomicBool::new(false),
+            capacity: 2,
+        };
+        tokio::select! {
+            biased;
+            _ = host.release_session("room", "call") => panic!("unanswered cleanup reported release"),
+            _ = std::future::ready(()) => {}
+        }
+        release.send(()).unwrap();
+        for _ in 0..2 {
+            host.release_session("room", "call").await.unwrap();
+            assert_eq!(
+                host.release_session("other", "call")
+                    .await
+                    .unwrap_err()
+                    .code,
+                "public-provider-unconfirmed"
+            );
+        }
+        assert!(host.drain().await.is_err());
+    }
+
+    #[tokio::test]
     async fn an_unconfirmed_job_stays_unconfirmed_after_a_sibling_times_out() {
         let (finished, first_ready) = oneshot::channel();
         let (release, blocker) = oneshot::channel();
@@ -543,9 +636,11 @@ mod drain_tests {
             jobs.insert(
                 id.to_owned(),
                 Job {
+                    conversation: "room".into(),
+                    session: "call".into(),
                     acceptance: id.to_owned(),
                     state: watch::channel(AssistantVapiStatus::Preparing).1,
-                    task,
+                    task: Arc::new(tokio::sync::Mutex::new(Some(task))),
                     cleanup_unconfirmed: Arc::new(AtomicBool::new(missing)),
                 },
             );

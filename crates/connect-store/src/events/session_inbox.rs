@@ -8,9 +8,10 @@ use connect_protocol::membership::{ContentKind, MemberView};
 pub(super) const DELIVERY_QUERY: &str = concat!(
     device_inbox::addressed!(),
     "AND d.seq>?4 AND d.seq<=?5
-       AND ((d.projection=1 AND ((?8 AND f.subject_kind=6) OR (?6 AND f.subject_kind IN (7,8))
+       AND ((d.projection=1 AND ((?8 AND f.subject_kind=6) OR (?6 AND f.subject_kind IN (7,8,41,42,44))
+             OR f.subject_kind IN (21,22,23,26,27,29,30,33,35,46)
              OR (?7 AND f.subject_kind=12 AND f.actor_k=d.recipient_k)
-             OR (?9 AND f.subject_kind=13 AND f.actor_k=d.recipient_k)))
+             OR (?9 AND f.subject_kind IN (13,17,34,39,40,41,47) AND f.actor_k=d.recipient_k)))
             OR (?6 AND d.projection=2 AND f.subject_kind IN (7,13)))
      ORDER BY d.seq"
 );
@@ -74,6 +75,69 @@ pub(super) fn events(
     Ok(result)
 }
 
+/// Context and history share the original recipient binding, privacy
+/// checks and historical payloads. A current Session cannot replace a fact.
+pub(crate) fn context_event(
+    c: &Connection,
+    actor: &Actor,
+    member: &MemberView,
+    row: &rusqlite::Row<'_>,
+) -> Result<Option<JournalEvent>> {
+    let subject: i64 = row.get(1).map_err(|_| Error::storage())?;
+    let seq = row.get(0).map_err(|_| Error::storage())?;
+    match subject {
+        42 => crate::transitions::provider_sessions::journal::event(c, actor, member, seq),
+        41 => crate::transitions::native_command::event(
+            c,
+            actor,
+            member,
+            row.get_ref(2)
+                .map_err(|_| Error::storage())?
+                .as_blob()
+                .map_err(|_| Error::storage())?,
+            false,
+        ),
+        44 => crate::connection_control::preparation::event(c, actor, member, seq),
+        7 | 8 if actor.permits("session_get") => {
+            let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::storage)?;
+            let media = owner
+                .session_media
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .ok_or_else(Error::storage)?;
+            if !media.snapshot_ready(&member.conversation_id) {
+                return Err(admission::changed());
+            }
+            Ok(project(c, media.as_ref(), actor, member, row)?.map(|p| p.event))
+        }
+        23 | 30 => {
+            let body = row
+                .get_ref(2)
+                .map_err(|_| Error::storage())?
+                .as_blob()
+                .map_err(|_| Error::storage())?;
+            let when = row.get(3).map_err(|_| Error::storage())?;
+            if subject == 23 {
+                crate::artifacts::journal_event(c, actor, member, seq, body, 1, when)
+            } else {
+                crate::membership::journal::event(
+                    c,
+                    actor,
+                    member,
+                    seq,
+                    subject,
+                    body,
+                    row.get(4).map_err(|_| Error::storage())?,
+                    when,
+                )
+            }
+        }
+        29 => crate::records::mutations::journal::event(c, actor, member, seq),
+        33 => crate::records::objects::event(c, actor, member, seq),
+        _ => Ok(None),
+    }
+}
+
 fn project(
     c: &Connection,
     media: &dyn crate::RuntimeSessionMedia,
@@ -85,6 +149,39 @@ fn project(
     let epoch = member.membership_epoch;
     let seq: i64 = row.get(0).map_err(|_| Error::storage())?;
     let subject: i64 = row.get(1).map_err(|_| Error::storage())?;
+    if subject == connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE {
+        return Ok(
+            crate::assistant_lifecycle::event(c, actor, member, seq)?.map(|event| {
+                journal::Projection {
+                    event,
+                    owner: None,
+                    runtime_operation: false,
+                }
+            }),
+        );
+    }
+    if subject == connect_durable::session_journal::SUBJECT_PROVIDER_EFFECT {
+        return Ok(
+            crate::transitions::provider_sessions::journal::event(c, actor, member, seq)?.map(
+                |event| journal::Projection {
+                    event,
+                    owner: None,
+                    runtime_operation: false,
+                },
+            ),
+        );
+    }
+    if subject == connect_durable::session_journal::SUBJECT_CONNECTION_PREPARATION {
+        return Ok(
+            crate::connection_control::preparation::event(c, actor, member, seq)?.map(|event| {
+                journal::Projection {
+                    event,
+                    owner: None,
+                    runtime_operation: false,
+                }
+            }),
+        );
+    }
     if subject == connect_durable::session_journal::SUBJECT_DEVICE {
         return device_inbox::project(c, actor, member, row);
     }
@@ -94,9 +191,101 @@ fn project(
         .as_blob()
         .map_err(|_| Error::storage())?;
     let observed_ms: i64 = row.get(3).map_err(|_| Error::storage())?;
+    if subject == connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE {
+        return Ok(
+            crate::transitions::native_command::writes::event(c, actor, member, body)?.map(
+                |event| journal::Projection {
+                    event,
+                    owner: None,
+                    runtime_operation: false,
+                },
+            ),
+        );
+    }
+    if subject == connect_durable::session_journal::SUBJECT_NATIVE_COMMAND {
+        return Ok(
+            crate::transitions::native_command::event(c, actor, member, body, true)?.map(|event| {
+                journal::Projection {
+                    event,
+                    owner: None,
+                    runtime_operation: false,
+                }
+            }),
+        );
+    }
+    if subject == connect_durable::session_journal::SUBJECT_PROVIDER_JOB {
+        let event =
+            crate::messages::journal::providers::discard_event(c, actor, member, seq, body)?;
+        return Ok(event.map(|event| journal::Projection {
+            event,
+            owner: None,
+            runtime_operation: false,
+        }));
+    }
+    if matches!(subject, 26 | 27 | 30) {
+        let event = crate::membership::journal::event(
+            c,
+            actor,
+            member,
+            seq,
+            subject,
+            body,
+            row.get(4).map_err(|_| Error::storage())?,
+            observed_ms,
+        )?;
+        return Ok(event.map(|event| journal::Projection {
+            event,
+            owner: None,
+            runtime_operation: false,
+        }));
+    }
+    if matches!(subject, 21..=23 | 29 | 33) {
+        let event = if subject == 33 {
+            crate::records::objects::event(c, actor, member, seq)?
+        } else if subject == 29 {
+            crate::records::mutations::journal::event(c, actor, member, seq)?
+        } else if subject == 23 {
+            if !actor.permits("artifact_get") {
+                return Ok(None);
+            }
+            crate::artifacts::journal_event(
+                c,
+                actor,
+                member,
+                seq,
+                body,
+                row.get(5).map_err(|_| Error::storage())?,
+                observed_ms,
+            )?
+        } else {
+            crate::messages::journal::event(c, actor, member, seq, subject)?
+        };
+        return Ok(event.map(|event| journal::Projection {
+            event,
+            owner: None,
+            runtime_operation: false,
+        }));
+    }
     if subject == connect_durable::session_journal::SUBJECT_MOVEMENT {
         let revision = row.get(4).map_err(|_| Error::storage())?;
         return movement_inbox::project(c, actor, member, body, revision, observed_ms);
+    }
+    if matches!(
+        subject,
+        connect_durable::session_journal::SUBJECT_NATIVE_ATTEMPT
+            | connect_durable::session_journal::SUBJECT_TOPOLOGY_PROGRESS
+            | connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION
+            | connect_durable::session_journal::SUBJECT_NATIVE_CONTROL
+    ) {
+        return movement_inbox::topology(
+            c,
+            actor,
+            member,
+            subject,
+            body,
+            row.get(4).map_err(|_| Error::storage())?,
+            observed_ms,
+        );
     }
     let (sid, data, operation_id) = if subject == 6 {
         let Some(crate::RuntimeConversationClose::Closed {

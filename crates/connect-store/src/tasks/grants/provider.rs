@@ -1,7 +1,7 @@
 //! Verified provider composition shares the existing atomic issuance transaction.
 use super::super::clock::Clock;
 use super::{authority, current, rows, IssuedTaskGrant};
-use crate::{identity::actor_from_connection_at, Store};
+use crate::Store;
 use connect_protocol::{
     tasks::{GrantDefinition, InvocationKind},
     Error, Result,
@@ -31,7 +31,7 @@ impl Store {
         let mut c = self.connection()?;
         let tx = c.transaction().map_err(|_| Error::storage())?;
         let timestamp = crate::now();
-        let actor = actor_from_connection_at(&tx, credential_id, timestamp)?;
+        let actor = authority::admitted(&tx, credential_id, timestamp)?.0;
         let task = authority::issuing_task(&tx, &actor, definition, timestamp)?;
         if let Some(saved) = rows::issuance(&tx, &actor.identity_id, request_id)? {
             if saved.digest != authority::intent(definition, credential_id, &task)? {

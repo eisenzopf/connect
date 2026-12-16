@@ -139,7 +139,7 @@ fn resolve(
     // creation and memory lifecycle. This public path never borrows that grant.
     let private: bool = c
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM native_consultation_legs WHERE connection_id=?1)",
+            "SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs WHERE connection_id=?1)",
             [origin.connection_id()],
             |r| r.get(0),
         )
@@ -180,7 +180,21 @@ fn resolve(
             "Assistant context requires an AI Participant",
         ));
     }
-    let endpoint: Value = c.query_row("SELECT e.id,e.revision,e.address,e.secret_ref,e.device_id,d.kind,d.platform FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport='vapi-voice' AND e.verification_state='verified' AND e.secret_ref IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio')",params![endpoint,delegate.identity_id],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"revision":r.get::<_,u64>(1)?,"address":r.get::<_,String>(2)?,"secret_ref":r.get::<_,String>(3)?,"device_id":r.get::<_,String>(4)?,"device_kind":r.get::<_,String>(5)?,"device_platform":r.get::<_,String>(6)?}))).map_err(|_|Error::forbidden())?;
+    let endpoint: Value = if let Some(e) =
+        crate::connection_control::preparation::endpoint(c, endpoint)?
+    {
+        if e.device.identity != delegate.identity_id
+            || e.transport.as_str() != "vapi-voice"
+            || !e.capabilities.iter().any(|cap| cap == "audio")
+            || e.secret_ref.is_none()
+        {
+            return Err(Error::forbidden());
+        }
+        serde_json::json!({"id":e.id,"revision":e.revision,"address":e.address,"secret_ref":e.secret_ref,
+            "device_id":e.device.spec.id,"device_kind":e.device.spec.kind,"device_platform":e.device.spec.platform})
+    } else {
+        c.query_row("SELECT e.id,e.revision,e.address,e.secret_ref,e.device_id,d.kind,d.platform FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport='vapi-voice' AND e.verification_state='verified' AND e.secret_ref IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio')",params![endpoint,delegate.identity_id],|r|Ok(serde_json::json!({"id":r.get::<_,String>(0)?,"revision":r.get::<_,u64>(1)?,"address":r.get::<_,String>(2)?,"secret_ref":r.get::<_,String>(3)?,"device_id":r.get::<_,String>(4)?,"device_kind":r.get::<_,String>(5)?,"device_platform":r.get::<_,String>(6)?}))).map_err(|_|Error::forbidden())?
+    };
     expires = expires
         .min(actor.expires_at)
         .min(delegate.expires_at)

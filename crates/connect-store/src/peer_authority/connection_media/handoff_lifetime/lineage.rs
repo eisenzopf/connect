@@ -4,27 +4,27 @@ use super::*;
 
 const SETTLED_REPLACEMENTS: &str = "
  FROM native_replacements replacement
- JOIN operations o ON o.record_id=replacement.operation_record_id
+ JOIN current_native_operations o ON o.record_id=replacement.operation_record_id
  JOIN native_replacement_lifetimes n ON n.operation_record_id=o.record_id
- JOIN native_connection_lifetimes child_life ON child_life.operation_record_id=o.record_id
+ JOIN current_native_lifetimes child_life ON child_life.operation_record_id=o.record_id
   AND child_life.runtime_epoch=n.attempt_runtime AND child_life.generation=n.generation
- JOIN connections child ON child.id=child_life.connection_id
+ JOIN current_native_connections child ON child.id=child_life.connection_id
   AND child.id=replacement.candidate_connection_id AND child.replaces=o.connection_id
   AND child.session_id=o.session_id AND child.participant_id=n.participant_id
   AND child.membership_epoch=n.membership_epoch AND child.endpoint_id=n.endpoint_id
- JOIN connections parent ON parent.id=child.replaces AND parent.session_id=child.session_id
+ JOIN current_native_connections parent ON parent.id=child.replaces AND parent.session_id=child.session_id
   AND parent.participant_id=child.participant_id AND parent.membership_epoch=child.membership_epoch
   AND parent.identity_id=child.identity_id
- JOIN native_connection_lifetimes parent_life ON parent_life.connection_id=parent.id
+ JOIN current_native_lifetimes parent_life ON parent_life.connection_id=parent.id
   AND parent_life.runtime_epoch=n.attempt_runtime AND parent_life.generation+1=n.generation
   AND parent_life.retired=1
- JOIN connection_offers child_offer ON child_offer.connection_id=child.id
+ JOIN current_native_offers child_offer ON child_offer.connection_id=child.id
   AND child_offer.runtime_connection_id=replacement.candidate_runtime_id
- JOIN connection_offers parent_offer ON parent_offer.connection_id=parent.id
+ JOIN current_native_offers parent_offer ON parent_offer.connection_id=parent.id
   AND parent_offer.runtime_connection_id=json_extract(replacement.plan_json,'$.expected_preparation.source')
  JOIN devices d ON d.id=n.device_id AND d.identity_id=child.identity_id
  JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.device_id=n.device_id
- JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+ JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
   AND e.provider='native-replacement-commit' AND e.state='confirmed'
  WHERE replacement.runtime_epoch=?1 AND n.attempt_runtime=?1
    AND o.command_type='connection.replace' AND o.state='completed'

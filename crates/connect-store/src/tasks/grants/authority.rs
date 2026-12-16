@@ -1,6 +1,6 @@
 //! Narrow ceilings are rechecked against the immutable task and current issuers.
 use super::super::{authority as tasks, storage};
-use crate::{identity::actor_from_connection_at, Actor};
+use crate::Actor;
 use connect_protocol::{
     tasks::{GrantDefinition, TaskPermission, TaskRecord},
     Error, Result,
@@ -47,14 +47,24 @@ pub(super) fn intent(
         &task.scope,
     ))
 }
+/// Resolve the issuer and its enrollment from one admission snapshot.
+/// A task grant must not outlive a revoked enrollment key or endpoint.
+pub(super) fn admitted(
+    c: &Connection,
+    id: &str,
+    at: i64,
+) -> Result<(Actor, Option<crate::EnrollmentCredentialBinding>)> {
+    crate::identity::lookup::task_issuer(c, id, at)
+}
+
 pub(super) fn subset(
     c: &Connection,
     credential_id: &str,
     task: &TaskRecord,
     operations: &[TaskPermission],
     timestamp: i64,
-) -> Result<Actor> {
-    let mut actor = actor_from_connection_at(c, credential_id, timestamp)?;
+) -> Result<(Actor, Option<crate::EnrollmentCredentialBinding>)> {
+    let (mut actor, enrollment) = admitted(c, credential_id, timestamp)?;
     actor.require("task_grant")?;
     if actor.identity_id != task.owner_id
         || operations
@@ -70,5 +80,5 @@ pub(super) fn subset(
     }
     actor.scope.recipients = task.scope.recipients.clone();
     actor.expires_at = actor.expires_at.min(task.expires_at);
-    Ok(actor)
+    Ok((actor, enrollment))
 }

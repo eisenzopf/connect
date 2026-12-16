@@ -346,7 +346,7 @@ impl Store {
         // with the same current operation and reservation facts.
         if let Some(step) = self.replacement_setup.step(&p.record, "commit") {
             let current: bool = c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND o.state='preparing' AND o.cancel_requested=0 AND o.worker_runtime=?5 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?6 AND n.expires_at>?6)",
+                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND o.state='preparing' AND o.cancel_requested=0 AND o.worker_runtime=?5 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?6 AND n.expires_at>?6)",
                 params![p.record,p.runtime,p.reservation,p.hash,self.transition_runtime,crate::now()], |row| row.get(0)
             ).map_err(|_| Error::storage())?;
             if !current
@@ -359,7 +359,7 @@ impl Store {
             return Ok(());
         }
         let exact: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json IS NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='submitting' AND e.provider_ref IS NULL AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?7 AND o.state='preparing' AND o.cancel_requested=0 AND o.worker_runtime=?8 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?9 AND n.expires_at>?9)",
+            "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json IS NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='submitting' AND e.provider_ref IS NULL AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?7 AND o.state='preparing' AND o.cancel_requested=0 AND o.worker_runtime=?8 AND o.lease_owner=n.reservation_id AND o.lease_expires_at=n.expires_at AND o.expires_at>?9 AND n.expires_at>?9)",
             params![p.record,p.runtime,p.reservation,p.hash,attempt.attempt,attempt.effect,attempt.expected,self.transition_runtime,crate::now()], |row| row.get(0)
         ).map_err(|_| Error::storage())?;
         if !exact || crate::now() >= attempt.original_until {

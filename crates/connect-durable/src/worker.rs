@@ -603,6 +603,7 @@ impl Durable {
             .other(move |state| {
                 let (waiter, woken) = oneshot::channel();
                 let entries = journal::after(
+                    &state.live.moves.invitations,
                     &state.connection,
                     &state.periods,
                     recipient.key,

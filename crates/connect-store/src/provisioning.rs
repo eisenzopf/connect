@@ -1,5 +1,7 @@
 //! Current-authority administrative provisioning, serialized with durable receipts.
 mod claims;
+pub(crate) mod journal;
+pub(crate) mod resources;
 use crate::{identity::actor_from_connection, now, Actor, Store};
 pub(crate) use claims::insert_endpoint;
 use connect_protocol::{provisioning::*, Error, Result};
@@ -51,6 +53,9 @@ pub(crate) fn require_identity(
     Ok(())
 }
 fn endpoint(c: &Connection, id: &str) -> Result<ProvisioningOutcome> {
+    if let Some(value) = resources::outcome(c, "endpoint", id)? {
+        return Ok(value);
+    }
     let row: (String,String,String,String,String,u64) = c.query_row("SELECT identity_id,device_id,transport,capabilities_json,verification_state,revision FROM endpoints WHERE id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))
         .optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
     Ok(ProvisioningOutcome::Endpoint {
@@ -84,6 +89,14 @@ fn identity(c: &Connection, id: &str) -> Result<ProvisioningOutcome> {
     })
 }
 fn credential(c: &Connection, id: &str) -> Result<ProvisioningOutcome> {
+    if let Some(g) = crate::identity::grants::find(c, id)? {
+        return Ok(ProvisioningOutcome::Credential {
+            credential_id: g.id.clone(),
+            identity_id: g.identity.clone(),
+            expires_at: g.expires,
+            revoked: g.revoked,
+        });
+    }
     c.query_row(
         "SELECT identity_id,expires_at,revoked FROM credentials WHERE id=?1",
         [id],
@@ -192,6 +205,14 @@ impl Store {
         let _authority = self.provisioning_authority(credential_id, &command, held)?;
         let mut connection = self.connection()?;
         connection.bind_available_mutation_authority(self, &_authority)?;
+        // Reserve addresses across identity fences until publication. Acquire
+        // before the SQL writer and release after the private fact is visible.
+        let installed = crate::operations::application::installed(&connection);
+        let _claims = installed
+            .as_ref()
+            .map(|i| i.resources.writer.lock())
+            .transpose()
+            .map_err(|_| Error::storage())?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -208,6 +229,9 @@ impl Store {
             .remove("operation_id");
         let intent = canonical_json(&intent)?;
         let digest = hex::encode(Sha256::digest(intent.as_bytes()));
+        if let Some(value) = journal::replay(&tx, &actor, &tenant, &command, &digest)? {
+            return Ok(value);
+        }
         let saved: Option<(String,String,Option<String>,bool)> = tx.query_row("SELECT digest,command_type,result_json,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,command.operation_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))
             .optional().map_err(|_|Error::storage())?;
         if let Some((old_digest, kind, result, tombstoned)) = saved {
@@ -221,20 +245,45 @@ impl Store {
             let value = serde_json::from_str(&result).map_err(|_| Error::storage())?;
             return authorize_outcome(&tx, &actor, &tenant, value);
         }
-        let count: u64 = tx
-            .query_row(
-                "SELECT (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        if count >= self.limits.operation_receipts {
+        if !crate::tasks::budget::receipts(&tx, self.limits.operation_receipts, 1)? {
             return Err(Error::new(
                 "capacity-exceeded",
                 "Durable request receipt capacity exceeded",
             ));
         }
-        let outcome = apply(&tx, &actor, &tenant, &command, self)?;
+        let resource = installed
+            .as_ref()
+            .map(|i| i.resources.prepare(&tx, self, &actor, &tenant, &command))
+            .transpose()?
+            .flatten();
+        let outcome = match &resource {
+            Some(r) => r.outcome(),
+            None => apply(&tx, &actor, &tenant, &command, self)?,
+        };
+        if installed.is_some() {
+            journal::commit(
+                self, tx, &actor, &tenant, &command, &digest, &outcome, resource,
+            )?;
+            match &command {
+                ProvisioningCommand::VerifyEndpoint { .. } => {
+                    let ProvisioningOutcome::Endpoint { identity_id, .. } = &outcome else {
+                        return Err(Error::storage());
+                    };
+                    crate::identity::direct::Directory::refresh_subject(&connection, identity_id)?
+                }
+                ProvisioningCommand::SigningKey { identity_id, .. } => {
+                    crate::identity::direct::Directory::refresh_subject(&connection, identity_id)?
+                }
+                ProvisioningCommand::RevokeCredential { credential_id, .. } => {
+                    crate::identity::direct::Directory::retire(&connection, credential_id)?
+                }
+                ProvisioningCommand::RevokeIdentity { identity_id, .. } => {
+                    crate::identity::direct::Directory::retire_subject(&connection, identity_id)?
+                }
+                _ => {}
+            }
+            return Ok(outcome);
+        }
         crate::operations::namespace::insert!(
             tx,
             "digest,command_type,intent_json,state,result_json,created_at,updated_at",
@@ -289,11 +338,29 @@ fn apply(
             )
         }
         ProvisioningCommand::RevokeCredential { credential_id, .. } => {
-            let ProvisioningOutcome::Credential { identity_id, .. } = credential(c, credential_id)?
+            let ProvisioningOutcome::Credential {
+                identity_id,
+                expires_at,
+                revoked,
+                ..
+            } = credential(c, credential_id)?
             else {
                 return Err(Error::storage());
             };
             require_identity(c, actor, tenant, &identity_id, false)?;
+            if crate::operations::application::installed(c).is_some() {
+                if !revoked {
+                    store
+                        .authority_writer_boundary
+                        .stage_credential_revoke(credential_id)?;
+                }
+                return Ok(ProvisioningOutcome::Credential {
+                    credential_id: credential_id.clone(),
+                    identity_id,
+                    expires_at,
+                    revoked: true,
+                });
+            }
             // Admission already owns the target Identity writer. Reentering the
             // older Store::revoke helper would deadlock this owned composition.
             c.execute(
@@ -305,9 +372,13 @@ fn apply(
         }
         ProvisioningCommand::SigningKey { .. }
         | ProvisioningCommand::RevokeSigningKey { .. }
-        | ProvisioningCommand::RevokeDevice { .. } => {
-            crate::peer_credentials::apply(c, actor, tenant, command)
-        }
+        | ProvisioningCommand::RevokeDevice { .. } => crate::peer_credentials::apply_with_binding(
+            c,
+            actor,
+            tenant,
+            command,
+            crate::operations::application::installed(c).is_some(),
+        ),
         ProvisioningCommand::Identity {
             alias,
             kind,
@@ -333,6 +404,19 @@ fn apply(
                 ));
             }
             let id = format!("part_{}", uuid::Uuid::new_v4());
+            if crate::membership::journal::index(c).is_some() {
+                let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE conversation_id=?1 AND identity_id=?2)",
+                    params![conversation_id,identity_id],|r|r.get(0)).map_err(storage)?;
+                if exists {
+                    return Err(conflict());
+                }
+                return Ok(ProvisioningOutcome::Participant {
+                    participant_id: id,
+                    conversation_id: conversation_id.clone(),
+                    identity_id: identity_id.clone(),
+                    membership_epoch: 1,
+                });
+            }
             c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,tenant_id,kind,role) SELECT ?1,id,?2,tenant_id,kind,?3 FROM identities WHERE id=?4",params![conversation_id,id,role,identity_id]).map_err(storage)?;
             c.execute(
                 "UPDATE conversations SET revision=revision+1 WHERE id=?1",
@@ -384,6 +468,31 @@ fn apply(
             ..
         } => {
             require_identity(c, actor, tenant, identity_id, false)?;
+            if crate::operations::application::installed(c).is_some() {
+                let ProvisioningOutcome::Identity {
+                    alias,
+                    identity_kind,
+                    revision,
+                    revoked,
+                    ..
+                } = identity(c, identity_id)?
+                else {
+                    return Err(Error::storage());
+                };
+                if revoked || revision != *expected_revision {
+                    return Err(conflict());
+                }
+                store
+                    .authority_writer_boundary
+                    .stage_provisioning("identity", identity_id)?;
+                return Ok(ProvisioningOutcome::Identity {
+                    identity_id: identity_id.clone(),
+                    alias,
+                    identity_kind,
+                    revision: revision.checked_add(1).ok_or_else(conflict)?,
+                    revoked: true,
+                });
+            }
             let members = {
                 let mut st = c.prepare("SELECT conversation_id FROM participants WHERE identity_id=?1 AND active=1").map_err(storage)?;
                 let rows = st
@@ -429,7 +538,9 @@ fn apply(
             )
             .map_err(storage)?;
             c.execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL,revision=revision+1 WHERE identity_id=?1 AND verification_state!='revoked'",[identity_id]).map_err(storage)?;
-            c.execute("UPDATE membership_invitations SET state='cancelled' WHERE state='pending' AND (identity_id=?1 OR inviter_id=?1)",[identity_id]).map_err(storage)?;
+            if crate::membership::journal::index(c).is_none() {
+                c.execute("UPDATE membership_invitations SET state='cancelled' WHERE state='pending' AND (identity_id=?1 OR inviter_id=?1)",[identity_id]).map_err(storage)?;
+            }
             identity(c, identity_id)
         }
     }

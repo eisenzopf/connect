@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 mod approval;
 mod claim;
+pub(crate) mod installed;
+pub(crate) mod journal;
 mod revoke;
 #[cfg(test)]
 mod tests;
@@ -41,7 +43,8 @@ impl<T> OwnedEnrollment<T> {
     }
 }
 /// Current binding facts only. Transport admission must retain its own fence.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnrollmentCredentialBinding {
     pub(crate) completion_record_id: String,
     pub enrollment_id: String,
@@ -52,6 +55,8 @@ pub struct EnrollmentCredentialBinding {
     pub transport: EnrollmentTransport,
     pub browser_origin: Option<String>,
 }
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Row {
     id: String,
     tenant: String,
@@ -179,6 +184,11 @@ fn secret(c: &Connection, domain: &[u8], values: &[&str]) -> Result<String> {
     Ok(hex::encode(mac.finalize().into_bytes()))
 }
 fn load(c: &Connection, id: &str) -> Result<Row> {
+    if let Some(index) = journal::index(c) {
+        if let Some(row) = index.enrollment_rows.get(id)? {
+            return Ok(row);
+        }
+    }
     let (tenant,issuer_identity,issuer,endpoint,request_json,saved_digest,hash,state,attempts,credential,issued_at,identity,device,key,approve,complete,challenge_expires,credential_expires):(String,String,String,String,String,String,String,String,u32,Option<String>,Option<i64>,String,String,String,String,String,i64,i64)=c.query_row("SELECT tenant_id,issuer_identity_id,issuer_credential_id,endpoint_id,request_json,intent_digest,challenge_hash,state,attempts,credential_id,issued_at,identity_id,device_id,key_id,approve_operation_id,complete_operation_id,challenge_expires_at,credential_expires_at FROM client_enrollments WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?,r.get(15)?,r.get(16)?,r.get(17)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
     let mut request: EnrollmentRequest =
         serde_json::from_str(&request_json).map_err(|_| Error::storage())?;
@@ -235,6 +245,9 @@ fn offer(c: &Connection, row: &Row) -> Result<EnrollmentOffer> {
     })
 }
 fn check_operation(c: &Connection, row: &Row, completed: bool) -> Result<String> {
+    if let Some(record) = journal::checked(c, row, completed)? {
+        return Ok(record);
+    }
     let (kind,state,tombstone,cancelled,record):(String,String,bool,bool,String)=c.query_row("SELECT command_type,state,tombstoned,cancel_requested,record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND digest=?4",params![row.tenant,row.issuer_identity,row.request.completion_operation_id,row.digest],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?.ok_or_else(conflict)?;
     if tombstone {
         return Err(Error::new("gone", "Enrollment receipt expired"));
@@ -260,6 +273,23 @@ fn endpoint_command(row: &Row) -> ProvisioningCommand {
 }
 fn endpoint_matches(c: &Connection, row: &Row) -> Result<bool> {
     let expected = &row.request;
+    if let Some(index) = journal::index(c) {
+        if let Some(e) = index.resources.endpoint(&row.endpoint)? {
+            if e.device.identity != expected.identity_id
+                || e.device.spec != expected.device
+                || e.device.tenant != row.tenant
+                || e.route_owner != row.issuer_identity
+                || e.transport != expected.transport.endpoint_transport()
+                || e.address != expected.endpoint_address
+                || e.capabilities != expected.capabilities
+                || e.device.revoked
+                || e.revoked
+            {
+                return Err(conflict());
+            }
+            return Ok(true);
+        }
+    }
     let data:Option<(String,String,String,String,String,String,String)>=c.query_row("SELECT identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state FROM endpoints WHERE id=?1",[&row.endpoint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_|Error::storage())?;
     match data {
         None => Ok(false),
@@ -285,23 +315,42 @@ fn current_credential(c: &Connection, row: &Row) -> Result<EnrollmentCredential>
 }
 fn current_with_record(c: &Connection, row: &Row) -> Result<(EnrollmentCredential, String)> {
     let record = check_operation(c, row, true)?;
+    current_for_record(c, row, record)
+}
+fn current_for_record(
+    c: &Connection,
+    row: &Row,
+    record: String,
+) -> Result<(EnrollmentCredential, String)> {
     if row.state != "completed" {
         return Err(Error::forbidden());
     }
     let id = row.credential.as_ref().ok_or_else(Error::storage)?;
     let issued_at = row.issued_at.ok_or_else(Error::storage)?;
-    let actor = actor_from_connection_at(c, id, crate::now())?;
-    let key = crate::peer_credentials::peer_signing_key(
-        c,
-        id,
-        &row.tenant,
-        &row.request.key_id,
-        row.request.algorithm.as_str(),
-    )?;
+    let actor = crate::identity::lookup::enrollment_actor(c, id, &row.id, crate::now())?;
+    let key = if let Some(index) = journal::index(c) {
+        crate::peer_credentials::signing::enrollment_key(
+            &index.resources,
+            &actor,
+            &row.tenant,
+            &row.request.key_id,
+            row.request.algorithm,
+        )?
+    } else {
+        crate::peer_credentials::peer_signing_key(
+            c,
+            id,
+            &row.tenant,
+            &row.request.key_id,
+            row.request.algorithm.as_str(),
+        )?
+    };
     if actor.identity_id != row.request.identity_id
         || actor.scope.operations != row.request.operations
         || actor.scope.recipients != row.request.recipients
         || actor.expires_at != row.request.credential_expires_at
+        || key.not_before != issued_at
+        || key.expires_at != actor.expires_at
         || key.device_id != row.request.device.id
         || key.public_key
             != crate::peer_credentials::key_material(
@@ -320,13 +369,16 @@ fn current_with_record(c: &Connection, row: &Row) -> Result<(EnrollmentCredentia
         &request.operation_id,
         &intent(&row.issuer, &row.request)?,
     )?;
-    let valid: bool = c
-        .query_row(
+    let valid: bool = if let Some(grant) = crate::identity::grants::find(c, id)? {
+        grant.issued == issued_at && grant.matches(&crate::verifier(&token))
+    } else {
+        c.query_row(
             "SELECT verifier=?2 AND issued_at=?3 FROM credentials WHERE id=?1",
             params![id, crate::verifier(&token), issued_at],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     if !valid {
         return Err(Error::forbidden());
     }
@@ -397,6 +449,11 @@ pub(crate) fn credential_binding(
     c: &Connection,
     credential: &str,
 ) -> Result<Option<EnrollmentCredentialBinding>> {
+    if let Some(metadata) =
+        crate::identity::direct::Directory::metadata(c, credential, crate::now())?
+    {
+        return Ok(metadata.enrollment.map(|binding| *binding));
+    }
     let id: Option<String> = c
         .query_row(
             "SELECT id FROM client_enrollments WHERE credential_id=?1",
@@ -410,17 +467,23 @@ pub(crate) fn credential_binding(
 
 pub(crate) fn binding_by_id(c: &Connection, id: String) -> Result<EnrollmentCredentialBinding> {
     let row = load(c, &id)?;
-    let (_, completion_record_id) = current_with_record(c, &row)?;
-    Ok(EnrollmentCredentialBinding {
+    let (value, record) = current_with_record(c, &row)?;
+    Ok(verified_binding(&value, record))
+}
+fn verified_binding(
+    value: &EnrollmentCredential,
+    completion_record_id: String,
+) -> EnrollmentCredentialBinding {
+    EnrollmentCredentialBinding {
         completion_record_id,
-        enrollment_id: id,
-        identity_id: row.request.identity_id,
-        device_id: row.request.device.id,
-        key_id: row.request.key_id,
-        endpoint_id: row.endpoint,
-        transport: row.request.transport,
-        browser_origin: row.request.browser_origin,
-    })
+        enrollment_id: value.enrollment_id.clone(),
+        identity_id: value.credential.identity_id.clone(),
+        device_id: value.device_id.clone(),
+        key_id: value.key_id.clone(),
+        endpoint_id: value.endpoint_id.clone(),
+        transport: value.transport,
+        browser_origin: value.browser_origin.clone(),
+    }
 }
 impl Store {
     /// Current enrollment facts, not a future IO grant. Callers retain their
@@ -470,16 +533,7 @@ impl Store {
                 .enrollment
                 .map(|binding| *binding));
         }
-        let invocation = self.authenticate_local_task_grant(token)?;
-        let c = self.connection()?;
-        let credential = c
-            .query_row(
-                "SELECT credential_id FROM task_grants WHERE id=?1",
-                [invocation.grant_id()],
-                |row| row.get::<_, String>(0),
-            )
-            .map_err(|_| Error::unauthorized())?;
-        credential_binding(&c, &credential)
+        self.authenticate_local_task_enrollment(token)
     }
     /// Finite HTTP control is independent of the approved signaling transport,
     /// but must preserve the exact enrollment Origin (including native absence).

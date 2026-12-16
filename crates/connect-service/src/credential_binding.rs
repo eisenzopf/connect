@@ -9,6 +9,7 @@ use std::{any::Any, sync::Arc};
 #[derive(Clone)]
 pub struct StoreCredentialBinding {
     pub(crate) controller: Option<connect_store::RuntimeCredentialWitness>,
+    pub(crate) http: Option<connect_store::RuntimeHttpCredential>,
     pub(crate) credential_id: String,
     pub(crate) issued_at: i64,
     pub(crate) tenant_id: String,
@@ -63,6 +64,7 @@ impl StoreCredentialBinding {
         Self::check_principal(meta, p)?;
         Ok(Self {
             controller: None,
+            http: None,
             credential_id: id.into(),
             issued_at: meta.issued_at,
             tenant_id: meta.tenant_id.clone(),

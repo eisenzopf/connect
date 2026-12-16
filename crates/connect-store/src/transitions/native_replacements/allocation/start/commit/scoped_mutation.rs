@@ -39,7 +39,7 @@ fn switch_over_setup(
         crate::transitions::native_replacements::setup_steps::setup_for_switch_over(store, record)?
     {
         let observation = step.observation.clone().ok_or_else(Error::forbidden)?;
-        let expected = crate::protected_sdp::replacement::expected(
+        let (expected, protected) = crate::protected_sdp::replacement::protected(
             c,
             record,
             phase,
@@ -48,6 +48,11 @@ fn switch_over_setup(
             &step.expected,
             true,
         )?;
+        // Signed setup owns protected media and its exact observation.
+        // The SQL plan must contain only rows that will actually be written.
+        if protected.is_some() {
+            continue;
+        }
         let effect = Row::new(
             Table::Effects,
             vec![
@@ -155,7 +160,7 @@ pub(super) fn ready_plan<'a>(
     append(c, &mut all, None, &offer_row)?;
     let source_record: String = c
         .query_row(
-            "SELECT operation_record_id FROM native_connection_lifetimes WHERE connection_id=?1",
+            "SELECT operation_record_id FROM current_native_lifetimes WHERE connection_id=?1",
             [&source],
             |r| r.get(0),
         )

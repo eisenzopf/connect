@@ -21,6 +21,41 @@ def sha(path):
     with path.open('rb') as source:return hashlib.file_digest(source,'sha256').hexdigest()
 
 
+def malformed_fields(sample, path=()):
+    """Exercise each concrete sample leaf and container at its original path."""
+    pairs = sample.items() if isinstance(sample, dict) else enumerate(sample) if isinstance(sample, list) else ()
+    for key, child in pairs:
+        here = (*path, key)
+        # A serde map can be free-form. Skip mutations still allowed by
+        # JSON Schema, retaining the nested typed fields beneath it.
+        bad = False if isinstance(child, (dict, list, str)) else "wrong type"
+        if child is None:
+            bad = False
+        yield here, bad
+        yield from malformed_fields(child, here)
+
+
+def reject_mutated_field(sample, index, valid, decode):
+    # Use the same JSON pointers as the field index. A mutation still
+    # allowed by the contract cannot count as a negative codec assertion.
+    checks = {}
+    for path, bad in malformed_fields(sample):
+        value = copy.deepcopy(sample)
+        target = value
+        for part in path[:-1]:
+            target = target[part]
+        target[path[-1]] = bad
+        pointer = '/' + '/'.join(str(key).replace('~','~0').replace('/','~1') for key in path)
+        name = 'dispatch-' + str(index) + pointer
+        assert name not in checks
+        if valid('WireOperation', value):
+            checks[name]='schema accepts alternate type'
+            continue
+        assert not decode('field-'+name, json.dumps(value).encode())['decoded'], name
+        checks[name]='rejected by schema and Rust decoder'
+    return checks
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,required=True)
@@ -46,6 +81,7 @@ def main():
         assert result.returncode==0,(name,'codec process failed')
         value=json.loads(result.stdout);rows.append(dict(case=name,decoded=value['decoded'],seconds=time.monotonic()-start))
         return value
+    fields={}
     for index,row in enumerate(catalog['cases']+catalog['task_cases']):
         sample=row['sample'];assert valid('WireOperation',sample)
         supported=row['response_kind'] is not None
@@ -53,6 +89,7 @@ def main():
         assert valid('RetiredTopLevelOperation',sample)!=supported
         result=decode('dispatch-'+str(index),json.dumps(sample).encode())
         assert result['decoded'] and result['response_kind']==row['response_kind']
+        fields.update(reject_mutated_field(sample, index, valid, decode))
     negative=[
         ('actor-selector',dict(op='health',actor='forged')),
         ('unknown-op',dict(op='unknown')),
@@ -87,7 +124,7 @@ def main():
     rows[-1]['scope']='Transport profile is intentionally narrower than the raw serde String DTO'
     assert all(sha(ROOT/p)==h for p,h in guard.items())
     summary=dict(scope='Synthetic real serde/schema/dispatch agreement only; no service authorization/media/profile qualification',
-        codec_sha256=sha(codec),source_unchanged=True,generation_inputs=guard,schemas=len(document['components']['schemas']),
+        field_checks=fields,codec_sha256=sha(codec),source_unchanged=True,generation_inputs=guard,schemas=len(document['components']['schemas']),
         dispatch_cases=len(catalog['cases']),task_cases=len(catalog['task_cases']),checks=rows,openapi_sha256=sha(ROOT/'contracts/openapi-application-http.json'),
         catalog_sha256=sha(ROOT/'contracts/application-http-dispatch.json'))
     (directory/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')

@@ -123,42 +123,34 @@ fn current_prepared_with_packet_context(
 ) -> Result<serde_json::Value> {
     local_owner(store, &receipt.owner, &receipt.runtime)?;
     receipt.selection.origin.require(store, c)?;
-    let saved: Option<(String,i64)> = crate::authority_facts::row(c, "SELECT n.plan_json,n.expires_at FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' JOIN operations o ON o.record_id=n.operation_record_id AND o.state='preparing' AND o.cancel_requested=0 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7", params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation], |r|Ok((r.get(0)?,r.get(1)?)))?;
+    let saved: Option<(String,i64)> = crate::authority_facts::row(c, "SELECT n.plan_json,n.expires_at FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='prepare' JOIN current_native_effects e ON e.id=s.effect_id AND e.state='confirmed' JOIN current_native_operations o ON o.record_id=n.operation_record_id AND o.state='preparing' AND o.cancel_requested=0 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7", params![receipt.record,receipt.runtime,receipt.reservation,receipt.hash,receipt.attempt,receipt.effect,receipt.observation], |r|Ok((r.get(0)?,r.get(1)?)))?;
     let (raw, expires) = saved.ok_or_else(Error::forbidden)?;
     if expires <= crate::now() {
         return Err(Error::forbidden());
     }
     let saved: serde_json::Value = serde_json::from_str(&raw).map_err(|_| Error::storage())?;
-    let request = ReplacementPreparationRequest {
-        candidate_connection_id: saved["candidate_connection_id"]
-            .as_str()
-            .ok_or_else(invalid)?
-            .into(),
-        participant_revision: saved["expected_preparation"]["participant_revision"]
-            .as_u64()
-            .ok_or_else(invalid)?,
-        timeout_seconds: saved["timeout_seconds"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(invalid)?,
-        telephone_policy: saved
-            .get("telephone_policy")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|_| Error::storage())?,
-        confirmation: serde_json::from_value(saved["confirmation"].clone())
-            .map_err(|_| invalid())?,
-    };
+    let request = receipt.request.as_ref();
     let runtime = saved["candidate_runtime_id"].as_str().ok_or_else(invalid)?;
-    let current = match captured {
-        Some(context) => {
-            plan_with_packet_context(store, c, &receipt.selection, &request, runtime, context)?
-        }
-        None => plan(store, c, &receipt.selection, &request, runtime)?,
+    let (current, protected) = match captured {
+        Some(context) => plan_with_packet_context(
+            store,
+            c,
+            &receipt.selection,
+            request,
+            runtime,
+            context,
+            false,
+        )?,
+        None => plan(store, c, &receipt.selection, request, runtime, false)?,
     };
     if current != saved {
         return Err(conflict());
+    }
+    if protected.is_some() {
+        let vault = crate::protected_sdp::vault(c)?;
+        policy_binding(&receipt.selection)
+            .verify(&vault, &saved)?
+            .ok_or_else(Error::storage)?;
     }
     Ok(saved)
 }
@@ -461,8 +453,17 @@ impl Store {
         if !read.current() || !proof.current() {
             return Err(Error::forbidden());
         }
+        let owner = self.require_runtime_owner()?;
+        let _standalone = owner.standalone_replacement()?;
         self.replacement_setup
-            .begin_media(&prepared.record, "allocate", None, &attempt, &effect, &target)
+            .begin_media(
+                &prepared.record,
+                "allocate",
+                None,
+                &attempt,
+                &effect,
+                &target,
+            )
             .map_err(|error| {
                 if error.code == "reconciliation-required" {
                     Error::new(
@@ -568,13 +569,13 @@ impl Store {
             None => {
                 c.bind_available_mutation_authority(self, held)?;
                 self.record_setup_step_lost_in(
-                c,
-                &prepared.record,
-                "allocate",
-                &attempt.attempt,
-                &attempt.effect,
-                held,
-            )
+                    c,
+                    &prepared.record,
+                    "allocate",
+                    &attempt.attempt,
+                    &attempt.effect,
+                    held,
+                )
             }
         }
     }

@@ -47,7 +47,12 @@ impl Step<'_> {
         ))
     }
 
-    fn protect(&self, objects: &Vault, mut descriptor: Value, stage: bool) -> Result<String> {
+    fn protect(
+        &self,
+        objects: &Vault,
+        mut descriptor: Value,
+        stage: bool,
+    ) -> Result<(String, parent::Object)> {
         let mut intent: OfferIntent =
             serde_json::from_value(descriptor["intent"].clone()).map_err(io)?;
         intent.normalize().map_err(io)?;
@@ -57,22 +62,27 @@ impl Step<'_> {
         let scope = self.scope(&intent)?;
         let slot = descriptor.pointer_mut(SLOT).ok_or_else(Error::storage)?;
         let text = slot.as_str().ok_or_else(Error::storage)?;
-        let reference = if stage {
-            objects.stage(&scope, text)?
+        let object = if stage {
+            parent::Object::stage(objects, &scope, text)?
         } else {
             // A read or strict plan check can never repair a missing object.
             let name = objects.reference(&scope, text.as_bytes())?;
             if objects.read(&scope, &name)? != text {
                 return Err(Error::storage());
             }
-            name
+            parent::Object::new(objects, name)?
         };
-        *slot = Value::String(reference);
+        *slot = Value::String(object.commitment.clone());
         descriptor[PROOF] = Value::String(self.proof(objects, &descriptor)?);
-        crate::provisioning::canonical_json(&descriptor)
+        Ok((crate::provisioning::canonical_json(&descriptor)?, object))
     }
 
-    fn open(&self, objects: &Vault, descriptor: &mut Value) -> Result<String> {
+    fn open(
+        &self,
+        objects: &Vault,
+        parents: &parent::Index,
+        descriptor: &mut Value,
+    ) -> Result<String> {
         let proof = descriptor
             .as_object_mut()
             .and_then(|v| v.remove(PROOF))
@@ -83,27 +93,82 @@ impl Step<'_> {
         let intent = serde_json::from_value(descriptor["intent"].clone()).map_err(io)?;
         let scope = self.scope(&intent)?;
         let slot = descriptor.pointer_mut(SLOT).ok_or_else(Error::storage)?;
-        let name = slot.as_str().ok_or_else(Error::storage)?.to_owned();
-        *slot = Value::String(objects.read(&scope, &name)?);
+        let (plain, name) =
+            parents.read(objects, &scope, slot.as_str().ok_or_else(Error::storage)?)?;
+        *slot = Value::String(plain);
         Ok(name)
     }
 }
 
 // Tie a replacement to the original connection owner. A manager may
 // authorize a move for another participant and is not the SDP issuer.
-fn owner(c: &Connection, record: &str, descriptor: &Value) -> Result<String> {
+pub(super) fn open(
+    v: &Vault,
+    parents: &parent::Index,
+    record: &str,
+    phase: &str,
+    attempt: &str,
+    effect: &str,
+    owner: &str,
+    descriptor: &mut Value,
+) -> Result<String> {
+    Step {
+        record,
+        phase,
+        attempt,
+        effect,
+        owner,
+    }
+    .open(v, parents, descriptor)
+}
+
+fn lineage(c: &Connection, record: &str, descriptor: &Value) -> Result<capture::Lineage> {
     let intent: OfferIntent = serde_json::from_value(descriptor["intent"].clone()).map_err(io)?;
     let credential = descriptor["credential_id"]
         .as_str()
         .ok_or_else(Error::storage)?;
-    c.query_row("SELECT source.identity_id FROM operations o
-        JOIN native_replacements n ON n.operation_record_id=o.record_id
-        JOIN connections source ON source.id=o.connection_id
-        JOIN credentials k ON k.id=?2 AND k.identity_id=source.identity_id
-        WHERE o.record_id=?1 AND o.command_type='connection.replace'
-          AND o.operation_id=?3 AND o.conversation_id=?4 AND o.session_id=?5 AND n.candidate_connection_id=?6",
-        params![record,credential,intent.operation_id,intent.conversation_id,intent.session_id,intent.connection_id],
-        |r|r.get(0)).map_err(io)
+    let issuer = crate::identity::grants::owner(c, credential)?.ok_or_else(Error::storage)?;
+    let binding="SELECT source.id,source.participant_id,source.membership_epoch,source.tenant_id,
+        n.generation,n.candidate_runtime_id,n.runtime_epoch
+        FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id
+        JOIN current_native_connections source ON source.id=o.connection_id
+          AND source.session_id=o.session_id AND source.tenant_id=o.tenant_id
+        WHERE o.record_id=?1 AND o.command_type='connection.replace' AND source.identity_id=?2
+          AND o.operation_id=?3 AND o.conversation_id=?4 AND o.session_id=?5 AND n.candidate_connection_id=?6";
+    let legacy;
+    let sql = if crate::authority_facts::active_owner(c).is_some() {
+        binding
+    } else {
+        legacy = binding.replace("current_native_connections", "main.connections");
+        &legacy
+    };
+    c.query_row(
+        sql,
+        params![
+            record,
+            issuer,
+            intent.operation_id,
+            intent.conversation_id,
+            intent.session_id,
+            intent.connection_id
+        ],
+        |r| {
+            Ok(capture::Lineage {
+                issuer: issuer.clone(),
+                source: r.get(0)?,
+                participant: r.get(1)?,
+                epoch: r.get(2)?,
+                tenant: r.get(3)?,
+                generation: r.get(4)?,
+                candidate: r.get(5)?,
+                runtime: r.get(6)?,
+            })
+        },
+    )
+    .map_err(io)
+}
+fn owner(c: &Connection, record: &str, descriptor: &Value) -> Result<String> {
+    lineage(c, record, descriptor).map(|l| l.issuer)
 }
 
 pub(crate) fn expected(
@@ -115,27 +180,40 @@ pub(crate) fn expected(
     original: &str,
     stage: bool,
 ) -> Result<String> {
+    protected(c, record, phase, attempt, effect, original, stage).map(|x| x.0)
+}
+pub(crate) fn protected(
+    c: &Connection,
+    record: &str,
+    phase: &str,
+    attempt: &str,
+    effect: &str,
+    original: &str,
+    stage: bool,
+) -> Result<(String, Option<(parent::Object, capture::Lineage)>)> {
     if !matches!(phase, "allocate" | "start") {
-        return Ok(original.into());
+        return Ok((original.into(), None));
     }
     let descriptor: Value = serde_json::from_str(original).map_err(io)?;
     if descriptor.pointer(SLOT).is_none() {
-        return Ok(original.into());
+        return Ok((original.into(), None));
     }
-    let owner = owner(c, record, &descriptor)?;
+    let parent = lineage(c, record, &descriptor)?;
     Step {
         record,
         phase,
         attempt,
         effect,
-        owner: &owner,
+        owner: &parent.issuer,
     }
     .protect(vault(c)?.as_ref(), descriptor, stage)
+    .map(|(text, object)| (text, Some((object, parent))))
 }
 
 pub(super) fn inventory(
     c: &Connection,
     objects: Option<&Vault>,
+    parents: &parent::Index,
     refs: &mut std::collections::BTreeSet<String>,
 ) -> Result<()> {
     let mut q = c.prepare("SELECT e.operation_record_id,s.phase,s.attempt_id,e.id,e.observation_json
@@ -158,7 +236,11 @@ pub(super) fn inventory(
             effect: &field(3)?,
             owner: &issuer,
         };
-        refs.insert(step.open(objects.ok_or_else(Error::storage)?, &mut descriptor)?);
+        refs.insert(step.open(
+            objects.ok_or_else(Error::storage)?,
+            parents,
+            &mut descriptor,
+        )?);
     }
     Ok(())
 }
@@ -168,6 +250,15 @@ pub(crate) fn restore(c: &Connection, record: &str, raw: &str) -> Result<String>
     let mut descriptor: Value = serde_json::from_str(raw).map_err(io)?;
     if descriptor.pointer(SLOT).is_none() && descriptor.get(PROOF).is_none() {
         return Ok(raw.into());
+    }
+    let objects = vault(c)?;
+    if let Some(capture) = objects.parents.capture(record, "start")? {
+        if capture.descriptor != raw {
+            return Err(Error::storage());
+        }
+        return capture
+            .open(&objects, &objects.parents, record)
+            .map(|v| v.0);
     }
     let (attempt,effect):(String,String)=c.query_row(
         "SELECT s.attempt_id,s.effect_id FROM native_replacement_steps s
@@ -183,7 +274,7 @@ pub(crate) fn restore(c: &Connection, record: &str, raw: &str) -> Result<String>
         effect: &effect,
         owner: &issuer,
     };
-    step.open(vault(c)?.as_ref(), &mut descriptor)?;
+    step.open(&objects, &objects.parents, &mut descriptor)?;
     crate::provisioning::canonical_json(&descriptor)
 }
 
@@ -238,12 +329,15 @@ fn protected_sdp_replacement_descriptors_and_promoted_offer_share_only_the_bound
             owner: "target",
         };
         let live = json!({"intent":offer,"credential_id":"credential","device_id":"device"});
-        let raw = step.protect(&objects, live.clone(), true).unwrap();
+        let (raw, object) = step.protect(&objects, live.clone(), true).unwrap();
+        objects.parents.enroll_for_test(&objects, &object).unwrap();
         assert!(!raw.contains("ice-pwd"));
-        assert_eq!(raw, step.protect(&objects, live.clone(), false).unwrap());
+        assert_eq!(raw, step.protect(&objects, live.clone(), false).unwrap().0);
         let saved: Value = serde_json::from_str(&raw).unwrap();
         let mut restored = saved.clone();
-        let reference = step.open(&objects, &mut restored).unwrap();
+        let reference = step
+            .open(&objects, &objects.parents, &mut restored)
+            .unwrap();
         assert_eq!(live, restored);
         if let Some((last, seal)) = previous {
             assert_eq!(last, reference);
@@ -251,7 +345,9 @@ fn protected_sdp_replacement_descriptors_and_promoted_offer_share_only_the_bound
         }
         previous = Some((reference.clone(), saved[PROOF].clone()));
         let promoted = destination(&c, "target", &offer).unwrap();
-        assert_eq!(promoted["substrate_setup"]["sdp"], reference);
+        assert_eq!(promoted["substrate_setup"]["sdp"], object.commitment);
+        assert_ne!(promoted["substrate_setup"]["sdp"], reference);
+        assert!(!raw.contains(&reference));
         assert!(promoted.get("replacement_preparation").is_none());
         assert!(!promoted.to_string().contains("ice-pwd"));
         for foreign in [
@@ -272,12 +368,16 @@ fn protected_sdp_replacement_descriptors_and_promoted_offer_share_only_the_bound
                 ..step
             },
         ] {
-            assert!(foreign.open(&objects, &mut saved.clone()).is_err());
+            assert!(foreign
+                .open(&objects, &objects.parents, &mut saved.clone())
+                .is_err());
         }
         let mut crossed = saved.clone();
         crossed["device_id"] = json!("other");
-        assert!(step.open(&objects, &mut crossed).is_err());
-        assert!(step.open(&objects, &mut live.clone()).is_err());
+        assert!(step.open(&objects, &objects.parents, &mut crossed).is_err());
+        assert!(step
+            .open(&objects, &objects.parents, &mut live.clone())
+            .is_err());
         assert_eq!(offer.offer["substrate_setup"]["sdp"], private);
     }
 }

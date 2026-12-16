@@ -357,3 +357,65 @@ impl NativeMediaOrigin {
         )
     }
 }
+
+impl SessionLifetime {
+    /// Labels come from the committed connection observation. An offered
+    /// label alone cannot authorize a Data publication.
+    pub(crate) fn data_stream(&self, label: &str, revision: u64) -> Result<Option<bool>> {
+        let Some(weak) = &self.0 else { return Ok(None) };
+        let active = weak.upgrade().ok_or_else(Error::forbidden)?;
+        Ok(Some(
+            self.current()
+                && active.data_ready()
+                && active.revision()? == revision
+                && active
+                    .ready_streams
+                    .get()
+                    .is_some_and(|ids| ids.iter().any(|id| id == label)),
+        ))
+    }
+    /// A private ICE attempt shares the physical connection's control slot.
+    /// It does not change the stream revision or the active routing selector.
+    pub(crate) fn ice_parent(&self) -> Result<Option<(Vec<String>, i64)>> {
+        let Some(weak) = &self.0 else { return Ok(None) };
+        let active = weak.upgrade().ok_or_else(Error::forbidden)?;
+        if !self.current() || active.phase.load(Ordering::Acquire) != READY {
+            return Err(Error::forbidden());
+        }
+        let audience = active.control_audience()?;
+        Ok(Some((
+            audience.recipients.to_vec(),
+            active.credentials.deadline(),
+        )))
+    }
+    pub(crate) fn reserve_ice(&self, record: &str, revision: u64) -> Result<()> {
+        let Some(weak) = &self.0 else { return Ok(()) };
+        let active = weak.upgrade().ok_or_else(Error::forbidden)?;
+        let mut control = active.control.lock().map_err(|_| Error::storage())?;
+        if !self.current()
+            || active.phase.load(Ordering::Acquire) != READY
+            || active.revision()? != revision
+            || control.held.is_some()
+            || control.ice.is_some()
+        {
+            return Err(Error::new(
+                "conflict",
+                "Original connection control is occupied or retired",
+            ));
+        }
+        control.ice = Some(record.into());
+        Ok(())
+    }
+    pub(crate) fn ice_current(&self) -> bool {
+        self.current()
+    }
+    pub(crate) fn release_ice(&self, record: &str) {
+        if let Some(active) = self.0.as_ref().and_then(Weak::upgrade) {
+            if let Ok(mut control) = active.control.lock() {
+                if control.ice.as_deref() == Some(record) {
+                    control.ice = None;
+                }
+            }
+        }
+    }
+}

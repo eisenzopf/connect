@@ -369,7 +369,7 @@ The route hash covers the complete ordered chain encoded with sorted JSON
 keys and compact separators. Revisit sites and their decisions before changing
 the hash. The original route and review remain separate inputs.
 
-Run the source checks after preparing the pinned dependencies.
+Run the source checks after preparing the pinned dependencies. Use the Gate 6 verification environment with `jsonschema` for the master self-test and the shape probe.
 
 ```sh
 python3 -B scripts/check-contract-master.py --self-test
@@ -377,7 +377,7 @@ python3 -B scripts/check-contract-master.py --strict
 python3 -B scripts/probe-contract-alignment.py
 ```
 
-The first check validates coverage, source fingerprints, JSON pointers, and 38 deliberately broken associations or review inputs in memory. The strict check
+The master self-test checks coverage, source fingerprints, JSON pointers and deliberately broken mappings. It runs `scripts/check-contract-fields.py` to exercise schema examples, counterexamples and dispatch samples. These structural checks cannot qualify live encoders or transport behavior. The strict check
 also rejects unresolved findings and missing qualification. The final probe uses
 the Gate 6 verification environment with jsonschema. It compares current source
 payloads and the HTTP request schema with their consumers. Exit 1 reports

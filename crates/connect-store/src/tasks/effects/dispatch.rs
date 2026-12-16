@@ -16,6 +16,26 @@ pub(super) fn authorize_reply(
     let Some(event) = event else {
         return Ok(());
     };
+    if let Some((reply, _)) = crate::messages::journal::reply_source(c, actor, event)? {
+        return if reply.conversation_id == task.conversation_id
+            && (task.initiating_event_id.as_deref() == Some(event)
+                || reply.task_id.as_ref() == Some(&task.id))
+        {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        };
+    }
+    if crate::messages::journal::reply_lookup(c, event)?.is_some() {
+        let source = super::super::replies::source(c, actor, event)?;
+        return if source.reply.conversation_id == task.conversation_id
+            && source.reply.task_id.as_ref() == Some(&task.id)
+        {
+            Ok(())
+        } else {
+            Err(Error::forbidden())
+        };
+    }
     let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM visible_journal j WHERE j.id=?1 AND j.recipient=?2 AND j.conversation_id=?3 AND j.kind='message' AND (j.id=?4 OR EXISTS(SELECT 1 FROM task_replies r WHERE r.event_id=j.id AND r.task_id=?5)))",params![event,actor.identity_id,task.conversation_id,task.initiating_event_id,task.id],|r|r.get(0)).map_err(|_|Error::storage())?;
     if valid {
         Ok(())
@@ -55,12 +75,31 @@ pub(super) fn execute(
         Some(event),
     ) = (operation, reply_to)
     {
-        let question:Option<String>=c.query_row("SELECT j.message_id FROM visible_journal j WHERE j.id=?1 AND EXISTS(SELECT 1 FROM task_effects e WHERE json_extract(e.outcome_json,'$.kind')='accepted' AND json_extract(e.outcome_json,'$.data.message_id')=j.message_id)",[event],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        let question: Option<String> = if let Some(index) = super::journal::installed(c) {
+            let id = match crate::messages::journal::reply_event(c, actor, event)? {
+                Some((id, _, _)) => Some(id),
+                None => c
+                    .query_row(
+                        "SELECT message_id FROM visible_journal WHERE id=?1 AND recipient=?2",
+                        params![event, actor.identity_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| Error::storage())?,
+            };
+            match id {
+                Some(id) if index.unique("message", &id)?.is_some() => Some(id),
+                _ => None,
+            }
+        } else {
+            c.query_row("SELECT j.message_id FROM visible_journal j WHERE j.id=?1 AND EXISTS(SELECT 1 FROM task_effects e WHERE json_extract(e.outcome_json,'$.kind')='accepted' AND json_extract(e.outcome_json,'$.data.message_id')=j.message_id)",[event],|r|r.get(0)).optional().map_err(|_|Error::storage())?
+        };
         if let Some(question) = question {
             let reply = super::super::native_reply::execute(
                 c,
                 actor,
                 super::super::native_reply::Input {
+                    settlement: None,
                     request_id: wire,
                     conversation_id,
                     reply_to: &question,
@@ -102,13 +141,16 @@ pub(crate) fn authorize_effect(c: &Connection, id: &str, timestamp: i64) -> Resu
     effect_deadline(c, id, timestamp).map(|_| ())
 }
 pub(crate) fn effect_deadline(c: &Connection, id: &str, timestamp: i64) -> Result<i64> {
-    let task_id: String = c
-        .query_row("SELECT task_id FROM task_effects WHERE id=?1", [id], |r| {
+    let task_id: String = if let Some(index) = super::journal::installed(c) {
+        index.task(id)?
+    } else {
+        c.query_row("SELECT task_id FROM task_effects WHERE id=?1", [id], |r| {
             r.get(0)
         })
         .optional()
         .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)?;
+        .ok_or_else(Error::forbidden)?
+    };
     let effect = rows::load(c, id, &task_id)?;
     rows::verify(&effect)?;
     let credential = effect

@@ -48,6 +48,14 @@ impl Registry {
         &self.lanes[self.hash.hash_one(sid) as usize % self.lanes.len()]
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn for_video_withdrawal(
+        &self,
+        sid: &str,
+        id: &str,
+    ) -> Result<Option<Arc<NativeMediaOrigin>>> {
+        self.lookup(sid, id)
+    }
     pub(in crate::peer_authority) fn lookup(
         &self,
         sid: &str,

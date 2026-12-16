@@ -211,12 +211,31 @@ impl Service {
         Ok(record)
     }
 
+    #[cfg(test)]
     pub(crate) async fn runtime_session_status(
         &self,
         credential: &str,
         identity: &str,
         claim: &connect_store::PeerOperationClaim,
         authority: Option<&StoreInvocationAuthority>,
+    ) -> Result<Option<OperationRecord>> {
+        self.runtime_session_status_held(
+            credential,
+            identity,
+            claim,
+            authority,
+            &mut Default::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn runtime_session_status_held(
+        &self,
+        credential: &str,
+        identity: &str,
+        claim: &connect_store::PeerOperationClaim,
+        authority: Option<&StoreInvocationAuthority>,
+        http: &mut crate::canonical_http::ReplyAuthority,
     ) -> Result<Option<OperationRecord>> {
         use connect_protocol::transitions::OperationAction;
         let Some(runtime) = self.canonical_runtime.get() else {
@@ -234,6 +253,12 @@ impl Service {
                 ..
             } => target_operation_id,
         };
+        if let Some(record) = runtime.close_operation(identity, operation, claim)? {
+            return self
+                .read_close_operation(credential, claim, authority, record, http)
+                .await
+                .map(Some);
+        }
         let route = runtime.codec_book.route(identity, operation)?;
         let record = match &route {
             Some(route) => route.record()?,
@@ -247,8 +272,10 @@ impl Service {
         let aggregate = route.is_some();
         let store = self.store.clone();
         let credential = credential.to_owned();
+        let http_reply = authority.is_none();
         let authority = authority.map(StoreInvocationAuthority::retained);
         let query = claim.clone();
+        let admission = http.credential.clone();
         let proof = tokio::task::spawn_blocking(move || {
             let peer = authority
                 .as_ref()
@@ -260,7 +287,14 @@ impl Service {
                 .ok_or_else(Error::storage)?;
             let sid = record.session_id.as_deref().ok_or_else(Error::storage)?;
             if matches!(&query.action, OperationAction::Get { .. }) {
-                store.runtime_session_get_member(&credential, &query, cid, sid, peer)
+                if let Some(admission) = admission {
+                    if peer.is_some() {
+                        return Err(Error::forbidden());
+                    }
+                    store.runtime_http_session_get(&admission, &credential, &query, cid, sid)
+                } else {
+                    store.runtime_session_get_member(&credential, &query, cid, sid, peer)
+                }
             } else if aggregate {
                 store.runtime_codec_cancel_member(&credential, &query, cid, sid, peer)
             } else if record.state.terminal() {
@@ -272,6 +306,9 @@ impl Service {
         .await
         .map_err(|_| Error::storage())??;
         let writer = runtime.membership_writer()?;
+        if http_reply && matches!(&claim.action, OperationAction::Get { .. }) {
+            http.session = Some(proof.clone());
+        }
         let source = route
             .as_ref()
             .map_or(operation.as_str(), |route| route.policy());
@@ -443,7 +480,50 @@ mod http_projection_tests {
             .runtime_session_status(&world.key, &world.owner, &claim, None)
             .await
             .unwrap();
-        assert_eq!(current, Some(saved));
+        assert_eq!(current, Some(saved.clone()));
+        let admin = world.store.revalidate(&world.key).unwrap();
+        let token = world
+            .store
+            .issue(
+                &world.owner,
+                Scope::operator(),
+                chrono::Utc::now().timestamp() + 600,
+            )
+            .unwrap();
+        let get = || {
+            Envelope::from_value(serde_json::json!({
+                "v":2,"type":"operation.get","id":"status","ts":chrono::Utc::now(),
+                "cid":world.conversation,"sid":"session","payload":{"operation_id":"invite"}
+            }))
+            .unwrap()
+        };
+        for _ in 0..2 {
+            let binding =
+                crate::StoreValidator::admit_http(world.store.clone(), token.token.clone())
+                    .await
+                    .unwrap();
+            assert!(binding.http.is_some());
+            let (code, batch) = service
+                .execute_canonical_http(binding, get())
+                .await
+                .unwrap();
+            assert_eq!(code, 200);
+            assert_eq!(batch.envelopes[0]["type"], "operation.updated");
+            assert_eq!(batch.envelopes[0]["payload"]["record_id"], saved.record_id);
+        }
+        let revoked = crate::StoreValidator::admit_http(world.store.clone(), token.token.clone())
+            .await
+            .unwrap();
+        world.store.revoke(&admin, &token.id).unwrap();
+        assert!(service
+            .execute_canonical_http(revoked, get())
+            .await
+            .is_err());
+        assert!(
+            crate::StoreValidator::admit_http(world.store.clone(), token.token)
+                .await
+                .is_err()
+        );
         service.drain_canonical_runtime().await.unwrap();
     }
 
@@ -639,13 +719,11 @@ mod http_projection_tests {
             .try_participant_control_enabled(&missing)
             .unwrap());
         assert!(runtime.core.try_participant_control_enabled(&sid).unwrap());
-        let (same, projection, held) = service
-            .store
-            .execute_session_control_projection(&key.id, request)
+        let (same, projection) = service
+            .runtime_session_command(key.id.clone(), request, None, None, || true)
+            .await
             .unwrap();
         assert_eq!(same, receipt);
-        let projection = projection.unwrap();
-        drop(held); // Never reacquire Store authority beneath the replay writer.
         let actor = service.store.revalidate(&key.id).unwrap();
         let principal = crate::authentication::StoreValidator::canonical(service.store.clone())
             .principal(actor)

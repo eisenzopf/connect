@@ -69,6 +69,9 @@ struct Ticket {
     // the final check can authorize publication. A prior fence wins this race.
     approval: std::sync::OnceLock<Result<(), Refusal>>,
     confirmed: std::sync::OnceLock<Arc<MembershipOriginal>>,
+    // Sequence, original time and frozen command + audience fingerprint.
+    // A fresh reply lease for a confirmed release must reuse this attempt.
+    end_issue: Arc<std::sync::OnceLock<(i64, i64, [u8; 32])>>,
     slot: SlotRef,
     deadline: u64,
     issuer: IdentityId,
@@ -85,6 +88,25 @@ impl MembershipStamp {
     /// Only a successfully published decision can supply a retained original.
     pub fn confirmed_original(&self) -> Option<Arc<MembershipOriginal>> {
         self.0.confirmed.get().cloned()
+    }
+
+    pub fn end_issue(&self) -> Option<(i64, i64, [u8; 32])> {
+        self.0.end_issue.get().copied()
+    }
+
+    pub fn record_end_issue(
+        &self,
+        seq: i64,
+        at: i64,
+        fingerprint: [u8; 32],
+    ) -> Result<(), Refusal> {
+        if seq <= 0 || seq == i64::MAX || at <= 0 {
+            return Err(Refusal::InvalidRequest);
+        }
+        self.0
+            .end_issue
+            .set((seq, at, fingerprint))
+            .map_err(|_| Refusal::Conflict)
     }
 
     pub(crate) fn approve(&self, now: u64, authorized: bool) -> Result<(), Refusal> {
@@ -143,6 +165,7 @@ struct Proposal {
     decision: Box<Decision>,
     end_fence: Option<Arc<()>>,
     end_confirmed: bool,
+    issuing_end: bool,
     retryable: bool,
     submitted: bool,
     revoked: bool,
@@ -252,6 +275,7 @@ impl Owner {
             let stamp = MembershipStamp(Arc::new(Ticket {
                 approval: Default::default(),
                 confirmed: Default::default(),
+                end_issue: old.stamp.0.end_issue.clone(),
                 slot,
                 deadline: request.deadline,
                 issuer: request.actor.identity,
@@ -263,7 +287,7 @@ impl Owner {
             return Ok(MembershipStage::Write { stamp, intent });
         }
         if let Some(old) = &self.pending {
-            if old.submitted || now < old.stamp.deadline() {
+            if old.issuing_end || old.submitted || now < old.stamp.deadline() {
                 if old.stamp.issuer() == &request.actor.identity
                     && old.stamp.original().id == request.original.id
                     && old.stamp.original().digest != request.original.digest
@@ -308,6 +332,7 @@ impl Owner {
         let stamp = MembershipStamp(Arc::new(Ticket {
             approval: Default::default(),
             confirmed: Default::default(),
+            end_issue: Default::default(),
             slot,
             deadline: request.deadline,
             issuer: request.actor.identity,
@@ -320,6 +345,7 @@ impl Owner {
             decision,
             end_fence: None,
             end_confirmed: false,
+            issuing_end: false,
             retryable: false,
             submitted: false,
             revoked: false,
@@ -379,6 +405,13 @@ impl Owner {
         {
             // A skipped group check cannot grant an already released proposal.
             let _ = stamp.0.approval.set(Err(Refusal::Forbidden));
+            if stamp.end_issue().is_some() && !pending.end_confirmed {
+                // The writer crossed its final guard. Only recovery may
+                // release an incarnation with an unresolved physical end.
+                session.hold_interrupted_end();
+                self.reload = true;
+                return Ok(None);
+            }
             if pending.end_confirmed {
                 pending.submitted = false;
                 pending.retryable = true;

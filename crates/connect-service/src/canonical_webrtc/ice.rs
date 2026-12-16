@@ -161,7 +161,7 @@ impl Restart {
             &self.credential,
             &self.origin,
             self.lease()?,
-            &AuthorityWait::new(Duration::from_millis(100)),
+            &AuthorityWait::new(self.deadline.saturating_duration_since(Instant::now())),
         )?;
         self.policy.ice_invocation(
             Arc::new(proof),
@@ -203,20 +203,9 @@ impl Restart {
             let expected = self.lease()?.expected_revision();
             self.slot = Some(
                 controller
-                    .reserve_transport_update_with_held(expected, self.deadline, &invocation)
-                    .map_err(|error| {
-                        if matches!(
-                            error,
-                            rvoip_core::staged_streams::StreamControlError::Model(
-                                rvoip_core::stream_lifecycle::MediaTransitionError::Conflict
-                            )
-                        ) && controller.revision() == expected
-                        {
-                            Error::new("authority-busy", "Original ICE control slot is busy")
-                        } else {
-                            media_error(error)
-                        }
-                    })?,
+                    .reserve_transport_update_until(expected, self.deadline, &invocation)
+                    .await
+                    .map_err(media_error)?,
             );
         }
         let rtc = bounded(
@@ -354,11 +343,6 @@ impl Restart {
         drop(current);
         drop(invocation);
         Ok(ready)
-    }
-    pub(super) fn complete(&self) -> Result<connect_protocol::transitions::OperationRecord> {
-        self.policy
-            .store
-            .complete_native_stream(self.receipt.as_ref().ok_or_else(Error::forbidden)?)
     }
     fn into_uncertain(mut self) -> Result<CapturedStreamOutcome> {
         self.release_slot();
@@ -528,29 +512,12 @@ impl Runtime {
                 drop(a);
                 drop(physical);
                 drop(credential);
-                captured.settle(store, &self.stop).await;
+                settle_original(store, captured).await;
                 return;
             }
         };
         let finished = a.invocation_cancellation();
-        let outcome = loop {
-            match attempt.negotiate(authority, &finished).await {
-                Err(e)
-                    if e.code == "authority-busy"
-                        && !attempt.submitted()
-                        && Instant::now() < attempt.deadline()
-                        && !finished.is_cancelled() =>
-                {
-                    tokio::select! { biased;
-                        _ = self.stop.cancelled() => break Err(Error::forbidden()),
-                        _ = physical.lifetime.cancelled() => break Err(Error::forbidden()),
-                        _ = finished.cancelled() => break Err(Error::forbidden()),
-                        _ = tokio::time::sleep(Duration::from_millis(5)) => (),
-                    }
-                }
-                result => break result,
-            }
-        };
+        let outcome = attempt.negotiate(authority, &finished).await;
         if let Err(error) = outcome {
             attempt.diagnostic("negotiate", Some(&error));
             if !attempt.submitted() {
@@ -564,7 +531,7 @@ impl Runtime {
                 drop(physical);
                 drop(credential);
                 if let Ok(captured) = captured {
-                    captured.settle(store, &self.stop).await;
+                    settle_original(store, captured).await;
                 }
                 return;
             }
@@ -576,7 +543,7 @@ impl Runtime {
             drop(physical);
             drop(credential);
             if let Ok(captured) = captured {
-                captured.settle(store, &self.stop).await;
+                settle_original(store, captured).await;
             }
             return;
         }
@@ -598,37 +565,19 @@ impl Runtime {
                 _ = finished.cancelled() => true,
             };
         if finished {
-            loop {
+            // Subscribe before checking readiness. Progress coalesces and
+            // cannot be lost between the core observation and changed().
+            let mut progress = attempt.rtc.as_ref().map(|rtc| rtc.ice_progress());
+            while let Some(rx) = progress.as_mut() {
                 match attempt.observe().await {
                     Ok(true) => {
                         attempt.release_slot();
-                        // Captured original receipt only: storage retries cannot
-                        // gather SDP, read another peer or perform RTC IO again.
-                        loop {
-                            match attempt.complete() {
-                                Ok(_) => return,
-                                Err(e)
-                                    if matches!(
-                                        e.code.as_str(),
-                                        "authority-busy" | "storage-unavailable"
-                                    ) =>
-                                {
-                                    ()
-                                }
-                                Err(e) => {
-                                    attempt.diagnostic("complete", Some(&e));
-                                    return;
-                                }
-                            }
-                            tokio::select! { biased;
-                                _ = self.stop.cancelled() => return,
-                                _ = physical.lifetime.cancelled() => return,
-                                _ = tokio::time::sleep(Duration::from_millis(100)) => (),
-                            }
+                        if let Some(receipt) = attempt.receipt.take() {
+                            settle_original(store, CapturedStreamOutcome::Committed(receipt)).await;
                         }
+                        return;
                     }
                     Ok(false) => (),
-                    Err(e) if e.code == "authority-busy" => (),
                     Err(e) => {
                         attempt.diagnostic("observe", Some(&e));
                         break;
@@ -638,7 +587,7 @@ impl Runtime {
                     _ = self.stop.cancelled() => break,
                     _ = physical.lifetime.cancelled() => break,
                     _ = tokio::time::sleep_until(attempt.deadline()) => break,
-                    _ = tokio::time::sleep(Duration::from_millis(50)) => (),
+                    changed=rx.changed()=>if changed.is_err(){break;},
                 }
             }
         }
@@ -648,7 +597,7 @@ impl Runtime {
         drop(physical);
         drop(credential);
         if let Ok(captured) = captured {
-            captured.settle(store, &self.stop).await;
+            settle_original(store, captured).await;
         }
         // The original parent custodian observes this actual joined close and
         // records its own attributed lifetime retirement. ICE stays Unknown.
@@ -681,5 +630,16 @@ fn media_error(error: rvoip_core::staged_streams::StreamControlError) -> Error {
         }
         E::Deadline => Error::new("reconciliation-required", "Original ICE control expired"),
         _ => Error::forbidden(),
+    }
+}
+
+async fn settle_original(store: &Store, outcome: CapturedStreamOutcome) {
+    let result = match outcome {
+        CapturedStreamOutcome::Committed(receipt) => store.settle_ice_success(&receipt).await,
+        CapturedStreamOutcome::NoEffect(receipt) => store.settle_ice_refusal(&receipt).await,
+        CapturedStreamOutcome::Uncertain(lease) => store.settle_ice_uncertain(&lease).await,
+    };
+    if let Err(error) = result {
+        tracing::warn!(code=%error.code,"ICE result remains unconfirmed");
     }
 }

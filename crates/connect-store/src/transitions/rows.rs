@@ -62,6 +62,18 @@ fn cached_row<T>(
     c.prepare_cached(sql)?.query_row(params, read)
 }
 fn find_record(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Option<String>> {
+    if let Some(name) = native_command::find(c, tenant, owner, id)? {
+        return Ok(Some(name));
+    }
+    if let Some(name) = private_execution::sip::find(c, tenant, owner, id)? {
+        return Ok(Some(name));
+    }
+    if let Some(name) = native_control::find(c, tenant, owner, id)? {
+        return Ok(Some(name));
+    }
+    if let Some(name) = crate::operations::application::find(c, tenant, owner, id)? {
+        return Ok(Some(name));
+    }
     crate::authority_facts::row(
         c,
         "SELECT /*rows of operation ?3*/ record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
@@ -119,21 +131,21 @@ pub(crate) fn operation_notice(c: &Connection, id: &str) -> Result<crate::Operat
 /// from the same state of the database and a status read costs one lookup.
 const ROW: &str = "SELECT /*rows of operation ?1*/ tenant_id,owner_id,digest,intent_json,ledger_version,tombstoned,worker_generation,lease_owner,lease_expires_at,worker_runtime,operation_id,command_type,conversation_id,session_id,connection_id,expected_revision,state,revision,expires_at,created_at,updated_at,cancel_requested,result_json,problem_json,worker_cleanup,
         EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1),
-        EXISTS(SELECT 1 FROM initial_telephone_operations WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM issued_initial_telephone_operations WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM private_provider_contexts WHERE operation_record_id=?1),
-        EXISTS(SELECT 1 FROM native_consultation_attempts WHERE operation_record_id=?1),
-        EXISTS(SELECT 1 FROM native_consultation_returns WHERE operation_record_id=?1),
-        EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM issued_native_consultations WHERE operation_record_id=?1),
+        EXISTS(SELECT 1 FROM issued_native_returns WHERE operation_record_id=?1),
+        connect_attempt_steps_v1(?1)>0 OR EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM received_dtmf_sources WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_stream_operations WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_offer_operations WHERE operation_record_id=?1) OR EXISTS(SELECT 1 FROM native_offer_rejections WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM operation_control_receipts WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_replacements WHERE operation_record_id=?1),
         EXISTS(SELECT 1 FROM native_replacements n JOIN telephone_replacement_commits t ON t.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1)
-    FROM operations WHERE record_id=?1";
+    FROM private_execution_operations WHERE record_id=?1";
 /// Whether a decision is about one of these. It uses rows of that other
 /// operation too, so few facts depend on it.
-const NATIVE_DECISION: &str = "SELECT EXISTS(SELECT 1 FROM operation_decisions d WHERE d.operation_record_id=?1 AND (EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_stream_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_consultation_returns n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_handoffs n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM operations target WHERE target.record_id=d.target_record_id AND target.command_type='connection.replace' AND json_type(target.intent_json,'$.intent.candidate_connid')='text') OR EXISTS(SELECT 1 FROM private_provider_contexts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM received_dtmf_sources n WHERE n.operation_record_id=d.target_record_id)))";
+const NATIVE_DECISION: &str = "SELECT EXISTS(SELECT 1 FROM operation_decisions d WHERE d.operation_record_id=?1 AND (EXISTS(SELECT 1 FROM native_offer_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_offer_rejections n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_stream_operations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM issued_native_consultations n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM issued_native_returns n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM issued_native_handoffs n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM native_replacements n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM operations target WHERE target.record_id=d.target_record_id AND target.command_type='connection.replace' AND json_type(target.intent_json,'$.intent.candidate_connid')='text') OR EXISTS(SELECT 1 FROM private_provider_contexts n WHERE n.operation_record_id=d.target_record_id) OR EXISTS(SELECT 1 FROM received_dtmf_sources n WHERE n.operation_record_id=d.target_record_id)))";
 #[derive(Clone)]
 struct Kinds {
     native_decision: bool,
@@ -170,25 +182,108 @@ impl Kinds {
 }
 /// One operation and its optional causal page in the current snapshot.
 fn load(c: &Connection, id: &str, render_causal_page: bool) -> Result<Saved> {
-    let mut row = load_row(c, id)?;
+    if let Some(row) = private_execution::sip::decision_row(c, id, render_causal_page)? {
+        return Ok(row);
+    }
+    if let Some(row) = native_command::row(c, id, render_causal_page)? {
+        return Ok(row);
+    }
+    if let Some(row) = crate::operations::application::row(c, id)? {
+        return Ok(row);
+    }
+    let issued = native_control::row(c, id, render_causal_page)?;
+    let physical = issued.is_some();
+    let mut row = match issued {
+        Some(row) => row,
+        None => load_row(c, id)?,
+    };
+    if row.native_handoff {
+        if let Some((worker, until, runtime)) =
+            crate::runtime_membership::topology::attempts::project(c, &mut row.record)?
+        {
+            if row.generation != 0 || row.worker.is_some() {
+                return Err(Error::storage());
+            }
+            row.worker = Some(worker);
+            row.lease_until = Some(until);
+            row.runtime = Some(runtime);
+            row.generation = 1;
+        }
+    }
+    if !physical && (row.native_consultation || row.native_return) {
+        super::private_execution::project(c, &mut row.record)?;
+    }
+    let completed = if row.native_consultation || row.native_return || row.native_handoff {
+        crate::runtime_membership::topology::settled(c, id)?
+    } else {
+        None
+    };
+    if let Some(done) = &completed {
+        done.apply(&mut row.record, &row.owner, &row.digest)?;
+        row.generation = row.generation.saturating_add(1).min(9_007_199_254_740_991);
+        row.worker = None;
+        row.lease_until = None;
+        row.runtime = None;
+    }
     if render_causal_page {
         let record = &mut row.record;
-        let key = [&*row.owner, id, &*record.operation_id];
-        (record.causal_event_ids, record.events_omitted) = causal_page(c, key)?;
+        if let Some(ids) = if row.initial_telephone {
+            private_execution::sip::events(c, id)?
+        } else {
+            None
+        } {
+            (record.causal_event_ids, record.events_omitted) = ids;
+        } else if !physical {
+            let key = [
+                &*row.owner,
+                id,
+                &*record.operation_id,
+                record.conversation_id.as_deref().unwrap_or_default(),
+            ];
+            (record.causal_event_ids, record.events_omitted) =
+                causal_page(c, key, row.native_consultation || row.native_return)?;
+        }
+        if !physical && row.native_handoff {
+            crate::runtime_membership::topology::attempts::events(c, record)?;
+        }
+        if let Some(done) = completed {
+            done.events(record);
+        }
     }
     Ok(row)
 }
-/// The newest events that mention the operation, and how many older ones do.
-fn causal_page(c: &Connection, key: [&str; 3]) -> Result<(Vec<String>, u64)> {
-    let events = crate::authority_facts::all(
+
+/// The first 100 causal IDs in presentation order and the exact excess.
+fn causal_page(c: &Connection, key: [&str; 4], private: bool) -> Result<(Vec<String>, u64)> {
+    let mut events = crate::authority_facts::all(
         c,
         crate::runtime_sql_indexes::CAUSAL_PAGE,
-        params![key[0], key[1], key[2]],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
+        params![key[0], key[1], key[2], key[3]],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, u64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        },
     )?;
-    let total = events.last().map_or(0, |(_, total)| *total);
+    let mut total = events.last().map_or(0, |(_, total, _)| *total);
+    if private {
+        // The anchor is the last ordinary allocation before this append.
+        // Insert after equal anchors to preserve private version order.
+        // Observations have no journal position and remain at the end.
+        for (anchor, id) in super::private_execution::events(c, key[1])? {
+            let at =
+                events.partition_point(|(_, _, position)| position.is_some_and(|n| n <= anchor));
+            total = total.checked_add(1).ok_or_else(Error::storage)?;
+            if at < 100 {
+                events.insert(at, (id, 0, Some(anchor)));
+                events.truncate(100);
+            }
+        }
+    }
     let omitted = total.saturating_sub(events.len() as u64);
-    Ok((events.into_iter().map(|(id, _)| id).collect(), omitted))
+    Ok((events.into_iter().map(|(id, _, _)| id).collect(), omitted))
 }
 fn load_row(c: &Connection, id: &str) -> Result<Saved> {
     let row = crate::authority_facts::row(c, ROW, params![id], |r| {
@@ -287,7 +382,7 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
     let problem = problem
         .map(|v| serde_json::from_str(&v).map_err(|_| Error::storage()))
         .transpose()?;
-    let effects = crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM operation_effects WHERE operation_record_id=?1 UNION ALL SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM external_operation_effects WHERE operation_record_id=?1 ORDER BY id", rusqlite::params![id], |r| {
+    let mut effects = crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM issued_consultation_effects WHERE operation_record_id=?1 UNION ALL SELECT id,provider,correlation_key,idempotency_mode,state,attempt,compensates_effect_id,submission_generation FROM issued_private_external_effects WHERE operation_record_id=?1 ORDER BY id", rusqlite::params![id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -326,6 +421,26 @@ fn load_row(c: &Connection, id: &str) -> Result<Saved> {
             },
         )
         .collect::<Result<Vec<_>>>()?;
+    if command_type == "connection.replace" {
+        for (effect, provider) in crate::protected_sdp::capture::effects(c, id)? {
+            effects.push(OperationEffect {
+                correlation_key: effect.clone(),
+                id: effect,
+                provider,
+                idempotency: serde_json::from_value(serde_json::json!("none"))
+                    .map_err(|_| Error::storage())?,
+                state: serde_json::from_value(serde_json::json!("confirmed"))
+                    .map_err(|_| Error::storage())?,
+                attempt: 1,
+                compensates_effect_id: None,
+                submission_generation: 1,
+            });
+        }
+        effects.sort_by(|a, b| a.id.cmp(&b.id));
+        if effects.windows(2).any(|s| s[0].id == s[1].id) {
+            return Err(Error::storage());
+        }
+    }
     let unsupported_handoff_model = if command_type == "session.handoff" {
         let model: Option<(String, String)> = crate::authority_facts::row(
             c,
@@ -553,8 +668,8 @@ pub(super) fn event_linked(
 ) -> Result<()> {
     let (owner, cid, sid, operation, revision, command, state) = cached_row(
         c,
-        "SELECT /*rows of operation ?1*/ owner_id, conversation_id, session_id, operation_id, revision, command_type, state
-         FROM operations WHERE record_id=?1",
+        "SELECT /*rows of operation ?1*/ owner_id, conversation_id, session_id, operation_id, revision+connect_attempt_steps_v1(record_id)+COALESCE(connect_private_execution_v1(record_id,'steps'),0), command_type, state
+         FROM private_execution_operations WHERE record_id=?1",
         [record],
         |r| {
             Ok((
@@ -569,6 +684,11 @@ pub(super) fn event_linked(
         },
     )
     .map_err(|_| Error::storage())?;
+    if command == "session.handoff" {
+        crate::runtime_membership::topology::attempts::recovery_notice(
+            c, store, record, revision, &state,
+        )?;
+    }
     if let Some(cid) = cid {
         if let Some(sid) = &sid {
             let reason = if command == "session.handoff" {

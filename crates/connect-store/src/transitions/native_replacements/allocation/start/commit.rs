@@ -102,7 +102,7 @@ impl NativeReplacementCommitAttempt {
         // Exact runtime, reservation, plan, attempt, effect and intended
         // result. An operation ID by itself cannot identify this capture.
         c.query_row(
-            "SELECT s.observation_json FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",
+            "SELECT s.observation_json FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN current_native_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",
             params![p.record,p.runtime,p.reservation,p.hash,self.attempt,self.effect,self.expected],
             |r| r.get(0),
         )
@@ -123,11 +123,17 @@ impl NativeReplacementCommitAttempt {
     }
     pub fn committed(
         self,
-        movement: serde_json::Value,
+        mut movement: serde_json::Value,
         ready: &crate::NativeReadyObservation,
     ) -> Result<NativeReplacementCommitted> {
         let target = &self.target;
-        if movement != self.expected()?
+        let expected = self.expected()?;
+        crate::transitions::native_replacements::protect_confirmation(
+            &self.origin.started.attempt.allocated.attempt.prepared,
+            &expected,
+            &mut movement,
+        )?;
+        if movement != expected
             || ready.private_consultation.as_deref()
                 != self
                     .private_successor
@@ -1067,10 +1073,11 @@ impl Store {
                     .ok_or_else(Error::forbidden)
             })
             .collect::<Result<Vec<_>>>()?;
-        crate::transitions::native_replacements::setup_steps::write_confirmed_setup(
+        let custody = crate::transitions::native_replacements::setup_steps::write_confirmed_setup(
             &tx,
             &p.record,
             &held_steps,
+            crate::protected_sdp::parent::Purpose::Uncertain,
         )?;
         tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation,observation_json) VALUES(?1,?2,'native-replacement-commit',?1,'none','unknown',1,1,?3)",params![a.effect,p.record,a.expected]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id,started) VALUES(?1,'commit',?2,?3,1)",params![p.record,a.attempt,a.effect]).map_err(|_|Error::storage())?;
@@ -1082,7 +1089,9 @@ impl Store {
         workers::invalidate(&tx, &p.record)?;
         native_handoffs::touch(&tx, &p.record, self)?;
         let record = rows::by_record(&tx, &p.record)?.record;
-        tx.commit().map_err(|_| Error::storage())?;
+        // Capture uncertainty even if the original physical lease has
+        // expired. A later worker cannot submit another attempt.
+        crate::protected_sdp::parent::commit(self, tx, custody, i64::MAX)?;
         setup.end(&p.record);
         Ok(record)
     }
@@ -1100,7 +1109,7 @@ impl Store {
         let p = &a.origin.started.attempt.allocated.attempt.prepared;
         let state = {
             let c = self.try_connection()?;
-            let state: Option<(Option<String>, String)> = c.query_row("SELECT s.observation_json,e.state FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",params![p.record,p.runtime,p.reservation,p.hash,a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+            let state: Option<(Option<String>, String)> = c.query_row("SELECT s.observation_json,e.state FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN current_native_effects e ON e.id=s.effect_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7",params![p.record,p.runtime,p.reservation,p.hash,a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
             let (old, state) = state.ok_or_else(Error::forbidden)?;
             match (old, observation) {
                 (Some(_), _) => None,
@@ -1274,7 +1283,7 @@ impl Store {
             self.try_replacement_metadata_preview(
                 Some(&captured.activation_diagnostics),
                 |c| {
-            let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE o.record_id=?1 AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND o.expires_at>?2 AND n.expires_at>?2 AND n.runtime_epoch=?3 AND NOT EXISTS(SELECT 1 FROM connections WHERE id=n.candidate_connection_id) AND NOT EXISTS(SELECT 1 FROM native_replacement_candidates claim WHERE claim.operation_record_id=o.record_id OR claim.candidate_connection_id=n.candidate_connection_id))",params![p.record,crate::now(),self.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_operations o JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE o.record_id=?1 AND o.state='preparing' AND o.cancel_requested=0 AND o.tombstoned=0 AND o.expires_at>?2 AND n.expires_at>?2 AND n.runtime_epoch=?3 AND NOT EXISTS(SELECT 1 FROM current_native_connections WHERE id=n.candidate_connection_id) AND NOT EXISTS(SELECT 1 FROM native_replacement_candidates claim WHERE claim.operation_record_id=o.record_id OR claim.candidate_connection_id=n.candidate_connection_id))",params![p.record,crate::now(),self.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
             if !current
                 || !matches!(
                     captured
@@ -1389,7 +1398,7 @@ impl Store {
         // Held in memory until this switch-over writes it; else its rows.
         let exact = match self.replacement_setup.step(&p.record, "commit") {
             Some(step) => step.confirmed(&p.attempt, &p.effect, &p.expected, &p.observation),
-            None => tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.observation_json=?8)",params![p.record,p.runtime,p.reservation,p.hash,p.attempt,p.effect,p.observation,p.expected],|r|r.get(0)).map_err(|_| Error::storage())?,
+            None => tx.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN current_native_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.observation_json=?8)",params![p.record,p.runtime,p.reservation,p.hash,p.attempt,p.effect,p.observation,p.expected],|r|r.get(0)).map_err(|_| Error::storage())?,
         };
         if !exact {
             return Err(Error::forbidden());
@@ -1577,9 +1586,13 @@ impl Store {
         let setup = crate::transitions::native_replacements::setup_steps::setup_for_switch_over(
             self, &p.record,
         )?;
-        crate::transitions::native_replacements::setup_steps::write_confirmed_setup(
-            &tx, &p.record, &setup,
+        let custody = crate::transitions::native_replacements::setup_steps::write_confirmed_setup(
+            &tx,
+            &p.record,
+            &setup,
+            crate::protected_sdp::parent::Purpose::Setup,
         )?;
+        let _protected_projection = custody.as_ref().map(|v| v.projection()).transpose()?;
         let state = "ready";
         let generation = target.connection.generation;
         let observed_runtime = Some(p.runtime.as_str());
@@ -1622,12 +1635,12 @@ impl Store {
             // Only the exact original retired lifetime and unchanged physical
             // mapping can supply historical lineage; a newer live source cannot.
             self.require_unclaimed_name(&tx, &target.connection.connection_id)?;
-            tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,?13,1,?8,?9,?10 FROM connections WHERE id=?11 AND (generation BETWEEN ?12 AND ?12+1 OR (?14 AND state='retired' AND generation>?12 AND observed_runtime_id IS NULL AND readiness_json IS NULL AND EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN connection_offers m ON m.connection_id=l.connection_id WHERE l.connection_id=connections.id AND l.generation=?12 AND l.runtime_epoch=?15 AND l.retired=1 AND m.runtime_connection_id=?16)))",params![target.connection.connection_id,target.connection.session_id,target.connection.participant_id,target.connection.membership_epoch,target.identity_id,target.connection.endpoint_id,generation,observed_runtime,observed_at,readiness,source,saved["source_generation"].as_u64().ok_or_else(invalid)?,state,live.is_none() && stopped,p.runtime,ready["movement"]["source"].as_str().ok_or_else(invalid)?]).map_err(|_| Error::storage())?;
+            tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,?13,1,?8,?9,?10 FROM current_native_connections AS connections WHERE id=?11 AND (generation BETWEEN ?12 AND ?12+1 OR (?14 AND state='retired' AND generation>?12 AND observed_runtime_id IS NULL AND readiness_json IS NULL AND EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_offers m ON m.connection_id=l.connection_id WHERE l.connection_id=connections.id AND l.generation=?12 AND l.runtime_epoch=?15 AND l.retired=1 AND m.runtime_connection_id=?16)))",params![target.connection.connection_id,target.connection.session_id,target.connection.participant_id,target.connection.membership_epoch,target.identity_id,target.connection.endpoint_id,generation,observed_runtime,observed_at,readiness,source,saved["source_generation"].as_u64().ok_or_else(invalid)?,state,live.is_none() && stopped,p.runtime,ready["movement"]["source"].as_str().ok_or_else(invalid)?]).map_err(|_| Error::storage())?;
             tx.execute("INSERT INTO connection_offers(connection_id,runtime_connection_id,operation_id,credential_id,offer_json,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![target.connection.connection_id,target.runtime_connection_id,intent.operation_id,descriptor["credential_id"].as_str().ok_or_else(invalid)?,offer.to_string(),recorded_at]).map_err(|_| Error::storage())?;
         }
         let old_retired: bool = tx
             .query_row(
-                "SELECT state='retired' FROM connections WHERE id=?1",
+                "SELECT state='retired' FROM current_native_connections WHERE id=?1",
                 [source],
                 |r| r.get(0),
             )
@@ -1643,8 +1656,15 @@ impl Store {
         // The physical effect already happened under its original revision
         // fence. Later metadata mutations cannot erase it or cause replay.
 
-        let pending =
-            self.stage_confirmed_topology(&tx, &row.record, &row.owner, current_revision, None)?;
+        let pending = self.stage_confirmed_topology_with_custody(
+            &tx,
+            &row.record,
+            &row.owner,
+            current_revision,
+            None,
+            None,
+            custody,
+        )?;
         // The switch-over's audience capture, after the candidate writes.
         if let Some(audience) = live.and_then(|captured| captured.audience.as_ref()) {
             match final_audience.take().ok_or_else(Error::forbidden)? {
@@ -1738,7 +1758,7 @@ impl Store {
             if connection == source && old_retired {
                 continue;
             }
-            let value=tx.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_| Error::storage())?;
+            let value=tx.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,json_set(n.readiness_json,'$.stream_revision',connect_observed_stream_v1(n.id,n.generation,n.observed_runtime_id,json_extract(n.readiness_json,'$.stream_revision'))),n.observed_runtime_id FROM current_native_connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_| Error::storage())?;
             let mut rows = Vec::new();
             for recipient in &recipients {
                 let mut data = serde_json::json!({"source_kind":"session","source_id":value.session_id,"session_id":value.session_id,"connection_id":value.connection_id,"participant_id":value.participant_id,"identity_id":target.identity_id,"connection":value});
@@ -1903,7 +1923,7 @@ impl NativeReplacementCommitted {
         if let Some(step) = store.replacement_setup.step(&p.record, "commit") {
             let audience = audience.commit_json()?;
             let preparing: bool = c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND n.candidate_connection_id=?5 AND n.candidate_runtime_id=?6 AND n.generation=?7 AND o.cancel_requested=0 AND o.tombstoned=0 AND o.state='preparing' AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))",
+                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND n.candidate_connection_id=?5 AND n.candidate_runtime_id=?6 AND n.generation=?7 AND o.cancel_requested=0 AND o.tombstoned=0 AND o.state='preparing' AND NOT EXISTS(SELECT 1 FROM native_replacement_lifetimes l WHERE l.operation_record_id=o.record_id))",
                 params![p.record,p.runtime,p.reservation,p.hash,a.target.connection.connection_id,a.target.runtime_connection_id,a.target.connection.generation],
                 |row| row.get(0),
             ).map_err(|_| Error::storage())?;
@@ -1920,7 +1940,7 @@ impl NativeReplacementCommitted {
             return Ok(false);
         }
         let state: Option<String> = c.query_row(
-            "SELECT o.state FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.compensates_effect_id IS NULL AND e.observation_json=?8 AND n.candidate_connection_id=?9 AND n.candidate_runtime_id=?10 AND n.generation=?11 AND o.cancel_requested=0 AND o.tombstoned=0 AND o.state IN ('preparing','completed')",
+            "SELECT o.state FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7 AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.compensates_effect_id IS NULL AND e.observation_json=?8 AND n.candidate_connection_id=?9 AND n.candidate_runtime_id=?10 AND n.generation=?11 AND o.cancel_requested=0 AND o.tombstoned=0 AND o.state IN ('preparing','completed')",
             params![p.record,p.runtime,p.reservation,p.hash,a.attempt,a.effect,self.observation,a.expected,a.target.connection.connection_id,a.target.runtime_connection_id,a.target.connection.generation],
             |row| row.get(0),
         ).optional().map_err(|_| Error::storage())?;
@@ -2014,7 +2034,7 @@ impl NativeReplacementCommitted {
         {
             return Err(Error::forbidden());
         }
-        let absent:bool=c.query_row("SELECT NOT EXISTS(SELECT 1 FROM connections WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM native_replacement_candidates WHERE operation_record_id=?2 OR candidate_connection_id=?1)",params![a.target.connection.connection_id,p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let absent:bool=c.query_row("SELECT NOT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1) AND NOT EXISTS(SELECT 1 FROM native_replacement_candidates WHERE operation_record_id=?2 OR candidate_connection_id=?1)",params![a.target.connection.connection_id,p.record],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !absent {
             return Err(Error::forbidden());
         }

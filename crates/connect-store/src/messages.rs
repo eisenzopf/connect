@@ -1,4 +1,5 @@
 //! A single current-authority writer for addressed messages and provider speech.
+pub(crate) mod journal;
 use crate::{
     audience,
     conversations::{authorized_conversation, capacity, insert_events},
@@ -38,26 +39,7 @@ pub(crate) fn recipients(
     }
     for attachment in &draft.attachments {
         actor.require("artifact_get")?;
-        audience::require(c, actor, cid, ContentKind::Artifact, &attachment.id)?;
-        let artifact = crate::artifacts::metadata(c, cid, &attachment.id)?;
-        if artifact.state != "ready"
-            || artifact.expires_at.is_some_and(|e| e <= crate::now())
-            || artifact.media_type != attachment.content_type
-            || artifact.size != attachment.size_bytes
-        {
-            return Err(Error::forbidden());
-        }
-        for member in &members {
-            if !audience::visible_to_identity(
-                c,
-                &member.identity_id,
-                cid,
-                ContentKind::Artifact,
-                &attachment.id,
-            )? {
-                return Err(Error::forbidden());
-            }
-        }
+        crate::artifacts::authorize_attachment(c, actor, cid, attachment, &members)?;
     }
     Ok(members)
 }
@@ -134,6 +116,9 @@ fn write_members(
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let sender = audience::member(c, &actor.identity_id, cid, true)?;
+    if journal::lookup(c, cid, &id)?.is_some() {
+        return Err(Error::new("conflict", "Message identity is unavailable"));
+    }
     let birth = store
         .authority_writer_boundary
         .new_message_birth(c, &id, cid)?;
@@ -187,6 +172,9 @@ fn write_members(
 }
 
 pub(crate) fn get(c: &Connection, cid: &str, id: &str) -> Result<Message> {
+    if let Some((_, message)) = journal::lookup(c, cid, id)? {
+        return Ok(message);
+    }
     let mut message=c.query_row("SELECT id,conversation_id,sender,body,sender_participant_id,content_type,body_encoding,label,in_reply_to_msg_id,accepted_at FROM messages WHERE id=?1 AND conversation_id=?2",params![id,cid],|r|Ok(Message{id:r.get(0)?,conversation_id:r.get(1)?,sender:r.get(2)?,body:r.get(3)?,sender_participant_id:r.get(4)?,content_type:r.get(5)?,body_encoding:if r.get::<_,String>(6)?=="base64"{BodyEncoding::Base64}else{BodyEncoding::Utf8},label:r.get(7)?,in_reply_to_msg:r.get(8)?,accepted_at:r.get(9)?,audience:vec![],attachments:vec![]})).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
     let mut st=c.prepare("SELECT participant_id,membership_epoch FROM message_audiences WHERE message_id=?1 ORDER BY participant_id").map_err(|_|Error::storage())?;
     message.audience = st
@@ -298,6 +286,9 @@ impl Store {
             conversation_id: cid.into(),
             message,
         };
+        if self.local_message(&tx, &actor, &operation)? {
+            return self.commit_message(tx, &actor, &operation, peer);
+        }
         let result = crate::operations::execute(
             &tx,
             &actor,
@@ -347,4 +338,21 @@ impl Store {
         }
         result
     }
+}
+
+pub(crate) fn has_attachment(
+    c: &Connection,
+    cid: &str,
+    message: &str,
+    artifact: &connect_protocol::Artifact,
+) -> Result<bool> {
+    if artifact.conversation_id != cid {
+        return Ok(false);
+    }
+    let message = get(c, cid, message)?;
+    Ok(message.attachments.iter().any(|a| {
+        a.id == artifact.id
+            && a.content_type == artifact.media_type
+            && a.size_bytes == artifact.size
+    }))
 }

@@ -16,6 +16,9 @@ impl Store {
         if transport != intent.endpoint_transport()? {
             return Err(Error::forbidden());
         }
+        // First use may initialize from the installation snapshot. Do this
+        // before taking the non-reentrant Store connection.
+        let directory = self.endpoint_directory()?;
         let c = self.connection()?;
         self.require_peer_source(&c, proof, credential)?;
         let actor = crate::identity::actor_from_connection(&c, credential)?;
@@ -34,13 +37,13 @@ impl Store {
                 return Err(Error::new("conflict", "Connection offer intent conflicts"));
             }
             self.require_peer_control(&c, proof, credential, &saved.operation)?;
-            let matches: bool = c
-                .query_row_cached(
-                    "SELECT transport=?2 FROM endpoints WHERE id=?1",
-                    params![request.endpoint_id, transport.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
+            let matches = directory.verified(&request.endpoint_id).is_some_and(|ep| {
+                ep.transport == transport
+                    && ep.identity == actor.identity_id
+                    && ep.device == proof.key.device_id
+                    && ep.tenant == proof.metadata.tenant_id
+                    && !ep.withdrawn()
+            });
             if !matches {
                 return Err(Error::forbidden());
             }
@@ -50,26 +53,16 @@ impl Store {
         if resources.iter().any(|id| !actor.permits_recipient(id)) {
             return Err(Error::forbidden());
         }
-        let mut statement=c.prepare("SELECT e.id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.identity_id=?1 AND e.device_id=?2 AND e.transport=?3 AND e.verification_state='verified' ORDER BY e.id LIMIT 2").map_err(|_|Error::storage())?;
-        let ids = statement
-            .query_map(
-                params![actor.identity_id, proof.key.device_id, transport.as_str()],
-                |r| r.get::<_, String>(0),
-            )
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
+        let entry = directory.native(
+            &proof.metadata.tenant_id,
+            &actor.identity_id,
+            &proof.key.device_id,
+            &transport,
+        )?;
         self.require_peer_source(&c, proof, credential)?;
-        match ids.as_slice() {
-            [one] => Ok(one.clone()),
-            [] => Err(Error::new(
-                "not-ready",
-                "This Device has no verified native endpoint",
-            )),
-            _ => Err(Error::new(
-                "conflict",
-                "This Device has ambiguous native endpoints",
-            )),
+        if entry.withdrawn() {
+            return Err(Error::forbidden());
         }
+        Ok(entry.id.clone())
     }
 }

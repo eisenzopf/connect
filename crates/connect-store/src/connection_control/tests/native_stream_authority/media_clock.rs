@@ -397,7 +397,7 @@ fn six_directed_media_reads_cross_clock_steps_with_current_background_reads() {
             barrier.wait();
             // These are real background read paths, with their original
             // separate readers. This test does not claim physical media timing.
-            if let Err(error) = f.store.session_lifecycle_hint_page(0) {
+            if let Err(error) = f.store.observed_session_offers(&f.cid, "session", None) {
                 failures.push(format!("background lifecycle read: {error:?}"));
             }
             if let Err(error) = f.store.session_reconnect_page("") {

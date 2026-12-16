@@ -17,21 +17,7 @@ mod end_journal;
 mod end_projection;
 #[path = "session_control_tests/end_scope.rs"]
 mod end_scope;
-#[path = "session_control_tests/invitation_delivery.rs"]
-mod invitation_delivery;
-#[path = "session_control_tests/invitation_origins.rs"]
-mod invitation_origins;
-#[cfg(feature = "test-support")]
-#[path = "session_control_tests/invitation_plan.rs"]
-mod invitation_plan;
-#[cfg(feature = "test-support")]
-#[path = "session_control_tests/invitation_reply.rs"]
-mod invitation_reply;
-#[path = "session_control_tests/invitation_wake.rs"]
-mod invitation_wake;
-#[cfg(feature = "test-support")]
-#[path = "session_control_tests/invitation_writes.rs"]
-mod invitation_writes;
+// Invitation decisions and deliveries run in the Service membership_journal fixtures.
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -202,11 +188,11 @@ fn solo_session_keeps_one_original_participant_and_can_grow_without_rewriting_re
         .is_err());
     let c = rusqlite::Connection::open(f.store.path()).unwrap();
     let invitations: u64 = c
-        .query_row("SELECT COUNT(*) FROM session_invitation_sources", [], |r| {
+        .query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='session_invitation_sources'", [], |r| {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(invitations, 0, "a solo Session has no outbound invitation");
+    assert_eq!(invitations, 0, "the old invitation table must not exist");
     drop(c);
     assert_eq!(f.apply(0, invite.clone()), created);
 
@@ -1521,379 +1507,6 @@ fn terminal_session_journal_keeps_original_metadata_for_each_authorized_recipien
     }
 }
 
-fn invitation_sources(f: &Fixture, operation: &str) -> Vec<crate::SessionInvitationSource> {
-    let c = f.store.connection().unwrap();
-    let record: String = c
-        .query_row(
-            "SELECT record_id FROM operations WHERE owner_id=?1 AND operation_id=?2",
-            rusqlite::params![f.ids[0], operation],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(c);
-    f.store.session_invitation_sources(&record).unwrap()
-}
-#[test]
-fn invitation_sources_capture_original_targets_and_hold_no_idle_authority() {
-    let f = Fixture::new();
-    let command = f.invite();
-    let first = f.apply(0, command.clone());
-    let sources = invitation_sources(&f, "invite");
-    assert_eq!(sources.len(), 3);
-    let write =
-        vec![crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap()];
-    let writer = f.store.try_acquire_authority(&write).unwrap();
-    drop(writer);
-    let source = sources
-        .iter()
-        .find(|s| s.target_identity_id() == f.ids[1])
-        .unwrap();
-    let read = f
-        .store
-        .try_session_invitation_read(source, &f.keys[1])
-        .unwrap();
-    assert!(read.current());
-    assert_eq!(read.identity_id(), f.ids[1]);
-    let original = read.metadata().clone();
-    assert_eq!(original.from_participant_id, f.pids[0]);
-    assert_eq!(original.from_membership_epoch, 1);
-    assert_eq!(original.target_participant_id, f.pids[1]);
-    assert_eq!(original.target_membership_epoch, 1);
-    assert_eq!(original.session_id, "main-session");
-    assert_eq!(original.medium, "voice");
-    assert_eq!(
-        original.capabilities_offer,
-        json!({"audio":["opus","g.711-mu"],"video":["vp8"]})
-    );
-    assert_eq!(
-        f.store.try_acquire_authority(&write).unwrap_err().code,
-        "authority-busy"
-    );
-    drop(read);
-    let writer = f.store.try_acquire_authority(&write).unwrap();
-    assert_eq!(
-        f.store
-            .try_session_invitation_read(source, &f.keys[1])
-            .unwrap_err()
-            .code,
-        "authority-busy"
-    );
-    drop(writer);
-    assert_eq!(f.apply(0, command), first);
-    let replay = invitation_sources(&f, "invite");
-    assert_eq!(replay.len(), 3);
-    let next = replay
-        .iter()
-        .find(|s| s.target_identity_id() == f.ids[1])
-        .unwrap();
-    let read = f
-        .store
-        .try_session_invitation_read(next, &f.keys[1])
-        .unwrap();
-    assert_eq!(read.metadata(), &original);
-}
-#[test]
-fn invitation_metadata_requires_current_target_permission_and_source_ceiling() {
-    let f = Fixture::new();
-    f.apply(0, f.invite());
-    let sources = invitation_sources(&f, "invite");
-    let source = sources
-        .iter()
-        .find(|s| s.target_identity_id() == f.ids[1])
-        .unwrap();
-    assert_eq!(
-        f.store
-            .try_session_invitation_read(source, &f.keys[2])
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    for scope in [
-        Scope {
-            operations: vec!["send".into()],
-            recipients: vec!["*".into()],
-        },
-        Scope {
-            operations: vec!["session.accept".into()],
-            recipients: vec![f.ids[1].clone()],
-        },
-    ] {
-        let credential = f.store.issue(&f.ids[1], scope, crate::now() + 300).unwrap();
-        assert_eq!(
-            f.store
-                .try_session_invitation_read(source, &credential.id)
-                .unwrap_err()
-                .code,
-            "forbidden"
-        );
-    }
-    let credential = f
-        .store
-        .issue(
-            &f.ids[1],
-            Scope {
-                operations: vec!["session.reject".into()],
-                recipients: vec![f.ids[0].clone(), f.ids[1].clone()],
-            },
-            crate::now() + 300,
-        )
-        .unwrap();
-    let read = f
-        .store
-        .try_session_invitation_read(source, &credential.id)
-        .unwrap();
-    assert!(read.current());
-    drop(read);
-    {
-        let scope = AuthorityScope::identity(&f.ids[1], AuthorityMode::Write).unwrap();
-        let writer = f.store.try_acquire_authority(&[scope]).unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                [&credential.id],
-            )
-            .unwrap();
-    }
-    assert!(f
-        .store
-        .try_session_invitation_read(source, &credential.id)
-        .is_err());
-}
-#[test]
-fn accepted_and_reinvited_slots_cannot_adopt_an_earlier_invitation_source() {
-    let f = Fixture::new();
-    f.apply(0, f.invite());
-    let sources = invitation_sources(&f, "invite");
-    let source = sources
-        .iter()
-        .find(|s| s.target_identity_id() == f.ids[1])
-        .unwrap();
-    f.accept(1, 0);
-    assert_eq!(
-        f.store
-            .try_session_invitation_read(source, &f.keys[1])
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    f.apply(
-        1,
-        f.request(
-            "leave-first-invitation",
-            Some(1),
-            Action::Leave {
-                participant_id: f.pids[1].clone(),
-            },
-        ),
-    );
-    let mut next = f.request("reinvite-same-epoch", Some(2), f.invite().action);
-    if let Action::Invite { participants, .. } = &mut next.action {
-        *participants = vec![f.pids[1].clone()];
-    }
-    f.apply(0, next);
-    let newer = invitation_sources(&f, "reinvite-same-epoch");
-    assert_eq!(newer.len(), 1);
-    assert_eq!(
-        f.store
-            .try_session_invitation_read(source, &f.keys[1])
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    let read = f
-        .store
-        .try_session_invitation_read(&newer[0], &f.keys[1])
-        .unwrap();
-    assert_eq!(read.metadata().target_membership_epoch, 1);
-}
-#[test]
-fn removed_and_readmitted_targets_require_a_new_original_invitation_epoch() {
-    use connect_protocol::membership::{MembershipAction, MembershipRequest};
-    let f = Fixture::new();
-    f.apply(0, f.invite());
-    let old = invitation_sources(&f, "invite");
-    let source = old
-        .iter()
-        .find(|s| s.target_identity_id() == f.ids[1])
-        .unwrap();
-    let revision = f
-        .store
-        .membership_snapshot(&f.keys[0], &f.cid)
-        .unwrap()
-        .revision;
-    f.store
-        .execute_membership(
-            &f.keys[0],
-            MembershipRequest {
-                operation_id: "remove-invited-target".into(),
-                conversation_id: f.cid.clone(),
-                expected_revision: revision,
-                change: MembershipAction::Remove {
-                    participant_id: f.pids[1].clone(),
-                    reason: None,
-                },
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        f.store
-            .try_session_invitation_read(source, &f.keys[1])
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    let revision = f
-        .store
-        .membership_snapshot(&f.keys[0], &f.cid)
-        .unwrap()
-        .revision;
-    f.store
-        .execute_membership(
-            &f.keys[0],
-            MembershipRequest {
-                operation_id: "readmit-invited-target".into(),
-                conversation_id: f.cid.clone(),
-                expected_revision: revision,
-                change: MembershipAction::Add {
-                    identity_id: f.ids[1].clone(),
-                    kind: IdentityKind::Ai,
-                    role: "participant".into(),
-                },
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        f.store
-            .try_session_invitation_read(source, &f.keys[1])
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    let current = f
-        .store
-        .session_view(&f.keys[0], &f.cid, "main-session")
-        .unwrap();
-    let mut next = f.request(
-        "invite-new-target-epoch",
-        Some(current.topology_revision),
-        f.invite().action,
-    );
-    if let Action::Invite { participants, .. } = &mut next.action {
-        *participants = vec![f.ids[1].clone()];
-    }
-    f.apply(0, next);
-    let new = invitation_sources(&f, "invite-new-target-epoch");
-    let read = f
-        .store
-        .try_session_invitation_read(&new[0], &f.keys[1])
-        .unwrap();
-    assert_eq!(read.metadata().target_membership_epoch, 2);
-    assert_eq!(
-        f.store
-            .try_session_invitation_read(source, &f.keys[1])
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-}
-
-#[test]
-fn invitation_sources_reconstruct_after_backup_but_old_handles_do_not_cross_runtimes() {
-    let f = Fixture::new();
-    f.apply(0, f.invite());
-    let sources = invitation_sources(&f, "invite");
-    let source = sources
-        .iter()
-        .find(|s| s.target_identity_id() == f.ids[1])
-        .unwrap();
-    let backup = f.dir.path().join("invitation-copy.sqlite3");
-    f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
-    assert_eq!(
-        restored
-            .try_session_invitation_read(source, &f.keys[1])
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    let c = restored.connection().unwrap();
-    let record: String = c
-        .query_row(
-            "SELECT record_id FROM operations WHERE owner_id=?1 AND operation_id='invite'",
-            [&f.ids[0]],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(c);
-    let fresh = restored.session_invitation_sources(&record).unwrap();
-    let target = fresh
-        .iter()
-        .find(|s| s.target_identity_id() == f.ids[1])
-        .unwrap();
-    let original = f
-        .store
-        .try_session_invitation_read(source, &f.keys[1])
-        .unwrap();
-    let new = restored
-        .try_session_invitation_read(target, &f.keys[1])
-        .unwrap();
-    assert_eq!(original.metadata(), new.metadata());
-}
-#[test]
-fn invitation_capture_rolls_back_with_failed_journal_and_retries_one_original_intent() {
-    let f = Fixture::new();
-    let request = f.invite();
-    let c = f.store.connection().unwrap();
-    c.execute_batch("CREATE TRIGGER fail_invitation_journal BEFORE INSERT ON journal WHEN NEW.kind='session_control' BEGIN SELECT RAISE(ABORT,'fixture journal storage refusal'); END;").unwrap();
-    drop(c);
-    assert_eq!(
-        f.store
-            .execute(
-                &f.keys[0],
-                &Operation::SessionControl {
-                    request: request.clone()
-                }
-            )
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
-    let c = f.store.connection().unwrap();
-    for table in [
-        "session_invitation_sources",
-        "session_invitation_targets",
-        "pending_session_invitations",
-    ] {
-        let count: u64 = c
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 0);
-    }
-    c.execute_batch("DROP TRIGGER fail_invitation_journal")
-        .unwrap();
-    drop(c);
-    let first = f.apply(0, request.clone());
-    assert_eq!(f.apply(0, request), first);
-    assert_eq!(invitation_sources(&f, "invite").len(), 3);
-    let c = f.store.connection().unwrap();
-    let pending: u64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM pending_session_invitations WHERE session_id='main-session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(pending, 3);
-    assert!(c
-        .execute("UPDATE session_invitation_sources SET intent='changed'", [])
-        .is_err());
-    assert!(c
-        .execute("DELETE FROM session_invitation_targets", [])
-        .is_err());
-}
-
 #[test]
 fn current_session_participant_can_end_with_only_named_permission_and_replay_requires_current_rights(
 ) {
@@ -2158,127 +1771,6 @@ fn cancellation_requires_unaccepted_session_and_preserves_pending_invitees_after
 }
 
 #[test]
-fn cancellation_freezes_only_pending_original_targets_and_replay_cannot_rewrite_the_hint() {
-    let f = Fixture::new();
-    f.apply(0, f.invite());
-    let sources = invitation_sources(&f, "invite");
-    f.apply(
-        1,
-        f.request(
-            "decline-before-cancel",
-            Some(0),
-            Action::Reject {
-                reason_code: 486,
-                reason: "busy".into(),
-            },
-        ),
-    );
-    let cancel = f.request(
-        "freeze-cancel",
-        Some(1),
-        Action::Cancel {
-            reason_code: 487,
-            reason: "request-cancelled".into(),
-        },
-    );
-    let original = f.apply(0, cancel.clone());
-    assert_eq!(f.apply(0, cancel), original);
-    for source in sources {
-        let hint = f
-            .store
-            .session_invitation_cancellation_template(&source)
-            .unwrap();
-        if source.target_identity_id() == f.ids[1] {
-            assert!(hint.is_none());
-        } else {
-            let hint = hint.unwrap();
-            assert_eq!(hint.by_participant_id, f.pids[0]);
-            assert_eq!(hint.by_membership_epoch, 1);
-            assert_eq!(hint.reason_code, 487);
-            assert_eq!(hint.reason, "request-cancelled");
-        }
-    }
-    let c = f.store.connection().unwrap();
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM session_invitation_cancellations",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        2
-    );
-    assert!(c
-        .execute(
-            "UPDATE session_invitation_cancellations SET reason='changed'",
-            []
-        )
-        .is_err());
-    assert!(c
-        .execute("DELETE FROM session_invitation_cancellations", [])
-        .is_err());
-}
-#[test]
-fn cancellation_hint_storage_failure_rolls_back_the_session_and_recovers_the_same_logical_command()
-{
-    let f = Fixture::new();
-    f.apply(0, f.invite());
-    let sources = invitation_sources(&f, "invite");
-    let before = f
-        .store
-        .session_view(&f.keys[0], &f.cid, "main-session")
-        .unwrap();
-    let c = f.store.connection().unwrap();
-    c.execute_batch("CREATE TRIGGER cancel_hint_failure BEFORE INSERT ON session_invitation_cancellations BEGIN SELECT RAISE(ABORT,'isolated cancellation storage failure'); END;").unwrap();
-    drop(c);
-    let cancel = f.request(
-        "recover-cancel-hint",
-        Some(0),
-        Action::Cancel {
-            reason_code: 487,
-            reason: "request-cancelled".into(),
-        },
-    );
-    assert_eq!(
-        f.store
-            .execute(
-                &f.keys[0],
-                &Operation::SessionControl {
-                    request: cancel.clone()
-                }
-            )
-            .unwrap_err()
-            .code,
-        "storage-unavailable"
-    );
-    assert_eq!(
-        f.store
-            .session_view(&f.keys[0], &f.cid, "main-session")
-            .unwrap(),
-        before
-    );
-    for source in &sources {
-        assert!(f
-            .store
-            .session_invitation_cancellation_template(source)
-            .unwrap()
-            .is_none());
-    }
-    let c = f.store.connection().unwrap();
-    c.execute_batch("DROP TRIGGER cancel_hint_failure").unwrap();
-    drop(c);
-    let original = f.apply(0, cancel.clone());
-    assert_eq!(f.apply(0, cancel), original);
-    for source in &sources {
-        assert!(f
-            .store
-            .session_invitation_cancellation_template(source)
-            .unwrap()
-            .is_some());
-    }
-}
-
-#[test]
 fn journal_fanout_keeps_recipient_order_correlation_and_atomicity() {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};
     let f = Fixture::new();
@@ -2467,4 +1959,59 @@ fn count_fanout_inserts(sql: &str) {
     {
         FANOUT_INSERTS.set(FANOUT_INSERTS.get() + 1);
     }
+}
+
+#[test]
+fn http_status_borrows_only_its_live_admission_without_reopening_sql() {
+    use connect_protocol::transitions::OperationAction;
+    use std::cell::Cell;
+    thread_local! { static SQL: Cell<u64> = const { Cell::new(0) }; }
+    let f = Fixture::new();
+    for (n, identity) in f.ids.iter().enumerate() {
+        f.store
+            .record_identity_durable_keys(identity, 1, (n + 1) as i64)
+            .unwrap();
+    }
+    let admin = f
+        .store
+        .issue(&f.ids[0], Scope::operator(), crate::now() + 3600)
+        .unwrap();
+    let actor = f.store.authenticate(&admin.token).unwrap();
+    let token = f
+        .store
+        .issue(&f.ids[0], Scope::operator(), crate::now() + 3600)
+        .unwrap();
+    let room = f.store.runtime_session_directory(&f.cid).unwrap();
+    let claim = crate::PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: "invite".into(),
+        },
+        conversation_id: Some(f.cid.clone()),
+        session_id: Some("session".into()),
+        connection_id: None,
+    };
+    f.store
+        .connection()
+        .unwrap()
+        .trace(Some(|_| SQL.set(SQL.get() + 1)));
+    let (_, admission) = f.store.admit_http_credential(&token.token).unwrap();
+    let admission = admission.unwrap();
+    // Identity discovery is one verifier read and at most one fresh read
+    // if a competing writer intersected admission.
+    assert!((1..=2).contains(&SQL.replace(0)));
+    let get = |key: &str| {
+        f.store
+            .runtime_http_session_get(&admission, key, &claim, &f.cid, "session")
+    };
+    for _ in 0..2 {
+        assert_eq!(get(&token.id).unwrap().member.participant_id, f.pids[0]);
+        assert!(get(&admin.id).is_err());
+    }
+    assert_eq!(SQL.get(), 0);
+    assert!(room.current());
+    f.store.revoke(&actor, &token.id).unwrap();
+    SQL.set(0);
+    assert!(get(&token.id).is_err());
+    assert_eq!(SQL.get(), 0);
+    f.store.connection().unwrap().trace(None);
 }

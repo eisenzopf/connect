@@ -212,7 +212,7 @@ pub(super) fn resources_current(
     let a = &capture.attempt;
     let p = &a.origin.submitted.attempt.prepared;
     let raw = capture.observation.as_ref().ok_or_else(Error::forbidden)?;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_resources r JOIN operation_effects e ON e.id=r.effect_id WHERE r.operation_record_id=?1 AND r.runtime_epoch=?2 AND r.attempt_id=?3 AND r.effect_id=?4 AND r.descriptor_json=?5 AND r.observation_json=?6 AND e.state='confirmed' AND e.observation_json=?5)",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor,raw],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_resources r JOIN current_native_effects e ON e.id=r.effect_id WHERE r.operation_record_id=?1 AND r.runtime_epoch=?2 AND r.attempt_id=?3 AND r.effect_id=?4 AND r.descriptor_json=?5 AND r.observation_json=?6 AND e.state='confirmed' AND e.observation_json=?5)",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor,raw],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !exact {
         return Err(Error::forbidden());
     }
@@ -226,7 +226,7 @@ impl Store {
         let c = self.try_connection()?;
         resources_current(&c, &capture)?;
         let p = &capture.attempt.origin.submitted.attempt.prepared;
-        let activated: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_phases p JOIN operation_effects e ON e.id=p.effect_id WHERE p.operation_record_id=?1 AND p.runtime_epoch=?2 AND p.phase='activate' AND p.observation_json IS NOT NULL AND p.audience_json IS NOT NULL AND e.state='confirmed')",params![p.record,p.runtime],|r| r.get(0)).map_err(|_|Error::storage())?;
+        let activated: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_phases p JOIN current_native_effects e ON e.id=p.effect_id WHERE p.operation_record_id=?1 AND p.runtime_epoch=?2 AND p.phase='activate' AND p.observation_json IS NOT NULL AND p.audience_json IS NOT NULL AND e.state='confirmed')",params![p.record,p.runtime],|r| r.get(0)).map_err(|_|Error::storage())?;
         if !activated {
             return Err(Error::forbidden());
         }
@@ -385,7 +385,7 @@ impl Store {
         }
         let mut revisions = BTreeMap::new();
         for source in sources {
-            let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
+            let revision:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
             revisions.insert(
                 source.runtime_connection_id().into(),
                 (source.connection_id().into(), source.generation(), revision),
@@ -508,7 +508,7 @@ impl Store {
             return Err(conflict());
         }
         if let Some(previous) = phase.previous() {
-            let confirmed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_phases s JOIN operation_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.observation_json IS NOT NULL)",params![p.record,previous],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let confirmed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_phases s JOIN current_native_effects e ON e.id=s.effect_id AND e.state='confirmed' WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.observation_json IS NOT NULL)",params![p.record,previous],|r|r.get(0)).map_err(|_|Error::storage())?;
             if !confirmed {
                 return Err(Error::new(
                     "not-ready",
@@ -635,7 +635,7 @@ impl Store {
             held,
             attempt.expires_at,
         )?;
-        let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_phases s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.runtime_epoch=?3 AND s.attempt_id=?4 AND s.effect_id=?5 AND s.observation_json IS NULL AND e.state='submitting' AND e.observation_json=?6 AND e.attempt=1 AND e.submission_generation=1)", params![p.record,attempt.phase.name(),p.runtime,attempt.attempt,attempt.effect,attempt.expected], |r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_phases s JOIN current_native_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.runtime_epoch=?3 AND s.attempt_id=?4 AND s.effect_id=?5 AND s.observation_json IS NULL AND e.state='submitting' AND e.observation_json=?6 AND e.attempt=1 AND e.submission_generation=1)", params![p.record,attempt.phase.name(),p.runtime,attempt.attempt,attempt.effect,attempt.expected], |r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::forbidden());
         }
@@ -684,7 +684,7 @@ impl Store {
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &p.record)?;
         admission::require_row(self, &held, &row)?;
-        let old:Option<(Option<String>,Option<String>,String)>=tx.query_row("SELECT s.observation_json,s.audience_json,e.state FROM telephone_replacement_phases s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.runtime_epoch=?3 AND s.attempt_id=?4 AND s.effect_id=?5 AND e.observation_json=?6",params![p.record,a.phase.name(),p.runtime,a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        let old:Option<(Option<String>,Option<String>,String)>=tx.query_row("SELECT s.observation_json,s.audience_json,e.state FROM telephone_replacement_phases s JOIN current_native_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase=?2 AND s.runtime_epoch=?3 AND s.attempt_id=?4 AND s.effect_id=?5 AND e.observation_json=?6",params![p.record,a.phase.name(),p.runtime,a.attempt,a.effect,a.expected],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
         let (old, audience, state) = old.ok_or_else(Error::forbidden)?;
         let captured_audience = capture
             .audience
@@ -741,7 +741,7 @@ impl Store {
                     if before == after {
                         continue;
                     }
-                    tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?5 AND EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![connection,generation,p.runtime,after,before]).map_err(|_|Error::storage())?;
+                    tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?5 AND EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![connection,generation,p.runtime,after,before]).map_err(|_|Error::storage())?;
                 }
             }
         } else {

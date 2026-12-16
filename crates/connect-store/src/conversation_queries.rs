@@ -80,13 +80,20 @@ pub(crate) fn history_query(
             connect_protocol::membership::ContentKind::Message,
             id,
         )?;
-        let sequence: i64 = connection
-            .query_row(
-                "SELECT sequence FROM messages WHERE id=?1 AND conversation_id=?2",
-                params![id, conversation_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::forbidden())?;
+        let sequence = if let Some((seq, _)) =
+            crate::messages::journal::lookup(connection, conversation_id, id)?
+        {
+            seq
+        } else {
+            let external: i64 = connection
+                .query_row(
+                    "SELECT sequence FROM messages WHERE id=?1 AND conversation_id=?2",
+                    params![id, conversation_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| Error::forbidden())?;
+            crate::messages::journal::legacy_cursor(connection, external, true)?
+        };
         after = after.max(sequence);
     }
     let maximum: i64 = connection
@@ -96,6 +103,7 @@ pub(crate) fn history_query(
             |row| row.get(0),
         )
         .map_err(|_| Error::storage())?;
+    let maximum = crate::messages::journal::maximum(connection, maximum)?;
     if after > maximum {
         return Err(invalid("Cursor is newer than this state snapshot"));
     }
@@ -109,7 +117,7 @@ pub(crate) fn history_query(
         .query_map(
             params![
                 conversation_id,
-                after,
+                crate::messages::journal::legacy_cursor(connection, after, false)?,
                 limit,
                 actor.identity_id,
                 serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?,
@@ -121,7 +129,23 @@ pub(crate) fn history_query(
         .map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Error::storage())?;
-    let projected = rows
+    let mut ordered = crate::messages::journal::history(
+        connection,
+        actor,
+        conversation_id,
+        query,
+        after,
+        limit as usize,
+    )?;
+    for (sequence, id) in rows {
+        ordered.push((
+            crate::messages::journal::legacy_cursor(connection, sequence, true)?,
+            id,
+        ));
+    }
+    ordered.sort_unstable_by_key(|(seq, _)| *seq);
+    ordered.truncate(limit as usize);
+    let projected = ordered
         .into_iter()
         .map(|(seq, id)| {
             Ok((
@@ -227,6 +251,17 @@ pub(crate) fn inbox(
                 .transpose()
                 .map(Option::flatten)
         };
+        if let Some(raw) = data.as_deref() {
+            let envelope: serde_json::Value =
+                serde_json::from_str(raw).map_err(|_| Error::storage())?;
+            if let Some(value) = envelope.get("receipt").filter(|v| !v.is_null()) {
+                let report = serde_json::from_value(value.clone()).map_err(|_| Error::storage())?;
+                if !crate::messages::journal::report_allowed(connection, actor, &report)? {
+                    next = Some(token);
+                    continue;
+                }
+            }
+        }
         if !crate::audience::event_visible(
             connection,
             actor,

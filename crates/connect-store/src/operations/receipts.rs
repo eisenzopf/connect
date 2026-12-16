@@ -19,10 +19,26 @@ pub(crate) struct Saved {
     pub authority: String,
 }
 pub(crate) fn receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Saved>> {
+    if let Some(saved) = crate::connection_control::preparation::receipt(c, actor, id)? {
+        return Ok(Some(saved));
+    }
+    if let Some(saved) = crate::membership::journal::saved(c, actor, id)? {
+        return Ok(Some(saved));
+    }
+    if let Some(saved) = crate::messages::journal::saved(c, actor, id)? {
+        return Ok(Some(saved));
+    }
     let record: Option<String> = crate::authority_facts::row(c, "SELECT /*rows of operation ?2*/ o.record_id FROM operations o JOIN operation_control_receipts x ON x.operation_record_id=o.record_id WHERE o.owner_id=?1 AND o.operation_id=?2", params![actor,id], |r|r.get(0))?;
     record.map(|record| by_record(c, &record)).transpose()
 }
 pub(crate) fn by_record(c: &Connection, record: &str) -> Result<Saved> {
+    if let Some(original) = crate::operations::application::get(c, record)? {
+        return original
+            .receipt
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .materialize();
+    }
     let row=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ o.digest,o.intent_json,o.result_json,o.problem_json,o.state,o.conversation_id,x.resources_json,x.task_id,x.grant_id,x.actor_participant_id,x.actor_membership_epoch,x.actor_authority FROM operations o JOIN operation_control_receipts x ON x.operation_record_id=o.record_id WHERE o.record_id=?1", rusqlite::params![record], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,String>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,Option<String>>(8)?,r.get::<_,Option<String>>(9)?,r.get::<_,Option<u64>>(10)?,r.get::<_,String>(11)?)))?;
     let (
         digest,
@@ -352,6 +368,9 @@ pub(super) fn save(
     };
     let command_type = match operation {
         Operation::ConnectionPrepare { .. } => "connection.prepare",
+        Operation::MessageReceipt { .. } | Operation::ReceiptPreferencesSet { .. } => {
+            operation.name()
+        }
         _ => operation.required_scope(),
     };
     crate::operations::namespace::insert!(

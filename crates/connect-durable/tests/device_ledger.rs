@@ -13,6 +13,7 @@ async fn refused_device_delivery_returns_the_name_and_replay_never_reissues() {
     let path = db("offer-owner-proof");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     assert!(d
         .write(move |tx| admit(tx, fx, "op", DIGEST, true))
         .await
@@ -24,7 +25,7 @@ async fn refused_device_delivery_returns_the_name_and_replay_never_reissues() {
         .unwrap();
     assert_eq!(done.cost.data_statements(), 2);
     let h = accepted(done.value);
-    reserved::reject_foreign_followups(&d, session_journal::SUBJECT_DEVICE).await;
+    reserved::reject_foreign_followups(&d, base, session_journal::SUBJECT_DEVICE).await;
     let op = h.op();
     assert!(d.device_name_taken("device-op").unwrap());
     let done = d
@@ -85,15 +86,19 @@ async fn refused_device_delivery_returns_the_name_and_replay_never_reissues() {
         .write(move |tx| admit(tx, fx, "op", OTHER_DIGEST, false))
         .await
         .is_err());
-    let facts = d.read(|r| r.session_recovery(0, 8)).await.unwrap().value;
+    let facts = d
+        .read(move |r| r.session_recovery(base, 8))
+        .await
+        .unwrap()
+        .value;
     assert_eq!(facts.len(), 5);
-    assert!(matches!(
+    assert_eq!(
         facts[4].fact.phase,
         Phase::Unknown {
-            original_seq: 1,
-            attempt_seq: 4
+            original_seq: base + 1,
+            attempt_seq: base + 4
         }
-    ));
+    );
     d.close_period().await.unwrap();
     assert_eq!(d.purge_operations(i64::MAX, 32).await.unwrap().removed, 0);
     for name in [
@@ -110,6 +115,7 @@ async fn journal_retirement_of_sixty_four_answers_preserves_originals_in_two_ins
     let path = db("offer-tombstones");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     for n in 0..64 {
         let id = format!("o-{n}");
         let h = accepted(
@@ -167,15 +173,18 @@ async fn journal_retirement_of_sixty_four_answers_preserves_originals_in_two_ins
     assert_eq!(scope.command, Command::ConnectionOffer);
     assert!(d.expired_replacement(fx.owner, b"o-0").unwrap().is_none());
     assert!(d.expired_device(fx.owner, b"o-64").unwrap().is_none());
-    assert_eq!(count(&path, "durable_journal_facts"), 130);
+    assert_eq!(count(&path, "durable_journal_facts"), base + 130);
     assert_eq!(count(&path, "durable_journal_deliveries"), 128);
     d.close();
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute(
-        "UPDATE durable_journal_facts SET digest=zeroblob(32) WHERE seq=129",
-        [],
-    )
-    .unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE durable_journal_facts SET digest=zeroblob(32) WHERE seq=?1",
+            [base + 129],
+        )
+        .unwrap(),
+        1
+    );
     drop(db);
     assert!(Durable::open(&path, metered()).is_err());
 }
@@ -185,6 +194,7 @@ async fn device_requires_a_provisioned_tenant_at_admission_and_recovery() {
     let path = db("device-owner-tenant");
     let d = installed(&path);
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let other = provisioned(&d, "other-tenant", "other-owner").await;
     let wrong = Fixture {
         owner: PrincipalKey::new(fx.tenant, other.get()),
@@ -194,7 +204,7 @@ async fn device_requires_a_provisioned_tenant_at_admission_and_recovery() {
         .write(move |tx| admit(tx, wrong, "proof", DIGEST, false))
         .await
         .is_err());
-    assert_eq!(count(&path, "durable_journal_facts"), 0);
+    assert_eq!(count(&path, "durable_journal_facts"), base);
     assert!(matches!(
         d.write(move |tx| admit(tx, fx, "proof", DIGEST, false))
             .await

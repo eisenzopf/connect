@@ -147,6 +147,11 @@ impl NativeMediaOrigin {
     ) -> Result<()> {
         let owner = checked.owner(store)?;
         if !self.session_offer_current()
+            || crate::runtime_membership::topology::withdrawn(
+                owner,
+                self.connection_id(),
+                self.generation(),
+            )?
             || self.runtime_successor_current() == Some(false)
             || !self
                 .owner
@@ -631,6 +636,11 @@ fn check_installation(
     owner: &Arc<InstallationOwnership>,
 ) -> Result<()> {
     if origin.runtime_successor_current() == Some(false)
+        || crate::runtime_membership::topology::withdrawn(
+            owner,
+            origin.connection_id(),
+            origin.generation(),
+        )?
         || !origin
             .owner
             .upgrade()
@@ -722,7 +732,9 @@ fn facts_for_without_connection_dependency_in(
         None => current_owner(store, origin).map(|_| ()),
     }
     .map_err(|e| native_view_error("owner", e))?;
-    if let NativeMediaAdmission::Session(active) = &origin.attempt {
+    // Runtime successors expose an active Session only after committed
+    // publication. They have no original mutable offer lifetime to consult.
+    if let Some(active) = origin.session_active() {
         crate::authority_facts::used_process_state();
         if !origin.credential_matches() || own_unpublished_handoff.is_some() {
             return Err(Error::forbidden());
@@ -1325,7 +1337,7 @@ impl Store {
         // use an actually attributed, completed handoff only after the same
         // lifetime validator has checked its current independent participants.
         let public_handoff = if let Some(life) = handoff_lifetime::current(self, c, origin)? {
-            c.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE record_id=?1 AND state='completed' AND result_json IS NOT NULL)",[&life.record],|r|r.get(0)).map_err(|_|Error::storage())?
+            crate::runtime_membership::topology::settled(c, &life.record)?.is_some()
         } else {
             false
         };

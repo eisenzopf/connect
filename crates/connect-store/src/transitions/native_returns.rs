@@ -60,7 +60,7 @@ impl NativeConsultationReturnOrigin {
         {
             return Err(Error::forbidden());
         }
-        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_returns WHERE operation_record_id=?1 AND consultation_record_id=?2 AND runtime_epoch=?3 AND credential_id=?4 AND original_digest=?5)",params![self.record,self.consultation_record_id(),self.runtime,self.credential,self.digest],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns WHERE operation_record_id=?1 AND consultation_record_id=?2 AND runtime_epoch=?3 AND credential_id=?4 AND original_digest=?5)",params![self.record,self.consultation_record_id(),self.runtime,self.credential,self.digest],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::forbidden());
         }
@@ -124,10 +124,10 @@ pub(crate) struct Target {
 pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Target> {
     let saved:Option<(String,String,String,String,String,String,String,String,Option<i64>)>=c.query_row(
         "SELECT o.owner_id,o.conversation_id,o.session_id,l.primary_connection_id,l.connection_id,n.selection_json,l.audience_json,n.runtime_epoch,v.restored_at
-         FROM native_consultation_attempts n JOIN consultation_candidate_bindings l ON l.operation_record_id=n.operation_record_id
-         JOIN operations o ON o.record_id=n.operation_record_id AND o.command_type='session.consult'
-         JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed'
-         LEFT JOIN native_private_lifetimes v ON v.operation_record_id=n.operation_record_id
+         FROM issued_native_consultations n JOIN consultation_candidate_bindings l ON l.operation_record_id=n.operation_record_id
+         JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.command_type='session.consult'
+         JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed'
+         LEFT JOIN confirmed_private_lifetimes v ON v.operation_record_id=n.operation_record_id
          WHERE n.operation_record_id=?1 AND n.started=1 AND n.applied_json IS NOT NULL",
         [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?)),
     ).optional().map_err(|_|Error::storage())?;
@@ -138,8 +138,8 @@ pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Targ
                 "A return requires a known applied native consultation",
             )
         })?;
-    let applied:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
-    let handed_off:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let applied:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let handed_off:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
     if restored.is_some() || applied || handed_off {
         return Err(Error::new(
             "conflict",
@@ -176,17 +176,37 @@ pub(super) fn admitted(
     request: &TransitionRequest,
     record: &str,
     hash: &str,
-) -> Result<()> {
+) -> Result<Option<crate::transitions::private_execution::Pending>> {
+    use crate::transitions::private_execution as execution;
     let TransitionIntent::ConsultReturn {
         consultation_record_id,
         ..
     } = &request.intent
     else {
-        return Ok(());
+        return Ok(None);
     };
     let context = target(c, store, consultation_record_id)?;
-    c.execute("INSERT INTO native_consultation_returns(operation_record_id,consultation_record_id,credential_id,runtime_epoch,original_digest,context_selection_json,audience_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![record,consultation_record_id,actor.credential_id,store.runtime_epoch(),hash,crate::provisioning::canonical_json(&context.selection)?,crate::provisioning::canonical_json(&context.audience)?]).map_err(|_|Error::storage())?;
-    Ok(())
+    let pending = execution::stage(
+        store,
+        c,
+        record,
+        execution::Change::Return {
+            target: execution::Target {
+                source: consultation_record_id.clone(),
+                context: crate::provisioning::canonical_json(&context.selection)?,
+                audience: crate::provisioning::canonical_json(&context.audience)?,
+            },
+            credential: actor.credential_id.clone(),
+            runtime: store.runtime_epoch().into(),
+        },
+    )?;
+    if pending.is_none() {
+        c.execute("INSERT INTO native_consultation_returns(operation_record_id,consultation_record_id,credential_id,runtime_epoch,original_digest,context_selection_json,audience_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![record,consultation_record_id,actor.credential_id,store.runtime_epoch(),hash,crate::provisioning::canonical_json(&context.selection)?,crate::provisioning::canonical_json(&context.audience)?]).map_err(|_|Error::storage())?;
+    }
+    Ok(execution::limit(
+        pending,
+        actor.expires_at.min(request.expires_at),
+    ))
 }
 // The exact existing recovery decision is shared with control admission, so a
 // read-only Get acquires a Writer only when it actually settles this original
@@ -199,7 +219,13 @@ pub(super) fn recovery_disposition(
     if row.record.state.terminal() || row.record.state == OperationState::Unknown {
         return Ok(None);
     }
-    let (started,runtime):(bool,String)=c.query_row("SELECT started,runtime_epoch FROM native_consultation_returns WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+    let (started, runtime): (bool, String) = c
+        .query_row(
+            "SELECT started,runtime_epoch FROM issued_native_returns WHERE operation_record_id=?1",
+            [&row.record.record_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| Error::storage())?;
     if row.record.expires_at.is_none_or(|t| t <= crate::now())
         || (store.recover_foreign_runtime && runtime != store.runtime_epoch())
         || (row.worker.is_some() && row.lease_until.is_none_or(|t| t <= crate::now()))
@@ -215,7 +241,9 @@ pub(super) fn recovery_disposition(
 pub(super) fn recover_one(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
     if let Some(next) = recovery_disposition(c, row, store)? {
         let started = next == OperationState::Unknown;
-        c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
+        if !crate::transitions::private_execution::owns(c, &row.record.record_id)? {
+            c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
+        }
         c.execute(
             "UPDATE operations SET state=?2 WHERE record_id=?1",
             params![row.record.record_id, next.as_str()],

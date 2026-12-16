@@ -93,7 +93,22 @@ fn source(
     }
     // An original offer may contain rejected streams. Only a real retained
     // readiness observation of this logical label can be a publication source.
-    let ready:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections c,json_each(c.readiness_json,'$.streams') stream WHERE c.id=?1 AND c.generation=?2 AND stream.value=?3)",params![intent.connection_id,p.connection.generation,label],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let ready = if let Some(ready) = p
+        .session_lifetime
+        .data_stream(label, view.stream_revision)?
+    {
+        ready
+    } else if let Some(m) = crate::transitions::native_command::capture(c, &intent.connection_id)? {
+        m.generation == p.connection.generation
+            && m.parent == view.parent_record_id
+            && matches!(m.state.as_str(), "ready" | "active")
+            && m.readiness
+                .as_ref()
+                .and_then(|r| r["streams"].as_array())
+                .is_some_and(|s| s.iter().any(|v| v == label))
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections c,json_each(c.readiness_json,'$.streams') stream WHERE c.id=?1 AND c.generation=?2 AND stream.value=?3)",params![intent.connection_id,p.connection.generation,label],|r|r.get(0)).map_err(|_|Error::storage())?
+    };
     if !ready {
         return Err(denied());
     }
@@ -141,9 +156,21 @@ fn data_recipients(
         }
     };
     let mut audience = Vec::with_capacity(pids.len());
+    let directory = crate::authority_facts::active_owner(c)
+        .map(|owner| owner.session_directories.live(&intent.conversation_id))
+        .transpose()?
+        .flatten();
     for pid in pids {
-        let identity:Option<String>=c.query_row("SELECT identity_id FROM participants WHERE conversation_id=?1 AND participant_id=?2 AND active=1",params![intent.conversation_id,pid],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-        let identity = identity.ok_or_else(Error::forbidden)?;
+        let identity = if let Some(d) = &directory {
+            let m = d.resolve(&pid)?;
+            if !d.current() || d.closed || !m.member.active || m.member.participant_id != pid {
+                return Err(Error::forbidden());
+            }
+            m.member.identity_id.clone()
+        } else {
+            let identity:Option<String>=c.query_row("SELECT identity_id FROM participants WHERE conversation_id=?1 AND participant_id=?2 AND active=1",params![intent.conversation_id,pid],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+            identity.ok_or_else(Error::forbidden)?
+        };
         let member = crate::audience::member(c, &identity, &intent.conversation_id, true)?;
         let present = crate::runtime_membership::adapters::present(
             c,
@@ -176,6 +203,26 @@ pub(crate) fn frozen(
     actor: &crate::Actor,
     intent: &Intent,
 ) -> Result<Option<Vec<MemberView>>> {
+    if let Some((digest, members)) =
+        crate::transitions::native_command::frozen_data(c, actor, &intent.operation_id)?
+    {
+        if crate::transitions::digest(&serde_json::to_value(intent).map_err(|_| Error::storage())?)?
+            .0
+            != digest
+        {
+            return Err(Error::new(
+                "conflict",
+                "Native data message intent conflicts",
+            ));
+        }
+        if members
+            .iter()
+            .any(|m| !actor.permits_recipient(&m.identity_id))
+        {
+            return Err(Error::forbidden());
+        }
+        return Ok(Some(members));
+    }
     let saved:Option<(String,String)>=c.query_row("SELECT d.operation_record_id,o.digest FROM native_data_messages d JOIN operations o ON o.record_id=d.operation_record_id WHERE o.owner_id=?1 AND o.operation_id=?2",params![actor.identity_id,intent.operation_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
     let Some((record, hash)) = saved else {
         return Ok(None);

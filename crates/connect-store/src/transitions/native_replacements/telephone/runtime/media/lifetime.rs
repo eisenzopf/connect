@@ -71,9 +71,9 @@ impl TelephoneMediaOrigin {
             "SELECT t.attempt_id,t.effect_id,p.result_json,n.reservation_id,n.plan_digest
              FROM telephone_route_publications p JOIN telephone_replacement_commits t ON t.operation_record_id=p.operation_record_id
              JOIN native_replacements n ON n.operation_record_id=t.operation_record_id
-             JOIN operations o ON o.record_id=p.operation_record_id
+             JOIN current_native_operations o ON o.record_id=p.operation_record_id
              JOIN native_replacement_steps s ON s.operation_record_id=t.operation_record_id AND s.phase='commit' AND s.attempt_id=t.attempt_id AND s.effect_id=t.effect_id
-             JOIN operation_effects e ON e.id=t.effect_id AND e.operation_record_id=o.record_id
+             JOIN current_native_effects e ON e.id=t.effect_id AND e.operation_record_id=o.record_id
              WHERE o.record_id=?1 AND n.runtime_epoch=?2 AND t.runtime_epoch=?2 AND s.started=1 AND t.observation_json=?3 AND s.observation_json=?3
              AND e.state='confirmed' AND e.provider='native-replacement-commit' AND e.attempt=1 AND e.submission_generation=1
              AND o.command_type='connection.replace' AND o.ledger_version=1 AND o.state IN ('committing','unknown') AND o.result_json IS NULL AND o.tombstoned=0",
@@ -124,7 +124,7 @@ impl TelephoneMediaRead {
 }
 fn require_origin(c: &Connection, origin: &TelephoneMediaOrigin, live: bool) -> Result<()> {
     let s = &origin.snapshot;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id JOIN native_replacements n ON n.operation_record_id=t.operation_record_id JOIN operation_effects e ON e.id=t.effect_id JOIN operations o ON o.record_id=t.operation_record_id WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.runtime_epoch=?3 AND l.generation=?4 AND t.runtime_epoch=?3 AND n.candidate_runtime_id=?5 AND n.candidate_connection_id=?2 AND n.generation=?4 AND t.observation_json=?6 AND e.state='confirmed' AND (o.state='completed' OR (o.state IN ('committing','unknown') AND EXISTS(SELECT 1 FROM telephone_route_publications p WHERE p.operation_record_id=t.operation_record_id))) AND (?7=0 OR l.retired=0))",params![origin.record,s.connection_id,origin.runtime,s.generation,s.runtime_connection_id,origin.observation,live],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id JOIN native_replacements n ON n.operation_record_id=t.operation_record_id JOIN current_native_effects e ON e.id=t.effect_id JOIN current_native_operations o ON o.record_id=t.operation_record_id WHERE l.operation_record_id=?1 AND l.connection_id=?2 AND l.runtime_epoch=?3 AND l.generation=?4 AND t.runtime_epoch=?3 AND n.candidate_runtime_id=?5 AND n.candidate_connection_id=?2 AND n.generation=?4 AND t.observation_json=?6 AND e.state='confirmed' AND (o.state='completed' OR (o.state IN ('committing','unknown') AND EXISTS(SELECT 1 FROM telephone_route_publications p WHERE p.operation_record_id=t.operation_record_id))) AND (?7=0 OR l.retired=0))",params![origin.record,s.connection_id,origin.runtime,s.generation,s.runtime_connection_id,origin.observation,live],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !exact {
         return Err(Error::forbidden());
     }
@@ -281,7 +281,7 @@ impl Store {
         let s = &origin.snapshot;
         let installed: bool = c
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM connections n
+                "SELECT EXISTS(SELECT 1 FROM current_native_connections n
              WHERE n.id=?1 AND n.session_id=?2 AND n.participant_id=?3 AND n.membership_epoch=?4
              AND n.identity_id=?5 AND n.endpoint_id=?6 AND n.generation=?7
              AND n.state IN ('ready','active') AND n.observed_runtime_id=?8
@@ -413,7 +413,7 @@ impl Store {
     ) -> Result<crate::session_lifecycle::ReadyConnection> {
         let p = self.telephone_projection(c, origin, i64::MAX, ProjectionPurpose::Media)?;
         let s = &origin.snapshot;
-        let observed:i64=c.query_row("SELECT observed_at FROM connections WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND readiness_json IS NOT NULL",params![s.connection_id,s.generation,self.runtime_epoch()],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let observed:i64=c.query_row("SELECT observed_at FROM current_native_connections WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND readiness_json IS NOT NULL",params![s.connection_id,s.generation,self.runtime_epoch()],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         Ok(crate::session_lifecycle::ReadyConnection {
             connection: connect_protocol::events::SessionActiveConnection {
                 connid: s.connection_id.clone(),
@@ -508,7 +508,7 @@ impl Store {
         }
         let audience =
             crate::provisioning::canonical_json(&serde_json::json!(capture.audience.values))?;
-        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_commits t JOIN native_replacement_steps step ON step.operation_record_id=t.operation_record_id AND step.phase='commit' AND step.attempt_id=t.attempt_id AND step.effect_id=t.effect_id JOIN operation_effects e ON e.id=t.effect_id WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5 AND t.observation_json=?6 AND t.audience_json=?7 AND step.observation_json=?6 AND e.state='confirmed')",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor,capture.observation,audience],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_commits t JOIN native_replacement_steps step ON step.operation_record_id=t.operation_record_id AND step.phase='commit' AND step.attempt_id=t.attempt_id AND step.effect_id=t.effect_id JOIN current_native_effects e ON e.id=t.effect_id WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5 AND t.observation_json=?6 AND t.audience_json=?7 AND step.observation_json=?6 AND e.state='confirmed')",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor,capture.observation,audience],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::forbidden());
         }
@@ -581,14 +581,14 @@ impl Store {
             None
         };
         self.require_unclaimed_name(&tx, &s.connection_id)?;
-        let inserted=tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,'ready',1,?8,?9,?10 FROM connections WHERE id=?11 AND generation BETWEEN ?12 AND ?12+1",params![s.connection_id,s.session_id,s.participant_id,s.membership_epoch,s.identity_id,s.endpoint_id,s.generation,p.runtime,recorded_at,observed["readiness"].to_string(),s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
+        let inserted=tx.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,replaces,state,revision,observed_runtime_id,observed_at,readiness_json) SELECT ?1,?2,?3,?4,?5,tenant_id,?6,?7,id,'ready',1,?8,?9,?10 FROM current_native_connections WHERE id=?11 AND generation BETWEEN ?12 AND ?12+1",params![s.connection_id,s.session_id,s.participant_id,s.membership_epoch,s.identity_id,s.endpoint_id,s.generation,p.runtime,recorded_at,observed["readiness"].to_string(),s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
         if inserted != 1 {
             return Err(conflict());
         }
         tx.execute("INSERT INTO connection_offers(connection_id,runtime_connection_id,operation_id,credential_id,offer_json,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![s.connection_id,s.runtime_connection_id,row.record.operation_id,s.route_credential_id,serde_json::json!({"transport":"sip","media":s.media}).to_string(),recorded_at]).map_err(|_|Error::storage())?;
         let old_retired: bool = tx
             .query_row(
-                "SELECT state='retired' FROM connections WHERE id=?1",
+                "SELECT state='retired' FROM current_native_connections WHERE id=?1",
                 [&s.source_connection_id],
                 |r| r.get(0),
             )
@@ -599,7 +599,8 @@ impl Store {
         )
         .map_err(|_| Error::storage())?;
         tx.execute("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND generation=?2 AND state!='retired'",params![s.source_connection_id,s.source_generation]).map_err(|_|Error::storage())?;
-        let pending = self.stage_confirmed_topology(&tx, &row.record, &row.owner, base, None)?;
+        let pending =
+            self.stage_confirmed_topology(&tx, &row.record, &row.owner, base, None, None)?;
         if row.record.state == OperationState::Preparing {
             tx.execute(
                 "UPDATE operations SET state='committing' WHERE record_id=?1",
@@ -722,7 +723,7 @@ impl Store {
         }
         let retired: bool = tx
             .query_row(
-                "SELECT state='retired' FROM connections WHERE id=?1",
+                "SELECT state='retired' FROM current_native_connections WHERE id=?1",
                 [&s.connection_id],
                 |r| r.get(0),
             )
@@ -755,7 +756,18 @@ impl Store {
             None,
         )?;
         self.require_runtime_owner()?;
-        tx.commit().map_err(|_| Error::storage())?;
+        self.commit_provider_release(
+            tx,
+            crate::runtime_membership::releases::Kind::Replacement,
+            &origin.record,
+            None,
+            i64::MAX,
+        )?;
+        self.retire_provider_release(
+            &s.conversation_id,
+            &s.session_id,
+            format!("sip-replacement:{}", origin.record),
+        )?;
         self.forget_session_ready(&s.connection_id, &s.runtime_connection_id, s.generation);
         self.session_media()?
             .retired(&s.session_id, &s.runtime_connection_id, s.generation);
@@ -770,7 +782,7 @@ fn emit(
     identity: &str,
     recipients: &[String],
 ) -> Result<()> {
-    let value=c.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
+    let value=c.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,json_set(n.readiness_json,'$.stream_revision',connect_observed_stream_v1(n.id,n.generation,n.observed_runtime_id,json_extract(n.readiness_json,'$.stream_revision'))),n.observed_runtime_id FROM current_native_connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
     let mut rows = Vec::new();
     for recipient in recipients {
         let mut data = serde_json::json!({"source_kind":"session","source_id":value.session_id,"session_id":value.session_id,"connection_id":value.connection_id,"participant_id":value.participant_id,"identity_id":identity,"connection":value});

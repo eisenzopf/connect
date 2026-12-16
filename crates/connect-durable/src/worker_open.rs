@@ -5,7 +5,7 @@ use crate::ids::IdCodec;
 use crate::journal::{self, Period};
 use crate::keys::Keys;
 use crate::{
-    blocks, external_effects, membership, meter, operations, provisioning, schema, Error, Result,
+    blocks, external_effects, meter, operations, provisioning, schema, Error, Result,
     TransitionJournal,
 };
 use rusqlite::{Connection, OpenFlags};
@@ -186,7 +186,6 @@ fn seed(
     let mut periods = Vec::new();
     blocks::seed(connection, &mut keys)?;
     provisioning::seed(connection, &mut keys)?;
-    membership::seed(connection, &mut keys)?;
     operations::seed(connection, &mut keys, &mut tally)?;
     journal::seed(connection, &mut keys, &mut tally, &mut periods, transition)?;
     external_effects::seed(connection, &mut keys)?;

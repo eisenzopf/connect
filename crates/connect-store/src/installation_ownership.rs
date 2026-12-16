@@ -88,14 +88,20 @@ pub struct InstallationOwnership {
     retirement_signals: Mutex<Vec<Weak<dyn RuntimeRetirementSignal>>>,
     change_signals: Mutex<Vec<Weak<dyn StoreChangeSignal>>>,
     native_work: Arc<native_work::Source>,
+    movement_work: Arc<native_work::Source>,
     facts: crate::authority_facts::Facts,
     pub(crate) session_directories: crate::session_admission::Directories,
     pub(crate) credential_generations: crate::peer_authority::credential_witness::Index,
     pub(crate) memberships: crate::runtime_membership::Index,
+    pub(crate) private_executions: OnceLock<Arc<crate::transitions::private_execution::Index>>,
     pub(crate) session_grace_seconds: std::sync::atomic::AtomicU32,
+    pub(crate) replacement_admission: OnceLock<Arc<dyn crate::RuntimeReplacementAdmission>>,
     pub(crate) session_media: OnceLock<Weak<dyn crate::RuntimeSessionMedia>>,
     pub(crate) session_offers: crate::peer_authority::SessionOffers,
     pub(crate) session_activation: Mutex<()>,
+    pub(crate) startup_record_policy: Mutex<Option<connect_protocol::record_retention::Policy>>,
+    /// Open saw a physical connection before its signed appearance was restored.
+    pub(crate) deferred_connection_fence: AtomicBool,
     pub(crate) session_writer: OnceLock<crate::ephemeral_journal::SessionWriter>,
     #[cfg(test)]
     physical_checks: std::sync::atomic::AtomicU64,
@@ -189,12 +195,17 @@ impl InstallationOwnership {
             retirement_signals: Mutex::new(vec![]),
             change_signals: Mutex::new(vec![]),
             native_work: Default::default(),
+            movement_work: Default::default(),
             facts: Default::default(),
             memberships: Default::default(),
+            private_executions: OnceLock::new(),
             session_grace_seconds: std::sync::atomic::AtomicU32::new(30),
+            replacement_admission: Default::default(),
             session_media: Default::default(),
             session_offers: Default::default(),
             session_activation: Default::default(),
+            startup_record_policy: Default::default(),
+            deferred_connection_fence: AtomicBool::new(false),
             session_writer: Default::default(),
             session_directories: Default::default(),
             credential_generations: Default::default(),
@@ -206,6 +217,16 @@ impl InstallationOwnership {
         Ok(owner)
     }
     pub(crate) fn check(&self, database: &Path) -> Result<()> {
+        self.check_physical(database)?;
+        if !self.current() {
+            return Err(Error::new(
+                "installation-busy",
+                "Session writer recovery has not finished",
+            ));
+        }
+        Ok(())
+    }
+    pub(super) fn check_physical(&self, database: &Path) -> Result<()> {
         #[cfg(test)]
         self.physical_checks.fetch_add(1, Ordering::Relaxed);
         if self.retired.load(Ordering::Acquire) {
@@ -276,6 +297,20 @@ impl InstallationOwnership {
         // Pending::native_streams is one sticky bit, independent of all
         // bounded lists. Advance after SQL settlement and before best-effort
         // delivery to weak subscribers, including when their pool is full.
+        if changes.iter().any(|c| {
+            matches!(
+                c,
+                StoreChange::SessionInput(_)
+                    | StoreChange::RecoverSessions
+                    | StoreChange::Operation(_)
+                    | StoreChange::SessionLifecycle
+                    | StoreChange::PeerAuthority
+                    | StoreChange::SessionAuthority
+                    | StoreChange::NativeStreamWork
+            )
+        }) {
+            self.movement_work.committed();
+        }
         if changes.contains(&StoreChange::NativeStreamWork) {
             self.native_work.committed();
         }
@@ -307,6 +342,10 @@ impl InstallationOwnership {
     /// Nonblocking predicate for already admitted transport custody.
     pub(crate) fn current(&self) -> bool {
         !self.retired.load(Ordering::Acquire)
+            && self
+                .session_writer
+                .get()
+                .is_none_or(|writer| writer.available())
     }
     pub(crate) fn media_retirement_flag(&self) -> Arc<AtomicBool> {
         self.retired.clone()
@@ -352,6 +391,18 @@ pub(crate) enum Binding {
     Runtime(Weak<InstallationOwnership>),
 }
 impl Binding {
+    // Rebinding must be possible when recovery itself failed. Only the
+    // original writer may resume, under session_activation and the file lock.
+    pub(super) fn activation_owner(&self, path: &Path) -> Result<Arc<InstallationOwnership>> {
+        let owner = match self {
+            Self::Administration => return Err(Error::forbidden()),
+            Self::Owned(owner) => owner.clone(),
+            Self::Runtime(owner) => owner.upgrade().ok_or_else(Error::forbidden)?,
+        };
+        owner.check_physical(path)?;
+        Ok(owner)
+    }
+
     pub(crate) fn epoch(&self, path: &Path) -> Result<String> {
         if let Some(owner) = self.permit(path)? {
             return Ok(owner.epoch.clone());
@@ -537,13 +588,41 @@ impl Store {
     pub fn withdraw_native_session_video_for_test(
         &self,
         held: &Arc<crate::AuthorityGuardSet>,
+        session_id: &str,
         connection_id: &str,
     ) -> Result<()> {
-        let c = self.try_connection()?;
-        let (sid,pid,epoch,identity,cid):(String,String,u64,String,String)=c.query_row(
-            "SELECT n.session_id,n.participant_id,n.membership_epoch,n.identity_id,p.conversation_id FROM connections n JOIN participants p ON p.participant_id=n.participant_id WHERE n.id=?1 AND n.state IN ('ready','active')",
-            [connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
-        ).map_err(|_|Error::forbidden())?;
+        let owner = self.require_runtime_owner()?;
+        let origin = owner
+            .session_offers
+            .for_video_withdrawal(session_id, connection_id)?;
+        let (sid, pid, epoch, identity, cid): (String, String, u64, String, String) = if let Some(
+            origin,
+        ) = origin
+        {
+            origin.require_runtime(self)?;
+            let c = self.try_connection()?;
+            let member = crate::runtime_membership::adapters::require(
+                &c,
+                session_id,
+                origin.participant_id(),
+                origin.membership_epoch(),
+            )?;
+            (
+                session_id.into(),
+                member.participant,
+                member.epoch,
+                member.identity,
+                origin.conversation_id().into(),
+            )
+        } else {
+            self.try_connection()?.query_row(
+                "SELECT n.session_id,n.participant_id,n.membership_epoch,n.identity_id,p.conversation_id
+                 FROM current_native_connections n JOIN connect_current_participants_v161 p
+                   ON p.participant_id=n.participant_id AND p.membership_epoch=n.membership_epoch AND p.identity_id=n.identity_id
+                 WHERE n.id=?1 AND n.session_id=?2 AND n.state IN ('ready','active')",
+                [connection_id,session_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+            ).map_err(|_|Error::forbidden())?
+        };
         if !self.authority_covers(
             held,
             &[
@@ -578,10 +657,25 @@ impl Store {
     pub fn retain_packet_observers_until(
         &self,
         deadline: std::time::Instant,
-        cancelled: impl Fn() -> bool,
+        cancelled: impl std::future::Future<Output = ()>,
     ) -> Result<crate::PacketObserverScope> {
-        let check = || {
-            if cancelled() || std::time::Instant::now() >= deadline {
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Waker},
+        };
+        // The caller's transport/operation lifetime and the observer release
+        // listener wake only this admission. Neither requires a timer task.
+        let wake = crate::wake::Signal::new();
+        let waker = Waker::from(wake.clone());
+        let mut cancelled = pin!(cancelled);
+        let mut check = || {
+            if std::time::Instant::now() >= deadline
+                || cancelled
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_ready()
+            {
                 Err(Error::new(
                     "cancelled",
                     "Original physical observer admission ended",
@@ -593,7 +687,6 @@ impl Store {
         loop {
             check()?;
             let (changed, seen) = self.packet_connections.changed();
-            let changed = changed.clone();
             match self.retain_packet_observers() {
                 Ok(scope) => {
                     // A cancelled/late opener drops only its resource lease;
@@ -606,20 +699,23 @@ impl Store {
                     return Ok(scope);
                 }
                 Err(error) if error.code == "authority-busy" => {
+                    // A release between the attempt and listener registration
+                    // is covered by the generation check. A cancellation or
+                    // release during either readiness check advances wake.
+                    let mut released = pin!(changed.listen());
+                    let parked = wake.seen();
                     check()?;
-                    // No mutex/file/SQL guard survives this wait. A scope,
-                    // observation, slot or phase change wakes it; the caller's
-                    // cancellation predicate cannot notify, so one block is
-                    // bounded by the former 2 ms period only to re-check it.
-                    // The next attempt drives a pending close itself.
+                    if changed.seen() != seen
+                        || released
+                            .as_mut()
+                            .poll(&mut Context::from_waker(&waker))
+                            .is_ready()
+                    {
+                        continue;
+                    }
                     #[cfg(feature = "test-support")]
                     let began = std::time::Instant::now();
-                    changed.wait_past(
-                        seen,
-                        deadline,
-                        Some(std::time::Duration::from_millis(2)),
-                        &cancelled,
-                    );
+                    wake.wait_past(parked, deadline, || false);
                     #[cfg(feature = "test-support")]
                     crate::native_handoff_pilot_for_test::observe_wait(
                         std::panic::Location::caller(),
@@ -821,6 +917,9 @@ impl Store {
         let writer = self
             .authority_writer_boundary
             .enter(&connection, owner.as_ref())?;
+        if let Some(owner) = &owner {
+            self.ensure_authority_projection(&connection, owner)?;
+        }
         let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(ConnectionGuard {
             _facts: facts,
@@ -859,6 +958,9 @@ impl Store {
         let writer = self
             .authority_writer_boundary
             .enter(&connection, owner.as_ref())?;
+        if let Some(owner) = &owner {
+            self.ensure_authority_projection(&connection, owner)?;
+        }
         let facts = crate::authority_facts::Interval::begin(&connection, owner.as_ref());
         Ok(ConnectionGuard {
             _facts: facts,
@@ -894,7 +996,7 @@ impl Store {
                     crate::authority_admission::observe_primary_sql_wait();
                     // Only this process locks this connection; its guard
                     // notifies on release.
-                    wait.block(&self.sql_released, seen, false)?;
+                    wait.block(&self.sql_released, seen)?;
                 }
                 Err(error) => return Err(error),
             }

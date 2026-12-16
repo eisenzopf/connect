@@ -26,19 +26,19 @@ impl ConsultationPredecessor {
     ) -> Result<Self> {
         let parent: Option<String> = c.prepare_cached(
             "SELECT json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')
-             FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id
-             JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+             FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id
+             JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
              WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.started=1
-               AND n.applied_json IS NOT NULL AND o.state='completed' AND e.state='confirmed'
+               AND n.applied_json IS NOT NULL AND connect_topology_state_v1(o.record_id)='completed' AND e.state='confirmed'
                AND o.session_id=?3 AND o.command_type='session.handoff'
                AND json_extract(o.intent_json,'$.intent.outgoing')='observe'
                AND json_extract(o.intent_json,'$.intent.role_scope')='session'
-               AND json_extract(o.result_json,'$.admitted_connection_ids[0]')=?4
-               AND json_extract(o.result_json,'$.retained_connection_ids[0]')=?5
+               AND json_extract(connect_topology_result_v1(o.record_id),'$.admitted_connection_ids[0]')=?4
+               AND json_extract(connect_topology_result_v1(o.record_id),'$.retained_connection_ids[0]')=?5
                AND 2=(SELECT count(*) FROM json_each(n.selection_json) s
-                 JOIN connections v ON v.id=s.value->>'connection_id' AND v.session_id=o.session_id
-                 JOIN connection_offers m ON m.connection_id=v.id
-                 JOIN native_connection_lifetimes life ON life.connection_id=v.id
+                 JOIN current_native_connections v ON v.id=s.value->>'connection_id' AND v.session_id=o.session_id
+                 JOIN current_native_offers m ON m.connection_id=v.id
+                 JOIN current_native_lifetimes life ON life.connection_id=v.id
                     AND life.generation=v.generation AND life.runtime_epoch=n.runtime_epoch AND life.retired=0
                  WHERE v.id IN (?4,?5) AND v.state IN ('ready','active') AND v.observed_runtime_id=n.runtime_epoch
                    AND s.value->>'generation'=v.generation
@@ -57,17 +57,17 @@ impl ConsultationPredecessor {
                 SELECT ?1 UNION
                 SELECT prev.intent_json->>'$.payload_extensions.consultation_record_id'
                 FROM consumed current
-                JOIN native_consultation_attempts prior ON prior.operation_record_id=current.consultation
-                JOIN native_handoffs h ON h.operation_record_id=prior.selection_json->>'predecessor_handoff_record'
-                JOIN operations prev ON prev.record_id=h.operation_record_id
-                JOIN operation_effects e ON e.id=h.effect_id AND e.operation_record_id=prev.record_id
+                JOIN issued_native_consultations prior ON prior.operation_record_id=current.consultation
+                JOIN issued_native_handoffs h ON h.operation_record_id=prior.selection_json->>'predecessor_handoff_record'
+                JOIN handoff_operations prev ON prev.record_id=h.operation_record_id
+                JOIN handoff_effects e ON e.id=h.effect_id AND e.operation_record_id=prev.record_id
                 WHERE prior.runtime_epoch=?2 AND prior.started=1 AND prior.applied_json IS NOT NULL
                   AND h.runtime_epoch=?2 AND h.started=1 AND h.applied_json IS NOT NULL
-                  AND e.state='confirmed' AND prev.state='completed' AND prev.session_id=?3
+                  AND e.state='confirmed' AND connect_topology_state_v1(prev.record_id)='completed' AND prev.session_id=?3
                   AND prev.command_type='session.handoff'
                   AND prev.intent_json->>'$.intent.outgoing'='observe'
                   AND prev.intent_json->>'$.intent.role_scope'='session'
-                  AND prev.result_json->>'$.retained_connection_ids[0]'=?4
+                  AND connect_topology_result_v1(prev.record_id)->>'$.retained_connection_ids[0]'=?4
             ) SELECT json_group_array(consultation) FROM consumed"
         ).map_err(|_| Error::storage())?.query_row(
             params![parent, store.runtime_epoch(), session, retained], |r| r.get(0),
@@ -107,7 +107,7 @@ impl ConsultationPredecessor {
         i64,
     )> {
         let registered: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM native_consultation_legs
+            "SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs
              WHERE operation_record_id=?1 AND connection_id=?2 AND primary_connection_id=?3 AND runtime_epoch=?4)",
             params![consultation, candidate, self.primary, store.runtime_epoch()], |r| r.get(0),
         ).map_err(|_| Error::storage())?;

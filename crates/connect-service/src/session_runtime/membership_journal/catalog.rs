@@ -16,6 +16,7 @@ struct Address {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Catalog {
     pub(super) has_closes: bool,
+    pub(super) ends: end_attempt::Fold,
     pub(crate) codecs: CodecSnapshot,
     pub(super) mains: projection::Mains,
     pub(crate) decisions: crate::session_runtime::replace::decisions::Snapshot,
@@ -87,9 +88,10 @@ impl Catalog {
             .map_err(|_| Storage::Invalid("unregistered journal subject"))?;
         let mut closes = Ordered::new(subject, capacity, journal);
         let ids = journal.ids().clone();
+        let installation = journal.installation_id();
         journal
             .read(move |read| {
-                let catalog = Self::scan(read, &ids, &mut closes)?;
+                let catalog = Self::scan(read, &ids, &installation, &mut closes)?;
                 Ok((catalog, closes))
             })
             .await
@@ -127,20 +129,63 @@ impl Catalog {
     fn scan(
         read: &connect_durable::Reads<'_>,
         ids: &connect_durable::IdCodec,
+        installation: &[u8; 16],
         closes: &mut Ordered,
     ) -> connect_durable::Result<Self> {
         let mut pending = None;
+        // A group may straddle two reader pages. Do not admit another
+        // mutation or a truncated tail into this installation.
+        let mut progress = std::collections::VecDeque::<Fact>::new();
         let mut next = 0i64;
         let mut catalog = Self::default();
 
         loop {
             let page = read.session_recovery(next, 128)?;
             let more = page.len() == 128;
-            for entry in page {
+            for mut entry in page {
                 if Some(entry.seq) != next.checked_add(1) {
                     return Err(Storage::Invalid("Session sequence gap"));
                 }
                 next = entry.seq;
+                if let Some(expected) = progress.pop_front() {
+                    if entry.fact != expected {
+                        return Err(Storage::Invalid("crossed topology progress"));
+                    }
+                    continue;
+                }
+                if entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_ROLE_CHANGE
+                {
+                    // The Membership reducer validates the original transfer,
+                    // order and exact audiences before installation.
+                    continue;
+                }
+                if entry.fact.subject_kind
+                    == connect_durable::session_journal::SUBJECT_TOPOLOGY_PROGRESS
+                {
+                    return Err(Storage::Invalid("orphan topology progress"));
+                }
+                if catalog.ends.observe(&mut entry, ids, installation)? {
+                    let f = &entry.fact;
+                    let key = catalog
+                        .numeric
+                        .get(&(f.tenant_k, f.subject_k))
+                        .ok_or(Storage::Invalid("orphan end issue"))?;
+                    let address = catalog.subjects.get(key).ok_or(Storage::Storage)?;
+                    if pending.is_some() || f.conversation_k != Some(address.conversation_k) {
+                        return Err(Storage::Invalid("crossed end issue"));
+                    }
+                    if matches!(f.phase, Phase::Admission { .. }) {
+                        let body: Body = serde_json::from_slice(&f.body)
+                            .map_err(|_| Storage::Invalid("malformed end admission"))?;
+                        if body.tenant != key.tenant.as_str()
+                            || body.request.session_id != key.session.as_str()
+                            || body.request.conversation_id != address.conversation.as_str()
+                        {
+                            return Err(Storage::Invalid("crossed end identity"));
+                        }
+                    }
+                    continue;
+                }
                 let f = &entry.fact;
                 if f.subject_kind == connect_durable::session_journal::SUBJECT_CODEC {
                     catalog.codecs.restore(&entry, pending.take(), ids)?;
@@ -163,9 +208,137 @@ impl Catalog {
                 // They carry no membership, delivery or physical authority.
                 if matches!(
                     f.subject_kind,
-                    connect_durable::session_journal::SUBJECT_RETENTION
+                    connect_durable::session_journal::SUBJECT_DIRECTORY
+                        | connect_durable::session_journal::SUBJECT_INVITATION
+                        | connect_durable::session_journal::SUBJECT_RETENTION
                         | connect_durable::session_journal::SUBJECT_RECEIPT
                 ) {
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_HISTORY_SOURCE {
+                    connect_store::Store::check_history_source_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid history source"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_MEMBERSHIP {
+                    connect_store::Store::check_membership_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid membership receipt"))?;
+                    continue;
+                }
+                if matches!(f.subject_kind, 35 | 36) {
+                    connect_store::Store::check_communication_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid communication receipt"))?;
+                    continue;
+                }
+                if f.subject_kind == 32 {
+                    connect_store::Store::check_task_effect_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid task effect"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION
+                {
+                    connect_store::Store::validate_private_execution(&entry)
+                        .map_err(|_| Storage::Invalid("invalid private execution"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE {
+                    connect_store::Store::check_native_data_write(&entry)
+                        .map_err(|_| Storage::Invalid("invalid native writer disposition"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_NATIVE_COMMAND {
+                    connect_store::Store::check_native_command(&entry)
+                        .map_err(|_| Storage::Invalid("invalid native command"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_RELEASE_CUSTODY {
+                    connect_store::Store::check_release_custody(&entry)
+                        .map_err(|_| Storage::Invalid("invalid release custody"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE {
+                    connect_store::Store::check_assistant_lifecycle(&entry)
+                        .map_err(|_| Storage::Invalid("invalid assistant lifecycle"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_PROVIDER_EFFECT {
+                    connect_store::Store::check_provider_effect(&entry)
+                        .map_err(|_| Storage::Invalid("invalid provider effect"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_CREDENTIAL_GRANT {
+                    connect_store::Store::check_credential_grant(&entry)
+                        .map_err(|_| Storage::Invalid("invalid credential grant"))?;
+                    continue;
+                }
+                if f.subject_kind
+                    == connect_durable::session_journal::SUBJECT_CONNECTION_PREPARATION
+                {
+                    connect_store::Store::check_connection_preparation(&entry)
+                        .map_err(|_| Storage::Invalid("invalid connection preparation"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_NATIVE_CONTROL {
+                    connect_store::Store::check_native_control(&entry)
+                        .map_err(|_| Storage::Invalid("invalid native control"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_NATIVE_ATTEMPT {
+                    connect_store::Store::check_native_attempt(&entry)
+                        .map_err(|_| Storage::Invalid("invalid native attempt"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_PROTECTED_PARENT {
+                    connect_store::Store::check_protected_parent(&entry)
+                        .map_err(|_| Storage::Invalid("invalid protected custody"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_TASK_GRANT {
+                    connect_store::Store::check_task_grant_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid task grant"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_RECORD_OBJECT {
+                    connect_store::Store::check_record_object_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid Record object"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_RECORD {
+                    connect_store::Store::check_record_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid Record witness"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_PROVISIONING {
+                    connect_store::Store::check_provisioning_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid provisioning receipt"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_WORK {
+                    connect_store::Store::check_work_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid task receipt"))?;
+                    continue;
+                }
+                if matches!(
+                    f.subject_kind,
+                    connect_durable::session_journal::SUBJECT_MESSAGE
+                        | connect_durable::session_journal::SUBJECT_RECEIPT_STATE
+                ) {
+                    connect_store::Store::check_message_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid message journal envelope"))?;
+                    continue;
+                }
+                if matches!(
+                    f.subject_kind,
+                    connect_durable::session_journal::SUBJECT_ARTIFACT
+                        | connect_durable::session_journal::SUBJECT_ARTIFACT_RANGE
+                ) {
+                    connect_store::Store::replay_artifact_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid artifact evidence"))?;
+                    continue;
+                }
+                if f.subject_kind == connect_durable::session_journal::SUBJECT_ICE {
+                    connect_store::Store::replay_ice_entry(&entry)
+                        .map_err(|_| Storage::Invalid("invalid ICE receipt"))?;
                     continue;
                 }
                 if f.subject_kind == connect_durable::session_journal::SUBJECT_SIGNAL {
@@ -201,6 +374,19 @@ impl Catalog {
                         .ok_or(Storage::Invalid("orphan Session fact"))?;
                     let address = catalog.subjects.get(key).ok_or(Storage::Storage)?;
                     let change = address.update(key, &entry, &mut pending)?;
+                    if matches!(&change, Update::Movement(_)) {
+                        let movement: topology::Movement = serde_json::from_slice(&f.body)
+                            .map_err(|_| Storage::Invalid("malformed topology receipt"))?;
+                        movement
+                            .validate(f.occurred_ms)
+                            .map_err(|_| Storage::Invalid("crossed topology receipt"))?;
+                        progress.extend(
+                            movement
+                                .effect
+                                .progress(f)
+                                .map_err(|_| Storage::Invalid("invalid topology progress"))?,
+                        );
+                    }
                     if change.terminal() {
                         catalog
                             .mains
@@ -246,6 +432,10 @@ impl Catalog {
                 }
             }
             if !more {
+                if !progress.is_empty() {
+                    return Err(Storage::Invalid("truncated topology progress"));
+                }
+                catalog.ends.complete()?;
                 closes.scanned(next);
                 catalog.has_closes = closes.requires_history();
                 if pending.is_some() {
@@ -286,7 +476,8 @@ impl Address {
             )));
         }
         if let Ok(body) = serde_json::from_slice::<Body>(&f.body) {
-            if body.initial
+            if body.end_witness.is_some()
+                || body.initial
                 || body.request.session_id != sid
                 || body.request.conversation_id != cid
                 || body.tenant != key.tenant.as_str()
@@ -392,6 +583,9 @@ impl Writer {
         generation: u64,
     ) -> Result<(), Refusal> {
         let directory = &admitted.directory;
+        if self.end_unresolved(directory.tenant_k, admitted.session_k) {
+            return Err(Refusal::Unavailable);
+        }
         let key = SessionKey {
             tenant: directory.tenant.clone(),
             session: session.clone(),

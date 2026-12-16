@@ -16,6 +16,74 @@ struct Checked {
 }
 
 impl Store {
+    /// The trusted runtime has already located an original. Its footprint
+    /// supplies the scopes, never an authorization. Validate the full signed
+    /// invocation under those scopes and keep its dependencies through reply.
+    fn resident_receipt(
+        &self,
+        request: &PeerAuthorityRequest,
+        wait: &AuthorityWait,
+        subject: runtime_replacement::Subject<'_>,
+        scopes: Vec<AuthorityScope>,
+    ) -> Result<Option<PeerAuthorityGuard>> {
+        let owner = self.require_runtime_owner()?;
+        let Some(binding) = owner.session_writer.get() else {
+            return Ok(None);
+        };
+        let guard = self.acquire_authority(&AuthorityScope::merged(&scopes)?, wait)?;
+        let Some(signed) = binding.direct.session_signatures(request)? else {
+            return Ok(None);
+        };
+        let checked = checks::resident_receipt(self, request, subject, signed.entries)?;
+        if !self.authority_covers(&guard, &checked.scopes) {
+            return Err(Error::forbidden());
+        }
+        let witness = checked
+            .credential_sources
+            .pin(&owner, checked.expires_at)?
+            .ok_or_else(Error::forbidden)?;
+        if !signed.pins.iter().all(|pin| pin.current_in(self)) {
+            return Err(Error::forbidden());
+        }
+        let (replacement_record, offer_access) = match subject {
+            runtime_replacement::Subject::Original(r) => (Some(r.record.clone()), None),
+            runtime_replacement::Subject::SessionEnd(r) => {
+                (None, Some(OfferAccess::SessionEnd(r.record.clone())))
+            }
+            runtime_replacement::Subject::Offer(r) => (
+                None,
+                Some(OfferAccess::Receipt {
+                    record: r.record.clone(),
+                    audience: None,
+                }),
+            ),
+            _ => return Err(Error::forbidden()),
+        };
+        let proof = PeerAuthorityGuard {
+            controller_pair: None,
+            session_admission: None,
+            offer_issuer: None,
+            successor: None,
+            credential_witness: Some(witness),
+            membership: checked.membership,
+            replacement_record,
+            offer_access,
+            native_member: None,
+            _owner: owner,
+            _scopes: guard,
+            metadata: checked.metadata,
+            key: checked.key,
+            expires_at: checked.expires_at,
+            request: request.clone(),
+            creation_id: None,
+        };
+        wait.check()?;
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(proof))
+    }
+
     /// Select the Session grant only at the production signed dispatcher.
     /// A private preparation or an adapter still using the ledger must retain
     /// its own independent checks through its original writer.
@@ -125,6 +193,13 @@ impl Store {
         let observed_wait = self.peer_read_waits.wait(request, wait)?;
         #[cfg(feature = "test-support")]
         let wait = &observed_wait;
+        if let (PeerAdmissionMode::Read, Some(subject)) = (&mode, replacement) {
+            if let Some(scopes) = subject.receipt_scopes(&request.command)? {
+                if let Some(proof) = self.resident_receipt(request, wait, subject, scopes)? {
+                    return Ok(proof);
+                }
+            }
+        }
         let current = |c: &Connection| -> Result<_> {
             let Checked {
                 credential_sources,
@@ -424,6 +499,12 @@ impl Store {
                 }),
                 _ => None,
             };
+            let controller_pair = match replacement {
+                Some(runtime_replacement::Subject::Controller(pair)) => {
+                    Some(Box::new((*pair).clone()))
+                }
+                _ => None,
+            };
             let replacement = replacement.and_then(|r| r.original());
             let successor = connection_media::SignedSuccessor::capture(
                 replacement,
@@ -445,6 +526,7 @@ impl Store {
                 successor,
                 credential_witness,
                 membership,
+                controller_pair,
                 replacement_record: replacement.map(|r| r.record.clone()),
                 offer_access,
                 native_member,
@@ -496,7 +578,7 @@ fn observe_peer_read_admission<T>(
 
 pub(super) fn session_credentials(
     store: &Store,
-    c: &Connection,
+    wait: &AuthorityWait,
     request: &PeerAuthorityRequest,
     context: &session_admission::Context<'_>,
     owner: &Arc<InstallationOwnership>,
@@ -507,7 +589,44 @@ pub(super) fn session_credentials(
     i64,
     RuntimeCredentialWitness,
 )> {
-    let checked = checked_for_admission(store, c, request, false, None, false, Some(context))?;
+    let installed = owner
+        .session_writer
+        .get()
+        .map(|binding| binding.direct.session_signatures(request))
+        .transpose()?
+        .flatten();
+    let (checked, pins) = if let Some(installed) = installed {
+        let checked = checks::resident_session(store, request, context, installed.entries)?;
+        (checked, installed.pins)
+    } else {
+        let db = store.try_connection_with_wait(wait)?;
+        return crate::authority_facts::steady(&db, |snapshot| {
+            let checked =
+                checked_for_admission(store, snapshot, request, false, None, false, Some(context))?;
+            bind_session_credentials(store, checked, context, owner, guard)
+        });
+    };
+    let proof = bind_session_credentials(store, checked, context, owner, guard)?;
+    // The newly pinned invocation and the original credential, device and
+    // issuer generations must overlap, even across a simultaneous reissue.
+    if !pins.iter().all(|pin| pin.current_in(store)) {
+        return Err(Error::forbidden());
+    }
+    Ok(proof)
+}
+
+fn bind_session_credentials(
+    store: &Store,
+    checked: Checked,
+    context: &session_admission::Context<'_>,
+    owner: &Arc<InstallationOwnership>,
+    guard: &AuthorityGuardSet,
+) -> Result<(
+    CredentialMetadata,
+    PeerSigningKey,
+    i64,
+    RuntimeCredentialWitness,
+)> {
     if !store.authority_covers(guard, &checked.scopes) || !context.directory.current() {
         return Err(Error::forbidden());
     }

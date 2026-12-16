@@ -280,3 +280,40 @@ async fn loss_of_both_the_unstarted_queue_item_and_its_waiter_cannot_strand_clea
 
 #[path = "telephone_handoff.rs"]
 mod handoff;
+
+#[tokio::test]
+async fn earlier_dial_acknowledgement_cannot_release_a_later_media_revision() {
+    let (r, stamp, _) = allocated().await;
+    let request = dial(&r, &stamp);
+    r.sink.hold();
+    r.sink.hold_begins.store(true, Ordering::Release);
+    struct Release<'a>(&'a Sink);
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            self.0.release();
+        }
+    }
+    let release = Release(&r.sink);
+    let (answer, ()) = tokio::join!(r.replacer.telephone_begin(&stamp, &request), async {
+        eventually("original dial held", || {
+            r.sink.begin_calls.load(Ordering::Acquire) == 1
+        })
+        .await;
+        r.carriers.lock().get_mut(&stamp.original).unwrap().revision += 1;
+        drop(release);
+    });
+    assert!(!answer.unwrap().1);
+    assert_eq!(r.sink.writes().externals, 1);
+    let replacement = dial(&r, &stamp);
+    assert!(r
+        .replacer
+        .telephone_begin(&stamp, &replacement)
+        .await
+        .is_none());
+    assert_eq!(r.sink.begin_calls.load(Ordering::Acquire), 1);
+    assert!(r.carriers.telephone_done(&stamp, Physical::Gone));
+    r.replacer.cancel(stamp.slot, &stamp.original);
+    eventually("stale dial settled", || finished(&r, "phone-1").is_some()).await;
+    assert_eq!(r.sink.writes().finishes, 1);
+    r.stop.cancel();
+}

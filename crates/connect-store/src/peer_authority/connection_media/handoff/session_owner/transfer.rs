@@ -282,7 +282,7 @@ impl Store {
             if foreign_floor {
                 return Err(Error::forbidden());
             }
-            let held_elsewhere:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN native_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id!=?2 AND n.operation_record_id NOT IN (SELECT value FROM json_each(?3)) AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![id,consultation_record_id,released],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let held_elsewhere:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN confirmed_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id!=?2 AND n.operation_record_id NOT IN (SELECT value FROM json_each(?3)) AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![id,consultation_record_id,released],|r|r.get(0)).map_err(|_|Error::storage())?;
             if held_elsewhere {
                 return Err(Error::forbidden());
             }
@@ -311,7 +311,7 @@ impl Store {
             keys.insert(Key::new("owner-connection", id, None));
             keys.insert(Key::new("owner-endpoint", &source.endpoint_id, None));
             scopes.extend(required);
-            let revision:u64=crate::authority_facts::one(&tx, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![id,source.generation()], |r|r.get(0))?;
+            let revision:u64=crate::authority_facts::one(&tx, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![id,source.generation()], |r|r.get(0))?;
             if negotiated_revisions.is_some_and(|revisions| revisions.get(id) != Some(&revision)) {
                 return Err(Error::new(
                     "authority-busy",

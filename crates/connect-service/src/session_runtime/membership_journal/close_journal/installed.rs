@@ -8,6 +8,7 @@ use connect_store::RuntimeConversationClose as Status;
 
 pub(in crate::session_runtime::membership_journal) struct Record {
     pub scope: Scope,
+    pub expected_revision: Option<u64>,
     pub status: Status,
     // Recovery can finish a proven join under a fresh authorization.
     // A missing end can never be retried on the strength of an admission.
@@ -19,6 +20,7 @@ pub(in crate::session_runtime::membership_journal) enum Resume {
     Child(Box<driver::Children>),
     // Live continuation only. An admission alone cannot recreate this.
     Unissued(Box<driver::Children>),
+    Reconcile(Box<driver::Recovered>),
 }
 
 pub(super) fn closed(
@@ -138,6 +140,9 @@ impl Writer {
             .map_err(|_| Refusal::Unavailable)?
             .get_mut(command.directory.conversation.as_str())
             .and_then(|r| {
+                if matches!(&r.finalize, Some(Resume::Reconcile(_))) && !freshly_admitted {
+                    return None;
+                }
                 if let Some(Resume::Unissued(work)) = &r.finalize {
                     // Only a new Store-authorized call for the original scope
                     // may advance an unissued child. A stale retry cannot
@@ -156,6 +161,22 @@ impl Writer {
             Resume::Child(work) | Resume::Unissued(work) => {
                 return self.finish_children(command, guard, *work).await
             }
+            Resume::Reconcile(cut) => match cut.bind(self, command, &guard) {
+                Ok(work) => return self.finish_children(command, guard, work).await,
+                Err(error) => {
+                    let mut records = self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
+                    let record = records
+                        .get_mut(command.directory.conversation.as_str())
+                        .filter(|r| {
+                            r.scope == cut.plan.scope
+                                && matches!(r.status, Status::Closing)
+                                && r.finalize.is_none()
+                        })
+                        .ok_or(Refusal::WrongScope)?;
+                    record.finalize = Some(Resume::Reconcile(cut));
+                    return Err(error);
+                }
+            },
         };
         let at = fact.occurred_ms;
         let seq = self

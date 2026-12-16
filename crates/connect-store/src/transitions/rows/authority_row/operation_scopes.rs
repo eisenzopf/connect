@@ -106,19 +106,23 @@ fn current_scopes(
                 )?);
             }
         }
-        for identity in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&current.record.record_id], |r| r.get::<_, String>(0))?
+        for identity in
+            crate::transitions::handoff_control::identities(c, &current.record.record_id)?
         {
-            sources.push(AuthorityScope::identity(
-                &identity,
-                AuthorityMode::Read,
-            )?);
+            sources.push(AuthorityScope::identity(&identity, AuthorityMode::Read)?);
         }
-        let next: Option<(String, String)> = crate::authority_facts::row(
+        let next = if let Some(target) =
+            crate::transitions::native_control::decision(c, &current.record.record_id)?
+        {
+            Some(target)
+        } else {
+            crate::authority_facts::row(
             c,
             "SELECT /*rows of operation ?1*/ target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
             rusqlite::params![&current.record.record_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+            |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)),
+        )?
+        };
         if let Some((_, action)) = &next {
             if current.ledger || current.record.command_type != format!("operation.{action}") {
                 return Err(Error::forbidden());

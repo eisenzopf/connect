@@ -123,14 +123,26 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
         let observed = journal
             .read(move |read| {
                 for (offset, fact) in expected.iter().enumerate() {
-                    let mutation_id = match &fact.phase {
+                    let saved = match &fact.phase {
                         Phase::Immediate { mutation_id, .. }
-                        | Phase::Admission { mutation_id, .. } => mutation_id,
+                        | Phase::Admission { mutation_id, .. } =>
+                            read.session_original(fact.tenant_k, fact.actor_k, mutation_id)?,
+                        Phase::Settlement { original_seq, attempt_seq, terminal: true }
+                            if fact.subject_kind == SUBJECT_SESSION && offset == 0 => {
+                            let body: Body = serde_json::from_slice(&fact.body)
+                                .map_err(|_| Storage::Storage)?;
+                            let last = read.session_result(
+                                fact.tenant_k, fact.actor_k, &body.request.operation_id,
+                            )?.ok_or(Storage::Storage)?;
+                            if last.seq == *attempt_seq
+                                && matches!(last.fact.phase, Phase::Attempt { original_seq: first } if first == *original_seq) {
+                                return Ok(false);
+                            }
+                            Some(last)
+                        }
                         _ => return Err(Storage::Storage),
                     };
-                    let Some(entry) =
-                        read.session_original(fact.tenant_k, fact.actor_k, mutation_id)?
-                    else {
+                    let Some(entry) = saved else {
                         return if offset == 0 {
                             Ok(false)
                         } else {

@@ -119,7 +119,7 @@ impl Store {
             crate::connection_control::private_consultation::Purpose::Presence,
         )?;
         let context: String = c.query_row(
-            "SELECT r.context_selection_json FROM native_consultation_returns r
+            "SELECT r.context_selection_json FROM issued_native_returns r
              JOIN consultation_candidate_bindings b ON b.operation_record_id=r.consultation_record_id
              WHERE r.operation_record_id=?1 AND b.candidate_kind='sip' AND b.connection_id=?2",
             params![returning.record_id(),origin.connection_id()], |r|r.get(0),
@@ -336,27 +336,42 @@ pub(super) fn facts_for(
     if endpoint.identity_id != s.target.identity_id || route.identity_id != s.route_owner_id {
         return Err(Error::forbidden());
     }
+    let issued = crate::operations::application::installed(c)
+        .map(|o| o.resources.endpoint(&s.endpoint_id))
+        .transpose()?
+        .flatten();
+    if issued.as_ref().is_some_and(|e| {
+        !e.verified()
+            || e.revision != s.endpoint_revision
+            || e.device.identity != s.target.identity_id
+            || e.device.spec.id != s.device_id
+            || e.secret_ref.as_deref() != Some(original.policy.route_reference.as_str())
+            || e.route_owner != s.route_owner_id
+            || !matches!(e.transport.as_str(), "sip" | "telephone")
+    }) {
+        return Err(Error::forbidden());
+    }
     let valid: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM initial_telephone_operations n
-         JOIN operations child ON child.record_id=n.operation_record_id AND child.state='completed' AND child.cancel_requested=0
-         JOIN operations root ON root.record_id=n.parent_record_id AND root.command_type='session.consult'
-         JOIN sip_consultation_reservations reserved ON reserved.operation_record_id=root.record_id AND reserved.connection_id=child.connection_id
-         JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
-         JOIN initial_telephone_private_acceptances own ON own.operation_record_id=n.operation_record_id
-         JOIN external_effects effect ON effect.id=n.effect_id AND effect.operation_record_id=child.record_id AND effect.state='confirmed'
-         JOIN connections v ON v.id=child.connection_id AND v.session_id=child.session_id AND v.participant_id=own.participant_id AND v.membership_epoch=own.membership_epoch
-         JOIN endpoints e ON e.id=v.endpoint_id AND e.identity_id=v.identity_id AND e.revision=own.endpoint_revision
-         JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0
+        "SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n
+         JOIN private_execution_operations child ON child.record_id=n.operation_record_id AND child.state='completed' AND child.cancel_requested=0
+         JOIN private_execution_operations root ON root.record_id=n.parent_record_id AND root.command_type='session.consult'
+         JOIN issued_sip_consultation_reservations reserved ON reserved.operation_record_id=root.record_id AND reserved.connection_id=child.connection_id
+         JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
+         JOIN issued_initial_telephone_private_acceptances own ON own.operation_record_id=n.operation_record_id
+         JOIN issued_private_external_effects effect ON effect.id=n.effect_id AND effect.operation_record_id=child.record_id AND effect.state='confirmed'
+         JOIN current_native_connections v ON v.id=child.connection_id AND v.session_id=child.session_id AND v.participant_id=own.participant_id AND v.membership_epoch=own.membership_epoch
+
          WHERE n.operation_record_id=?1 AND n.parent_kind='consultation' AND n.parent_record_id=?2
          AND child.connection_id=?3 AND child.conversation_id=?4 AND child.session_id=?5
          AND root.conversation_id=child.conversation_id AND root.session_id=child.session_id
          AND reserved.runtime_epoch=?6 AND reserved.original_digest=root.digest AND reserved.primary_connection_id=root.connection_id
-         AND reserved.endpoint_id=e.id AND reserved.endpoint_revision=e.revision AND reserved.device_id=d.id
+         AND reserved.endpoint_id=?9 AND reserved.endpoint_revision=own.endpoint_revision AND own.endpoint_revision=?10 AND reserved.device_id=?11
          AND reserved.participant_id=own.participant_id AND reserved.membership_epoch=own.membership_epoch
          AND n.attempt_runtime=?6 AND n.runtime_connection_id=?7 AND n.sip_call_id=?8 AND n.signaling_started=1
          AND v.generation=1 AND v.observed_runtime_id=?6 AND v.state IN ('ready','active') AND v.readiness_json IS NOT NULL
-         AND e.id=?9 AND e.revision=?10 AND e.device_id=?11 AND e.verification_state='verified'
-         AND e.secret_ref=?12 AND e.route_owner_id=?13 AND e.transport IN ('sip','telephone')
+         AND v.endpoint_id=?9 AND v.identity_id=?21 AND (?20 OR EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id
+           AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.identity_id=v.identity_id AND e.id=?9 AND e.revision=?10 AND e.device_id=?11 AND e.verification_state='verified'
+           AND e.secret_ref=?12 AND e.route_owner_id=?13 AND e.transport IN ('sip','telephone')))
          AND own.consultation_record_id=?2 AND own.endpoint_credential_id=?14
          AND own.participant_id=?15 AND own.membership_epoch=?16 AND own.codec=?17 AND own.audience_json=?18
          AND a.observation_json=?19 AND a.codec=own.codec AND a.accepted=1
@@ -379,7 +394,7 @@ pub(super) fn facts_for(
             store.runtime_epoch(), origin.runtime_connection_id(), origin.sip_call_id(), s.endpoint_id,
             s.endpoint_revision, s.device_id, original.policy.route_reference, s.route_owner_id,
             endpoint.credential_id, s.target.participant_id, s.target.membership_epoch, origin.codec,
-            serde_json::to_string(&s.audience).map_err(|_| Error::storage())?, origin.observation],
+            serde_json::to_string(&s.audience).map_err(|_| Error::storage())?, origin.observation,issued.is_some(),s.target.identity_id],
         |r| r.get(0),
     ).map_err(|_| Error::storage())?;
     if !valid {
@@ -438,7 +453,7 @@ pub(super) fn remember(
         .lock()
         .map_err(|_| Error::storage())?;
     if !origins.contains_key(origin.connection_id()) && origins.len() >= store.limits.connections {
-        let mut q = c.prepare("SELECT id FROM connections WHERE observed_runtime_id=?1 AND generation=1 AND state IN ('ready','active')").map_err(|_| Error::storage())?;
+        let mut q = c.prepare("SELECT id FROM current_native_connections WHERE observed_runtime_id=?1 AND generation=1 AND state IN ('ready','active')").map_err(|_| Error::storage())?;
         let live = q
             .query_map([store.runtime_epoch()], |r| r.get::<_, String>(0))
             .map_err(|_| Error::storage())?

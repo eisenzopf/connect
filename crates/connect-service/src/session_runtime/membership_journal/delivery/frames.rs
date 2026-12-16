@@ -87,7 +87,9 @@ impl Read {
                     .owner
                     .upgrade()
                     .is_some_and(|owner| owner.current_event(event)),
-                _ => true,
+                Visibility::Invite(s) | Visibility::Relay(s) | Visibility::Cancel(s) => {
+                    s.owner.strong_count() != 0
+                }
             }
     }
     pub fn allows(&self, actor: &connect_store::Actor) -> bool {
@@ -126,7 +128,21 @@ impl DeliveryIndex {
         visibility: Visibility,
     ) -> WireResult<Flight> {
         let sid = frame.scope(Scope::Session).ok_or_else(Error::forbidden)?;
-        let directory = self.directory(sid).ok_or_else(Error::forbidden)?;
+        let directory = {
+            let state = self.index.lock().map_err(|_| Error::storage())?;
+            let session = state.sessions.get(sid).ok_or_else(Error::forbidden)?;
+            if let Visibility::Invite(source)
+            | Visibility::Relay(source)
+            | Visibility::Cancel(source) = &visibility
+            {
+                if !source.owner.ptr_eq(&Arc::downgrade(&session.owner))
+                    || source.offer.session_id != sid
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+            session.directory.clone().ok_or_else(Error::forbidden)?
+        };
         if frame.scope(Scope::Conversation) != Some(directory.conversation.as_str())
             || !visibility.valid(recipient)
         {

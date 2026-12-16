@@ -708,7 +708,7 @@ impl Runtime {
                 root.handle.cancel();
                 let capture = Arc::new(attempt.uncertain());
                 *leg.resource_failure.lock().map_err(|_| Error::storage())? = Some(capture.clone());
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
                     store_call(move || store.record_telephone_replacement_resources(&capture))
@@ -719,7 +719,7 @@ impl Runtime {
         }
     }
     async fn record_telephone_resources(&self, started: &Started) -> Result<()> {
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let capture = started.capture.clone();
             store_call(move || store.record_telephone_replacement_resources(&capture))

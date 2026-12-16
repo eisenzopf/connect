@@ -1,7 +1,7 @@
 //! One transaction owns trusted binding registration and secret issuance.
 use super::super::clock::Clock;
 use super::{authority, bindings, current, rows, secret, storage, IssuedTaskGrant};
-use crate::{identity::actor_from_connection_at, Store};
+use crate::Store;
 use connect_protocol::{
     tasks::{GrantDefinition, InvocationGrant, InvocationKind},
     Error, Result,
@@ -76,7 +76,7 @@ impl Store {
             let mut c = self.connection()?;
             let tx = c.transaction().map_err(|_| Error::storage())?;
             let timestamp = clock.read();
-            let actor = actor_from_connection_at(&tx, credential_id, timestamp)?;
+            let actor = authority::admitted(&tx, credential_id, timestamp)?.0;
             if let Some(saved) = rows::issuance(&tx, &actor.identity_id, request_id)? {
                 let task = authority::issuing_task(&tx, &actor, definition, timestamp)?;
                 if !register_origin {
@@ -104,7 +104,7 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let timestamp = clock.read();
-        let actor = actor_from_connection_at(&tx, credential_id, timestamp)?;
+        let actor = authority::admitted(&tx, credential_id, timestamp)?.0;
         let task = authority::issuing_task(&tx, &actor, definition, timestamp)?;
         if !register_origin {
             bindings::check(&tx, &task, &definition.binding, timestamp)?;
@@ -131,9 +131,13 @@ impl Store {
                 self.limits.operation_receipts,
             )?;
         }
-        let count: u64 = tx
-            .query_row("SELECT COUNT(*) FROM task_grants", [], |r| r.get(0))
-            .map_err(|_| Error::storage())?;
+        let index = super::journal::index(&tx);
+        let count = match &index {
+            Some(index) => index.counts()?.1,
+            None => tx
+                .query_row("SELECT COUNT(*) FROM task_grants", [], |r| r.get(0))
+                .map_err(|_| Error::storage())?,
+        };
         if count >= self.limits.operation_receipts {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -142,7 +146,7 @@ impl Store {
         }
         let grant = InvocationGrant {
             id: uuid::Uuid::new_v4().to_string(),
-            task_id: task.id,
+            task_id: task.id.clone(),
             binding: definition.binding.clone(),
             operations: definition.operations.clone(),
             expires_at: definition.expires_at,
@@ -150,6 +154,30 @@ impl Store {
         };
         let nonce = crate::random_secret();
         let token = secret::mint(&tx, &grant.id, &nonce, &digest)?;
+        if index.is_some() {
+            let tx = crate::artifacts::Transaction::new(self, tx);
+            let row = rows::GrantRow {
+                grant: grant.clone(),
+                credential_id: credential_id.into(),
+                nonce,
+                digest,
+                verifier: crate::verifier(&token),
+            };
+            super::journal::stage(
+                self,
+                &tx,
+                &actor,
+                &task,
+                timestamp,
+                super::journal::Change::Issue {
+                    request: request_id.into(),
+                    row,
+                    register: register_origin,
+                },
+            )?;
+            tx.commit()?;
+            return Ok(IssuedTaskGrant::new(grant, token));
+        }
         tx.execute(
             "INSERT INTO task_grants(
                 id,task_id,credential_id,adapter,binding_kind,external_id,

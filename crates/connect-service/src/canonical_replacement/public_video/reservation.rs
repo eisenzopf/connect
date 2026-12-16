@@ -50,7 +50,7 @@ impl Runtime {
             let captured = if root.public_video.reserved().is_ok() {
                 None
             } else {
-                let (roles, invocation) = super::super::projection::read(
+                let (roles, invocation) = super::super::projection::read(crate::canonical_consultation::MovementWait::new(&self.media.store),
                     &root.role_projection,
                     &self.stop,
                     until,

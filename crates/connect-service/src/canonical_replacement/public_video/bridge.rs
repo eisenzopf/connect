@@ -62,66 +62,72 @@ impl Runtime {
         let until = *bridge
             .deadline
             .get_or_init(|| root.deadline.min(Instant::now() + Duration::from_secs(5)));
-        let (roles, scope) = projection::read(&root.role_projection, &self.stop, until, || async {
-            if root.handle.cancellation().is_cancelled() {
-                return Err(Error::forbidden());
-            }
-            if let Some(scope) = preparation.bridge_scope.get() {
-                return scope
-                    .is_current()
-                    .then(|| scope.clone())
-                    .ok_or_else(Error::forbidden);
-            }
-            if bridge.plan.get().is_none() {
-                let plan = self
-                    .core
-                    .plan_staged_device_replacement(
-                        &root.handle,
-                        movement::replacement_video(&root.plan)?,
-                    )
-                    .map_err(projection::core_plan_error)?;
-                if plan.media().private_predecessor().is_some() {
+        let (roles, scope) = projection::read(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
+            &root.role_projection,
+            &self.stop,
+            until,
+            || async {
+                if root.handle.cancellation().is_cancelled() {
                     return Err(Error::forbidden());
                 }
-                bridge.plan.set(plan).map_err(|_| Error::forbidden())?;
-            }
-            let plan = bridge.plan.get().ok_or_else(Error::forbidden)?;
-            if bridge.ownership.get().is_none() {
+                if let Some(scope) = preparation.bridge_scope.get() {
+                    return scope
+                        .is_current()
+                        .then(|| scope.clone())
+                        .ok_or_else(Error::forbidden);
+                }
+                if bridge.plan.get().is_none() {
+                    let plan = self
+                        .core
+                        .plan_staged_device_replacement(
+                            &root.handle,
+                            movement::replacement_video(&root.plan)?,
+                        )
+                        .map_err(projection::core_plan_error)?;
+                    if plan.media().private_predecessor().is_some() {
+                        return Err(Error::forbidden());
+                    }
+                    bridge.plan.set(plan).map_err(|_| Error::forbidden())?;
+                }
+                let plan = bridge.plan.get().ok_or_else(Error::forbidden)?;
+                if bridge.ownership.get().is_none() {
+                    let control = self
+                        .continuation_read_once(root, started, Phase::ReserveVideo)
+                        .await?;
+                    let resource = self
+                        .core
+                        .prepare_staged_public_video_bridge_ownership_with_held(plan, &control)
+                        .map_err(projection::core_plan_error)?;
+                    // Store before any fallible read/route attempt. It is never
+                    // re-minted on retry and its Drop cannot reopen raw access.
+                    bridge
+                        .ownership
+                        .set(Arc::new(resource))
+                        .map_err(|_| Error::forbidden())?;
+                    drop(control);
+                }
+                let resource = bridge.ownership.get().ok_or_else(Error::forbidden)?;
                 let control = self
-                    .continuation_read_once(root, started, Phase::ReserveVideo)
+                    .continuation_read_once(root, started, Phase::BridgeVideo(plan.clone()))
                     .await?;
-                let resource = self
+                let scope = self
                     .core
-                    .prepare_staged_public_video_bridge_ownership_with_held(plan, &control)
+                    .prepare_staged_pre_cut_public_video_bridge_with_held(plan, resource, &control)
                     .map_err(projection::core_plan_error)?;
-                // Store before any fallible read/route attempt. It is never
-                // re-minted on retry and its Drop cannot reopen raw access.
-                bridge
-                    .ownership
-                    .set(Arc::new(resource))
-                    .map_err(|_| Error::forbidden())?;
                 drop(control);
-            }
-            let resource = bridge.ownership.get().ok_or_else(Error::forbidden)?;
-            let control = self
-                .continuation_read_once(root, started, Phase::BridgeVideo(plan.clone()))
-                .await?;
-            let scope = self
-                .core
-                .prepare_staged_pre_cut_public_video_bridge_with_held(plan, resource, &control)
-                .map_err(projection::core_plan_error)?;
-            drop(control);
-            preparation.own_bridge_scope(root, scope.clone())?;
-            // Pin the actual route on Root before this fallible currentness
-            // observation. A retired route cannot be reminted on retry.
-            scope
-                .is_current()
-                .then_some(scope)
-                .ok_or_else(Error::forbidden)
-        })
+                preparation.own_bridge_scope(root, scope.clone())?;
+                // Pin the actual route on Root before this fallible currentness
+                // observation. A retired route cannot be reminted on retry.
+                scope
+                    .is_current()
+                    .then_some(scope)
+                    .ok_or_else(Error::forbidden)
+            },
+        )
         .await?;
         drop(roles);
-        crate::canonical_consultation::retry_metadata(&self.stop, || async {
+        crate::canonical_consultation::retry_metadata(&self.media.store, &self.stop, || async {
             started.policy.enroll_private_source(scope.source())
         })
         .await?;

@@ -3,7 +3,7 @@ use super::{revalidate, TaskInvocation};
 use crate::Actor;
 use connect_protocol::{
     tasks::{TaskCommand, TaskPermission, TaskRecord, TaskRequest},
-    Error, Operation, Result,
+    Error, Result,
 };
 use rusqlite::Connection;
 
@@ -28,15 +28,7 @@ pub(super) fn authorize(
         TaskCommand::Recall { .. }
             if permits(TaskPermission::History) || permits(TaskPermission::ContextView) => {}
         TaskCommand::EffectGet { effect_id, .. } if permits(TaskPermission::RequestStatus) => {
-            let operation: String = c
-                .query_row(
-                    "SELECT operation_json FROM task_effects WHERE id=?1 AND task_id=?2",
-                    rusqlite::params![effect_id, task.id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::forbidden())?;
-            let operation: Operation =
-                serde_json::from_str(&operation).map_err(|_| Error::storage())?;
+            let operation = super::super::effect_journal::operation(c, effect_id, &task.id)?;
             if !permits(TaskPermission::for_operation(&operation)?) {
                 return Err(Error::forbidden());
             }

@@ -26,6 +26,20 @@ pub(crate) fn conversations(
     sql: &'static str,
     values: &[&dyn ToSql],
 ) -> Result<Vec<String>> {
+    if sql == PROVIDER_JOB && values.len() == 1 {
+        let id = match values[0].to_sql().map_err(|_| Error::storage())? {
+            rusqlite::types::ToSqlOutput::Borrowed(rusqlite::types::ValueRef::Text(v)) => {
+                std::str::from_utf8(v)
+                    .map_err(|_| Error::storage())?
+                    .to_owned()
+            }
+            rusqlite::types::ToSqlOutput::Owned(rusqlite::types::Value::Text(v)) => v,
+            _ => return Err(Error::storage()),
+        };
+        if let Some(job) = crate::messages::journal::providers::job(c, &id)? {
+            return Ok(vec![job.cid]);
+        }
+    }
     let mut statement = c.prepare(sql).map_err(|_| Error::storage())?;
     let mut rows = statement.query(values).map_err(|_| Error::storage())?;
     let mut ids = BTreeSet::new();

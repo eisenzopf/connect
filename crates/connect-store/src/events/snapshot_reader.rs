@@ -90,7 +90,7 @@ impl SnapshotReader {
             // authority deadline and cancellation owner, without spinning:
             // a returned reader wakes it.
             match wait {
-                Some(wait) => wait.block(&self.1, seen, false)?,
+                Some(wait) => wait.block(&self.1, seen)?,
                 None => {
                     return Err(Error::new(
                         "authority-busy",

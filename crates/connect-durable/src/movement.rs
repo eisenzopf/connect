@@ -3,9 +3,11 @@
 //! same BEGIN IMMEDIATE fence. Keep the original installation order relative
 //! to ordinary events in the transaction. Never queue work on a writer
 //! while holding that writer's SQLite file lock.
+pub(crate) mod history;
 use crate::originals::{Name, Originals, Owner};
-use crate::session_journal::{append, Fact, Phase};
+use crate::session_journal::{append, Fact, Phase, SUBJECT_TASK_EFFECT, SUBJECT_TOPOLOGY_PROGRESS};
 use crate::{Durable, Error, Result};
+use history::History;
 use rusqlite::{DatabaseName, Transaction, TransactionState};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -92,7 +94,7 @@ struct Claim {
     wake: crate::worker::MovementWake,
     sequence: Arc<Sequence>,
     seq: i64,
-    name: Name,
+    names: Vec<Name>,
 }
 
 /// Retain ownership of the exact Store transaction. A claim cannot be moved
@@ -138,8 +140,8 @@ impl<'c> MovementTransaction<'c> {
             claim.wake.fence();
             return Err(Error::Storage);
         }
-        head.high = claim.seq;
-        head.names.push(claim.name);
+        head.high = claim.seq + (claim.names.len() - 1) as i64;
+        head.names.extend(claim.names);
         Ok(claim.seq)
     }
 }
@@ -152,6 +154,160 @@ impl Durable {
         tx: &MovementTransaction<'_>,
         fact: &Fact,
     ) -> Result<()> {
+        self.append_confirmed_movement_group(tx, std::slice::from_ref(fact))
+    }
+
+    /// One public Session receipt followed by that original's addressed
+    /// progress. Allocate and adopt all names together, returning the Session
+    /// sequence for publication even when its operation has two revisions.
+    pub fn append_confirmed_movement_group(
+        &self,
+        tx: &MovementTransaction<'_>,
+        facts: &[Fact],
+    ) -> Result<()> {
+        self.append_store_group(tx, facts, false)
+    }
+
+    /// One application mutation can be part of an authorized task transaction.
+    /// Borrow the same guarded sequence and publish its name with that commit.
+    pub fn append_application(&self, tx: &MovementTransaction<'_>, fact: &Fact) -> Result<()> {
+        self.append_application_group(tx, std::slice::from_ref(fact))
+    }
+
+    pub fn append_application_group(
+        &self,
+        tx: &MovementTransaction<'_>,
+        facts: &[Fact],
+    ) -> Result<()> {
+        let fact = facts
+            .first()
+            .ok_or(Error::Invalid("empty application receipt"))?;
+        use crate::session_journal::SUBJECT_PROVISIONING;
+        use crate::session_journal::{
+            SUBJECT_ARTIFACT, SUBJECT_ARTIFACT_RANGE, SUBJECT_MEMBERSHIP, SUBJECT_MESSAGE,
+            SUBJECT_RECEIPT_STATE, SUBJECT_WORK,
+        };
+        if !matches!(
+            fact.subject_kind,
+            crate::session_journal::SUBJECT_NATIVE_CONTROL
+                | crate::session_journal::SUBJECT_NATIVE_COMMAND
+                | crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
+                | crate::session_journal::SUBJECT_ASSISTANT_LIFECYCLE
+                | crate::session_journal::SUBJECT_PROVIDER_EFFECT
+                | crate::session_journal::SUBJECT_RELEASE_CUSTODY
+                | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
+                | crate::session_journal::SUBJECT_CONNECTION_PREPARATION
+                | crate::session_journal::SUBJECT_NATIVE_ATTEMPT
+                | crate::session_journal::SUBJECT_PROVIDER_JOB
+                | crate::session_journal::SUBJECT_TASK_REPLY
+                | crate::session_journal::SUBJECT_TASK_GRANT
+                | crate::session_journal::SUBJECT_PROTECTED_PARENT
+                | crate::session_journal::SUBJECT_PRIVATE_CONSULTATION
+                | crate::session_journal::SUBJECT_RECORD_OBJECT
+                | crate::session_journal::SUBJECT_RECORD
+                | SUBJECT_PROVISIONING
+                | SUBJECT_MEMBERSHIP
+                | SUBJECT_TASK_EFFECT
+                | SUBJECT_WORK
+                | SUBJECT_MESSAGE
+                | SUBJECT_RECEIPT_STATE
+                | SUBJECT_ARTIFACT
+                | SUBJECT_ARTIFACT_RANGE
+        ) || fact.session_k.is_some()
+            || (fact.conversation_k.is_none()
+                != (matches!(
+                    fact.subject_kind,
+                    SUBJECT_PROVISIONING | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
+                ) || fact.is_record_policy()))
+            || (matches!(
+                fact.subject_kind,
+                SUBJECT_PROVISIONING
+                    | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
+                    | crate::session_journal::SUBJECT_RELEASE_CUSTODY
+                    | SUBJECT_TASK_EFFECT
+                    | crate::session_journal::SUBJECT_TASK_GRANT
+                    | crate::session_journal::SUBJECT_PROTECTED_PARENT
+                    | SUBJECT_WORK
+            ) && !fact.deliveries.is_empty())
+            || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
+                && (!matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("native_write_"))
+                    || !matches!(fact.deliveries.as_slice(), [] | [_])
+                    || fact
+                        .deliveries
+                        .iter()
+                        .any(|d| d.recipient_k != fact.actor_k)))
+            || (fact.subject_kind == crate::session_journal::SUBJECT_ASSISTANT_LIFECYCLE
+                && (fact.deliveries.len() > 256
+                    || !matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("assistant_effect_"))))
+            || (fact.subject_kind == crate::session_journal::SUBJECT_PROVIDER_EFFECT
+                && fact.deliveries.len() > 256)
+            || (fact.subject_kind == crate::session_journal::SUBJECT_CONNECTION_PREPARATION
+                && (fact.deliveries.len() > 256
+                    || (fact.deliveries.is_empty()
+                        && serde_json::from_slice::<serde_json::Value>(&fact.body)
+                            .map_err(|_| Error::Invalid("malformed native preparation"))?
+                            ["decision"]["problem"]
+                            .is_null())))
+            || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_CONTROL
+                && (fact.deliveries.len() != 1 || fact.deliveries[0].recipient_k != fact.actor_k))
+            || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_ATTEMPT
+                && (fact.deliveries.len() != 1
+                    || fact.deliveries[0].recipient_k != fact.actor_k
+                    || !matches!(&fact.phase, Phase::Immediate { mutation_id, .. } if mutation_id.starts_with("native_attempt_"))))
+            || (fact.subject_kind == crate::session_journal::SUBJECT_PROTECTED_PARENT
+                && (fact.revision != Some(1)
+                    || !matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("custody_"))))
+            || (fact.subject_kind == crate::session_journal::SUBJECT_PRIVATE_CONSULTATION
+                && (!matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("private_exec_"))
+                    || match &fact.phase {
+                        Phase::Immediate { mutation_id, .. }
+                            if mutation_id.starts_with("private_exec_sip_")
+                                && (2..=256).contains(&fact.deliveries.len()) =>
+                        {
+                            let v: serde_json::Value = serde_json::from_slice(&fact.body)
+                                .map_err(|_| Error::Invalid("private SIP delivery"))?;
+                            let sip = &v["sip"];
+                            !(sip["action"]["ready"].is_string()
+                                || sip["action"]["retire"].is_string())
+                                || (sip["notice"]["private"] == true && fact.deliveries.len() != 2)
+                                || !sip["notice"]["audience"].as_array().is_some_and(|a| {
+                                    a.len() == fact.deliveries.len()
+                                        && fact.deliveries.iter().all(|d| {
+                                            a.iter().any(|m| {
+                                                m[0].as_i64() == Some(d.recipient_k)
+                                                    && m[3].as_i64() == d.membership_epoch
+                                            })
+                                        })
+                                })
+                        }
+                        _ => {
+                            fact.deliveries.len() > 1
+                                || fact
+                                    .deliveries
+                                    .iter()
+                                    .any(|d| d.recipient_k != fact.actor_k)
+                        }
+                    }))
+            || (fact.subject_kind == SUBJECT_TASK_EFFECT
+                && !matches!(&fact.phase,Phase::Immediate{mutation_id,..} if mutation_id.starts_with("task_effect_")))
+            || !fact.revision.is_some_and(|rev| rev > 0)
+            || (fact.subject_kind == SUBJECT_ARTIFACT_RANGE && !fact.deliveries.is_empty())
+            || fact
+                .deliveries
+                .iter()
+                .any(|d| d.projection != 1 || d.membership_epoch.is_none())
+        {
+            return Err(Error::Invalid("invalid application receipt"));
+        }
+        self.append_store_group(tx, facts, true)
+    }
+
+    fn append_store_group(
+        &self,
+        tx: &MovementTransaction<'_>,
+        facts: &[Fact],
+        application: bool,
+    ) -> Result<()> {
         let database = self.journal_database.as_ref().ok_or(Error::Storage)?;
         if tx.attempted.replace(true)
             || tx
@@ -163,6 +319,9 @@ impl Durable {
                 "expected one movement in a write transaction",
             ));
         }
+        let Some((fact, notices)) = facts.split_first() else {
+            return Err(Error::Invalid("empty movement"));
+        };
         let Phase::Immediate { mutation_id, .. } = &fact.phase else {
             return Err(Error::Invalid("missing Session movement original"));
         };
@@ -177,11 +336,199 @@ impl Durable {
             } else {
                 std::path::Path::new(path) != database.as_path()
             }
-        }) || fact.subject_kind != 7
-            || fact.session_k != Some(fact.subject_k)
-            || !mutation_id.starts_with("topology_")
+        }) || (!application
+            && (fact.subject_kind != 7
+                || fact.session_k != Some(fact.subject_k)
+                || !mutation_id.starts_with("topology_")))
         {
             return Err(Error::Invalid("unbound Session movement"));
+        }
+        let mut names = vec![Name::new(
+            fact.tenant_k,
+            fact.actor_k,
+            mutation_id.as_bytes(),
+        )];
+        let progress = notices
+            .iter()
+            .take_while(|f| f.subject_kind == SUBJECT_TOPOLOGY_PROGRESS)
+            .count();
+        // A native replacement may carry exactly one private custody
+        // envelope behind its topology receipt, without any new delivery.
+        let custody = (!application
+            || matches!(
+                fact.subject_kind,
+                crate::session_journal::SUBJECT_NATIVE_COMMAND
+                    | crate::session_journal::SUBJECT_CONNECTION_PREPARATION
+            ))
+            && notices.len() == 1
+            && notices[0].subject_kind == crate::session_journal::SUBJECT_PROTECTED_PARENT;
+        let roles = notices.len() - progress - usize::from(custody);
+        // An approved return may retire its separately owned, still open
+        // parent. This is the sole exception to an identical actor across
+        // the group. Verify the frozen authorization and exact final slot.
+        let cancellation = !application
+            && roles == 0
+            && (2..=3).contains(&progress)
+            && matches!(&notices[progress - 1].phase, Phase::Immediate { mutation_id, .. }
+                if mutation_id.starts_with("topology_progress_") && mutation_id.ends_with("_cancelled"));
+        if cancellation {
+            let parse = |bytes: &[u8]| {
+                serde_json::from_slice::<serde_json::Value>(bytes)
+                    .map_err(|_| Error::Invalid("malformed return cancellation"))
+            };
+            let root = parse(&fact.body)?;
+            let control = &root["effect"]["control"];
+            let parent = &notices[progress - 1];
+            let decision = parse(&parent.body)?;
+            let returned = parse(&notices[progress - 2].body)?;
+            if control["action"] != "session.consult.return"
+                || control["cancellation"]["principal"].as_i64() != Some(parent.actor_k)
+                || control["cancellation"]["progress"] != decision
+                || decision["state"] != "cancelled"
+                || decision["command"] != "session.consult"
+                || returned["command"] != "session.consult.return"
+                || returned["state"] != "completed"
+                || returned["record"] != root["effect"]["record"]
+                || decision["cancelled_by"][0] != returned["record"]
+                || decision["record"] != returned["result"]["consultation_record_id"]
+            {
+                return Err(Error::Invalid("crossed return cancellation"));
+            }
+        }
+        let history = History::required(fact)?;
+        History::verify(None, fact)?;
+        let native_message = if let Some(history) = history.as_ref() {
+            let [message] = notices else {
+                return Err(Error::Invalid("missing native history"));
+            };
+            History::verify(Some(history), message)?
+        } else {
+            false
+        };
+        let paired_effect = application
+            && matches!(
+                fact.subject_kind,
+                crate::session_journal::SUBJECT_ARTIFACT
+                    | crate::session_journal::SUBJECT_ARTIFACT_RANGE
+                    | crate::session_journal::SUBJECT_MESSAGE
+            )
+            && notices.len() == 1
+            && notices[0].subject_kind == SUBJECT_TASK_EFFECT;
+        // Enrollment reserves both caller-selected names together. These
+        // private sibling facts have one issuer, intent and enrollment.
+        let enrollment = application
+            && fact.subject_kind == crate::session_journal::SUBJECT_PROVISIONING
+            && fact.revision == Some(1)
+            && notices.len() == 1
+            && notices[0].subject_kind == fact.subject_kind
+            && notices[0].revision == Some(1)
+            && notices[0].deliveries.is_empty()
+            && fact.body.starts_with(b"{\"enrollment\":")
+            && notices[0].body.starts_with(b"{\"enrollment\":");
+        // One authenticated incoming provider scan may observe several
+        // resources in the same room. No caller, timestamp or room mixing.
+        let imports = application
+            && fact.subject_kind == crate::session_journal::SUBJECT_PROVIDER_EFFECT
+            && fact.revision == Some(1)
+            && mutation_id.starts_with("voice_pvoice_")
+            && !fact.deliveries.is_empty()
+            && facts.len() <= crate::session_journal::MAX_FACTS
+            && facts
+                .iter()
+                .map(|entry| entry.subject_k)
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == facts.len();
+        if application {
+            if !imports
+                && !enrollment
+                && !custody
+                && !paired_effect
+                && !native_message
+                && !notices.is_empty()
+                && fact.subject_kind != crate::session_journal::SUBJECT_MEMBERSHIP
+            {
+                return Err(Error::Invalid("unexpected application notices"));
+            }
+        } else if progress > 2 + usize::from(cancellation)
+            || (roles != 0 && (roles != 2 || progress == 0))
+        {
+            return Err(Error::Invalid("movement progress overflow"));
+        }
+        for (index, notice) in notices.iter().enumerate() {
+            let Phase::Immediate {
+                mutation_id: id, ..
+            } = &notice.phase
+            else {
+                return Err(Error::Invalid("missing progress original"));
+            };
+            if custody {
+                if !id.starts_with("custody_")
+                    || notice.tenant_k != fact.tenant_k
+                    || notice.actor_k != fact.actor_k
+                    || notice.conversation_k != fact.conversation_k
+                    || notice.revision != Some(1)
+                    || notice.session_k.is_some()
+                    || !notice.deliveries.is_empty()
+                {
+                    return Err(Error::Invalid("crossed native custody"));
+                }
+                names.push(Name::new(notice.tenant_k, notice.actor_k, id.as_bytes()));
+                continue;
+            }
+            let scope = if native_message {
+                true
+            } else if imports {
+                notice.subject_kind == fact.subject_kind
+                    && notice.revision == Some(1)
+                    && id.starts_with("voice_pvoice_")
+                    && !notice.deliveries.is_empty()
+                    && notice.deliveries.len() <= 256
+            } else if enrollment {
+                id != mutation_id
+                    && matches!((&fact.phase,&notice.phase),
+                    (Phase::Immediate{digest:a,..},Phase::Immediate{digest:b,..}) if a==b)
+            } else if paired_effect {
+                id.starts_with("task_effect_")
+                    && notice.deliveries.is_empty()
+                    && notice.revision == Some(1)
+            } else if application {
+                notice.subject_kind == crate::session_journal::SUBJECT_HISTORY_SOURCE
+                    && id.starts_with("share_source_")
+                    && !notice.deliveries.is_empty()
+                    && notice.deliveries == notices[0].deliveries
+                    && notice.revision == fact.revision
+                    && notice
+                        .deliveries
+                        .iter()
+                        .all(|target| fact.deliveries.contains(target))
+            } else if index < progress {
+                id.starts_with("topology_progress_")
+                    && notice.deliveries.len() == 1
+                    && notice.deliveries[0].recipient_k == notice.actor_k
+                    && id.ends_with("_cancelled") == (cancellation && index + 1 == progress)
+            } else {
+                notice.subject_kind == crate::session_journal::SUBJECT_ROLE_CHANGE
+                    && id.starts_with("topology_role_")
+                    && !notice.deliveries.is_empty()
+                    && notice.deliveries == notices[progress].deliveries
+                    && notice.revision == notices[progress].revision
+            };
+            if !scope
+                || (!imports && notice.subject_k != fact.subject_k)
+                || notice.session_k != fact.session_k
+                || notice.tenant_k != fact.tenant_k
+                || (notice.actor_k != fact.actor_k && !(cancellation && index + 1 == progress))
+                || notice.conversation_k != fact.conversation_k
+                || notice.occurred_ms != fact.occurred_ms
+                || notice
+                    .deliveries
+                    .iter()
+                    .any(|d| d.membership_epoch.is_none() || d.projection != 1)
+            {
+                return Err(Error::Invalid("unbound movement progress"));
+            }
+            names.push(Name::new(fact.tenant_k, notice.actor_k, id.as_bytes()));
         }
         let wake = self.movement_wake()?;
         let sequence = self.sequence().clone();
@@ -190,13 +537,13 @@ impl Durable {
             (head.high, head.ordinary)
         };
         // STORE_DISJOINT in the fact INSERT checks both operation owners.
-        let (seq, _) = append(tx, high, std::slice::from_ref(fact), true, ordinary)?;
+        let (seq, _) = append(tx, high, facts, true, ordinary)?;
         tx.claim
             .set(Claim {
                 wake,
                 sequence,
                 seq: seq[0],
-                name: Name::new(fact.tenant_k, fact.actor_k, mutation_id.as_bytes()),
+                names,
             })
             .map_err(|_| Error::Invalid("reused movement transaction"))
     }

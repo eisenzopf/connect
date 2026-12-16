@@ -10,14 +10,16 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Member {
     pub principal: PrincipalKey,
     pub participant: String,
     pub epoch: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Origin {
     pub invitation_id: String,
     pub issuer: Member,
@@ -25,7 +27,8 @@ pub struct Origin {
     pub revision: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Target {
     pub member: Member,
     pub source: Origin,
@@ -50,7 +53,8 @@ pub struct Reason {
     pub at: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum Action {
     Issue {
         invitation_id: String,
@@ -67,7 +71,8 @@ pub enum Action {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Original {
     pub conversation: ConversationKey,
     pub session: SessionKey,
@@ -77,7 +82,8 @@ pub struct Original {
     pub digest: [u8; 32],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     pub original: Original,
     pub conversation_revision: u64,
@@ -92,6 +98,8 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub operation: OperationRecord,
+    /// The directory revision the original command used, never the current value.
+    pub conversation_revision: u64,
     pub actor: Member,
     pub audience: Vec<Member>,
     pub revision: u64,

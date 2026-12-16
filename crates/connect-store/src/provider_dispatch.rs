@@ -1,4 +1,5 @@
 //! Current, single-use provider dispatch and owned transport custody.
+use crate::messages::journal::providers as installed;
 use crate::{
     identity::actor_from_connection, AuthorityGuardSet, AuthorityMode, AuthorityScope,
     AuthorityWait, ProviderJob, ProviderWorkerOwnership, Store,
@@ -44,7 +45,18 @@ fn authorization(
     {
         return Err(Error::forbidden());
     }
-    let (runtime,token,previous,admitted):(String,String,Option<String>,bool)=c.query_row("SELECT runtime_id,claim_token,previous_chat_id,admitted FROM provider_dispatch WHERE job_id=?1", [&job.id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let source = installed::job(c, &job.id)?;
+    let (runtime, token, previous, admitted) = if let Some(v) = source.as_ref() {
+        let claim = v.claim.as_ref().ok_or_else(Error::forbidden)?;
+        (
+            claim.runtime.clone(),
+            claim.token.clone(),
+            claim.previous.clone(),
+            v.admitted,
+        )
+    } else {
+        c.query_row("SELECT runtime_id,claim_token,previous_chat_id,admitted FROM provider_dispatch WHERE job_id=?1", [&job.id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
+    };
     if runtime != store.runtime_epoch()
         || job.claim_token.as_deref() != Some(&token)
         || previous != job.previous_chat_id
@@ -55,31 +67,42 @@ fn authorization(
             "Dispatch was already admitted or belongs to another claim",
         ));
     }
-    crate::tasks::authorize_effect_link(c, "provider_job", &job.id, crate::now())?;
+    let task_deadline =
+        crate::tasks::effect_link_deadline(c, "provider_job", &job.id, crate::now())?;
     crate::connector_registry::require_operation(
         c,
         &actual.route.connector,
         connect_connector_api::manifest::ConnectorOperation::MessageSend,
     )?;
-    let credential: String = c
-        .query_row(
+    let credential: String = if let Some(v) = source.as_ref() {
+        v.credential.clone()
+    } else {
+        c.query_row(
             "SELECT credential_id FROM provider_jobs WHERE id=?1",
             [&job.id],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     let actor = actor_from_connection(c, &credential)?;
     let delegate = actor_from_connection(c, &actual.route.credential_id)?;
     let mut expires_at = actor.expires_at.min(delegate.expires_at);
     let policy =
         crate::provider_chat_context::authority_policy(store, c, &credential, &actual.route)?;
-    let saved: String = c
-        .query_row(
+    let saved: String = if let Some(v) = source.as_ref() {
+        v.claim
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .policy
+            .clone()
+    } else {
+        c.query_row(
             "SELECT authority_policy FROM provider_jobs WHERE id=?1",
             [&job.id],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     if saved != policy {
         return Err(Error::forbidden());
     }
@@ -91,14 +114,12 @@ fn authorization(
         let selected = HostContext::decode(raw, 512 * 1024).map_err(|_| Error::forbidden())?;
         let current = match &selected {
             HostContext::Conversation(view) => {
-                let view = crate::context::view_for_scope_at(
+                let view = installed::selection(
                     store,
                     c,
                     &actor,
                     &job.route.conversation_id,
-                    1000,
-                    Some(&delegate.identity_id),
-                    Some(&delegate),
+                    &delegate,
                     Some(view.watermark),
                 )?;
                 serde_json::to_value(view).map_err(|_| Error::storage())?
@@ -128,10 +149,9 @@ fn authorization(
     } else {
         Vec::new()
     };
-    let task_deadline:Option<i64>=c.query_row("SELECT MIN(bound) FROM (SELECT t.expires_at bound FROM task_effect_links l JOIN task_effects e ON e.id=l.effect_id JOIN tasks t ON t.id=e.task_id WHERE l.kind='provider_job' AND l.resource_id=?1 UNION ALL SELECT g.expires_at FROM task_effect_links l JOIN task_effect_authority a ON a.effect_id=l.effect_id JOIN task_grants g ON g.id=a.grant_id WHERE l.kind='provider_job' AND l.resource_id=?1 UNION ALL SELECT k.expires_at FROM task_effect_links l JOIN task_effect_authority a ON a.effect_id=l.effect_id JOIN credentials k ON k.id=a.credential_id WHERE l.kind='provider_job' AND l.resource_id=?1 UNION ALL SELECT k.expires_at FROM task_effect_links l JOIN task_effects e ON e.id=l.effect_id JOIN tasks t ON t.id=e.task_id JOIN credentials k ON k.id=t.credential_id WHERE l.kind='provider_job' AND l.resource_id=?1)",[&job.id],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if let Some(deadline) = task_deadline {
-        expires_at = expires_at.min(deadline);
-    }
+    // Task definition admission bounds the task expiry by the backing
+    // credential. The same authority lookup already includes its grant.
+    expires_at = expires_at.min(task_deadline);
     if store.connector(&job.route.connector)?.sms {
         let sender = job.route.source.as_deref().unwrap_or_default();
         let selected = crate::tasks::task_sms_decision(
@@ -223,17 +243,25 @@ impl Store {
             .ok_or_else(Error::forbidden)?
             .min(MAX_ATTEMPT);
         let deadline = Instant::now() + duration;
-        if tx
-            .execute(
-                "UPDATE provider_dispatch SET admitted=1 WHERE job_id=?1 AND admitted=0",
-                [&job.id],
-            )
-            .map_err(|_| Error::storage())?
-            != 1
-        {
-            return Err(Error::forbidden());
+        if let Some(j) = installed::job(&tx, &job.id)? {
+            let mut p = j.next("sending")?;
+            p.admit = true;
+            let tx = crate::artifacts::Transaction::new(self, tx);
+            installed::stage(&tx, self, p, current.expires_at)?;
+            tx.commit()?;
+        } else {
+            if tx
+                .execute(
+                    "UPDATE provider_dispatch SET admitted=1 WHERE job_id=?1 AND admitted=0",
+                    [&job.id],
+                )
+                .map_err(|_| Error::storage())?
+                != 1
+            {
+                return Err(Error::forbidden());
+            }
+            tx.commit().map_err(|_| Error::storage())?;
         }
-        tx.commit().map_err(|_| Error::storage())?;
         Ok(DispatchPermit::from_host(Arc::new(Custody {
             _scopes: scopes,
             role: role.clone(),
@@ -258,6 +286,19 @@ impl Store {
             crate::authority_admission::runtime::PROVIDER_JOB,
             &[&job.id],
         )?;
+        if let Some(j) = installed::job(&tx, &job.id)? {
+            let claim = j.claim.as_ref().ok_or_else(Error::forbidden)?;
+            if j.state != "sending"
+                || j.admitted
+                || claim.runtime != self.runtime_epoch()
+                || job.claim_token.as_deref() != Some(claim.token.as_str())
+            {
+                return Err(Error::forbidden());
+            }
+            let tx = crate::artifacts::Transaction::new(self, tx);
+            installed::stage(&tx, self, j.next("cancelled")?, i64::MAX)?;
+            return tx.commit();
+        }
         let count=tx.execute("UPDATE provider_jobs SET state='cancelled' WHERE id=?1 AND state='sending' AND EXISTS(SELECT 1 FROM provider_dispatch d WHERE d.job_id=provider_jobs.id AND d.runtime_id=?2 AND d.claim_token=?3 AND d.admitted=0)",params![job.id,self.runtime_epoch(),job.claim_token]).map_err(|_|Error::storage())?;
         if count != 1 {
             return Err(Error::forbidden());

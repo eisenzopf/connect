@@ -166,7 +166,7 @@ fn validate_with_expiry(
     let audience: Vec<(String, String, u64)> =
         serde_json::from_str(audience).map_err(|_| Error::storage())?;
     let (candidate, primary, session, kind): (String,String,String,String)=c.query_row(
-        "SELECT l.connection_id,l.primary_connection_id,v.session_id,l.candidate_kind FROM consultation_candidate_bindings l JOIN connections v ON v.id=l.primary_connection_id WHERE l.operation_record_id=?1",
+        "SELECT l.connection_id,l.primary_connection_id,v.session_id,l.candidate_kind FROM consultation_candidate_bindings l JOIN current_native_connections v ON v.id=l.primary_connection_id WHERE l.operation_record_id=?1",
         [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
     ).map_err(|_|Error::storage())?;
     let live = crate::runtime_membership::adapters::live(c, &session)?;
@@ -266,28 +266,81 @@ fn validate_with_expiry(
         if crate::session_media::fenced(c, &conversation)? {
             return Err(Error::forbidden());
         }
-        let current:Option<(String,i64,i64,Vec<u8>,String)>=c.prepare_cached("SELECT v.identity_id,k.expires_at,key.expires_at,key.public_key,k.id FROM connections v
-             JOIN connection_offers mapping ON mapping.connection_id=v.id
-             JOIN native_connection_lifetimes life ON life.connection_id=v.id AND life.generation=v.generation AND life.runtime_epoch=v.observed_runtime_id AND life.retired=0
-             JOIN native_admission_sources n ON n.operation_record_id=life.operation_record_id
-             JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed'
-             JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed'
-             JOIN credentials k ON k.id=n.credential_id AND k.identity_id=v.identity_id AND k.revoked=0 AND k.expires_at>?8
-             JOIN peer_signing_keys key ON key.key_id=n.key_id AND key.identity_id=v.identity_id AND key.device_id=n.device_id AND key.revoked=0 AND key.not_before<=?8 AND key.expires_at>?8
-             JOIN credential_signing_keys binding ON binding.credential_id=k.id AND binding.key_id=key.key_id
-             JOIN endpoints ep ON ep.id=v.endpoint_id AND ep.device_id=n.device_id AND ep.identity_id=v.identity_id AND ep.verification_state='verified'
-             JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0
-             JOIN participants p ON p.participant_id=v.participant_id AND p.identity_id=v.identity_id AND p.membership_epoch=v.membership_epoch AND p.active=1
+        let endpoint = crate::operations::application::installed(c)
+            .map(|o| o.resources.endpoint(&original.endpoint_id))
+            .transpose()?
+            .flatten();
+        let (identity, credential_expiry, key_expiry, public_key, credential) = if let Some(ep) =
+            endpoint
+        {
+            let device = &ep.device;
+            if !ep.verified()
+                || device.spec.id != original.device_id
+                || device.spec.kind != original.device_kind
+                || device.spec.platform != original.device_platform
+                || (purpose.media() && !ep.capabilities.iter().any(|cap| cap == "audio"))
+            {
+                return Err(Error::forbidden());
+            }
+            let (identity,credential):(String,String)=c.prepare_cached("SELECT v.identity_id,n.credential_id FROM current_native_connections v
+             JOIN current_native_offers mapping ON mapping.connection_id=v.id
+             JOIN current_native_lifetimes life ON life.connection_id=v.id AND life.generation=v.generation AND life.runtime_epoch=v.observed_runtime_id AND life.retired=0
+             JOIN current_native_sources n ON n.operation_record_id=life.operation_record_id
+             JOIN current_native_operations o ON o.record_id=n.operation_record_id AND o.state='completed'
+             JOIN current_native_effects e ON e.id=n.effect_id AND e.state='confirmed'
+             JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id AND p.identity_id=v.identity_id AND p.membership_epoch=v.membership_epoch AND p.active=1
              JOIN identities i ON i.id=p.identity_id AND i.revoked=0
              JOIN conversations room ON room.id=p.conversation_id AND room.closed=0
              WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND mapping.runtime_connection_id=?5 AND v.observed_runtime_id=?6 AND v.session_id=?7 AND v.state IN ('ready','active')
-             AND (n.credential_id=?9 OR EXISTS(SELECT 1 FROM native_original_admission_sources original WHERE original.operation_record_id=n.operation_record_id AND original.attempt_runtime=n.attempt_runtime AND original.credential_id=?9) OR EXISTS(SELECT 1 FROM native_media_credential_bindings prior WHERE prior.parent_record_id=n.operation_record_id AND prior.runtime_epoch=n.attempt_runtime AND prior.state='applied' AND prior.credential_id=?9)) AND n.key_id=?10 AND ep.id=?11 AND ep.device_id=?12 AND d.kind=?13 AND d.platform=?14 AND key.algorithm=?15
+             AND (n.credential_id=?8 OR EXISTS(SELECT 1 FROM current_native_original_sources original WHERE original.operation_record_id=n.operation_record_id AND original.attempt_runtime=n.attempt_runtime AND original.credential_id=?8) OR EXISTS(SELECT 1 FROM current_native_rotations prior WHERE prior.parent_record_id=n.operation_record_id AND prior.runtime_epoch=n.attempt_runtime AND prior.state='applied' AND prior.credential_id=?8)) AND n.key_id=?9 AND v.endpoint_id=?10 AND n.device_id=?11 AND p.conversation_id=?12")
+                .map_err(|_|Error::storage())?.query_row(
+                params![original.connection_id,original.generation,original.participant_id,original.membership_epoch,
+                    original.runtime_connection_id,store.runtime_epoch(),session,original.credential_id,original.key_id,
+                    original.endpoint_id,original.device_id,conversation],|r|Ok((r.get(0)?,r.get(1)?)))
+                .optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+            let key = crate::peer_credentials::peer_signing_key(
+                c,
+                &credential,
+                &device.tenant,
+                &original.key_id,
+                &original.key_algorithm,
+            )?;
+            if identity != device.identity
+                || key.identity_id != identity
+                || key.device_id != device.spec.id
+            {
+                return Err(Error::forbidden());
+            }
+            (
+                identity,
+                i64::MAX,
+                key.expires_at,
+                key.public_key,
+                credential,
+            )
+        } else {
+            let current:Option<(String,i64,i64,Vec<u8>,String)>=c.prepare_cached("SELECT v.identity_id,k.expires_at,key.expires_at,key.public_key,k.id FROM current_native_connections v
+             JOIN current_native_offers mapping ON mapping.connection_id=v.id
+             JOIN current_native_lifetimes life ON life.connection_id=v.id AND life.generation=v.generation AND life.runtime_epoch=v.observed_runtime_id AND life.retired=0
+             JOIN current_native_sources n ON n.operation_record_id=life.operation_record_id
+             JOIN current_native_operations o ON o.record_id=n.operation_record_id AND o.state='completed'
+             JOIN current_native_effects e ON e.id=n.effect_id AND e.state='confirmed'
+             JOIN credentials k ON k.id=n.credential_id AND k.identity_id=v.identity_id AND k.revoked=0 AND k.expires_at>?8
+             JOIN peer_signing_keys key ON key.key_id=n.key_id AND key.identity_id=v.identity_id AND key.device_id=n.device_id AND key.revoked=0 AND key.not_before<=?8 AND key.expires_at>?8
+             JOIN issued_signing_bindings binding ON binding.credential_id=k.id AND binding.key_id=key.key_id
+             JOIN endpoints ep ON ep.id=v.endpoint_id AND ep.device_id=n.device_id AND ep.identity_id=v.identity_id AND ep.verification_state='verified'
+             JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0
+             JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id AND p.identity_id=v.identity_id AND p.membership_epoch=v.membership_epoch AND p.active=1
+             JOIN identities i ON i.id=p.identity_id AND i.revoked=0
+             JOIN conversations room ON room.id=p.conversation_id AND room.closed=0
+             WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND mapping.runtime_connection_id=?5 AND v.observed_runtime_id=?6 AND v.session_id=?7 AND v.state IN ('ready','active')
+             AND (n.credential_id=?9 OR EXISTS(SELECT 1 FROM current_native_original_sources original WHERE original.operation_record_id=n.operation_record_id AND original.attempt_runtime=n.attempt_runtime AND original.credential_id=?9) OR EXISTS(SELECT 1 FROM current_native_rotations prior WHERE prior.parent_record_id=n.operation_record_id AND prior.runtime_epoch=n.attempt_runtime AND prior.state='applied' AND prior.credential_id=?9)) AND n.key_id=?10 AND ep.id=?11 AND ep.device_id=?12 AND d.kind=?13 AND d.platform=?14 AND key.algorithm=?15
              AND (?16=0 OR EXISTS(SELECT 1 FROM json_each(ep.capabilities_json) WHERE value='audio')) AND p.conversation_id=?17").map_err(|_|Error::storage())?.query_row(
             params![original.connection_id,original.generation,original.participant_id,original.membership_epoch,original.runtime_connection_id,store.runtime_epoch(),session,crate::now(),original.credential_id,original.key_id,original.endpoint_id,original.device_id,original.device_kind,original.device_platform,original.key_algorithm,purpose.media(),conversation],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
         ).optional().map_err(|_|Error::storage())?;
-        let (identity, credential_expiry, key_expiry, public_key, credential) =
-            current.ok_or_else(Error::forbidden)?;
+            current.ok_or_else(Error::forbidden)?
+        };
         let appearance = crate::runtime_membership::adapters::require(
             c,
             &session,
@@ -300,6 +353,10 @@ fn validate_with_expiry(
             return Err(Error::forbidden());
         }
         let actor = crate::identity::actor_from_connection(c, &credential)?;
+        if actor.identity_id != identity {
+            return Err(Error::forbidden());
+        }
+        expires_at = expires_at.min(actor.expires_at);
         if purpose.media() {
             actor.require("connection.offer")?;
         }
@@ -438,7 +495,7 @@ fn current_with_expiry(
     sip_expiry: SipExpiry,
 ) -> Result<Option<Established>> {
     let row:Option<(String,String,String,Option<i64>)>=c.query_row(
-        "SELECT runtime_epoch,selection_json,audience_json,restored_at FROM native_private_lifetimes WHERE operation_record_id=?1",
+        "SELECT runtime_epoch,selection_json,audience_json,restored_at FROM confirmed_private_lifetimes WHERE operation_record_id=?1",
         [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
     ).optional().map_err(|_|Error::storage())?;
     let Some((runtime, selection, audience, restored)) = row else {
@@ -464,7 +521,7 @@ pub(crate) fn require_provider(
     audience: &str,
     current: &mut Established,
 ) -> Result<()> {
-    let ai:bool=c.query_row("SELECT p.kind='ai' OR i.kind='ai' FROM connections v JOIN participants p ON p.participant_id=v.participant_id JOIN identities i ON i.id=v.identity_id WHERE v.id=?1",[&current.candidate],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let ai:bool=c.query_row("SELECT p.kind='ai' OR i.kind='ai' FROM current_native_connections v JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id JOIN identities i ON i.id=v.identity_id WHERE v.id=?1",[&current.candidate],|r|r.get(0)).map_err(|_|Error::storage())?;
     if ai {
         let expiry = crate::private_provider::ready_until(c, store, record, selection, audience)?
             .ok_or_else(Error::forbidden)?;

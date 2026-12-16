@@ -1,6 +1,7 @@
 //! Cooperative, owned cross-process authority fences. No SQLite mutex is held
 //! while waiting or across a handler/network await. Locks are advisory: every
 //! supported Store authority writer must participate in this protocol.
+mod bounded_unlock;
 mod diagnostics;
 #[cfg(any(test, feature = "test-support"))]
 mod raw_probe;
@@ -136,7 +137,6 @@ pub struct AuthorityWait {
     cancelled: Arc<AtomicBool>,
     /// Signals this wait is blocked on, so `cancel` can wake it.
     parked: Arc<std::sync::Mutex<Vec<Arc<crate::wake::Signal>>>>,
-    poll_interval: Duration,
     kernel_release: bool,
     projection_diagnostic: bool,
     #[cfg(feature = "test-support")]
@@ -163,7 +163,6 @@ impl AuthorityWait {
             deadline: Instant::now() + timeout.min(MAX_WAIT),
             cancelled: Arc::new(AtomicBool::new(false)),
             parked: Arc::default(),
-            poll_interval: Duration::from_millis(2),
             kernel_release: false,
             projection_diagnostic: false,
             #[cfg(feature = "test-support")]
@@ -184,56 +183,45 @@ impl AuthorityWait {
                 .min(Instant::now().checked_add(timeout).unwrap_or(self.deadline)),
             cancelled: self.cancelled.clone(),
             parked: self.parked.clone(),
-            poll_interval: self.poll_interval,
             kernel_release: self.kernel_release,
             projection_diagnostic: self.projection_diagnostic,
             #[cfg(feature = "test-support")]
             read_wait_signal: self.read_wait_signal.clone(),
         }
     }
-    /// A short metadata drain needs finer polling than an ordinary command.
-    /// This changes neither the original deadline nor its cancellation owner.
-    pub(crate) fn poll_every(mut self, interval: Duration) -> Self {
-        self.poll_interval = interval.clamp(Duration::from_micros(50), Duration::from_millis(2));
+    /// Contended movement admissions wait for the actual kernel lock or the
+    /// caller's original cancellation/deadline, including across processes.
+    pub(crate) fn on_unlock(mut self) -> Self {
+        self.kernel_release = false;
         self
     }
     pub(crate) fn observe_projection(mut self) -> Self {
         self.projection_diagnostic = true;
         self
     }
-    /// Test helper: sleep one poll interval within the deadline.
+    /// Test helper for controlled contention at the original deadline.
     #[cfg(test)]
     pub(crate) fn pause(&self) -> Result<()> {
         self.check()?;
         std::thread::sleep(
-            self.poll_interval
-                .min(self.deadline.saturating_duration_since(Instant::now())),
+            Duration::from_millis(2).min(self.deadline.saturating_duration_since(Instant::now())),
         );
         self.check()
     }
     /// After a busy nonblocking attempt: block until `signal` reports a
     /// release after `seen`, this wait is cancelled, or its deadline passes
-    /// (then `authority-busy`). `cross_process` bounds one block by the poll
-    /// interval for a holder in another process, which cannot notify.
+    /// and the call becomes busy. Kernel waiters report their own release.
     #[track_caller]
-    pub(crate) fn block(
-        &self,
-        signal: &Arc<crate::wake::Signal>,
-        seen: u64,
-        cross_process: bool,
-    ) -> Result<()> {
+    pub(crate) fn block(&self, signal: &Arc<crate::wake::Signal>, seen: u64) -> Result<()> {
         self.check()?;
         #[cfg(feature = "test-support")]
         let began = Instant::now();
         if let Ok(mut parked) = self.parked.lock() {
             parked.push(signal.clone());
         }
-        signal.wait_past(
-            seen,
-            self.deadline,
-            cross_process.then_some(self.poll_interval),
-            || self.cancelled.load(Ordering::Acquire),
-        );
+        signal.wait_past(seen, self.deadline, || {
+            self.cancelled.load(Ordering::Acquire)
+        });
         if let Ok(mut parked) = self.parked.lock() {
             if let Some(index) = parked.iter().position(|one| Arc::ptr_eq(one, signal)) {
                 parked.swap_remove(index);
@@ -1043,7 +1031,7 @@ impl Manager {
                     self.observe_file_identity(_name, _stage + 2);
                     // Every guard of this map notifies when released.
                     match wait {
-                        Some(wait) => wait.block(&self.file_identities.released, seen, false)?,
+                        Some(wait) => wait.block(&self.file_identities.released, seen)?,
                         None => return Err(authority_busy()),
                     }
                 }
@@ -1285,28 +1273,24 @@ fn lock_admission(
     if mode == AuthorityMode::Write {
         return lock_with(file, wait);
     }
-    loop {
-        if let Some((wait, _)) = wait {
-            wait.check()?;
+    if let Some((wait, _)) = wait {
+        wait.check()?;
+    }
+    match FileExt::try_lock_shared(file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            let Some((wait, _)) = wait else {
+                return Err(authority_busy());
+            };
+            #[cfg(test)]
+            observe_waited_lock();
+            #[cfg(feature = "test-support")]
+            if let Some(signal) = &wait.read_wait_signal {
+                signal.notify();
+            }
+            bounded_unlock::acquire(file, AuthorityMode::Read, wait)
         }
-        let seen = wait.map(|(_, released)| released.seen());
-        match FileExt::try_lock_shared(file) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => match wait {
-                Some((wait, released)) => {
-                    #[cfg(test)]
-                    observe_waited_lock();
-                    #[cfg(feature = "test-support")]
-                    if let Some(signal) = &wait.read_wait_signal {
-                        signal.notify();
-                    }
-                    // The holder may be another process, which cannot notify.
-                    wait.block(released, seen.unwrap_or_default(), true)?;
-                }
-                None => return Err(authority_busy()),
-            },
-            Err(_) => return Err(Error::new("authority-unavailable", "Authority lock failed")),
-        }
+        Err(_) => Err(Error::new("authority-unavailable", "Authority lock failed")),
     }
 }
 fn lock_with(file: &File, wait: Option<(&AuthorityWait, &Arc<crate::wake::Signal>)>) -> Result<()> {
@@ -1326,20 +1310,16 @@ fn lock_with(file: &File, wait: Option<(&AuthorityWait, &Arc<crate::wake::Signal
         }
     })
 }
-fn lock(file: &File, wait: &AuthorityWait, released: &Arc<crate::wake::Signal>) -> Result<()> {
-    loop {
-        wait.check()?;
-        let seen = released.seen();
-        match FileExt::try_lock_exclusive(file) {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                #[cfg(test)]
-                observe_waited_lock();
-                // The holder may be another process, which cannot notify.
-                wait.block(released, seen, true)?;
-            }
-            Err(_) => return Err(Error::new("authority-unavailable", "Authority lock failed")),
+fn lock(file: &File, wait: &AuthorityWait, _released: &Arc<crate::wake::Signal>) -> Result<()> {
+    wait.check()?;
+    match FileExt::try_lock_exclusive(file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            #[cfg(test)]
+            observe_waited_lock();
+            bounded_unlock::acquire(file, AuthorityMode::Write, wait)
         }
+        Err(_) => Err(Error::new("authority-unavailable", "Authority lock failed")),
     }
 }
 fn opaque(secret: &[u8], domain: &[u8], id: &[u8]) -> Result<String> {

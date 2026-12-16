@@ -82,6 +82,7 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
         let timestamp = clock.read();
         let (actor, task) = admission::authorize(&tx, invocation, request, timestamp)?;
         let result = match &request.command {

@@ -81,15 +81,18 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let linked: bool = c
-            .query_row(
+        let linked: bool = if let Some(index) = crate::tasks::effect_journal::installed(c) {
+            crate::tasks::effect_journal::owned(&index, session_id, &task.id)?
+        } else {
+            c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM task_effect_links l
                  JOIN task_effects e ON e.id=l.effect_id
                  WHERE l.kind='session' AND l.resource_id=?1 AND e.task_id=?2)",
                 params![session_id, task.id],
                 |r| r.get(0),
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if !linked {
             return Err(Error::forbidden());
         }

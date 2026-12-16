@@ -56,6 +56,12 @@ impl Store {
         })?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
+        let index = journal::index(&c);
+        let claims = index
+            .as_ref()
+            .map(|i| i.resources.writer.lock())
+            .transpose()
+            .map_err(|_| Error::storage())?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -68,7 +74,18 @@ impl Store {
         let intent = crate::provisioning::canonical_json(
             &serde_json::json!({"enrollment_id":enrollment_id}),
         )?;
-        let existing:Option<(String,String,String,bool)>=tx.query_row("SELECT command_type,digest,state,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+        let mut proofs = vec![];
+        let recorded = journal::recorded_revoke(&tx, &actor, &row, operation_id, &intent)?;
+        let existing: Option<(String, String, String, bool)> = if recorded {
+            Some((
+                "enrollment.revoke".into(),
+                digest(&intent),
+                "completed".into(),
+                false,
+            ))
+        } else {
+            tx.query_row("SELECT command_type,digest,state,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?
+        };
         if let Some((kind, old_digest, state, tombstoned)) = existing {
             if kind != "enrollment.revoke" || old_digest != digest(&intent) {
                 return Err(conflict());
@@ -80,54 +97,74 @@ impl Store {
                 return Err(conflict());
             }
         } else {
-            let count: u64 = tx
-                .query_row(
-                    "SELECT (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            if count >= self.limits.operation_receipts {
+            if !crate::tasks::budget::receipts(&tx, self.limits.operation_receipts, 1)? {
                 return Err(capacity());
             }
-            if let Some(credential) = &row.credential {
-                tx.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [credential])
-                    .map_err(|_| Error::storage())?;
-                let changed=tx.execute("UPDATE peer_signing_keys SET revoked=1,revision=revision+1 WHERE key_id=?1 AND revoked=0 AND revision<9007199254740991",[&row.request.key_id]).map_err(|_|Error::storage())?;
-                let revoked: bool = tx
-                    .query_row(
-                        "SELECT revoked FROM peer_signing_keys WHERE key_id=?1",
-                        [&row.request.key_id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| Error::storage())?;
-                if changed == 0 && !revoked {
-                    return Err(conflict());
+            let managed = journal::installed(&tx)
+                && (row.state != "pending" || journal::checked(&tx, &row, false)?.is_some());
+            if managed {
+                proofs.push(journal::revoke(&tx, &actor, &row, operation_id, &intent)?)
+            }
+            let installed = index
+                .as_ref()
+                .map(|i| i.enrollment_rows.get(enrollment_id))
+                .transpose()?
+                .flatten()
+                .is_some();
+            if installed {
+                if !managed {
+                    return Err(Error::storage());
+                }
+                if let Some(id) = &row.credential {
+                    self.authority_writer_boundary.stage_credential_revoke(id)?;
+                    self.authority_writer_boundary
+                        .stage_provisioning("signing-key", &row.request.key_id)?;
                 }
             } else {
-                tx.execute("UPDATE operations SET state='cancelled',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND state='accepted'",params![tenant,row.issuer_identity,row.request.completion_operation_id,crate::now()]).map_err(|_|Error::storage())?;
+                if let Some(credential) = &row.credential {
+                    tx.execute(
+                        "UPDATE main.credentials SET revoked=1 WHERE id=?1",
+                        [credential],
+                    )
+                    .map_err(|_| Error::storage())?;
+                    let changed=tx.execute("UPDATE peer_signing_keys SET revoked=1,revision=revision+1 WHERE key_id=?1 AND revoked=0 AND revision<9007199254740991",[&row.request.key_id]).map_err(|_|Error::storage())?;
+                    let revoked: bool = tx
+                        .query_row(
+                            "SELECT revoked FROM peer_signing_keys WHERE key_id=?1",
+                            [&row.request.key_id],
+                            |r| r.get(0),
+                        )
+                        .map_err(|_| Error::storage())?;
+                    if changed == 0 && !revoked {
+                        return Err(conflict());
+                    }
+                } else if !managed {
+                    tx.execute("UPDATE operations SET state='cancelled',revision=revision+1,updated_at=?4 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND state='accepted'",params![tenant,row.issuer_identity,row.request.completion_operation_id,crate::now()]).map_err(|_|Error::storage())?;
+                }
+                tx.execute(
+                    "UPDATE client_enrollments SET state='revoked' WHERE id=?1",
+                    [enrollment_id],
+                )
+                .map_err(|_| Error::storage())?;
             }
-            tx.execute(
-                "UPDATE client_enrollments SET state='revoked' WHERE id=?1",
-                [enrollment_id],
-            )
-            .map_err(|_| Error::storage())?;
             let value = EnrollmentRevocation {
                 enrollment_id: enrollment_id.into(),
                 credential_id: row.credential.clone(),
                 revoked: true,
             };
-            journal(
-                &tx,
-                &actor,
-                &tenant,
-                operation_id,
-                "enrollment.revoke",
-                &intent,
-                "completed",
-                Some(serde_json::to_string(&value).map_err(|_| Error::storage())?),
-                actor.expires_at,
-            )?;
+            if !managed {
+                journal(
+                    &tx,
+                    &actor,
+                    &tenant,
+                    operation_id,
+                    "enrollment.revoke",
+                    &intent,
+                    "completed",
+                    Some(serde_json::to_string(&value).map_err(|_| Error::storage())?),
+                    actor.expires_at,
+                )?;
+            }
         }
         if actor.expires_at <= crate::now() {
             return Err(Error::unauthorized());
@@ -137,8 +174,12 @@ impl Store {
             credential_id: row.credential,
             revoked: true,
         };
-        tx.commit().map_err(|_| Error::storage())?;
+        journal::commit(self, tx, &actor, proofs, actor.expires_at)?;
+        if let Some(credential) = &value.credential_id {
+            crate::identity::direct::Directory::retire(&c, credential)?;
+        }
         let original_until = actor.expires_at;
+        drop(claims);
         drop(c);
         drop(authority);
         let authority = self.stable_authority(&wait, || {
@@ -162,7 +203,7 @@ impl Store {
             .iter()
             .map(AuthorityScope::read_scope)
             .collect::<Vec<_>>();
-        let recorded: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND command_type='enrollment.revoke' AND digest=?4 AND state='completed' AND tombstoned=0)",params![tenant,actor.identity_id,operation_id,digest(&intent)],|row|row.get(0)).map_err(|_|Error::storage())?;
+        let recorded: bool = journal::recorded_revoke(&tx,&actor,&current,operation_id,&intent)? || tx.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND command_type='enrollment.revoke' AND digest=?4 AND state='completed' AND tombstoned=0)",params![tenant,actor.identity_id,operation_id,digest(&intent)],|row|row.get(0)).map_err(|_|Error::storage())?;
         if !self.authority_covers(&authority, &scopes)
             || !recorded
             || current.state != "revoked"

@@ -124,10 +124,12 @@ fn footprint(table: &Table, row: &str, skip: &str) -> Result<String> {
     footprint_many(table, &[row], skip)
 }
 fn collision_predicate(connection: &Connection, table: &str) -> Result<String> {
+    // Runtime readers shadow selected tables with TEMP views. The persistent
+    // writer programs protect main, whose keys and indexes those views lack.
     let quoted = identifier(table)?;
     let mut keys = Vec::<Vec<String>>::new();
     let mut primary = connection
-        .prepare(&format!("PRAGMA table_info({quoted})"))
+        .prepare(&format!("PRAGMA main.table_info({quoted})"))
         .map_err(|_| Error::storage())?
         .query_map([], |r| Ok((r.get::<_, i64>(5)?, r.get::<_, String>(1)?)))
         .map_err(|_| Error::storage())?
@@ -139,7 +141,7 @@ fn collision_predicate(connection: &Connection, table: &str) -> Result<String> {
         keys.push(primary.into_iter().map(|(_, name)| name).collect());
     }
     let indexes = connection
-        .prepare(&format!("PRAGMA index_list({quoted})"))
+        .prepare(&format!("PRAGMA main.index_list({quoted})"))
         .map_err(|_| Error::storage())?
         .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))
         .map_err(|_| Error::storage())?
@@ -151,7 +153,7 @@ fn collision_predicate(connection: &Connection, table: &str) -> Result<String> {
             continue;
         }
         let columns = connection
-            .prepare(&format!("PRAGMA index_info({})", identifier(&index)?))
+            .prepare(&format!("PRAGMA main.index_info({})", identifier(&index)?))
             .map_err(|_| Error::storage())?
             .query_map([], |r| r.get::<_, Option<String>>(2))
             .map_err(|_| Error::storage())?
@@ -194,7 +196,7 @@ fn collision_predicate(connection: &Connection, table: &str) -> Result<String> {
 }
 fn same_original_key(connection: &Connection, table: &str) -> Result<String> {
     let columns = connection
-        .prepare(&format!("PRAGMA table_info({})", identifier(table)?))
+        .prepare(&format!("PRAGMA main.table_info({})", identifier(table)?))
         .map_err(|_| Error::storage())?
         .query_map([], |r| Ok((r.get::<_, i64>(5)?, r.get::<_, String>(1)?)))
         .map_err(|_| Error::storage())?
@@ -751,7 +753,7 @@ fn definitions(
         serde_json::from_str(include_str!("footprints.json")).map_err(|_| Error::storage())?;
     // connect-durable's tables share the file and are written only by that
     // crate: they are not Store tables and get no Store guard triggers.
-    let actual = connection.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'durable\\_%' ESCAPE '\\' ORDER BY name").map_err(|_| Error::storage())?
+    let actual = connection.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'durable\\_%' ESCAPE '\\' ORDER BY name").map_err(|_| Error::storage())?
         .query_map([], |r| r.get::<_, String>(0)).map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>().map_err(|_| Error::storage())?;
     if actual != map.all_tables.keys().cloned().collect::<Vec<_>>() {
@@ -761,7 +763,7 @@ fn definitions(
     for table in actual {
         let quoted = identifier(&table)?;
         let columns = connection
-            .prepare(&format!("PRAGMA table_info({quoted})"))
+            .prepare(&format!("PRAGMA main.table_info({quoted})"))
             .map_err(|_| Error::storage())?
             .query_map([], |r| r.get::<_, String>(1))
             .map_err(|_| Error::storage())?
@@ -1041,6 +1043,9 @@ fn definitions(
             ));
         }
     }
+    for (_, _, sql) in &mut definitions {
+        *sql = crate::membership::journal::parent_schema::bind_reads(sql);
+    }
     Ok(definitions)
 }
 #[cfg(test)]
@@ -1084,7 +1089,7 @@ pub(crate) fn validate(connection: &Connection) -> Result<()> {
 fn validate_programs(connection: &Connection, programs: &[(String, String, String)]) -> Result<()> {
     let count: usize = connection
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger' AND name GLOB 'connect_writer_*'",
+            "SELECT COUNT(*) FROM main.sqlite_schema WHERE type='trigger' AND name GLOB 'connect_writer_*'",
             [],
             |row| row.get(0),
         )
@@ -1095,7 +1100,7 @@ fn validate_programs(connection: &Connection, programs: &[(String, String, Strin
     for (name, table, expected) in programs {
         let actual: Option<String> = connection
             .query_row(
-                "SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?1 AND tbl_name=?2",
+                "SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=?1 AND tbl_name=?2",
                 [name, table],
                 |r| r.get(0),
             )

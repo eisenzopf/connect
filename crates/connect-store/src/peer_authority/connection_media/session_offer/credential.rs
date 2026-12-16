@@ -104,12 +104,13 @@ impl NativeMediaOrigin {
             None
         };
         let control = old.control.lock().map_err(|_| Error::storage())?;
-        if control.held.is_some() || old.revision()? != revision {
+        if control.ice.is_some() || control.held.is_some() || old.revision()? != revision {
             return Err(Error::forbidden());
         }
         let next = Arc::new(Active {
             record: old.record.clone(),
             ready_sequence: old.ready_sequence.clone(),
+            ready_streams: old.ready_streams.clone(),
             actor: meta.actor.clone(),
             signed,
             view: old.view.clone(),

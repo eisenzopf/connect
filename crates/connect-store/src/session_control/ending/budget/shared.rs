@@ -9,9 +9,15 @@ struct Usage {
 }
 
 impl Book {
-    // Only a permit miss in the ordered writer reaches these legacy counts.
     fn usage(&self, c: &Connection) -> durable::Result<Usage> {
-        let events = crate::tasks::budget::journal_usage(c).map_err(|_| durable::Error::Storage)?;
+        let usage = self.occupancy().map_err(|_| durable::Error::Storage)?;
+        let events = match usage {
+            Some((events, _)) => events,
+            // Bootstrap and a foreign writer epoch require reconstruction
+            // under the same exclusive writer interval as this reservation.
+            None if self.activated() => self.activate(c).map_err(|_| durable::Error::Storage)?.0,
+            None => crate::tasks::budget::journal_usage(c).map_err(|_| durable::Error::Storage)?,
+        };
         Ok(Usage { events })
     }
 }

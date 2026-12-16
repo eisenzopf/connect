@@ -128,7 +128,7 @@ pub(in super::super) fn private_facts(
     let mut expiry = i64::MAX;
     let mut principals = Vec::new();
     for source in private {
-        let original: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",params![origin.record_id(),source.participant_id(),source.membership_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let original: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",params![origin.record_id(),source.participant_id(),source.membership_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !original {
             return Err(Error::forbidden());
         }

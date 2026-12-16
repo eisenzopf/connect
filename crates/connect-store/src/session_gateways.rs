@@ -77,7 +77,36 @@ fn checked_endpoint(c: &Connection, policy: &InitialTelephonePolicy) -> Result<C
     ep.require("connection.offer")?;
     ep.require("session.accept")?;
     route.require("sip_dial")?;
-    let row:Option<(String,u64,String,String,String,Option<String>,String,String)>=c.query_row("SELECT e.identity_id,e.revision,e.transport,e.address,e.route_owner_id,e.secret_ref,e.capabilities_json,e.device_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.revoked=0 WHERE e.id=?1 AND e.verification_state='verified'",[&policy.endpoint_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_|Error::storage())?;
+    let row: Option<(
+        String,
+        u64,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+    )> = if let Some(e) = crate::operations::application::installed(c)
+        .map(|o| o.resources.endpoint(&policy.endpoint_id))
+        .transpose()?
+        .flatten()
+    {
+        if !e.verified() {
+            return Err(Error::forbidden());
+        }
+        Some((
+            e.device.identity,
+            e.revision,
+            e.transport.as_str().to_owned(),
+            e.address,
+            e.route_owner,
+            e.secret_ref,
+            serde_json::to_string(&e.capabilities).map_err(|_| Error::storage())?,
+            e.device.spec.id,
+        ))
+    } else {
+        c.query_row("SELECT e.identity_id,e.revision,e.transport,e.address,e.route_owner_id,e.secret_ref,e.capabilities_json,e.device_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.revoked=0 WHERE e.id=?1 AND e.verification_state='verified'",[&policy.endpoint_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).optional().map_err(|_|Error::storage())?
+    };
     let (identity, revision, transport, address, owner, secret, caps, device) =
         row.ok_or_else(Error::forbidden)?;
     let caps: Vec<String> = serde_json::from_str(&caps).map_err(|_| Error::storage())?;
@@ -204,7 +233,7 @@ impl Store {
         let mut invited = Vec::with_capacity(invitation.targets.len());
         for (pid, epoch) in &invitation.targets {
             let Some(identity)=crate::authority_facts::row(&c,
-                "SELECT identity_id FROM participants WHERE conversation_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND active=1",
+                "SELECT identity_id FROM connect_current_participants_v161 WHERE conversation_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND active=1",
                 params![r.conversation_id,pid,epoch],|row|row.get::<_,String>(0))? else{continue};
             let member = crate::audience::member(&c, &identity, &r.conversation_id, true)?;
             if &member.participant_id != pid
@@ -251,6 +280,31 @@ fn selector(reference: &str) -> Result<Option<(&'static str, String)>> {
     }))
 }
 
+fn issued_route(
+    c: &Connection,
+    cid: &str,
+    transport: &str,
+    address: &str,
+) -> Result<Option<crate::provisioning::resources::Endpoint>> {
+    let Some(owner) = crate::operations::application::installed(c) else {
+        return Ok(None);
+    };
+    let tenant: String = c
+        .query_row(
+            "SELECT tenant_id FROM conversations WHERE id=?1",
+            [cid],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    let Some(e) = owner.resources.at_address(&tenant, transport, address)? else {
+        return Ok(None);
+    };
+    if !e.verified() || e.address != address {
+        return Err(Error::forbidden());
+    }
+    crate::audience::member(c, &e.device.identity, cid, true)?;
+    Ok(Some(e))
+}
 fn current_binding(
     c: &Connection,
     store: &Store,
@@ -263,12 +317,17 @@ fn current_binding(
     let registered = registration(store)?;
     // Endpoint discovery is confined to current members of this Conversation.
     // Ambiguous references never select an arbitrary first identity or device.
-    let mut q=c.prepare("SELECT e.id FROM endpoints e JOIN participants p ON p.identity_id=e.identity_id AND p.tenant_id=e.tenant_id AND p.conversation_id=?1 AND p.active=1 JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.transport=?2 AND e.address=?3 AND e.verification_state='verified' ORDER BY e.id LIMIT 2").map_err(|_|Error::storage())?;
-    let ids = q
+    let mut q=c.prepare("SELECT e.id FROM endpoints e JOIN connect_current_participants_v161 p ON p.identity_id=e.identity_id AND p.tenant_id=e.tenant_id AND p.conversation_id=?1 AND p.active=1 JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.transport=?2 AND e.address=?3 AND e.verification_state='verified' ORDER BY e.id LIMIT 2").map_err(|_|Error::storage())?;
+    let mut ids = q
         .query_map(params![cid, transport, address], |r| r.get::<_, String>(0))
         .map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Error::storage())?;
+    if let Some(e) = issued_route(c, cid, transport, &address)? {
+        if !ids.contains(&e.id) {
+            ids.push(e.id);
+        }
+    }
     if ids.len() != 1 {
         return Err(Error::forbidden());
     }

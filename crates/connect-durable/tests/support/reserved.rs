@@ -5,13 +5,18 @@ use connect_durable::{
 
 /// A public subject may not occupy an installed writer's next phase.
 /// Use the real address and keys so only the owner check can reject it.
-pub async fn reject_foreign_followups(d: &Durable, expected: i64) {
-    let mut page = d.read(|r| r.session_recovery(0, 8)).await.unwrap().value;
+pub async fn reject_foreign_followups(d: &Durable, base: i64, expected: i64) {
+    let mut page = d
+        .read(move |r| r.session_recovery(base, 8))
+        .await
+        .unwrap()
+        .value;
     assert_eq!(page.len(), 1);
     let first = page.pop().unwrap();
     assert_eq!(first.fact.subject_kind, expected);
     assert!(matches!(first.fact.phase, Phase::Admission { .. }));
     let original_seq = first.seq;
+    assert_eq!(original_seq, base + 1);
     for phase in [
         Phase::Observation { original_seq },
         Phase::Attempt { original_seq },
@@ -32,7 +37,7 @@ pub async fn reject_foreign_followups(d: &Durable, expected: i64) {
         ));
     }
     assert_eq!(
-        d.read(|r| r.session_recovery(0, 8))
+        d.read(move |r| r.session_recovery(base, 8))
             .await
             .unwrap()
             .value

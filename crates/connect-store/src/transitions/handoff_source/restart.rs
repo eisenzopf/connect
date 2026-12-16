@@ -40,7 +40,7 @@ impl Store {
             // At most 32 originals and 64 distinct writer scopes in this turn.
             let guard = self.acquire_authority(
                 &crate::AuthorityScope::merged(&scopes)?,
-                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+                &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock(),
             )?;
             let mut db = self.connection_with_authority(&guard)?;
             let tx = db

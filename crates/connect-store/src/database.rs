@@ -67,6 +67,23 @@ impl Database {
         }
         let (Self::File(_, owner) | Self::Memory(_, owner)) = self;
         crate::runtime_membership::journal_audience::register(&connection, owner)?;
+        crate::tasks::effect_journal::register(&connection, owner)?;
+        crate::peer_credentials::bindings::register(&connection, owner, None)?;
+        if owner
+            .upgrade()
+            .is_some_and(|o| read_only || o.session_writer.get().is_some())
+        {
+            crate::membership::journal::register(&connection, owner)?;
+        } else {
+            crate::membership::journal::register_bindings(&connection, owner)?;
+        }
+        crate::runtime_membership::topology::register(&connection, owner)?;
+        if read_only {
+            // Snapshot and packet readers may open before activation. Resolve
+            // the live directory in the callback after the owner is bound.
+            crate::provisioning::resources::install_authority(&connection)?;
+            crate::runtime_membership::topology::install(&connection)?;
+        }
         Ok(connection)
     }
 
@@ -339,6 +356,7 @@ mod tests {
         let store = Store::initialize_ephemeral(&path, Default::default(), &owner).unwrap();
         let identity = store.create_identity("artifact-owner").unwrap();
         let recipient = store.create_identity("artifact-recipient").unwrap();
+        let _writer = crate::artifacts::bind_test_writer(&store, &[&identity.id, &recipient.id]);
         let credential = store
             .issue(
                 &identity.id,
@@ -384,26 +402,16 @@ mod tests {
         else {
             panic!("expected artifact")
         };
-        {
-            let mut writer = store.connection().unwrap();
-            let tx = writer
-                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                .unwrap();
-            let upload = store
-                .authority_writer_boundary
-                .artifact_upload(&tx, &artifact.id, &room.id)
-                .unwrap();
-            assert!(
-                tx.execute(
-                    "UPDATE artifacts SET owner_id=?2 WHERE id=?1",
-                    rusqlite::params![artifact.id, recipient.id],
-                )
-                .is_err(),
-                "upload permit must never change ownership"
-            );
-            drop(upload);
-            tx.rollback().unwrap();
-        }
+        assert_eq!(
+            store
+                .artifact_registry()
+                .unwrap()
+                .metadata(&room.id, &artifact.id)
+                .unwrap()
+                .0
+                .owner_id,
+            identity.id
+        );
         store
             .execute(
                 &credential.id,
@@ -453,12 +461,17 @@ mod tests {
                 },
             )
             .unwrap();
+        assert!(!store
+            .artifact_registry()
+            .unwrap()
+            .available(&artifact.id)
+            .unwrap());
         let remaining: u64 = store
             .connection()
             .unwrap()
             .query_row(
-                "SELECT length(content) FROM artifacts WHERE id=?1",
-                [artifact.id],
+                "SELECT count(*) FROM artifacts WHERE id=?1",
+                [&artifact.id],
                 |row| row.get(0),
             )
             .unwrap();

@@ -77,6 +77,9 @@ pub(crate) fn peer_operation_scopes(
     actor: &Actor,
     claim: &PeerOperationClaim,
 ) -> Result<Vec<AuthorityScope>> {
+    if let Some(source) = store.ice_claim(c, actor, claim)? {
+        return Ok(source.scopes);
+    }
     if let Some(source) = store.signal_claim(c, actor, claim)? {
         return Ok(source.scopes);
     }

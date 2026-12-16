@@ -1,5 +1,6 @@
 //! Exactly one native restoration attempt; captured results only authorize recording.
 use super::*;
+use crate::transitions::private_execution as execution;
 use crate::{NativeReturnRead, NativeReturnSelection};
 /// Only Deferred is a definite pre-reservation admission miss. After any
 /// transaction DML/storage error the caller must retain ordinary uncertainty;
@@ -134,7 +135,7 @@ fn bound(
 ) -> Result<rows::Saved> {
     let origin = &lease.selection.origin;
     origin.require(store, c)?;
-    let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_returns n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.runtime_epoch=?3 AND n.credential_id=?4 AND n.effect_id=?5 AND n.plan_json=?6 AND n.selection_json=?7 AND n.plan_digest=?8 AND o.lease_owner=?2 AND o.lease_expires_at=?9)",params![origin.record,lease.attempt,origin.runtime,origin.credential,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns n JOIN private_execution_operations o ON o.record_id=n.operation_record_id JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.runtime_epoch=?3 AND n.credential_id=?4 AND n.effect_id=?5 AND n.plan_json=?6 AND n.selection_json=?7 AND n.plan_digest=?8 AND o.lease_owner=?2 AND o.lease_expires_at=?9)",params![origin.record,lease.attempt,origin.runtime,origin.credential,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !matches || crate::now() >= lease.expires_at {
         return Err(Error::forbidden());
     }
@@ -147,7 +148,7 @@ fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
             "Durable operation journal capacity exceeded",
         ));
     }
-    let (pid,epoch):(String,u64)=c.query_row("SELECT participant_id,membership_epoch FROM operation_members WHERE operation_record_id=?1 AND identity_id=?2",params![row.record.record_id,row.owner],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+    let (pid,epoch):(String,u64)=c.query_row("SELECT participant_id,membership_epoch FROM handoff_members WHERE operation_record_id=?1 AND identity_id=?2",params![row.record.record_id,row.owner],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
     let data = serde_json::json!({"source_kind":"session","source_id":row.record.session_id,"operation_id":row.record.operation_id,"state":row.record.state.as_str()});
     crate::journal_append::append(
         c,
@@ -170,6 +171,9 @@ fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
     )
 }
 pub(super) fn touch(c: &Connection, record: &str, store: &Store) -> Result<()> {
+    if execution::publishing(c, record)? {
+        return Ok(());
+    }
     let changed=c.execute("UPDATE operations SET revision=revision+1,updated_at=?2 WHERE record_id=?1 AND revision<9007199254740990",params![record,crate::now()]).map_err(|_|Error::storage())?;
     if changed != 1 {
         return Err(conflict());
@@ -200,7 +204,7 @@ impl Store {
             .as_deref()
             .ok_or_else(Error::forbidden)?;
         let parent: String = c.query_row(
-            "SELECT consultation_record_id FROM native_consultation_returns WHERE operation_record_id=?1",
+            "SELECT consultation_record_id FROM issued_native_returns WHERE operation_record_id=?1",
             [record], |r| r.get(0),
         ).map_err(|_| Error::storage())?;
         let original = rows::by_record(c, &parent)?;
@@ -213,7 +217,7 @@ impl Store {
         ];
         // The persistent operations trigger also guards an enrollment subject
         // conditionally dependent on either operation actually changed here.
-        for subject in crate::authority_facts::all(c, "SELECT /*rows of operation ?1 ?2*/ e.identity_id FROM client_enrollments e JOIN operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1 OR (?3 AND o.record_id=?2)", params![record, parent, include_parent], |r| {
+        for subject in crate::authority_facts::all(c, "SELECT /*rows of operation ?1 ?2*/ e.identity_id FROM client_enrollments e JOIN private_execution_operations o ON o.tenant_id=e.tenant_id AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id WHERE o.record_id=?1 OR (?3 AND o.record_id=?2)", params![record, parent, include_parent], |r| {
                 r.get::<_, String>(0)
             })?
         {
@@ -294,10 +298,10 @@ impl Store {
         // Couple only immediate admissions, then validate every current fact
         // again in the transaction. The service retries fresh planning reads;
         // no reservation or physical execution has happened on refusal.
-        let mut c = match (match control_wait {
+        let mut c = match match control_wait {
             Some(wait) => self.try_connection_with_wait(wait),
             None => self.try_connection(),
-        }) {
+        } {
             Ok(connection) => connection,
             Err(error) if error.code == "authority-busy" => {
                 return_begin_refused("prepare-sql", &error);
@@ -341,7 +345,7 @@ impl Store {
         selection.validate_plan(&tx, &plan)?;
         let origin = &selection.origin;
         let row = rows::by_record(&tx, &origin.record)?;
-        if let Some((attempt,effect,old_plan,old_selection,old_hash,started,runtime,credential,expires))=tx.query_row("SELECT n.attempt_id,n.effect_id,n.plan_json,n.selection_json,n.plan_digest,n.started,n.runtime_epoch,n.credential_id,o.lease_expires_at FROM native_consultation_returns n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id IS NOT NULL",[&origin.record],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,i64>(8)?))).optional().map_err(|_|Error::storage())? {
+        if let Some((attempt,effect,old_plan,old_selection,old_hash,started,runtime,credential,expires))=tx.query_row("SELECT n.attempt_id,n.effect_id,n.plan_json,n.selection_json,n.plan_digest,n.started,n.runtime_epoch,n.credential_id,o.lease_expires_at FROM issued_native_returns n JOIN private_execution_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id IS NOT NULL",[&origin.record],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,bool>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,i64>(8)?))).optional().map_err(|_|Error::storage())? {
             if old_plan!=encoded || old_selection!=selected || old_hash!=hash || credential!=origin.credential{return Err(conflict());}
             if runtime!=self.runtime_epoch() || started || row.record.state!=OperationState::Preparing || expires<=crate::now(){return Ok(NativeConsultationReturnPreparation::NoWork);}
             tx.commit().map_err(|_|Error::storage())?;
@@ -362,14 +366,38 @@ impl Store {
         let attempt = format!("nra_{}", uuid::Uuid::new_v4());
         let effect = format!("nre_{}", uuid::Uuid::new_v4());
         let expires = (crate::now() + 60).min(origin.request.expires_at);
-        tx.execute("UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0 WHERE record_id=?1",params![origin.record,attempt,expires,self.transition_runtime]).map_err(|_|Error::storage())?;
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES(?1,?2,'native-consultation-return',?2,'none','prepared')",params![effect,origin.record]).map_err(|_|Error::storage())?;
-        let changed=tx.execute("UPDATE native_consultation_returns SET attempt_id=?2,effect_id=?3,selection_json=?4,plan_json=?5,plan_digest=?6 WHERE operation_record_id=?1 AND attempt_id IS NULL",params![origin.record,attempt,effect,selected,encoded,hash]).map_err(|_|Error::storage())?;
+        let pending = execution::stage(
+            self,
+            &tx,
+            &origin.record,
+            execution::Change::Restore(execution::Plan {
+                worker: self.transition_runtime.clone(),
+                until: expires,
+                attempt: attempt.clone(),
+                effect: effect.clone(),
+                plan: encoded.clone(),
+                selection: selected.clone(),
+                digest: hash.clone(),
+            }),
+        )?;
+        if pending.is_none() {
+            tx.execute("UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0 WHERE record_id=?1",params![origin.record,attempt,expires,self.transition_runtime]).map_err(|_|Error::storage())?;
+            tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES(?1,?2,'native-consultation-return',?2,'none','prepared')",params![effect,origin.record]).map_err(|_|Error::storage())?;
+        }
+        let changed = if pending.is_some() {
+            1
+        } else {
+            tx.execute("UPDATE native_consultation_returns SET attempt_id=?2,effect_id=?3,selection_json=?4,plan_json=?5,plan_digest=?6 WHERE operation_record_id=?1 AND attempt_id IS NULL",params![origin.record,attempt,effect,selected,encoded,hash]).map_err(|_|Error::storage())?
+        };
         if changed != 1 {
             return Err(conflict());
         }
         touch(&tx, &origin.record, self)?;
-        tx.commit().map_err(|_| Error::storage())?;
+        execution::commit(
+            self,
+            tx,
+            execution::limit(pending, original_until.min(expires)),
+        )?;
         Ok(NativeConsultationReturnPreparation::Reserved(
             NativeConsultationReturnLease {
                 selection,
@@ -546,14 +574,23 @@ impl Store {
         if let Some(wait) = control_wait {
             wait.check()?;
         }
-        let changed=tx.execute("UPDATE native_consultation_returns SET started=1 WHERE operation_record_id=?1 AND started=0",[lease.record_id()]).map_err(|_|Error::storage())?;
+        let pending = execution::stage(self, &tx, lease.record_id(), execution::Change::Begin)?;
+        let changed = if pending.is_some() {
+            1
+        } else {
+            tx.execute("UPDATE native_consultation_returns SET started=1 WHERE operation_record_id=?1 AND started=0",[lease.record_id()]).map_err(|_|Error::storage())?
+        };
         if changed != 1 {
             return Err(Error::new(
                 "reconciliation-required",
                 "Native consultation already attempted",
             ));
         }
-        let changed=tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1 AND state='prepared' AND attempt=0",[&lease.effect]).map_err(|_|Error::storage())?;
+        let changed = if pending.is_some() {
+            1
+        } else {
+            tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1 AND state='prepared' AND attempt=0",[&lease.effect]).map_err(|_|Error::storage())?
+        };
         if changed != 1 {
             return Err(conflict());
         }
@@ -561,7 +598,11 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        execution::commit(
+            self,
+            tx,
+            execution::limit(pending, read.expires_at().min(lease.expires_at)),
+        )?;
         Ok(Some((NativeConsultationReturnAttempt { lease }, read)))
     }
     /// An engine error after attempt admission is uncertainty, never permission
@@ -594,7 +635,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         admission::require_row(self, &held, &row)?;
-        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_returns WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND runtime_epoch=?4 AND plan_digest=?5 AND started=1)",params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND runtime_epoch=?4 AND plan_digest=?5 AND started=1)",params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact
             || !matches!(
                 row.record.state,
@@ -602,6 +643,14 @@ impl Store {
             )
         {
             return Err(Error::forbidden());
+        }
+        if row.record.state == OperationState::Unknown {
+            return Ok(());
+        }
+        if let Some(pending) =
+            execution::stage(self, &tx, &origin.record, execution::Change::Uncertain)?
+        {
+            return execution::commit(self, tx, Some(pending));
         }
         tx.execute(
             "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
@@ -646,7 +695,8 @@ impl Store {
             return Err(Error::forbidden());
         }
         admission::require_row(self, &held, &row)?;
-        let existing:Option<Option<String>>=tx.query_row("SELECT applied_json FROM native_consultation_returns WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND plan_digest=?4 AND runtime_epoch=?5 AND started=1",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        let mut pending = None;
+        let existing:Option<Option<String>>=tx.query_row("SELECT applied_json FROM issued_native_returns WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND plan_digest=?4 AND runtime_epoch=?5 AND started=1",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
         let existing = existing.ok_or_else(Error::forbidden)?;
         if let Some(existing) = existing {
             if existing != receipt.observation {
@@ -659,43 +709,69 @@ impl Store {
             ) {
                 return Err(conflict());
             }
-            tx.execute("UPDATE native_consultation_returns SET applied_json=?2 WHERE operation_record_id=?1",params![receipt.record,receipt.observation]).map_err(|_|Error::storage())?;
-            let changed=tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&receipt.effect]).map_err(|_|Error::storage())?;
-            if changed != 1 {
-                return Err(conflict());
-            }
-            let (plan,selected):(String,String)=tx.query_row("SELECT plan_json,selection_json FROM native_consultation_returns WHERE operation_record_id=?1",[&receipt.record],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
-            let plan: serde_json::Value =
-                serde_json::from_str(&plan).map_err(|_| Error::storage())?;
-            let selected: serde_json::Value =
-                serde_json::from_str(&selected).map_err(|_| Error::storage())?;
-            let observed: serde_json::Value =
-                serde_json::from_str(&receipt.observation).map_err(|_| Error::storage())?;
-            for binding in selected.as_array().ok_or_else(Error::storage)? {
-                let id = binding["connection_id"]
-                    .as_str()
-                    .ok_or_else(Error::storage)?;
-                let runtime = binding["runtime_connection_id"]
-                    .as_str()
-                    .ok_or_else(Error::storage)?;
-                let generation = binding["generation"].as_u64().ok_or_else(Error::storage)?;
-                let previous = plan["expected_receiver_revisions"][runtime]
-                    .as_u64()
-                    .ok_or_else(Error::storage)?;
-                let Some(revision) = observed["receiver_revisions"][runtime].as_u64() else {
-                    continue;
-                };
-                if matches!(
-                    binding["source_kind"].as_str(),
-                    Some("initial-sip" | "private-initial-sip" | "established-sip")
-                ) {
-                    if self.record_sip_audience_revision(
-                        &tx,
-                        binding,
-                        &receipt.runtime,
-                        previous,
-                        revision,
-                    )? {
+            pending = execution::observed(
+                self,
+                &tx,
+                &receipt.record,
+                &receipt.observation,
+                &receipt.metadata,
+            )?;
+            if pending.is_none() {
+                tx.execute("UPDATE native_consultation_returns SET applied_json=?2 WHERE operation_record_id=?1",params![receipt.record,receipt.observation]).map_err(|_|Error::storage())?;
+                let changed=tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&receipt.effect]).map_err(|_|Error::storage())?;
+                if changed != 1 {
+                    return Err(conflict());
+                }
+                let (plan,selected):(String,String)=tx.query_row("SELECT plan_json,selection_json FROM issued_native_returns WHERE operation_record_id=?1",[&receipt.record],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+                let plan: serde_json::Value =
+                    serde_json::from_str(&plan).map_err(|_| Error::storage())?;
+                let selected: serde_json::Value =
+                    serde_json::from_str(&selected).map_err(|_| Error::storage())?;
+                let observed: serde_json::Value =
+                    serde_json::from_str(&receipt.observation).map_err(|_| Error::storage())?;
+                for binding in selected.as_array().ok_or_else(Error::storage)? {
+                    let id = binding["connection_id"]
+                        .as_str()
+                        .ok_or_else(Error::storage)?;
+                    let runtime = binding["runtime_connection_id"]
+                        .as_str()
+                        .ok_or_else(Error::storage)?;
+                    let generation = binding["generation"].as_u64().ok_or_else(Error::storage)?;
+                    let previous = plan["expected_receiver_revisions"][runtime]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?;
+                    let Some(revision) = observed["receiver_revisions"][runtime].as_u64() else {
+                        continue;
+                    };
+                    if matches!(
+                        binding["source_kind"].as_str(),
+                        Some("initial-sip" | "private-initial-sip" | "established-sip")
+                    ) {
+                        if self.record_sip_audience_revision(
+                            &tx,
+                            binding,
+                            &receipt.runtime,
+                            previous,
+                            revision,
+                        )? {
+                            crate::native_stream_projection::audience(
+                                &tx,
+                                id,
+                                generation,
+                                previous,
+                                revision,
+                                receipt.metadata.get(runtime).ok_or_else(invalid)?,
+                            )?;
+                        }
+                        continue;
+                    }
+                    if binding.get("source_kind").is_some() {
+                        return Err(Error::storage());
+                    }
+                    // Historical metadata never revives a retired/replaced generation
+                    // or rewrites a later native observation.
+                    let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?5 AND EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![id,generation,receipt.runtime,revision,previous]).map_err(|_|Error::storage())?;
+                    if changed == 1 {
                         crate::native_stream_projection::audience(
                             &tx,
                             id,
@@ -705,33 +781,15 @@ impl Store {
                             receipt.metadata.get(runtime).ok_or_else(invalid)?,
                         )?;
                     }
-                    continue;
-                }
-                if binding.get("source_kind").is_some() {
-                    return Err(Error::storage());
-                }
-                // Historical metadata never revives a retired/replaced generation
-                // or rewrites a later native observation.
-                let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?5 AND EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![id,generation,receipt.runtime,revision,previous]).map_err(|_|Error::storage())?;
-                if changed == 1 {
-                    crate::native_stream_projection::audience(
-                        &tx,
-                        id,
-                        generation,
-                        previous,
-                        revision,
-                        receipt.metadata.get(runtime).ok_or_else(invalid)?,
-                    )?;
                 }
             }
-            tx.execute("UPDATE native_private_lifetimes SET restored_at=?2 WHERE operation_record_id=(SELECT consultation_record_id FROM native_consultation_returns WHERE operation_record_id=?1) AND restored_at IS NULL",params![receipt.record,crate::now()]).map_err(|_|Error::storage())?;
             touch(&tx, &receipt.record, self)?;
         }
         if !owner.current() {
             return Err(Error::forbidden());
         }
         let result = rows::by_record(&tx, &receipt.record)?.record;
-        tx.commit().map_err(|_| Error::storage())?;
+        execution::commit(self, tx, pending)?;
         Ok(result)
     }
 }
@@ -768,7 +826,7 @@ impl Store {
                     crate::AuthorityMode::Read,
                 )?);
                 scopes.extend(self.native_return_mutation_scopes(&c, &receipt.record, true)?);
-                let context: String = c.query_row("SELECT context_selection_json FROM native_consultation_returns WHERE operation_record_id=?1",[&receipt.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let context: String = c.query_row("SELECT context_selection_json FROM issued_native_returns WHERE operation_record_id=?1",[&receipt.record],|r|r.get(0)).map_err(|_|Error::storage())?;
                 let context: serde_json::Value =
                     serde_json::from_str(&context).map_err(|_| Error::storage())?;
                 for port in context["private"]
@@ -801,7 +859,7 @@ impl Store {
         if row.tombstoned {
             return Err(Error::new("gone", "Operation progress has expired"));
         }
-        let original:Option<(String,String,String)>=tx.query_row("SELECT r.consultation_record_id,r.context_selection_json,l.connection_id FROM native_consultation_returns r JOIN consultation_candidate_bindings l ON l.operation_record_id=r.consultation_record_id JOIN operation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.operation_record_id=?1 AND r.attempt_id=?2 AND r.effect_id=?3 AND r.plan_digest=?4 AND r.runtime_epoch=?5 AND r.started=1 AND r.applied_json=?6",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime,receipt.observation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        let original:Option<(String,String,String)>=tx.query_row("SELECT r.consultation_record_id,r.context_selection_json,l.connection_id FROM issued_native_returns r JOIN consultation_candidate_bindings l ON l.operation_record_id=r.consultation_record_id JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.operation_record_id=?1 AND r.attempt_id=?2 AND r.effect_id=?3 AND r.plan_digest=?4 AND r.runtime_epoch=?5 AND r.started=1 AND r.applied_json=?6",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime,receipt.observation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
         let (parent, context, candidate) = original.ok_or_else(Error::forbidden)?;
         if row.record.state == OperationState::Completed {
             return Ok(Some(row.record));
@@ -832,7 +890,7 @@ impl Store {
         let retired = if original_candidate.get("source_kind").is_some() {
             Store::recorded_sip_departure(&tx, original_candidate, &receipt.runtime)?
         } else {
-            tx.query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN connections v ON v.id=l.connection_id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed'))",params![candidate,generation,receipt.runtime],|r|r.get(0)).map_err(|_|Error::storage())?
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_connections v ON v.id=l.connection_id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed'))",params![candidate,generation,receipt.runtime],|r|r.get(0)).map_err(|_|Error::storage())?
         };
         if !retired {
             return Ok(None);
@@ -876,11 +934,47 @@ impl Store {
                 }
                 continue;
             }
-            let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN connection_offers m ON m.connection_id=v.id JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.observed_runtime_id=?5 AND m.runtime_connection_id=?6 AND v.state IN ('ready','active'))",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_offers m ON m.connection_id=v.id JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.observed_runtime_id=?5 AND m.runtime_connection_id=?6 AND v.state IN ('ready','active'))",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
             if live {
                 let credential = port["credential_id"].as_str().ok_or_else(Error::storage)?;
                 let actor = crate::identity::actor_from_connection(&tx, credential);
-                let key_current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM credential_signing_keys binding JOIN peer_signing_keys k ON k.key_id=binding.key_id JOIN devices d ON d.id=k.device_id AND d.revoked=0 JOIN endpoints ep ON ep.device_id=d.id AND ep.identity_id=k.identity_id AND ep.verification_state='verified' WHERE binding.credential_id=?1 AND k.key_id=?2 AND k.revoked=0 AND k.not_before<=?3 AND k.expires_at>?3 AND ep.id=?4 AND d.id=?5)",params![credential,port["key_id"].as_str().ok_or_else(Error::storage)?,crate::now(),port["endpoint_id"].as_str().ok_or_else(Error::storage)?,port["device_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let endpoint = port["endpoint_id"].as_str().ok_or_else(Error::storage)?;
+                let device = port["device_id"].as_str().ok_or_else(Error::storage)?;
+                let key_current = if let Some(ep) = crate::operations::application::installed(&tx)
+                    .map(|o| o.resources.endpoint(endpoint))
+                    .transpose()?
+                    .flatten()
+                {
+                    let key = crate::peer_credentials::peer_signing_key(
+                        &tx,
+                        credential,
+                        &ep.device.tenant,
+                        port["key_id"].as_str().ok_or_else(Error::storage)?,
+                        port["key_algorithm"].as_str().ok_or_else(Error::storage)?,
+                    );
+                    match key {
+                        Ok(key) => {
+                            ep.verified()
+                                && ep.device.spec.id == device
+                                && key.device_id == device
+                                && key.identity_id == ep.device.identity
+                                && actor
+                                    .as_ref()
+                                    .is_ok_and(|a| a.identity_id == key.identity_id)
+                                && port["public_key_sha256"].as_str()
+                                    == Some(
+                                        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+                                            &key.public_key,
+                                        ))
+                                        .as_str(),
+                                    )
+                        }
+                        Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => false,
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_signing_bindings binding JOIN peer_signing_keys k ON k.key_id=binding.key_id JOIN devices d ON d.id=k.device_id AND d.revoked=0 JOIN endpoints ep ON ep.device_id=d.id AND ep.identity_id=k.identity_id AND ep.verification_state='verified' WHERE binding.credential_id=?1 AND k.key_id=?2 AND k.revoked=0 AND k.not_before<=?3 AND k.expires_at>?3 AND ep.id=?4 AND d.id=?5)",params![credential,port["key_id"].as_str().ok_or_else(Error::storage)?,crate::now(),port["endpoint_id"].as_str().ok_or_else(Error::storage)?,port["device_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?
+                };
                 match actor {
                     Ok(actor)
                         if key_current
@@ -911,53 +1005,21 @@ impl Store {
             .checked_add(1)
             .filter(|r| *r < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
+        let result = serde_json::json!({"consultation_record_id":parent,"retained_connection_ids":retained,"admitted_connection_ids":[],"retired_connection_ids":retired,"session_revision":revision,"conversation_revision":null,"remote_continuing":continuing});
         let pending = self.stage_confirmed_topology(
             &tx,
             &row.record,
             &row.owner,
             request.expected_revision,
             None,
+            Some((&row.digest, result)),
         )?;
-        let result = serde_json::json!({"consultation_record_id":parent,"retained_connection_ids":retained,"admitted_connection_ids":[],"retired_connection_ids":retired,"session_revision":revision,"conversation_revision":null,"remote_continuing":continuing});
-        if row.record.state == OperationState::Preparing {
-            tx.execute(
-                "UPDATE operations SET state='committing' WHERE record_id=?1",
-                [&receipt.record],
-            )
-            .map_err(|_| Error::storage())?;
-            touch(&tx, &receipt.record, self)?;
-        }
-        tx.execute(
-            "UPDATE operations SET state='completed',result_json=?2 WHERE record_id=?1",
-            params![
-                receipt.record,
-                crate::provisioning::canonical_json(&result)?
-            ],
-        )
-        .map_err(|_| Error::storage())?;
-        touch(&tx, &receipt.record, self)?;
-        workers::invalidate(&tx, &receipt.record)?;
-        // A pending engagement cannot subsequently establish another lifetime
-        // after a separately authorized, confirmed return.
-        tx.execute("UPDATE operations SET state='cancelled' WHERE record_id=?1 AND state IN ('preparing','unknown','interrupted')",[&parent]).map_err(|_|Error::storage())?;
-        if tx.changes() > 0 {
-            touch(&tx, &parent, self)?;
-            workers::invalidate(&tx, &parent)?;
-        }
-        crate::session_control::emit_transition(
-            &tx,
-            &row.owner,
-            &row.record.operation_id,
-            &request.conversation_id,
-            &request.session_id,
-            "session.consult.return",
-            &pending.session,
-            self,
-        )?;
+        // A pending parent, when present, closes in the same ordered
+        // append as the return. No earlier engagement can be revived.
         if !owner.current() {
             return Err(Error::forbidden());
         }
-        let result = rows::by_record(&tx, &receipt.record)?.record;
+        let result = pending.result(row.record, &row.owner, &row.digest)?;
         pending.commit(tx, || {})?;
         Ok(Some(result))
     }

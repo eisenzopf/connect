@@ -46,7 +46,8 @@ fn setup_policy(
     String,
     String,
 ) {
-    let (f, _, _, mut command, sources) = fixture_with_sources();
+    let (mut f, _, _, mut command, sources) = fixture_with_sources();
+    f.install_signal_writer();
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let ProvisioningOutcome::Identity {
         identity_id: route_owner,
@@ -171,6 +172,29 @@ fn telephone_replacement_policy_binds_verified_destination_trunk_and_configured_
         plan["confirmation"],
         json!({"type":"answered-dtmf","digits":"42#"})
     );
+    let (stored,reference):(String,String)=f.store.connection().unwrap()
+        .query_row("SELECT plan_json,json_extract(plan_json,'$.confirmation.reference') FROM native_replacements WHERE operation_record_id=?1",
+            [origin.record_id()],|r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert!(!stored.contains("42#"));
+    assert!(!stored.contains("confirmation_digits"));
+    let sealed: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(sealed["telephone_policy"]["reference"], reference);
+    let backup = f._dir.path().join("private-confirmation.sqlite3");
+    f.store.backup(&backup).unwrap();
+    let ids = f.signal_writer.as_ref().unwrap().ids();
+    crate::Store::protected_sdp_snapshot(&backup, Some(ids), None).unwrap();
+    let file = f
+        ._dir
+        .path()
+        .join("private-confirmation.sqlite3.private-sdp")
+        .join(reference);
+    let encrypted = std::fs::read(&file).unwrap();
+    assert!(
+        !encrypted.windows(3).any(|w| w == b"42#")
+            || !encrypted.windows(19).any(|w| w == b"confirmation_digits")
+    );
+    std::fs::remove_file(file).unwrap();
+    assert!(crate::Store::protected_sdp_snapshot(&backup, Some(ids), None).is_err());
     assert_eq!(plan["timeout_seconds"], 30);
     assert_eq!(
         prepare(&f, &origin, &sources, &policy())

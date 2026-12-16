@@ -71,7 +71,9 @@ async fn a_reused_session_key_is_a_conflict_in_any_conversation() {
         .await
         .expect_err("another conversation");
     assert_eq!(error, Error::Conflict("session key is already used"));
-    assert_eq!(count(&path, "durable_sessions"), 1);
+    assert_eq!(rusqlite::Connection::open(&path).unwrap().query_row(
+        "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=19 AND session_k IS NOT NULL",
+        [],|r|r.get::<_,i64>(0)).unwrap(),1);
     // The refusal is the job's own: a fresh key still works afterwards.
     let fresh = fx.new_session_key();
     let opened = durable
@@ -279,7 +281,7 @@ async fn the_last_block_of_a_keyspace_is_reserved_and_the_next_is_refused() {
 
 /// Queue `jobs` behind a running blocker so they drain as one batch, and
 /// return each job's group size.
-async fn group_sizes<F>(durable: &std::sync::Arc<Durable>, jobs: usize, job: F) -> Vec<usize>
+async fn group_sizes<F>(durable: &Durable, jobs: usize, job: F) -> Vec<usize>
 where
     F: Fn(usize) -> Box<dyn FnOnce(&mut Tx<'_>) -> Result<()> + Send> + Copy,
 {
@@ -299,30 +301,56 @@ where
     sizes
 }
 
-/// A block reservation binds 24 bytes and a session 16, so with a 24-byte
-/// cap each reservation commits alone and sessions commit in pairs.
+/// A block reservation binds 24 bytes. Session binds now charge their
+/// complete journal fact. Exercise both the single and paired cuts.
 #[tokio::test]
 async fn reservations_and_sessions_bind_their_bytes_toward_the_group_cap() {
-    let durable = std::sync::Arc::new(
-        Durable::open(
-            &db("edge-bytes"),
-            Config {
-                group_bytes: 24,
-                ..metered()
-            },
-        )
-        .expect("open"),
-    );
+    let path = db("edge-bytes");
+    let durable = Durable::open(
+        &path,
+        Config {
+            group_bytes: 24,
+            ..metered()
+        },
+    )
+    .expect("open");
     let fx = fixture(&durable).await;
     let reservations = group_sizes(&durable, 3, |_| {
         Box::new(|tx: &mut Tx<'_>| tx.reserve_block(KeyKind::Call).map(|_| ()))
     })
     .await;
     assert_eq!(reservations, vec![1, 1, 1]);
+    let base = fixture_tip(&durable, fx).await;
+    let bind = durable
+        .read(move |r| r.session_recovery(base - 1, 1))
+        .await
+        .unwrap()
+        .value;
+    let bytes = bind[0].fact.append_bytes();
+    assert!(bytes > 24);
+    durable.close();
+    let durable = Durable::open(
+        &db("edge-bind-bytes"),
+        Config {
+            group_bytes: 2 * bytes,
+            ..metered()
+        },
+    )
+    .unwrap();
+    let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
+    // Keys and private names have the same encoded width as the fixture bind.
     let sessions = group_sizes(&durable, 4, move |_| {
         let key = fx.new_session_key();
         Box::new(move |tx: &mut Tx<'_>| tx.new_session(fx.conversation, key).map(|_| ()))
     })
     .await;
     assert_eq!(sessions, vec![2, 2, 2, 2]);
+    let facts = durable
+        .read(move |r| r.session_recovery(base, 5))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(facts.len(), 4);
+    assert!(facts.iter().all(|entry| entry.fact.append_bytes() == bytes));
 }

@@ -88,6 +88,11 @@ def build():
         # canonical_calls! contains a literal impl for both signed and HTTP
         # clients. Parse its method bodies without changing line numbers.
         source = raw
+        # The pinned TypeScript grammar predates TypeScript 5 type-only
+        # star re-exports. They contain no function definitions or calls.
+        # Mask only the type modifier and preserve every byte offset.
+        if path.suffix == '.ts':
+            source = re.sub(rb'(?m)^(export )type(?= \* from ["\'])', rb'\1    ', source)
         if file == 'crates/connect-client/src/canonical/calls.rs':
             source = raw.replace(b'macro_rules! canonical_calls { ($client:ty) => { impl $client {',
                                  b'impl CanonicalCalls {').replace(b'}; }\ncanonical_calls!', b'\ncanonical_calls!')

@@ -25,6 +25,7 @@ pub(crate) fn authority_policy(
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
+    let revision = crate::membership::journal::revision(c, &route.conversation_id, revision)?;
     // Membership revisions alone do not change when a record is redacted or a
     // source crosses retention. Bind reusable remote memory to the actual
     // authorized record projection, including its visible retention boundary.
@@ -67,6 +68,9 @@ impl crate::Store {
     /// Acknowledge a definite conversational connector rejection without resubmitting the job.
     /// Unknown remote outcomes cannot be discarded through this operation.
     pub fn discard_failed_chat_job(&self, operator: &crate::Actor, job_id: &str) -> Result<()> {
+        if crate::messages::journal::providers::discard(self, operator, job_id)? {
+            return Ok(());
+        }
         let mut connection = self.connection()?;
         let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -164,14 +168,13 @@ pub(crate) fn begin(
             if !actor.permits("context_view") {
                 return Ok((None, false));
             }
-            let selection = crate::context::view_for_scope(
+            let selection = crate::messages::journal::providers::selection(
                 store,
                 connection,
                 &actor,
                 &route.conversation_id,
-                1000,
-                Some(&delegate.identity_id),
-                Some(&delegate),
+                &delegate,
+                None,
             )?;
             (
                 serde_json::to_string(&selection).map_err(|_| Error::storage())?,
@@ -179,6 +182,9 @@ pub(crate) fn begin(
             )
         }
     };
+    if crate::messages::journal::providers::job(connection, job_id)?.is_some() {
+        return Ok((Some(serialized), task_origin));
+    }
     let id = format!("provider-job:{job_id}");
     let timestamp = crate::now();
     connection.execute(

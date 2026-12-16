@@ -23,6 +23,8 @@ pub(super) enum Capture {
     NotSubmitted(Arc<NativeReplacementCommitNotSubmitted>),
 }
 async fn reconcile_selected_metadata<T, F, Fut>(
+    mut events: crate::canonical_consultation::MovementWait<'_>,
+    lost: impl std::future::Future<Output = ()>,
     stop: &tokio_util::sync::CancellationToken,
     retain: impl Fn() -> bool,
     mut call: F,
@@ -31,9 +33,10 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
-    let mut backoff = Duration::from_millis(100);
+    tokio::pin!(lost);
     loop {
-        let error = match call().await {
+        events.arm()?;
+        let error = match events.turn(call()).await {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
@@ -46,12 +49,12 @@ where
         }
         tokio::select! { biased;
             _ = stop.cancelled() => return Err(Error::forbidden()),
-            _ = tokio::time::sleep(backoff) => {},
+            _ = &mut lost => return Err(error),
+            _ = events.changed(true) => {},
         }
         if !retain() {
             return Err(error);
         }
-        backoff = (backoff * 2).min(Duration::from_secs(1));
     }
 }
 
@@ -151,6 +154,8 @@ impl Runtime {
         Fut: std::future::Future<Output = Result<T>>,
     {
         reconcile_selected_metadata(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
+            watch::optional(self.native_release(admitted)),
             &self.stop,
             || adoption.retains_published_media_cut() && self.native_connection_live(admitted),
             &mut call,
@@ -198,7 +203,7 @@ impl Runtime {
                     Capture::Unknown(capture.clone())
                 });
                 root.observation_changed();
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
                     store_call(move || store.native_replacement_commit_uncertain(&capture))
@@ -225,7 +230,7 @@ impl Runtime {
                 *started.commit.lock().map_err(|_| Error::storage())? =
                     Some(Capture::Unknown(capture.clone()));
                 root.observation_changed();
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
                     store_call(move || store.native_replacement_commit_uncertain(&capture))
@@ -408,6 +413,7 @@ impl Runtime {
         let recording = self
             .reconcile_native_cut_metadata(&adoption, &outcome.admitted, || {
                 super::diagnostics::metadata(
+                    &self.media.store,
                     &self.stop,
                     &capture.value,
                     super::diagnostics::Phase::Capture,
@@ -458,79 +464,87 @@ impl Runtime {
                 } else {
                     root.deadline.min(until)
                 };
-                super::projection::read(&root.role_projection, &self.stop, until, || async {
-                    if let Some(projection) = &successor_projection {
-                        adoption
-                            .capture_committed_projection(projection.clone(), prefer_pending_unary)
-                            .map_err(|error| match error {
-                                StreamControlError::MetadataBusy | StreamControlError::NotReady => {
-                                    Error::new(
+                super::projection::read(
+                    crate::canonical_consultation::MovementWait::new(&self.media.store),
+                    &root.role_projection,
+                    &self.stop,
+                    until,
+                    || async {
+                        if let Some(projection) = &successor_projection {
+                            adoption
+                                .capture_committed_projection(
+                                    projection.clone(),
+                                    prefer_pending_unary,
+                                )
+                                .map_err(|error| match error {
+                                    StreamControlError::MetadataBusy
+                                    | StreamControlError::NotReady => Error::new(
                                         "authority-busy",
                                         "Committed successor physical metadata busy",
-                                    )
-                                }
-                                _ => Error::forbidden(),
-                            })?;
-                    }
-                    // Install only the actual committed private successor. Repeated
-                    // metadata observation can recognize that same capability;
-                    // neither an ID nor a historical receipt can substitute for it.
-                    if let Some(successor) = handle.private_successor() {
-                        let mut audiences = self
-                            .consultation_audiences
-                            .lock()
-                            .map_err(|_| Error::storage())?;
-                        let original = audiences
-                            .get_mut(successor.audience().operation_id())
-                            .ok_or_else(Error::forbidden)?;
-                        if original.session != root.origin.request().session_id {
-                            return Err(Error::forbidden());
+                                    ),
+                                    _ => Error::forbidden(),
+                                })?;
                         }
-                        if !successor.same_restoration(&original.handle) {
-                            if !successor.succeeds(&original.handle) {
+                        // Install only the actual committed private successor. Repeated
+                        // metadata observation can recognize that same capability;
+                        // neither an ID nor a historical receipt can substitute for it.
+                        if let Some(successor) = handle.private_successor() {
+                            let mut audiences = self
+                                .consultation_audiences
+                                .lock()
+                                .map_err(|_| Error::storage())?;
+                            let original = audiences
+                                .get_mut(successor.audience().operation_id())
+                                .ok_or_else(Error::forbidden)?;
+                            if original.session != root.origin.request().session_id {
                                 return Err(Error::forbidden());
                             }
-                            original.handle = successor.clone();
-                            if original
-                                .original_receivers
-                                .remove(outcome.replaced.as_str())
-                            {
-                                original
+                            if !successor.same_restoration(&original.handle) {
+                                if !successor.succeeds(&original.handle) {
+                                    return Err(Error::forbidden());
+                                }
+                                original.handle = successor.clone();
+                                if original
                                     .original_receivers
-                                    .insert(outcome.admitted.as_str().into());
+                                    .remove(outcome.replaced.as_str())
+                                {
+                                    original
+                                        .original_receivers
+                                        .insert(outcome.admitted.as_str().into());
+                                }
                             }
                         }
-                    }
-                    for id in handle.audience().commit().connections() {
-                        if id != &outcome.replaced
-                            && self.native_connection_live(id)
-                            && self
-                                .observe_native_audio_audience_commit(
-                                    id,
-                                    handle.audience().commit(),
+                        for id in handle.audience().commit().connections() {
+                            if id != &outcome.replaced
+                                && self.native_connection_live(id)
+                                && self
+                                    .observe_native_audio_audience_commit(
+                                        id,
+                                        handle.audience().commit(),
+                                    )
+                                    .is_err()
+                            {
+                                return Err(Error::new(
+                                    "reconciliation-required",
+                                    "Known movement lost native audience confirmation",
+                                ));
+                            }
+                        }
+                        if !self.native_connection_live(&outcome.admitted) {
+                            return Err(Error::forbidden());
+                        }
+                        adoption.install().map_err(|error| match error {
+                            rvoip_core::staged_streams::StreamControlError::NotReady
+                            | rvoip_core::staged_streams::StreamControlError::MetadataBusy => {
+                                Error::new(
+                                    "authority-busy",
+                                    "Replacement installation metadata is busy",
                                 )
-                                .is_err()
-                        {
-                            return Err(Error::new(
-                                "reconciliation-required",
-                                "Known movement lost native audience confirmation",
-                            ));
-                        }
-                    }
-                    if !self.native_connection_live(&outcome.admitted) {
-                        return Err(Error::forbidden());
-                    }
-                    adoption.install().map_err(|error| match error {
-                        rvoip_core::staged_streams::StreamControlError::NotReady
-                        | rvoip_core::staged_streams::StreamControlError::MetadataBusy => {
-                            Error::new(
-                                "authority-busy",
-                                "Replacement installation metadata is busy",
-                            )
-                        }
-                        _ => Error::forbidden(),
-                    })
-                })
+                            }
+                            _ => Error::forbidden(),
+                        })
+                    },
+                )
             })
             .await;
         match installed {
@@ -561,6 +575,7 @@ impl Runtime {
         let projected = self
             .reconcile_native_cut_metadata(&installed.adoption, &outcome.admitted, || {
                 super::diagnostics::metadata(
+                    &self.media.store,
                     &self.stop,
                     &capture.value,
                     super::diagnostics::Phase::Activation,
@@ -677,7 +692,7 @@ impl Runtime {
         if root.public_video.required() {
             // Persist the SAME definite no-Core capture before selecting its
             // typed cleanup lineage. Generic Unknown is never an alternative.
-            let recorded = retry_metadata(&self.stop, || {
+            let recorded = retry_metadata(&self.media.store, &self.stop, || {
                 let store = self.media.store.clone();
                 let captured = capture.clone();
                 store_call(move || store.record_native_replacement_commit_not_submitted(&captured))
@@ -692,8 +707,16 @@ impl Runtime {
             return; // watcher retains exact Root/capture through final settlement
         }
         let id = root.handle.intent().replacement.clone();
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut ending = false;
         loop {
-            if self.native_connection_live(&id) {
+            if events.arm().is_err() {
+                return;
+            }
+            let removed = self.native_release(&id);
+            if !ending && self.native_connection_live(&id) {
+                ending = true;
                 let _ = self
                     .core
                     .end_connection(id.clone(), EndReason::Normal)
@@ -715,7 +738,17 @@ impl Runtime {
             if settled.is_ok() || self.stop.is_cancelled() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            // A wake only invites another absence check. An unconfirmed
+            // retirement retains its original evidence for recovery.
+            if tokio::time::Instant::now() >= until || self.stop.is_cancelled() {
+                return;
+            }
+            tokio::select! {biased;
+                _=self.stop.cancelled()=>return,
+                _=watch::optional(removed)=>(),
+                _=events.changed(true)=>(),
+                _=tokio::time::sleep_until(until)=>(),
+            }
         }
         self.media.remove(&id);
     }
@@ -723,8 +756,16 @@ impl Runtime {
     async fn stop_unactivated_replacement(&self, capture: &Arc<KnownCapture>) {
         let origin = capture.value.activation().origin().clone();
         let id = ConnectionId::from_string(origin.runtime_connection_id());
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut ending = false;
         loop {
-            if self.native_connection_live(&id) {
+            if events.arm().is_err() {
+                return;
+            }
+            let removed = self.native_release(&id);
+            if !ending && self.native_connection_live(&id) {
+                ending = true;
                 let _ = self
                     .core
                     .end_connection(id.clone(), EndReason::Normal)
@@ -757,7 +798,17 @@ impl Runtime {
             if finished {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            // A wake only invites another absence check. An unconfirmed
+            // retirement retains its original evidence for recovery.
+            if tokio::time::Instant::now() >= until || self.stop.is_cancelled() {
+                return;
+            }
+            tokio::select! {biased;
+                _=self.stop.cancelled()=>return,
+                _=watch::optional(removed)=>(),
+                _=events.changed(true)=>(),
+                _=tokio::time::sleep_until(until)=>(),
+            }
         }
         self.media.remove(&id);
     }
@@ -765,29 +816,60 @@ impl Runtime {
     async fn watch_moved_replacement(&self, origin: Arc<connect_store::NativeMediaOrigin>) {
         let id = ConnectionId::from_string(origin.runtime_connection_id());
         let mut reconciled_role = None;
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
         loop {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            if events.arm().is_err() {
+                break;
+            }
+            let observed = watch::observe(self, &id);
+            let removed = self.native_release(&id);
             if self.stop.is_cancelled() || !self.native_connection_live(&id) {
                 break;
             }
             let Some(current) = self.media.origin(&id) else {
                 break;
             };
-            match self.media.connection_lifetime_current(&current, None) {
-                Ok(true) => (),
-                Ok(_) => break,
-                Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => break,
-                Err(_) => continue,
+            if current.generation() != origin.generation() {
+                return;
             }
-            self.reconcile_connection_role_generation(&id, &mut reconciled_role)
-                .await;
+            let until = self
+                .media
+                .entry(&id)
+                .ok()
+                .and_then(|entry| entry.observe_lifetime().0)
+                .map(|ms| watch::deadline(ms.div_euclid(1000)));
+            let busy = match self.media.connection_lifetime_current(&current, None) {
+                Ok(true) => false,
+                Ok(false) => break,
+                Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => break,
+                Err(_) => true,
+            };
+            if !busy {
+                self.reconcile_connection_role_generation(&id, &mut reconciled_role)
+                    .await;
+            }
+            tokio::select! {biased;
+                _=self.stop.cancelled()=>break,
+                _=watch::optional(removed)=>(),
+                _=observed=>(),
+                _=events.changed(busy)=>(),
+                _=watch::optional(until.filter(|at|!busy || *at>tokio::time::Instant::now()).map(tokio::time::sleep_until))=>(),
+            }
         }
         self.retire_moved_replacement(origin).await;
     }
     async fn retire_moved_replacement(&self, origin: Arc<connect_store::NativeMediaOrigin>) {
         let id = ConnectionId::from_string(origin.runtime_connection_id());
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut ending = false;
         loop {
-            if self.native_connection_live(&id) {
+            if events.arm().is_err() {
+                return;
+            }
+            let removed = self.native_release(&id);
+            if !ending && self.native_connection_live(&id) {
+                ending = true;
                 let _ = self
                     .core
                     .end_connection(id.clone(), EndReason::Normal)
@@ -809,7 +891,17 @@ impl Runtime {
             if self.stop.is_cancelled() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            // A wake only invites another absence check. An unconfirmed
+            // retirement retains its original evidence for recovery.
+            if tokio::time::Instant::now() >= until || self.stop.is_cancelled() {
+                return;
+            }
+            tokio::select! {biased;
+                _=self.stop.cancelled()=>return,
+                _=watch::optional(removed)=>(),
+                _=events.changed(true)=>(),
+                _=tokio::time::sleep_until(until)=>(),
+            }
         }
         self.media.remove(&id);
     }
@@ -880,6 +972,8 @@ mod metadata_reconciliation_tests {
         let first = CancellationToken::new();
         let attempts = Cell::new(0);
         let retry = reconcile_selected_metadata(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            std::future::pending(),
             &stop,
             || true,
             || {
@@ -904,6 +998,8 @@ mod metadata_reconciliation_tests {
         let first = CancellationToken::new();
         let attempts = Cell::new(0);
         let retry = reconcile_selected_metadata(
+            crate::canonical_consultation::MovementWait::Inject(true),
+            std::future::pending(),
             &stop,
             || retained.get(),
             || {

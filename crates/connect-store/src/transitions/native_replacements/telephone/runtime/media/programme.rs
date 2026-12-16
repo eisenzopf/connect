@@ -4,7 +4,7 @@ use crate::{
     media_authorization::established::{Key, Route},
     peer_authority::EstablishedSipPeer,
     sip_established::PhoneFacts,
-    AuthorityScope, AuthorityWait, EstablishedRtpFormat, InstallationOwnership, NativeMediaOrigin,
+    AuthorityWait, EstablishedRtpFormat, InstallationOwnership, NativeMediaOrigin,
     PeerConnectionProjection,
 };
 use std::{
@@ -438,10 +438,10 @@ impl Store {
         let exact: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM telephone_replacement_commits t
              JOIN native_replacements n ON n.operation_record_id=t.operation_record_id
-             JOIN operations o ON o.record_id=t.operation_record_id
+             JOIN current_native_operations o ON o.record_id=t.operation_record_id
              JOIN native_replacement_steps step ON step.operation_record_id=t.operation_record_id
                 AND step.phase='commit' AND step.attempt_id=t.attempt_id AND step.effect_id=t.effect_id
-             JOIN operation_effects e ON e.id=t.effect_id AND e.operation_record_id=o.record_id
+             JOIN current_native_effects e ON e.id=t.effect_id AND e.operation_record_id=o.record_id
              WHERE t.operation_record_id=?1 AND t.runtime_epoch=?2 AND n.runtime_epoch=?2
                 AND t.attempt_id=?3 AND t.effect_id=?4 AND t.descriptor_json=?5
                 AND n.reservation_id=?6 AND n.plan_digest=?7 AND n.candidate_connection_id=?8
@@ -454,10 +454,10 @@ impl Store {
                 AND ((t.observation_json IS NULL AND step.observation_json IS NULL
                        AND (e.state='submitting' OR (e.state='unknown' AND o.state='unknown')))
                   OR (t.observation_json=step.observation_json AND e.state='confirmed'))
-                AND (NOT EXISTS(SELECT 1 FROM connections installed WHERE installed.id=?8)
+                AND (NOT EXISTS(SELECT 1 FROM current_native_connections installed WHERE installed.id=?8)
                   OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes life
-                    JOIN connections installed ON installed.id=life.connection_id
-                    JOIN connection_offers offer ON offer.connection_id=installed.id
+                    JOIN current_native_connections installed ON installed.id=life.connection_id
+                    JOIN current_native_offers offer ON offer.connection_id=installed.id
                     WHERE life.operation_record_id=t.operation_record_id AND life.connection_id=?8
                     AND life.runtime_epoch=?2 AND life.generation=?10 AND life.retired=0
                     AND installed.session_id=?11 AND installed.participant_id=?12

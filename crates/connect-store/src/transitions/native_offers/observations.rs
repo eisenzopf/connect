@@ -37,7 +37,22 @@ pub trait NativeOfferRuntimeObservation: Send + Sync {
 }
 fn bound(c: &Connection, lease: &NativeOfferLease) -> Result<rows::Saved> {
     let row = rows::by_record(c, &lease.record)?;
-    let matches:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM native_offer_operations n JOIN connection_offers mapping ON mapping.connection_id=?2 WHERE n.operation_record_id=?1 AND n.attempt_id=?3 AND n.attempt_runtime=?4 AND n.effect_id=?5 AND n.generation=?6 AND mapping.runtime_connection_id=?7)", params![lease.record,lease.connection,lease.attempt,lease.runtime,lease.effect,lease.generation,lease.core_connection],|r|r.get(0)).map_err(|_|Error::storage())?;
+    if let Some(cmd) = native_command::get(c, &lease.record)? {
+        if cmd.base.connection != lease.connection
+            || cmd.base.operation != lease.operation
+            || cmd.base.expires != lease.expires_at
+            || cmd.base.source_expires != lease.source_expires_at
+            || cmd.base.generation != lease.generation
+            || !matches!(&cmd.base.source,native_command::Source::Offer{core,..} if core==&lease.core_connection)
+            || cmd.dispatch.as_ref().is_none_or(|d| {
+                d.runtime != lease.runtime || d.attempt != lease.attempt || d.effect != lease.effect
+            })
+        {
+            return Err(Error::forbidden());
+        }
+        return Ok(row);
+    }
+    let matches:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM current_native_admissions n JOIN current_native_offers mapping ON mapping.connection_id=?2 WHERE n.operation_record_id=?1 AND n.attempt_id=?3 AND n.attempt_runtime=?4 AND n.effect_id=?5 AND n.generation=?6 AND mapping.runtime_connection_id=?7)", params![lease.record,lease.connection,lease.attempt,lease.runtime,lease.effect,lease.generation,lease.core_connection],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !matches || row.record.connection_id.as_deref() != Some(lease.connection.as_str()) {
         return Err(Error::forbidden());
     }
@@ -49,10 +64,10 @@ fn fact(
     row: &rows::Saved,
     kind: &str,
 ) -> Result<connect_protocol::events::ConnectionState> {
-    let value=c.query_row_cached("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1", [&row.record.connection_id],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
+    let value=c.query_row_cached("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,json_set(n.readiness_json,'$.stream_revision',connect_observed_stream_v1(n.id,n.generation,n.observed_runtime_id,json_extract(n.readiness_json,'$.stream_revision'))),n.observed_runtime_id FROM current_native_connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1", [&row.record.connection_id],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
     let resources: String = c
         .query_row_cached(
-            "SELECT resources_json FROM native_offer_operations WHERE operation_record_id=?1",
+            "SELECT resources_json FROM current_native_admissions WHERE operation_record_id=?1",
             [&row.record.record_id],
             |r| r.get(0),
         )
@@ -177,6 +192,36 @@ impl Store {
             ready.stream_revision,
             &bindings,
         )?;
+        if let Some(cmd) = native_command::get(&tx, &lease.record)? {
+            if binding.generation != lease.generation || binding.state != "preparing" {
+                return Err(Error::forbidden());
+            }
+            let media =
+                native_command::Media::ready(&cmd, binding.revision, details.clone(), readiness);
+            let step = native_command::Change::Finish {
+                state: OperationState::Completed,
+                effect: Some(lease.effect.clone()),
+                problem: None,
+                result: Some(details),
+            };
+            return native_command::commit(
+                self,
+                tx,
+                &lease.record,
+                step,
+                Some(media),
+                None,
+                || {
+                    if observation.observe()? != observed
+                        || observation.bindings()? != bindings
+                        || crate::now() >= lease.expires_at
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    native_command::authorize(proof)
+                },
+            );
+        }
         crate::native_stream_projection::save(
             &tx,
             &lease.connection,
@@ -309,14 +354,20 @@ impl Store {
                 return Ok(());
             }
         }
-        if self.try_settle_native_offer_cleanup_scoped(
-            lease,
-            observation,
-            &expected,
-            &owner,
-            immediate,
-            wait,
-        )? {
+        let issued = {
+            let c = connection()?;
+            native_command::get(&c, &lease.record)?.is_some()
+        };
+        if !issued
+            && self.try_settle_native_offer_cleanup_scoped(
+                lease,
+                observation,
+                &expected,
+                &owner,
+                immediate,
+                wait,
+            )?
+        {
             return Ok(());
         }
         let scopes = {
@@ -340,9 +391,63 @@ impl Store {
             .map_err(|_| Error::storage())?;
         let row = bound(&tx, lease)?;
         admission::require_row(self, &held, &row)?;
+        if let Some(cmd) = native_command::get(&tx, &lease.record)? {
+            if cmd.retired {
+                if !owner.current() || observation.observe()? != expected {
+                    return Err(Error::forbidden());
+                }
+                return Ok(());
+            }
+            let prior = native_command::capture(&tx, &lease.connection)?;
+            if prior.as_ref().is_some_and(|p| {
+                p.parent != lease.record
+                    || p.generation != lease.generation
+                    || p.runtime.as_ref() != Some(&lease.runtime)
+            }) {
+                return Err(Error::forbidden());
+            }
+            let projection =
+                native_command::Media::retired(&cmd, prior.as_ref().map_or(0, |m| m.revision));
+            let step = if row.record.state == OperationState::Completed {
+                native_command::Change::Retire {
+                    effect: lease.effect.clone(),
+                }
+            } else {
+                native_command::Change::Finish {
+                    state: if row.record.cancel_requested {
+                        OperationState::Cancelled
+                    } else {
+                        OperationState::Failed
+                    },
+                    effect: Some(lease.effect.clone()),
+                    result: None,
+                    problem: (!row.record.cancel_requested
+                        && lease.runtime != self.runtime_epoch())
+                    .then(|| serde_json::json!({"code":"interrupted"})),
+                }
+            };
+            native_command::commit(
+                self,
+                tx,
+                &lease.record,
+                step,
+                Some(projection),
+                None,
+                || {
+                    if let Some(wait) = wait {
+                        wait.check()?;
+                    }
+                    if observation.observe()? != expected || !owner.current() {
+                        return Err(Error::forbidden());
+                    }
+                    Ok(())
+                },
+            )?;
+            return Ok(());
+        }
         let retired: bool = tx
             .query_row_cached(
-                "SELECT state='retired' FROM connections WHERE id=?1",
+                "SELECT state='retired' FROM current_native_connections WHERE id=?1",
                 [&lease.connection],
                 |r| r.get(0),
             )
@@ -377,7 +482,7 @@ impl Store {
             // settles its prior epoch's interrupted original; the exact old
             // mapping and absence observation remain required. No branch
             // grants new execution authority.
-            let (cid,sid,pid,epoch):(String,String,String,u64)=tx.query_row("SELECT p.conversation_id,n.session_id,n.participant_id,n.membership_epoch FROM connections n JOIN participants p ON p.participant_id=n.participant_id WHERE n.id=?1",[&lease.connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
+            let (cid,sid,pid,epoch):(String,String,String,u64)=tx.query_row("SELECT p.conversation_id,n.session_id,n.participant_id,n.membership_epoch FROM current_native_connections n JOIN participants p ON p.participant_id=n.participant_id WHERE n.id=?1",[&lease.connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
             let departed =
                 crate::runtime_membership::adapters::departed(&tx, &cid, &sid, &pid, epoch)?;
             let changed=tx.execute_cached("UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1 AND ((generation=?2 AND (observed_runtime_id IS NULL OR observed_runtime_id=?3)) OR (observed_runtime_id IS NULL AND readiness_json IS NULL AND ((state='retiring' AND (generation=?2+1 OR (?3!=?4 AND generation>?2)) AND ?5) OR (state='interrupted' AND ?3!=?4 AND generation>?2))))", params![lease.connection,lease.generation,lease.runtime,self.runtime_epoch(),departed]).map_err(|_|Error::storage())?;
@@ -421,7 +526,7 @@ impl NativeOfferLease {
         // Narrow retirement is proved only for an ordinary public source;
         // inherited private floors also exclude a formerly public primary.
         let public_offer: bool = c
-            .query_row_cached("SELECT json_type(offer_json,'$.private_consultation') IS NULL AND json_type(offer_json,'$.handoff_preparation') IS NULL FROM connection_offers WHERE connection_id=?1", [&self.connection],
+            .query_row_cached("SELECT json_type(offer_json,'$.private_consultation') IS NULL AND json_type(offer_json,'$.handoff_preparation') IS NULL FROM current_native_offers WHERE connection_id=?1", [&self.connection],
                 |r| r.get(0))
             .map_err(|_| Error::storage())?;
         if !public_offer
@@ -440,7 +545,7 @@ impl NativeOfferLease {
         {
             return Err(Error::forbidden());
         }
-        let exact:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life JOIN connections v ON v.id=life.connection_id WHERE life.operation_record_id=?1 AND life.connection_id=?2 AND life.runtime_epoch=?3 AND life.generation=?4 AND ((life.retired=0 AND v.generation=life.generation AND v.observed_runtime_id=life.runtime_epoch AND v.state IN ('ready','active','held')) OR (life.retired=1 AND v.generation=life.generation+1 AND v.state='retired' AND v.observed_runtime_id IS NULL AND v.observed_at IS NULL AND v.readiness_json IS NULL)))", params![self.record,self.connection,self.runtime,self.generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=c.query_row_cached("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes life JOIN current_native_connections v ON v.id=life.connection_id WHERE life.operation_record_id=?1 AND life.connection_id=?2 AND life.runtime_epoch=?3 AND life.generation=?4 AND ((life.retired=0 AND v.generation=life.generation AND v.observed_runtime_id=life.runtime_epoch AND v.state IN ('ready','active','held')) OR (life.retired=1 AND v.generation=life.generation+1 AND v.state='retired' AND v.observed_runtime_id IS NULL AND v.observed_at IS NULL AND v.readiness_json IS NULL)))", params![self.record,self.connection,self.runtime,self.generation],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::forbidden());
         }
@@ -543,7 +648,7 @@ impl Store {
         tx.execute_cached("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1 AND retired=0", [&lease.record]).map_err(|_|Error::storage())?;
         let retired: bool = tx
             .query_row_cached(
-                "SELECT state='retired' FROM connections WHERE id=?1",
+                "SELECT state='retired' FROM current_native_connections WHERE id=?1",
                 [&lease.connection],
                 |r| r.get(0),
             )

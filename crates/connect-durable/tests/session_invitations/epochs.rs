@@ -6,7 +6,7 @@ async fn readmission_cannot_adopt_an_earlier_invitation_or_its_cancellation_scop
     let d = open(&path);
     let mut f = Context::new(&d, 3).await;
     let request = f.open();
-    let mut old = targets(&exercise(&d, &request, 8).await);
+    let mut old = targets(&exercise(&d, &request, 2).await);
     let original = f.cancel(0, old.clone());
     let mut membership = MemberWrite {
         conversation: f.fx.conversation,
@@ -34,14 +34,14 @@ async fn readmission_cannot_adopt_an_earlier_invitation_or_its_cancellation_scop
         Some(0),
         issue("sinv_epoch2", vec![f.people[1].clone()]),
     );
-    let new = exercise(&d, &second, 10).await;
+    let new = exercise(&d, &second, 2).await;
     assert_eq!(new.audience[1].epoch, 2);
     assert!(submit(&d, &f.cancel(1, old.clone())).await.is_err());
     old[0].member.epoch = 2;
     assert!(submit(&d, &f.cancel(1, old.clone())).await.is_err());
     old[0] = targets(&new).remove(0);
     let close = f.cancel(1, old);
-    let cancelled = exercise(&d, &close, 9).await;
+    let cancelled = exercise(&d, &close, 2).await;
     assert_eq!(cancelled.audience[1].epoch, 2);
     let recipient = f.people[1].principal;
     let cid = f.fx.conversation;
@@ -86,18 +86,18 @@ async fn unrelated_history_cannot_change_the_cost_of_one_live_cancellation() {
         }
         let selected = lookup::key(&f, &pending[0]);
         let before = lookup::fetch(&d, &selected).await.unwrap();
-        assert_eq!(before.cost.data_statements(), 1);
+        assert_eq!(before.cost.data_statements(), 0);
         assert_eq!(before.value.unwrap().decision, None);
         let cancellation = f.cancel(2 * rounds, pending);
         let done = submit(&d, &cancellation).await.unwrap();
-        assert_eq!(done.cost.data_statements(), 9);
+        assert_eq!(done.cost.data_statements(), 2);
         assert_eq!(
             read(&d, &cancellation).await.unwrap().as_ref(),
             Some(&done.value)
         );
         costs.push(done.cost.vm_steps);
         let after = lookup::fetch(&d, &selected).await.unwrap();
-        assert_eq!(after.cost.data_statements(), 1);
+        assert_eq!(after.cost.data_statements(), 0);
         assert_eq!(
             after.value.unwrap().decision.unwrap().command,
             Command::SessionCancel
@@ -118,7 +118,7 @@ async fn last_decline_is_terminal_and_cannot_change_to_a_cancel() {
     let path = db("last-decline");
     let d = open(&path);
     let f = Context::new(&d, 2).await;
-    let first = exercise(&d, &f.open(), 8).await;
+    let first = exercise(&d, &f.open(), 2).await;
     let pending = targets(&first);
     let decline = f.request(
         "decline",
@@ -129,11 +129,13 @@ async fn last_decline_is_terminal_and_cannot_change_to_a_cancel() {
             reason: reason(65535, "declined"),
         },
     );
-    let result = exercise(&d, &decline, 9).await;
+    let result = exercise(&d, &decline, 2).await;
     assert!(result.ended);
     assert!(submit(&d, &f.cancel(1, pending)).await.is_err());
-    assert_eq!(count(&path, "durable_operations"), 2);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    assert_eq!(invitation_facts(&path), 2);
     d.close();
     let d = open(&path);
-    assert_eq!(exercise(&d, &decline, 4).await, result);
+    assert_eq!(exercise(&d, &decline, 0).await, result);
+    assert_eq!(invitation_facts(&path), 2);
 }

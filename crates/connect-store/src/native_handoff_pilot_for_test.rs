@@ -50,19 +50,20 @@ enum Kind {
 
 // CAUSAL_PAGE itself starts with "--". Compare the entire read-only
 // statement, including comments, without using the truncated display shape.
-// profile gives the original SQL. trace expands precisely three text bindings
+// profile gives the original SQL. trace expands precisely four text bindings
 // (repeated in several predicates) and escapes a quote by doubling it.
 fn causal_page_read(mut sql: &str) -> Option<()> {
     let mut template = crate::runtime_sql_indexes::CAUSAL_PAGE.trim();
     if sql == template {
         return Some(());
     }
-    let mut bound = [None; 3];
+    let mut bound = [None; 4];
     while let Some((prefix, parameter)) = template.split_once("=?") {
         let index = match *parameter.as_bytes().first()? {
             b'1' => 0,
             b'2' => 1,
             b'3' => 2,
+            b'4' => 3,
             _ => return None,
         };
         let literal = sql.strip_prefix(prefix)?.strip_prefix("='")?;
@@ -815,13 +816,15 @@ mod shape_tests {
         let expanded = query
             .replace("=?1", "='a''b'")
             .replace("=?2", "='record'")
-            .replace("=?3", "='operation'");
+            .replace("=?3", "='operation'")
+            .replace("=?4", "='room'");
         for text in [query, expanded.as_str()] {
             assert!(matches!(Kind::from_sql(text), Kind::Select));
         }
         for text in [
             format!("-- {expanded}"),
             expanded.replacen("='record'", "='foreign'", 1),
+            expanded.replacen("='room'", "='another'", 1),
             expanded.replace("LIMIT 100", "LIMIT 101"),
             format!("{expanded}; DELETE FROM journal"),
             "-- TRIGGER pilot_canary".into(),
@@ -899,7 +902,7 @@ impl Store {
             let causal = writer
                 .prepare(crate::runtime_sql_indexes::CAUSAL_PAGE)
                 .map_err(|_| Error::storage())?;
-            if !causal.readonly() || causal.parameter_count() != 3 {
+            if !causal.readonly() || causal.parameter_count() != 4 {
                 return Err(Error::storage());
             }
         }

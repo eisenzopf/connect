@@ -18,6 +18,9 @@ pub(super) fn event(
     timestamp: i64,
     store: &Store,
 ) -> Result<()> {
+    if super::journal::installed(c).is_some() {
+        return Ok(());
+    }
     let mut task = task.clone();
     task.updated_at = timestamp;
     super::super::storage::event_data(
@@ -42,6 +45,9 @@ pub(super) fn change(
     }
     effect.state.transition(next)?;
     effect.state = next;
+    if super::journal::installed(c).is_some() {
+        return Ok(());
+    }
     let name = serde_json::to_value(next).map_err(|_| Error::storage())?;
     c.execute(
         "UPDATE task_effects SET state=?1,updated_at=?2 WHERE id=?3",
@@ -80,7 +86,7 @@ pub(super) fn reconcile(
     let next = if effect.result.as_ref().is_some_and(Result::is_err) {
         EffectState::Failed
     } else {
-        links::state(c, &effect.effect.id, store)?
+        links::state(c, effect, store)?
     };
     // An unresolved observation cannot establish a safe re-dispatch boundary.
     if effect.effect.state == EffectState::Uncertain && next == EffectState::Dispatched {
@@ -117,7 +123,7 @@ pub(super) fn tool(c: &Connection, effect: &StoredEffect) -> Result<TaskOutcome>
                 let Outcome::Accepted { message_id, .. } = outcome.as_ref() else {
                     return Err(Error::storage());
                 };
-                c.query_row(
+                crate::messages::journal::received_answer(c,&task_id,message_id)? || c.query_row(
                     "SELECT EXISTS(SELECT 1 FROM task_replies WHERE task_id=?1 AND reply_to=?2)",
                     params![task_id, message_id],
                     |r| r.get::<_, bool>(0),

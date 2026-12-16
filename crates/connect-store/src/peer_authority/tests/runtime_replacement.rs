@@ -253,6 +253,128 @@ fn held_operation_membership_proves_the_same_http_credential_without_sql() {
     }
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn installed_replacement_reads_hold_the_exact_grant_without_borrowing_the_writer() {
+    let (f, original) = unloaded();
+    let first = f.store.create_identity("first").unwrap().id;
+    let _writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[&first, &f.identity, &original.retained_owner],
+    );
+    f.store.load_runtime_memberships().unwrap();
+    f.store
+        .publish_runtime_roster(roster(&f, &original, 1))
+        .unwrap();
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    let rights = f.store.revalidate(&f.user).unwrap().scope.operations;
+    let read = |cancel| {
+        f.store.admit_runtime_operation(
+            &f.user,
+            crate::now() + 60,
+            &claim(&original, cancel),
+            &original,
+            &wait(),
+        )
+    };
+    let command = connect_protocol::transitions::TransitionCommand {
+        operation_id: original.operation.clone(),
+        conversation_id: original.conversation.clone(),
+        session_id: original.session.clone(),
+        connection_id: Some(original.source.clone()),
+        expected_revision: 4,
+        intent: connect_protocol::transitions::TransitionIntent::Replace {
+            retained_connid: original.retained.clone(),
+            endpoint_id: Some("endpoint".into()),
+            candidate_connid: None,
+            video: None,
+        },
+        payload_extensions: Default::default(),
+    };
+    let retry = |original: &RuntimeReplacement| {
+        let mut request = f.request.clone();
+        request.command = PeerCommand::Transition(command.clone());
+        f.store
+            .admit_runtime_replay_peer(&request, &wait(), original)
+    };
+    let check = || {
+        let _occupied = f.store.connection().unwrap();
+        let meta = f
+            .store
+            .runtime_credential_metadata(&f.user, &wait())
+            .unwrap();
+        assert_eq!(meta.actor.identity_id, original.owner);
+        assert_eq!(
+            f.store
+                .credential_metadata(&f.user)
+                .unwrap()
+                .actor
+                .identity_id,
+            original.owner
+        );
+        let proof = retry(&original).unwrap();
+        assert_eq!(
+            proof.controller_record(&f.user, &command).unwrap(),
+            Some(original.record.as_str())
+        );
+        let lost = proof.runtime_controller_witness().unwrap();
+        drop(proof);
+        let replay = f
+            .store
+            .admit_runtime_replay(&f.user, crate::now() + 60, &command, &original, &wait())
+            .unwrap();
+        assert_eq!(replay.replacement_record(), original.record);
+        drop(replay);
+        for cancel in [false, true] {
+            let mut request = f.request.clone();
+            request.command = PeerCommand::Operation(claim(&original, cancel));
+            let signed = f
+                .store
+                .admit_runtime_peer(&request, &wait(), &original)
+                .unwrap();
+            assert!(signed.current());
+            assert_eq!(signed.replacement_record(), Some(original.record.as_str()));
+            drop(signed);
+            let held = read(cancel).unwrap();
+            assert_eq!(
+                held.held_credential(&f.store)
+                    .unwrap()
+                    .unwrap()
+                    .actor
+                    .credential_id,
+                f.user
+            );
+            assert!((held.commit_guard())());
+        }
+        lost
+    };
+    let old = f
+        .store
+        .with_conversation_readers_held_for_test(check)
+        .unwrap();
+    f.store
+        .set_credential_operations_for_test(&admin, &f.identity, &f.user, &["operation.get".into()])
+        .unwrap();
+    assert!(!old.current());
+    assert_eq!(retry(&original).err().unwrap().code, "forbidden");
+    assert_eq!(read(false).err().unwrap().code, "forbidden");
+    assert_eq!(read(true).err().unwrap().code, "forbidden");
+    f.store
+        .set_credential_operations_for_test(&admin, &f.identity, &f.user, &rights)
+        .unwrap();
+    f.store
+        .with_conversation_readers_held_for_test(check)
+        .unwrap();
+    assert!(
+        !old.current(),
+        "restoring permission cannot revive an old witness"
+    );
+    f.store.revoke(&admin, &f.user).unwrap();
+    assert!(retry(&original).is_err());
+    assert!(read(false).is_err());
+    assert!(read(true).is_err());
+}
+
 #[test]
 fn stale_epoch_wrong_resources_different_owner_and_absent_permissions_never_authorize() {
     let (f, mut original) = setup();

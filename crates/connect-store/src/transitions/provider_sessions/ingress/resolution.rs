@@ -323,7 +323,14 @@ impl Store {
             return Err(conflict());
         }
         let exists: bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_session_voice WHERE provider_id=?1 AND json_extract(policy_json,'$.provider')=?2 AND json_extract(policy_json,'$.route_reference')=?3 AND json_extract(source_json,'$.route_owner_id')=?4)",params![captured.receipt.call.provider_id,scan.ingress.policy.provider,scan.ingress.policy.route_reference,scan.binding.route_owner_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if exists {
+        if exists
+            || journal::occupied(
+                &tx,
+                &scan.ingress.policy,
+                &scan.binding.route_owner_id,
+                &captured.receipt.call.provider_id,
+            )?
+        {
             return Err(Error::new(
                 "provider-binding-conflict",
                 "Incoming resource already has a provider binding",
@@ -341,7 +348,8 @@ impl Store {
             )?;
             return self.project_incoming_resolution(captured, false);
         }
-        let call = observed::insert(&tx, self, scan, &captured.receipt)?;
+        let mut batch = journal::incoming::Batch::new(&tx, None)?;
+        let call = observed::insert(&tx, self, scan, &captured.receipt, &mut batch)?;
         let admission = Admission {
             hold: selection.contact_id.clone(),
             candidate,
@@ -358,11 +366,13 @@ impl Store {
             &intent(selection)?,
         )?;
         let contact = contacts::view(&tx, &actor, &tenant, &selection.contact_id)?;
-        let origin = observed::origin(&tx, self, scan, call)?;
+        let origin = observed::origin(&tx, self, scan, call, &batch)?;
         if !scan.current() || actor.expires_at <= crate::now() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        batch.commit(self, tx, || {
+            scan.current() && actor.expires_at > crate::now()
+        })?;
         Ok(ProviderIncomingVoiceResolutionResult {
             contact,
             origin: Some(origin),

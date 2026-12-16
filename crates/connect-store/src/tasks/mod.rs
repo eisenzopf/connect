@@ -7,30 +7,37 @@ mod clock;
 mod defaults;
 pub use defaults::TaskCreateDefaults;
 mod effects;
+pub(crate) use effects::journal as effect_journal;
+pub(crate) use effects::journal::{EffectIndex, PendingEffect};
 pub use effects::TaskObservationBinding;
-mod grants;
+pub(crate) mod grants;
 pub use grants::{IssuedTaskGrant, NativeTaskAuthority, TaskInvocation};
 mod inbox;
-mod lifecycle;
+pub(crate) mod journal;
+pub(crate) mod lifecycle;
+pub(crate) use lifecycle::advance as advance_reply;
 mod media_context;
 mod media_setup;
 mod media_setup_binding;
 pub use media_context::VapiSessionContext;
 mod native_reply;
 mod owner;
-mod recall;
+pub(crate) mod recall;
 mod replies;
 mod sms;
 mod storage;
 use connect_protocol::{tasks::TaskRequest, Error, Result};
 
 /// Qualification hooks are compiled only into explicit test-support binaries.
-pub(super) fn commit(tx: rusqlite::Transaction<'_>, request: &TaskRequest) -> Result<()> {
+pub(super) fn commit(
+    tx: crate::artifacts::Transaction<'_, '_>,
+    request: &TaskRequest,
+) -> Result<()> {
     #[cfg(feature = "test-support")]
     if let Some(id) = request.command.request_id() {
         crate::fault_point("task-before-commit", id);
     }
-    tx.commit().map_err(|_| Error::storage())?;
+    tx.commit()?;
     #[cfg(feature = "test-support")]
     if let Some(id) = request.command.request_id() {
         crate::fault_point("task-after-commit", id);
@@ -57,6 +64,12 @@ pub(crate) fn effect_link_deadline(
     timestamp: i64,
 ) -> Result<i64> {
     use rusqlite::OptionalExtension;
+    if let Some(index) = effect_journal::installed(c) {
+        return match index.unique(kind, resource)? {
+            Some(id) => effects::effect_deadline(c, &id, timestamp),
+            None => Ok(i64::MAX),
+        };
+    }
     let id: Option<String> = c
         .query_row(
             "SELECT effect_id FROM task_effect_links WHERE kind=?1 AND resource_id=?2",
@@ -115,16 +128,21 @@ pub(crate) fn context_actor(
         .operations
         .contains(&connect_protocol::tasks::TaskPermission::RecordGet);
     if let Some(grant) = grant {
-        let raw: String = c
-            .query_row(
-                "SELECT operations_json FROM task_grants WHERE id=?1 AND task_id=?2",
-                rusqlite::params![grant, task_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| connect_protocol::Error::forbidden())?;
-        let ops: Vec<connect_protocol::tasks::TaskPermission> =
-            serde_json::from_str(&raw).map_err(|_| connect_protocol::Error::storage())?;
-        allowed &= ops.contains(&connect_protocol::tasks::TaskPermission::RecordGet);
+        let row = grants::rows::get(c, grant).map_err(|e| {
+            if e.code == "unauthorized" {
+                Error::forbidden()
+            } else {
+                e
+            }
+        })?;
+        if row.grant.task_id != task_id || row.grant.revoked || row.grant.expires_at <= crate::now()
+        {
+            return Err(Error::forbidden());
+        }
+        allowed &= row
+            .grant
+            .operations
+            .contains(&connect_protocol::tasks::TaskPermission::RecordGet);
     }
     let mut narrowed = actor.clone();
     if !allowed {

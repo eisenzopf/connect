@@ -267,7 +267,7 @@ impl Store {
         let c = self.try_connection()?;
         let preparing: bool = crate::authority_facts::one(
             &c,
-            "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM operations WHERE record_id=?1 AND state='preparing' AND cancel_requested=0 AND tombstoned=0)",
+            "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM current_native_operations WHERE record_id=?1 AND state='preparing' AND cancel_requested=0 AND tombstoned=0)",
             params![p.record],
             |r| r.get(0),
         )?;

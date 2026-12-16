@@ -430,3 +430,127 @@ fn fresh_credential_namespace_keeps_current_read_and_collision_victims_protected
         child.credential_id
     );
 }
+
+#[test]
+fn installed_issue_replays_one_private_receipt_then_revocation_withdraws_the_live_grant() {
+    use std::cell::Cell;
+    thread_local! { static SQL: Cell<usize> = const { Cell::new(0) }; }
+    let f = Fixture::new();
+    let writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[
+            &f.admin.identity_id,
+            &f.request.identity_id,
+            &f.request.recipients[0],
+        ],
+    );
+    let before = f.counts();
+    let issued = f.issue().outcome().unwrap().clone();
+    assert_eq!(f.issue().outcome().unwrap(), &issued);
+    assert_eq!(
+        f.counts(),
+        before,
+        "installed grants use a single private append"
+    );
+    let body: Vec<u8> = f.store.connection().unwrap().query_row(
+        "SELECT body FROM durable_journal_facts WHERE subject_kind=28 AND mutation_id=?1
+         AND NOT EXISTS(SELECT 1 FROM durable_journal_deliveries WHERE seq=durable_journal_facts.seq)",
+        [&f.request.operation_id], |row| row.get(0),
+    ).unwrap();
+    let payload = String::from_utf8(body).unwrap();
+    assert!(!payload.contains(&issued.credential));
+    assert!(!payload.contains(&crate::verifier(&issued.credential)));
+    f.store
+        .connection()
+        .unwrap()
+        .trace(Some(|_| SQL.set(SQL.get() + 1)));
+    SQL.set(0);
+    for _ in 0..2 {
+        let (meta, admission) = f.store.admit_http_credential(&issued.credential).unwrap();
+        assert_eq!(meta.actor.credential_id, issued.credential_id);
+        assert!(admission.unwrap().current_metadata(&f.store).is_ok());
+    }
+    assert_eq!(
+        SQL.get(),
+        0,
+        "a live direct grant requires no SQL verifier lookup"
+    );
+    drop(writer);
+    let Fixture {
+        _dir,
+        store,
+        request,
+        admin,
+    } = f;
+    drop(store);
+    let store = Store::open(&_dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let writer = crate::artifacts::bind_test_writer(&store, &[]);
+    let replay = store
+        .issue_scoped_credential(&admin.credential_id, request.clone())
+        .unwrap();
+    assert_eq!(replay.outcome().unwrap(), &issued);
+    drop(replay);
+    let (_, admission) = store.admit_http_credential(&issued.credential).unwrap();
+    let pin = admission.unwrap();
+    let revoke = ProvisioningCommand::RevokeCredential {
+        operation_id: "revoke-after-restore".into(),
+        credential_id: issued.credential_id.clone(),
+    };
+    store
+        .execute_provisioning(&admin.credential_id, revoke.clone())
+        .unwrap();
+    assert!(pin.current_metadata(&store).is_err());
+    assert!(store.admit_http_credential(&issued.credential).is_err());
+    assert!(store
+        .issue_scoped_credential(&admin.credential_id, request)
+        .is_err());
+    store
+        .execute_provisioning(&admin.credential_id, revoke)
+        .unwrap();
+    drop(writer);
+}
+
+#[test]
+fn failed_private_append_cannot_publish_a_grant_or_spend_capacity() {
+    let f = Fixture::new();
+    let writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[
+            &f.admin.identity_id,
+            &f.request.identity_id,
+            &f.request.recipients[0],
+        ],
+    );
+    let before = f.counts();
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_issue BEFORE INSERT ON main.durable_journal_facts
+         WHEN NEW.subject_kind=28 BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
+    assert!(f
+        .store
+        .issue_scoped_credential(&f.admin.credential_id, f.request.clone())
+        .is_err());
+    assert_eq!(f.counts(), before);
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER refuse_issue")
+        .unwrap();
+    let issued = f.issue().outcome().unwrap().clone();
+    assert_eq!(
+        f.counts(),
+        before,
+        "installed grants use a single private append"
+    );
+    assert!(f
+        .store
+        .admit_http_credential(&issued.credential)
+        .unwrap()
+        .1
+        .is_some());
+    drop(writer);
+}

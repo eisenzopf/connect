@@ -157,6 +157,7 @@ pub struct CanonicalClient {
     step_up: Option<step_up::Challenge>,
     events: VecDeque<Envelope>,
     event_bytes: usize,
+    offer_progress: Option<private_audio::Progress>,
     #[cfg(feature = "test-support")]
     verified_session_update_wire_bytes: u64,
     server_key_expires_at: chrono::DateTime<chrono::Utc>,
@@ -284,6 +285,7 @@ impl CanonicalClient {
             step_up: None,
             events: VecDeque::new(),
             event_bytes: 0,
+            offer_progress: None,
             #[cfg(feature = "test-support")]
             verified_session_update_wire_bytes: 0,
             server_key_expires_at: config.server_key_expires_at,
@@ -722,7 +724,9 @@ impl CanonicalClient {
         cancellation: tokio_util::sync::CancellationToken,
         invitation_reference: Option<&str>,
     ) -> Result<ReplyBatch> {
-        let movement = self.native_video.movement_observation(kind, &payload, &scope);
+        let movement = self
+            .native_video
+            .movement_observation(kind, &payload, &scope);
         let (value, mut exchange) =
             self.prepare_exchange(kind, payload, scope, invitation_reference)?;
         if cancellation.is_cancelled() {
@@ -764,12 +768,16 @@ impl CanonicalClient {
         if let Ok(batch) = &result {
             pending.complete = true;
             if let Some((operation, scope)) = movement {
-                self.native_video.observe_movement(batch, &operation, &scope)?;
+                self.native_video
+                    .observe_movement(batch, &operation, &scope)?;
             }
         }
         result
     }
     fn queue_event(&mut self, frame: Envelope) -> Result<()> {
+        if let Some(progress) = self.offer_progress.as_mut() {
+            progress.observe(&frame);
+        }
         // A bare notice that an operation moved only saves a status read. Nobody
         // owes it a reader, so it must never fill the bounded event queue.
         let payload = &frame.original()["payload"];

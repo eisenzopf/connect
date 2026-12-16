@@ -62,7 +62,7 @@ impl Store {
         // Every live observed physical source of this member must be represented.
         // A partial registry snapshot cannot lend another device's permissions.
         crate::runtime_membership::adapters::ready(c, conversation, session)?;
-        let mut q=c.prepare("SELECT n.id,n.generation FROM connections n WHERE n.session_id=?1 AND n.participant_id=?2 AND n.membership_epoch=?3 AND n.state IN ('ready','active','held') AND n.observed_runtime_id=?4 AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?4 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?4 AND l.retired=0)) LIMIT ?5").map_err(|_|Error::storage())?;
+        let mut q=c.prepare("SELECT n.id,n.generation FROM current_native_connections n WHERE n.session_id=?1 AND n.participant_id=?2 AND n.membership_epoch=?3 AND n.state IN ('ready','active','held') AND n.observed_runtime_id=?4 AND (EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?4 AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l WHERE l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=?4 AND l.retired=0)) LIMIT ?5").map_err(|_|Error::storage())?;
         let current = q
             .query_map(
                 params![

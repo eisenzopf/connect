@@ -132,7 +132,7 @@ impl Store {
     ) -> Result<InitialTelephoneSignalRead> {
         p.endpoint_actor.require(direction.permission())?;
         let connected: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND generation=1 AND state IN ('ready','active') AND observed_runtime_id=?2 AND readiness_json IS NOT NULL)",
+            "SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND generation=1 AND state IN ('ready','active') AND observed_runtime_id=?2 AND readiness_json IS NOT NULL)",
             params![origin.connection_id(), self.runtime_epoch()],
             |r| r.get(0),
         ).map_err(|_| Error::storage())?;

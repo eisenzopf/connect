@@ -519,6 +519,7 @@ impl State {
                 self.journal_waiters.remove(&recipient).unwrap_or_default()
             {
                 match journal::after(
+                    &self.live.moves.invitations,
                     &self.connection,
                     &self.periods,
                     recipient,

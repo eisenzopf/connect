@@ -40,7 +40,7 @@ impl KnownCut {
         let write: MovementWork<'_> = Box::pin(async {
             self.recorded
                 .get_or_try_init(|| async {
-                    retry_metadata(&runtime.stop, || {
+                    retry_metadata(&runtime.media.store, &runtime.stop, || {
                         let store = runtime.media.store.clone();
                         let capture = self.captured.clone();
                         let programme = self.programme.clone();
@@ -90,6 +90,7 @@ impl Runtime {
         leg: &allocation::Allocated,
     ) {
         let candidate = &root.handle.intent().replacement;
+        let mut retiring = false;
         loop {
             // The physical codec can stop before the SIP dialog. Check the
             // exact allocated adapter and reserved candidate id on a blocking
@@ -104,7 +105,12 @@ impl Runtime {
             if matches!(live, Ok(false)) {
                 break;
             }
-            if matches!(live, Ok(true)) {
+            if retiring || !matches!(live, Ok(true)) {
+                tracing::warn!("Unprojected SIP route absence remains unconfirmed");
+                break;
+            }
+            retiring = true;
+            {
                 let _ = self
                     .core
                     .end_connection(candidate.clone(), EndReason::Normal)
@@ -112,7 +118,7 @@ impl Runtime {
             }
             tokio::select! {
                 _ = self.stop.cancelled() => break,
-                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => (),
+                _ = leg.context.route_retired(candidate,root.handle.prepared_binding().generation()) => (),
             }
         }
     }
@@ -137,7 +143,7 @@ impl Runtime {
                 *started.commit.lock().map_err(|_| Error::storage())? =
                     Some(Capture::Unknown(capture.clone()));
                 root.observation_changed();
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
                     store_call(move || {
@@ -166,7 +172,7 @@ impl Runtime {
                 *started.commit.lock().map_err(|_| Error::storage())? =
                     Some(Capture::Unknown(capture.clone()));
                 root.observation_changed();
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
                     store_call(move || {
@@ -223,7 +229,14 @@ impl Runtime {
         *started.commit.lock().map_err(|_| Error::storage())? = Some(Capture::Known(known.clone()));
         root.observation_changed();
         observed.recorded();
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
+        let retired = leg.context.route_retired(
+            &root.handle.intent().replacement,
+            root.handle.prepared_binding().generation(),
+        );
+        tokio::pin!(retired);
         loop {
+            events.arm()?;
             match known.record(self).await {
                 Ok(()) => break,
                 Err(error)
@@ -234,8 +247,9 @@ impl Runtime {
                         && started.policy.physical_current() =>
                 {
                     tokio::select! {
-                        _ = self.stop.cancelled() => {},
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+                        _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                        _ = &mut retired => return Err(Error::forbidden()),
+                        _ = events.changed(true) => {},
                     }
                 }
                 Err(error) => return Err(error),
@@ -244,6 +258,7 @@ impl Runtime {
         // Core already committed this exact route. A temporarily unavailable
         // projection writer must not return custody to pre-commit cleanup.
         let origin = loop {
+            events.arm()?;
             let store = self.media.store.clone();
             let original = capture.clone();
             let programme = prepared_routes.clone();
@@ -261,8 +276,9 @@ impl Runtime {
                         && started.policy.physical_current() =>
                 {
                     tokio::select! {
-                        _ = self.stop.cancelled() => {},
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+                        _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                        _ = &mut retired => return Err(Error::forbidden()),
+                        _ = events.changed(true) => {},
                     }
                 }
                 Err(error) => return Err(error),
@@ -318,7 +334,8 @@ impl Runtime {
             )
             .await?;
         loop {
-            let publication = retry_metadata(&self.stop, || async {
+            events.arm()?;
+            let publication = retry_metadata(&self.media.store, &self.stop, || async {
                 if !started.policy.established_signal_current() {
                     return Err(Error::forbidden());
                 }
@@ -348,8 +365,9 @@ impl Runtime {
                     // cannot withdraw an established route or authorize redial.
                     tracing::debug!(target:"connect_service::telephone_replacement",code=%error.code,"Original SIP route acknowledgment is pending");
                     tokio::select! {
-                        _ = self.stop.cancelled() => {},
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {},
+                        _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                        _ = &mut retired => return Err(Error::forbidden()),
+                        _ = events.changed(true) => {},
                     }
                 }
                 Err(error) => {
@@ -376,7 +394,11 @@ impl Runtime {
             return;
         };
         let mut received = None;
-        let mut next_check = tokio::time::Instant::now();
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
+        let retired = leg.context.route_retired(&id, origin.snapshot().generation);
+        tokio::pin!(retired);
+        let mut refresh = true;
+        let mut expiry = None::<i64>;
         let session = SessionId::from_string(origin.snapshot().session_id.clone());
         let participant = ParticipantId::from_string(origin.snapshot().participant_id.clone());
         let enrollment = crate::canonical_media::route_enrollment::EnrollmentGeneration::default();
@@ -385,22 +407,41 @@ impl Runtime {
             if self.stop.is_cancelled() || signal_leg.cancelled() {
                 break;
             }
-            if tokio::time::Instant::now() >= next_check {
+            if refresh {
+                if events.arm().is_err() {
+                    break;
+                }
+                expiry = None;
                 // Existing RTP and each named signal direction are independent.
                 // All reads are released before metadata waits or queued inputs.
-                let role = match started.policy.control_role_or(|| {
-                    self.media
-                        .store
-                        .try_telephone_media_read(origin.clone())
-                        .map(|read| read.current().then(|| read.role().to_owned()))
-                }) {
+                let role = match started
+                    .policy
+                    .installed_routes()
+                    .ok()
+                    .and_then(|routes| routes.current_publish_lease())
+                    .filter(|(_, until)| *until > chrono::Utc::now().timestamp())
+                    .map_or_else(
+                        || {
+                            self.media
+                                .store
+                                .try_telephone_media_read(origin.clone())
+                                .map(|read| {
+                                    read.current()
+                                        .then(|| (read.role().to_owned(), read.expires_at()))
+                                })
+                        },
+                        |lease| Ok(Some(lease)),
+                    ) {
                     Ok(role) => role,
                     Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
                         None
                     }
                     Err(_) => {
-                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                        continue;
+                        tokio::select! {biased;
+                            _=self.stop.cancelled()=>break,
+                            _=&mut retired=>break,
+                            _=events.changed(true)=>continue,
+                        }
                     }
                 };
                 if role.is_none() {
@@ -415,7 +456,12 @@ impl Runtime {
                             .store
                             .try_telephone_signal_read(origin.clone(), direction)
                         {
-                            Ok(read) => signal_current |= read.current(),
+                            Ok(read) if read.current() => {
+                                signal_current = true;
+                                let deadline = read.expires_at();
+                                expiry = Some(expiry.map_or(deadline, |old| old.min(deadline)));
+                            }
+                            Ok(_) => (),
                             Err(error)
                                 if matches!(error.code.as_str(), "forbidden" | "unauthorized") =>
                             {
@@ -428,11 +474,15 @@ impl Runtime {
                         break;
                     }
                     if !signal_current {
-                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                        continue;
+                        tokio::select! {biased;
+                            _=self.stop.cancelled()=>break,
+                            _=&mut retired=>break,
+                            _=events.changed(true)=>continue,
+                        }
                     }
                 }
-                if let Some(role) = role {
+                if let Some((role, until)) = role {
+                    expiry = Some(until);
                     let desired = crate::canonical_runtime::participant_role(&role);
                     let read_role = || {
                         self.core
@@ -461,7 +511,7 @@ impl Runtime {
                     enrollment.invalidate();
                 }
                 self.enroll_selected_media_routes(&session, &id, &enrollment);
-                next_check = tokio::time::Instant::now() + std::time::Duration::from_millis(100);
+                refresh = false;
             }
             if received.is_none() {
                 if let (Ok(controller), Ok(principal)) =
@@ -477,19 +527,33 @@ impl Runtime {
                     }
                 }
             }
-            if let Some(subscription) = received.as_mut() {
-                tokio::select! {biased;
-                    _=self.stop.cancelled()=>break,
-                    input=subscription.recv()=>match input {
-                        Some(observed)=>if let Err(error)=self.enqueue_received_dtmf(signal_leg.clone(),observed) {
-                            tracing::debug!(code=%error.code,"Established SIP received signal refused before journal admission");
-                        },
-                        None=>received=None,
-                    },
-                    _=tokio::time::sleep(std::time::Duration::from_millis(25))=>{},
+            let deadline = async {
+                if let Some(until) = expiry {
+                    let ms = until
+                        .saturating_mul(1000)
+                        .saturating_sub(chrono::Utc::now().timestamp_millis());
+                    tokio::time::sleep(std::time::Duration::from_millis(ms.max(0) as u64)).await;
+                } else {
+                    std::future::pending::<()>().await
                 }
-            } else {
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            };
+            let input = async {
+                match received.as_mut() {
+                    Some(subscription) => subscription.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {biased;
+                _=self.stop.cancelled()=>break,
+                _=&mut retired=>break,
+                _=deadline=>refresh=true,
+                _=events.changed(false)=>refresh=true,
+                item=input=>match item {
+                    Some(observed)=>if let Err(error)=self.enqueue_received_dtmf(signal_leg.clone(),observed){
+                        tracing::debug!(code=%error.code,"Established SIP received signal refused before journal admission");
+                    },
+                    None=>received=None,
+                }
             }
         }
         drop(received);
@@ -506,12 +570,20 @@ impl Runtime {
         let Ok((adapter, _)) = self.telephone_route(&leg.route.policy.route_reference) else {
             return;
         };
+        if adapter.is_connection_live(&id) {
+            let _ = self
+                .core
+                .end_connection(id.clone(), EndReason::Normal)
+                .await;
+            tokio::select! {
+                _=self.stop.cancelled()=>(),
+                _=leg.context.route_retired(&id, origin.snapshot().generation)=>(),
+            }
+        }
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
         loop {
-            if adapter.is_connection_live(&id) {
-                let _ = self
-                    .core
-                    .end_connection(id.clone(), EndReason::Normal)
-                    .await;
+            if events.arm().is_err() {
+                break;
             }
             let absent = Absent {
                 adapter: adapter.clone(),
@@ -526,10 +598,14 @@ impl Runtime {
             {
                 break;
             }
-            if self.stop.is_cancelled() {
+            if adapter.is_connection_live(&id) {
+                tracing::warn!("SIP route retirement still unconfirmed");
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            tokio::select! {
+                _=self.stop.cancelled()=>break,
+                _=events.changed(true)=>(),
+            }
         }
         self.media.remove_telephone_target(&id, policy);
     }

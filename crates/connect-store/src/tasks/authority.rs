@@ -1,6 +1,6 @@
 //! Current owner, credential and immutable conversation checks precede receipts.
 use super::storage::{load, StoredTask};
-use crate::{conversations::authorized_conversation, identity::actor_from_connection_at, Actor};
+use crate::{conversations::authorized_conversation, Actor};
 use connect_protocol::{
     tasks::{TaskDefinition, TaskPermission, TaskRecord, TaskState},
     Error, Operation, Outcome, Result,
@@ -27,6 +27,12 @@ pub(super) fn definition(c: &Connection, actor: &Actor, definition: &TaskDefinit
         return Err(Error::forbidden());
     }
     if let Some(event) = &definition.initiating_event_id {
+        if let Some((_, cid, _)) = crate::messages::journal::reply_event(c, actor, event)? {
+            if cid != definition.conversation_id {
+                return Err(Error::forbidden());
+            }
+            return Ok(());
+        }
         let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM visible_journal WHERE id=?1 AND conversation_id=?2 AND recipient=?3)",rusqlite::params![event,definition.conversation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exists {
             return Err(Error::forbidden());
@@ -47,20 +53,28 @@ pub(super) fn task(c: &Connection, actor: &Actor, id: &str) -> Result<StoredTask
         return Err(Error::forbidden());
     }
     authorized_conversation(c, actor, &task.record.conversation_id)?;
-    let epoch: u64 = c
-        .query_row(
+    owner_epoch(c, &task)?;
+    Ok(task)
+}
+pub(super) fn owner_epoch(c: &Connection, task: &StoredTask) -> Result<()> {
+    let id = task.record.id.as_str();
+    let epoch: u64 = if let Some(epoch) = super::journal::epoch(c, id)? {
+        epoch
+    } else {
+        c.query_row(
             "SELECT owner_membership_epoch FROM tasks WHERE id=?1",
             [id],
             |r| r.get(0),
         )
-        .map_err(|_| Error::storage())?;
-    if crate::audience::member(c, &actor.identity_id, &task.record.conversation_id, true)?
+        .map_err(|_| Error::storage())?
+    };
+    if crate::audience::member(c, &task.record.owner_id, &task.record.conversation_id, true)?
         .membership_epoch
         != epoch
     {
         return Err(Error::forbidden());
     }
-    Ok(task)
+    Ok(())
 }
 pub(super) fn continuation(
     c: &Connection,
@@ -77,7 +91,7 @@ pub(super) fn continuation(
     {
         return Err(Error::forbidden());
     }
-    let backing = actor_from_connection_at(c, &task.credential_id, timestamp)?;
+    let backing = crate::identity::lookup::task_issuer(c, &task.credential_id, timestamp)?.0;
     // Inspection/cancellation may use a different current owner credential,
     // but continuation cannot outlive the original delegation authority.
     definition(
@@ -228,13 +242,23 @@ pub(super) fn fanout_audience(
     };
     let members = if let Some(id) = source {
         crate::audience::require_original(c, actor, cid, kind, id)?;
-        let mut st=c.prepare("SELECT DISTINCT p.identity_id FROM original_content_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=a.conversation_id WHERE a.kind=?1 AND a.id=?2 AND a.conversation_id=?3 ORDER BY p.identity_id").map_err(|_|Error::storage())?;
-        let values = st
-            .query_map(rusqlite::params![kind.as_str(), id, cid], |r| r.get(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<String>>>()
-            .map_err(|_| Error::storage())?;
-        values
+        if kind == ContentKind::Artifact {
+            crate::artifacts::registry(c)?
+                .audience(cid, id)?
+                .into_iter()
+                .map(|v| v.0)
+                .collect()
+        } else if let Some(members) = crate::messages::journal::original_identities(c, cid, id)? {
+            members
+        } else {
+            let mut st=c.prepare("SELECT DISTINCT p.identity_id FROM original_content_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.conversation_id=a.conversation_id WHERE a.kind=?1 AND a.id=?2 AND a.conversation_id=?3 ORDER BY p.identity_id").map_err(|_|Error::storage())?;
+            let values = st
+                .query_map(rusqlite::params![kind.as_str(), id, cid], |r| r.get(0))
+                .map_err(|_| Error::storage())?
+                .collect::<rusqlite::Result<Vec<String>>>()
+                .map_err(|_| Error::storage())?;
+            values
+        }
     } else if let Some(id) = existing {
         crate::audience::require_original(c, actor, cid, kind, id)?;
         crate::audience::source_members(c, cid, kind, id)?

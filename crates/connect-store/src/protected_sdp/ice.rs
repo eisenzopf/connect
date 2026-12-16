@@ -2,7 +2,6 @@
 //! Baseline and answer additionally bind the only admitted physical attempt.
 use super::*;
 use connect_protocol::native_streams::Intent;
-use rusqlite::params;
 
 pub(crate) fn proposal_scope(
     tenant: &str,
@@ -51,54 +50,33 @@ pub(crate) struct Evidence {
     pub previous_ref: String,
 }
 
-struct Binding {
-    tenant: String,
-    owner: String,
-    record: String,
-    digest: String,
-    parent: String,
-    generation: u64,
-    operation: String,
-    conversation: String,
-    session: String,
-    connection: String,
-    revision: u64,
-    intent: Value,
-    attempt: Option<String>,
-    effect: Option<String>,
-    runtime: Option<String>,
-    expected: u64,
-    previous: String,
-    proposed: String,
-    local: Option<String>,
-    answer: Option<String>,
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Binding {
+    pub(crate) tenant: String,
+    pub(crate) owner: String,
+    pub(crate) record: String,
+    pub(crate) digest: String,
+    pub(crate) parent: String,
+    pub(crate) generation: u64,
+    pub(crate) operation: String,
+    pub(crate) conversation: String,
+    pub(crate) session: String,
+    pub(crate) connection: String,
+    pub(crate) revision: u64,
+    pub(crate) intent: Value,
+    pub(crate) attempt: Option<String>,
+    pub(crate) effect: Option<String>,
+    pub(crate) runtime: Option<String>,
+    pub(crate) expected: u64,
+    pub(crate) previous: String,
+    pub(crate) proposed: String,
+    pub(crate) local: Option<String>,
+    pub(crate) answer: Option<String>,
 }
 
 impl Binding {
-    fn load(c: &Connection, record: &str) -> Result<Self> {
-        let (mut binding, intent) = c.query_row(
-            "SELECT o.tenant_id,o.owner_id,o.record_id,o.digest,i.parent_record_id,n.generation,
-               o.operation_id,o.conversation_id,o.session_id,o.connection_id,o.expected_revision,
-               n.attempt_id,n.effect_id,n.attempt_runtime,i.expected_ice_generation,
-               i.previous_remote_offer,i.proposed_remote_offer,i.previous_local_answer,i.answer_sdp,o.intent_json
-             FROM native_webrtc_ice_operations i
-             JOIN native_stream_operations n ON n.operation_record_id=i.operation_record_id AND n.parent_record_id=i.parent_record_id
-             JOIN operations o ON o.record_id=n.operation_record_id AND o.command_type='connection.update'
-             JOIN native_webrtc_ice_state s ON s.parent_record_id=n.parent_record_id AND s.connection_generation=n.generation AND s.connection_id=o.connection_id
-             WHERE i.operation_record_id=?1",
-            [record],
-            |r| Ok((Self {
-                tenant:r.get(0)?, owner:r.get(1)?, record:r.get(2)?, digest:r.get(3)?, parent:r.get(4)?, generation:r.get(5)?,
-                operation:r.get(6)?, conversation:r.get(7)?, session:r.get(8)?, connection:r.get(9)?, revision:r.get(10)?,
-                attempt:r.get(11)?, effect:r.get(12)?, runtime:r.get(13)?, expected:r.get(14)?,
-                previous:r.get(15)?, proposed:r.get(16)?, local:r.get(17)?, answer:r.get(18)?, intent:Value::Null,
-            },r.get::<_,String>(19)?)),
-        ).map_err(io)?;
-        binding.intent = serde_json::from_str(&intent).map_err(io)?;
-        Ok(binding)
-    }
-
-    fn scope(&self) -> Value {
+    pub(crate) fn scope(&self) -> Value {
         proposal_scope(
             &self.tenant,
             &self.owner,
@@ -145,36 +123,9 @@ impl Binding {
     }
 }
 
-pub(crate) fn evidence(c: &Connection, vault: &Vault, record: &str) -> Result<Evidence> {
-    let b = Binding::load(c, record)?;
+pub(crate) fn evidence(vault: &Vault, b: &Binding, previous_scope: &Value) -> Result<Evidence> {
     let proposed = b.proposal(vault)?;
-    let previous = if b.expected == 0 {
-        let (operation,reference): (String,String) = c.query_row(
-            "SELECT m.operation_id,json_extract(m.offer_json,'$.substrate_setup.sdp')
-             FROM connection_offers m JOIN native_admission_sources a ON a.operation_id=m.operation_id AND a.connection_id=m.connection_id
-             WHERE a.operation_record_id=?1 AND a.owner_id=?2 AND a.tenant_id=?3 AND a.connection_id=?4",
-            params![b.parent,b.owner,b.tenant,b.connection], |r| Ok((r.get(0)?,r.get(1)?))
-        ).map_err(io)?;
-        if reference != b.previous {
-            return Err(Error::storage());
-        }
-        vault.read(
-            &offer_scope(
-                &b.owner,
-                &operation,
-                &b.conversation,
-                &b.session,
-                &b.connection,
-            ),
-            &reference,
-        )?
-    } else {
-        let predecessor:String = c.query_row(
-            "SELECT operation_record_id FROM native_webrtc_ice_operations
-             WHERE parent_record_id=?1 AND committed=1 AND expected_ice_generation=?2 AND proposed_remote_offer=?3",
-             params![b.parent,b.expected-1,b.previous],|r|r.get(0)).map_err(io)?;
-        Binding::load(c, &predecessor)?.proposal(vault)?
-    };
+    let previous = vault.read(previous_scope, &b.previous)?;
     if b.local.is_some() && (b.attempt.is_none() || b.effect.is_none() || b.runtime.is_none()) {
         return Err(Error::storage());
     }
@@ -206,8 +157,8 @@ pub(crate) fn evidence(c: &Connection, vault: &Vault, record: &str) -> Result<Ev
         answer,
         local_scope,
         answer_scope,
-        proposed_ref: b.proposed,
-        previous_ref: b.previous,
+        proposed_ref: b.proposed.clone(),
+        previous_ref: b.previous.clone(),
     })
 }
 

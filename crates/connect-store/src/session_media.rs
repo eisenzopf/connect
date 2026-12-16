@@ -168,3 +168,222 @@ pub(crate) fn event(
     }
     Ok((fact, members))
 }
+
+/// Only the installed Session host can submit a replacement. Store must hand
+/// off before acquiring a writer or any transition authority. The operation's
+/// acceptance may itself need the durable writer on another thread.
+pub trait RuntimeReplacementAdmission: Send + Sync {
+    fn admit(
+        &self,
+        metadata: &crate::CredentialMetadata,
+        command: connect_protocol::transitions::TransitionCommand,
+        expires_at: Option<i64>,
+        proof: Option<&crate::PeerAuthorityGuard>,
+    ) -> Result<connect_protocol::transitions::OperationRecord>;
+}
+impl crate::InstallationOwnership {
+    // A standalone preparation captured before mounting cannot be converted
+    // into a second issuer. Retain the activation lock only for its local
+    // admission or reservation transaction, never for external work.
+    pub(crate) fn standalone_replacement(&self) -> Result<std::sync::MutexGuard<'_, ()>> {
+        let guard = self.session_activation.try_lock().map_err(|e| match e {
+            std::sync::TryLockError::WouldBlock => {
+                Error::new("authority-busy", "Session owner activation is in progress")
+            }
+            std::sync::TryLockError::Poisoned(_) => Error::storage(),
+        })?;
+        if self.session_writer.get().is_some() || self.replacement_admission.get().is_some() {
+            return Err(Error::forbidden());
+        }
+        Ok(guard)
+    }
+}
+
+impl Store {
+    pub fn install_replacement_admission(
+        &self,
+        route: Arc<dyn RuntimeReplacementAdmission>,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let _activation = owner
+            .session_activation
+            .lock()
+            .map_err(|_| Error::storage())?;
+        owner
+            .replacement_admission
+            .set(route)
+            .map_err(|_| Error::forbidden())
+    }
+    pub(crate) fn replacement_route(&self) -> Result<Option<Arc<dyn RuntimeReplacementAdmission>>> {
+        let Some(owner) = self.runtime_ownership.permit(&self.path)? else {
+            return Ok(None);
+        };
+        if let Some(route) = owner.replacement_admission.get() {
+            return Ok(Some(route.clone()));
+        }
+        // Writer recovery precedes mounting the host. Never create a second
+        // operation in this interval, including on a sibling Store handle.
+        if owner.session_writer.get().is_some() {
+            return Err(Error::new(
+                "unavailable",
+                "Session replacement owner is not mounted",
+            ));
+        }
+        Ok(None)
+    }
+    pub(crate) fn route_replacement(
+        &self,
+        route: Arc<dyn RuntimeReplacementAdmission>,
+        credential: &str,
+        command: connect_protocol::transitions::TransitionCommand,
+        expires_at: Option<i64>,
+        proof: Option<&crate::PeerAuthorityGuard>,
+    ) -> Result<connect_protocol::transitions::OperationRecord> {
+        if let Some(proof) = proof {
+            let record = proof.controller_record(credential, &command)?;
+            if !proof.current()
+                || proof
+                    .runtime_controller_witness()
+                    .is_none_or(|p| !p.current_in(self))
+                || record.is_some() == proof.replacement_pair().is_some()
+            {
+                return Err(Error::forbidden());
+            }
+        }
+        // Public proof metadata is only a view. The Store resolves the actual
+        // credential under the current installation, including delegated IDs.
+        let metadata = self.credential_metadata(credential)?;
+        metadata.actor.require("connection.replace")?;
+        let answer = route.admit(&metadata, command, expires_at, proof)?;
+        if proof.is_some_and(|p| !p.current()) {
+            return Err(Error::forbidden());
+        }
+        Ok(answer)
+    }
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use connect_protocol::transitions::{OperationRecord, TransitionCommand, TransitionIntent};
+    struct Mounted(std::sync::Mutex<Vec<Option<i64>>>);
+    impl RuntimeReplacementAdmission for Mounted {
+        fn admit(
+            &self,
+            meta: &crate::CredentialMetadata,
+            command: TransitionCommand,
+            expires_at: Option<i64>,
+            proof: Option<&crate::PeerAuthorityGuard>,
+        ) -> Result<OperationRecord> {
+            assert!(meta.actor.permits("connection.replace"));
+            assert_eq!(command.connection_id.as_deref(), Some("live-source"));
+            assert!(proof.is_none());
+            self.0.lock().unwrap().push(expires_at);
+            Err(Error::new(
+                "authority-busy",
+                "No retry on the legacy writer",
+            ))
+        }
+    }
+    #[test]
+    fn recovered_writer_without_a_mounted_replacer_cannot_issue_to_standalone_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::initialize(
+            &dir.path().join("state.sqlite3"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap();
+        let writer = Arc::new(
+            connect_durable::Durable::open(
+                store.path(),
+                connect_durable::Config {
+                    installation_id: [1; 16],
+                    id_secret: [2; 32],
+                    transition_journal: Some(
+                        store
+                            .session_capacity(crate::runtime_transition_journal())
+                            .unwrap(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        assert!(store.replacement_route().unwrap().is_none());
+        store.bind_session_writer(&writer).unwrap();
+        assert!(store
+            .replacement_route()
+            .is_err_and(|e| e.code == "unavailable"));
+        let owner = store.require_runtime_owner().unwrap();
+        assert!(owner
+            .standalone_replacement()
+            .is_err_and(|e| e.code == "forbidden"));
+        store
+            .install_replacement_admission(Arc::new(Mounted(Default::default())))
+            .unwrap();
+        assert!(store.replacement_route().unwrap().is_some());
+    }
+
+    #[test]
+    fn mounted_replace_dispatches_before_legacy_parent_reads_and_never_falls_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::initialize(
+            &dir.path().join("state.sqlite3"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap();
+        let alice = store.create_identity("alice").unwrap().id;
+        let credential = store
+            .issue(&alice, crate::Scope::operator(), crate::now() + 600)
+            .unwrap()
+            .id;
+        let limited = store
+            .issue(&alice, crate::Scope::messaging(vec![]), crate::now() + 600)
+            .unwrap()
+            .id;
+        let host = Arc::new(Mounted(std::sync::Mutex::new(Vec::new())));
+        store.install_replacement_admission(host.clone()).unwrap();
+        assert!(store.install_replacement_admission(host.clone()).is_err());
+        let command = TransitionCommand {
+            operation_id: "replacement".into(),
+            session_id: "session".into(),
+            conversation_id: "room".into(),
+            connection_id: Some("live-source".into()),
+            expected_revision: 1,
+            payload_extensions: Default::default(),
+            intent: TransitionIntent::Replace {
+                retained_connid: "retained".into(),
+                endpoint_id: Some("new-device".into()),
+                candidate_connid: None,
+                video: None,
+            },
+        };
+        let until = crate::now() + 22;
+        assert!(store
+            .admit_transition_command(&limited, command.clone())
+            .is_err());
+        let mut crossed = command.clone();
+        crossed.connection_id = Some("retained".into());
+        assert!(store
+            .admit_transition_command(&credential, crossed)
+            .is_err());
+        assert!(store
+            .admit_transition(&credential, command.with_expiry(until))
+            .is_err_and(|e| e.code == "authority-busy"));
+        assert!(store
+            .admit_transition_command(&credential, command)
+            .is_err_and(|e| e.code == "authority-busy"));
+        assert_eq!(*host.0.lock().unwrap(), vec![Some(until), None]);
+        let count: i64 = store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM main.operations WHERE operation_id='replacement'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+}

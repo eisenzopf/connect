@@ -7,7 +7,6 @@ impl RuntimeReplacement {
     pub(super) fn check_replay(
         &self,
         store: &Store,
-        c: &Connection,
         meta: &CredentialMetadata,
         command: &TransitionCommand,
     ) -> Result<Option<Generation>> {
@@ -24,7 +23,7 @@ impl RuntimeReplacement {
         {
             return Err(Error::forbidden());
         }
-        self.original(store, c, meta)
+        self.original(store, meta)
     }
 }
 
@@ -54,8 +53,8 @@ impl Store {
         original: &RuntimeReplacement,
         wait: &AuthorityWait,
     ) -> Result<RuntimeOperationGuard> {
-        self.admit_runtime_read(credential, expires_at, original, wait, false, |c, meta| {
-            original.check_replay(self, c, meta, command)
+        self.admit_runtime_read(credential, expires_at, original, wait, false, |_, meta| {
+            original.check_replay(self, meta, command)
         })
     }
 }

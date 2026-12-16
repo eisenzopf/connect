@@ -1,7 +1,7 @@
 //! Explicit original-conflict custody, separate from ordinary reconciliation.
 use super::*;
 pub(super) struct Ticket {
-    digest: String,
+    pub(super) digest: String,
 }
 fn digest(raw: &str) -> String {
     hex::encode(Sha256::digest(raw.as_bytes()))

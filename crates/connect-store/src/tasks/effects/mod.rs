@@ -1,5 +1,6 @@
 //! One transaction owns task intent, ordinary operation receipt and effect journal.
 mod dispatch;
+pub(crate) mod journal;
 mod links;
 mod observations;
 pub use observations::TaskObservationBinding;
@@ -102,7 +103,7 @@ pub(super) fn invoke(
         grant_id: grant_id.map(str::to_owned),
     };
     crate::artifact_links::check_operation(c, actor, operation, Some(&link_context), store)?;
-    let intent = storage::digest(request)?;
+    let intent = storage::digest(&rows::retained_request(request))?;
     let TaskCommand::Invoke {
         request_id,
         step_id,
@@ -120,15 +121,27 @@ pub(super) fn invoke(
         }
         rows::verify(&saved)?;
         authority::fanout_audience(c, actor, task, operation, saved.effect.outcome.as_deref())?;
+        let prior = saved.effect.state;
         state::reconcile(c, actor, task, &mut saved, timestamp, store)?;
+        if saved.effect.state != prior {
+            journal::stage(execution, &saved, false, Vec::new())?;
+        }
         return Ok(state::tool(c, &saved));
     }
     authority::fanout_audience(c, actor, task, operation, None)?;
     // A completed task may expose a matching receipt, but cannot create work.
     authority::continuation(c, &storage::load(c, &task.id)?, timestamp, false)?;
     let mut record = task.clone();
+    let managed = crate::tasks::journal::managed(c, &record.id)?;
+    let mut transitions = Vec::new();
     if record.state == TaskState::Ready {
-        record = lifecycle::change(c, actor, record, TaskState::Running, None, timestamp, store)?;
+        if managed {
+            record = lifecycle::advance(record, TaskState::Running, None, timestamp)?;
+            transitions.push(record.clone());
+        } else {
+            record =
+                lifecycle::change(c, actor, record, TaskState::Running, None, timestamp, store)?;
+        }
     }
     let mut effect = rows::prepare(c, actor, request, grant_id, timestamp, store)?;
     state::event(c, actor, &record, &effect.effect, timestamp, store)?;
@@ -167,8 +180,18 @@ pub(super) fn invoke(
     )?;
     state::reconcile(c, actor, &record, &mut effect, timestamp, store)?;
     if *wait_for_reply && result.is_ok() && record.state == TaskState::Running {
-        lifecycle::change(c, actor, record, TaskState::Waiting, None, timestamp, store)?;
+        if managed {
+            transitions.push(lifecycle::advance(
+                record,
+                TaskState::Waiting,
+                None,
+                timestamp,
+            )?);
+        } else {
+            lifecycle::change(c, actor, record, TaskState::Waiting, None, timestamp, store)?;
+        }
     }
+    journal::stage(execution, &effect, true, transitions)?;
     Ok(state::tool(c, &effect))
 }
 
@@ -190,7 +213,11 @@ pub(super) fn get(
         &effect.operation,
         effect.effect.outcome.as_deref(),
     )?;
+    let prior = effect.effect.state;
     state::reconcile(c, actor, task, &mut effect, timestamp, store)?;
+    if effect.effect.state != prior {
+        journal::stage_at(c, actor, task, timestamp, store, &effect, false, Vec::new())?;
+    }
     Ok(TaskOutcome::Effect(effect.effect))
 }
 

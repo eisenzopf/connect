@@ -278,7 +278,8 @@ impl Runtime {
         if s.slab
             .get(slot.index, slot.generation)
             .is_some_and(|session| {
-                session.terminal_commit.is_some()
+                session.interrupted_end
+                    || session.terminal_commit.is_some()
                     || session.closing_epochs.is_some()
                     || session
                         .roster

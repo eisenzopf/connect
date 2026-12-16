@@ -1,0 +1,238 @@
+//! Default roles change only with the exact public, confirmed movement.
+//! Both notices are in the same ordered append and share its frozen audience.
+use super::*;
+use crate::ConfirmedHandoff;
+
+pub(crate) struct RoleChange {
+    index: Arc<Index>,
+    writer: Arc<Durable>,
+    cid: String,
+    revision: u64,
+    rows: [Appearance; 2],
+    audience: Vec<Address>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Notice {
+    pub(super) cid: String,
+    revision: u64,
+    ordinal: u8,
+    movement: [u8; 32],
+    pub(super) row: Appearance,
+    pub(super) audience: Vec<Address>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Signed {
+    pub(super) notice: Notice,
+    seal: [u8; 32],
+}
+
+pub(crate) fn prepare_roles(
+    c: &Connection,
+    cid: &str,
+    handoff: &ConfirmedHandoff,
+) -> Result<Option<RoleChange>> {
+    let Some(index) = index(c) else {
+        return Ok(None);
+    };
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner
+        .session_writer
+        .get()
+        .and_then(|s| s.durable.upgrade())
+        .ok_or_else(Error::storage)?;
+    let revision = handoff.conversation_revision.ok_or_else(conflict)?;
+    if provisioned_revision(c, cid)?.checked_add(1) != Some(revision)
+        || handoff.incoming == handoff.outgoing
+    {
+        return Err(conflict());
+    }
+    let mut old = command::appearance(c, cid, &handoff.outgoing)?;
+    let mut new = command::appearance(c, cid, &handoff.incoming)?;
+    if old.member.membership_epoch != handoff.prior_epoch
+        || new.member.membership_epoch != handoff.epoch
+    {
+        return Err(Error::forbidden());
+    }
+    old.member.role = "observer".into();
+    new.member.role.clone_from(&handoff.role);
+    Ok(Some(RoleChange {
+        index,
+        writer,
+        cid: cid.into(),
+        revision,
+        rows: [old, new],
+        audience: command::roster(c, cid)?,
+    }))
+}
+impl Notice {
+    fn fact(self, writer: &Durable, original: &Fact) -> Result<Fact> {
+        let bytes = serde_json::to_vec(&("role-default/v1", &self)).map_err(storage)?;
+        let seal = writer
+            .ids()
+            .close_witness(&writer.installation_id(), &bytes);
+        let mut fact = original.clone();
+        fact.subject_kind = SUBJECT_ROLE_CHANGE;
+        fact.deliveries = self.audience.iter().map(Address::delivery).collect();
+        fact.revision = Some(i64::try_from(self.revision).map_err(storage)?);
+        fact.phase = Phase::Immediate {
+            mutation_id: format!("topology_role_{}", hex::encode(Sha256::digest(&bytes))),
+            digest: Sha256::digest(&bytes).into(),
+        };
+        fact.body = serde_json::to_vec(&Signed { notice: self, seal }).map_err(storage)?;
+        Ok(fact)
+    }
+}
+fn apply(state: &mut State, cid: &str, rows: [Appearance; 2]) -> Result<()> {
+    for row in &rows {
+        if row.member.conversation_id != cid {
+            return Err(Error::storage());
+        }
+        state.bind_participant(&row.member)?;
+    }
+    let room = state.rooms.entry(cid.into()).or_default();
+    for row in rows {
+        if let Some(old) = room.members.get(&row.member.identity_id) {
+            if !old.member.active
+                || old.member.participant_id != row.member.participant_id
+                || old.member.membership_epoch != row.member.membership_epoch
+            {
+                return Err(Error::storage());
+            }
+        }
+        room.members.insert(row.member.identity_id.clone(), row);
+    }
+    room.advances = room.advances.checked_add(1).ok_or_else(Error::storage)?;
+    Ok(())
+}
+impl RoleChange {
+    pub(crate) fn events(&self, original: &Fact) -> Result<Vec<Fact>> {
+        self.rows
+            .iter()
+            .enumerate()
+            .map(|(ordinal, row)| {
+                Notice {
+                    cid: self.cid.clone(),
+                    revision: self.revision,
+                    ordinal: ordinal as u8,
+                    movement: Sha256::digest(&original.body).into(),
+                    row: row.clone(),
+                    audience: self.audience.clone(),
+                }
+                .fact(&self.writer, original)
+            })
+            .collect()
+    }
+    pub(crate) fn commit(self) -> Result<()> {
+        let mut state = self.index.0.write().map_err(storage)?;
+        apply(&mut state, &self.cid, self.rows)
+    }
+}
+#[derive(Default)]
+pub(super) struct Replay(Option<Pending>);
+struct Pending {
+    next: i64,
+    original: Fact,
+    cid: String,
+    handoff: ConfirmedHandoff,
+    first: Option<Notice>,
+}
+impl Replay {
+    pub(super) fn complete(&self) -> Result<()> {
+        if self.0.is_some() {
+            return Err(Error::storage());
+        }
+        Ok(())
+    }
+    pub(super) fn observe(
+        &mut self,
+        entry: &Entry,
+        writer: &Durable,
+        state: &mut State,
+    ) -> Result<()> {
+        if entry.fact.subject_kind != SUBJECT_ROLE_CHANGE {
+            self.complete()?;
+            if entry.fact.subject_kind != 7 {
+                return Ok(());
+            }
+            #[derive(Deserialize)]
+            struct Movement {
+                effect: crate::ConfirmedTopology,
+            }
+            let Phase::Immediate { mutation_id, .. } = &entry.fact.phase else {
+                return Ok(());
+            };
+            if !mutation_id.starts_with("topology_") {
+                return Ok(());
+            }
+            let Ok(movement) = serde_json::from_slice::<Movement>(&entry.fact.body) else {
+                return Ok(());
+            };
+            let effect = movement.effect;
+            let Some(handoff) = effect.handoff.filter(|x| x.conversation_revision.is_some()) else {
+                return Ok(());
+            };
+            let control = effect.control.ok_or_else(Error::storage)?;
+            if control.action != "session.handoff" {
+                return Err(Error::storage());
+            }
+            self.0 = Some(Pending {
+                next: entry
+                    .seq
+                    .checked_add(if control.preparing { 3 } else { 2 })
+                    .ok_or_else(Error::storage)?,
+                original: entry.fact.clone(),
+                cid: effect.conversation,
+                handoff,
+                first: None,
+            });
+            return Ok(());
+        }
+        let mut pending = self.0.take().ok_or_else(Error::storage)?;
+        let signed: Signed = serde_json::from_slice(&entry.fact.body).map_err(storage)?;
+        let n = signed.notice;
+        let (participant, epoch, role) = if pending.first.is_none() {
+            (
+                &pending.handoff.outgoing,
+                pending.handoff.prior_epoch,
+                "observer",
+            )
+        } else {
+            (
+                &pending.handoff.incoming,
+                pending.handoff.epoch,
+                pending.handoff.role.as_str(),
+            )
+        };
+        let m = &n.row.member;
+        if pending.next != entry.seq
+            || n.cid != pending.cid
+            || Some(n.revision) != pending.handoff.conversation_revision
+            || n.ordinal != u8::from(pending.first.is_some())
+            || n.movement != <[u8; 32]>::from(Sha256::digest(&pending.original.body))
+            || &m.participant_id != participant
+            || m.membership_epoch != epoch
+            || !m.active
+            || m.role != role
+            || m.conversation_id != pending.cid
+            || !n.audience.iter().any(|a| a.matches(m))
+        {
+            return Err(Error::storage());
+        }
+        if n.clone().fact(writer, &pending.original)? != entry.fact {
+            return Err(Error::storage());
+        }
+        if let Some(first) = pending.first.take() {
+            if n.audience != first.audience {
+                return Err(Error::storage());
+            }
+            apply(state, &pending.cid, [first.row, n.row])?;
+        } else {
+            pending.first = Some(n);
+            pending.next = pending.next.checked_add(1).ok_or_else(Error::storage)?;
+            self.0 = Some(pending);
+        }
+        Ok(())
+    }
+}

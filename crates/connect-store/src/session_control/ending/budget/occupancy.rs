@@ -1,0 +1,341 @@
+//! Installation-wide occupancy outside the ordered Session journal.
+//! The SQLite writer lock serializes debit ownership. A Store SQL unit
+//! retains an inverse until commit, including marks for nested rollback.
+//! The ordered writer carries its own inverse in connect_durable::Charges.
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Delta {
+    pub events: i128,
+    pub receipts: i128,
+}
+
+impl Delta {
+    pub(super) fn ordinary(rows: u64) -> Self {
+        Self {
+            events: rows.into(),
+            receipts: 0,
+        }
+    }
+
+    pub(crate) fn add(self, change: Self) -> Result<Self> {
+        Ok(Self {
+            events: self
+                .events
+                .checked_add(change.events)
+                .ok_or_else(Error::storage)?,
+            receipts: self
+                .receipts
+                .checked_add(change.receipts)
+                .ok_or_else(Error::storage)?,
+        })
+    }
+}
+
+impl std::ops::Neg for Delta {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self {
+            events: -self.events,
+            receipts: -self.receipts,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Ledger {
+    active: bool,
+    // The immutable terminal fact releases the open historical operation's
+    // event and completion promises. It leaves the original receipt consumed.
+    finished: u64,
+    handoffs: u64,
+    native: (u64, u64),
+    current: Option<(u64, u64, u64)>,
+}
+
+/// An issuer notice is an addressed delivery, including when it shares
+/// a commit with a public Session receipt. Keep it charged until the
+/// transaction rolls back or the durable fold takes over on restart.
+pub(crate) struct DeliveryDebit {
+    book: Arc<Book>,
+    rows: u64,
+    receipts: u64,
+}
+
+impl DeliveryDebit {
+    pub(crate) fn committed(mut self) {
+        self.rows = 0;
+        self.receipts = 0;
+    }
+}
+
+impl Drop for DeliveryDebit {
+    fn drop(&mut self) {
+        if self.rows != 0 || self.receipts != 0 {
+            let mut totals = self.book.totals();
+            totals.addressed = totals
+                .addressed
+                .checked_sub(self.rows)
+                .expect("owned application delivery debit");
+            totals.application_receipts = totals
+                .application_receipts
+                .checked_sub(self.receipts)
+                .expect("owned application receipt debit");
+        }
+    }
+}
+
+impl Store {
+    /// Called within the exact Store writer transaction. Count the addresses
+    /// of the immutable fact, including the sender if they have a delivery.
+    pub(crate) fn reserve_journal_deliveries(
+        &self,
+        tx: &connect_durable::MovementTransaction<'_>,
+        rows: usize,
+    ) -> Result<DeliveryDebit> {
+        let owner = self.delivery_owner(tx)?;
+        let rows = u64::try_from(rows).map_err(|_| Error::storage())?;
+        owner
+            .facts()
+            .session_budget()
+            .deliveries(tx, self.limits.journal_events, rows, rows)
+    }
+
+    pub(crate) fn reserve_application_receipt(
+        &self,
+        tx: &connect_durable::MovementTransaction<'_>,
+    ) -> Result<DeliveryDebit> {
+        self.reserve_movement_receipt(tx, false)
+    }
+
+    pub(crate) fn reserve_movement_receipt(
+        &self,
+        tx: &connect_durable::MovementTransaction<'_>,
+        release: bool,
+    ) -> Result<DeliveryDebit> {
+        let owner = self.delivery_owner(tx)?;
+        if !crate::tasks::budget::receipts(tx, self.limits.operation_receipts, u64::from(!release))?
+        {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Durable receipt capacity exhausted",
+            ));
+        }
+        let book = owner.facts().session_budget().clone();
+        {
+            let mut totals = book.totals();
+            totals.application_receipts = totals
+                .application_receipts
+                .checked_add(1)
+                .ok_or_else(Error::storage)?;
+        }
+        Ok(DeliveryDebit {
+            book,
+            rows: 0,
+            receipts: 1,
+        })
+    }
+
+    fn delivery_owner(
+        &self,
+        tx: &connect_durable::MovementTransaction<'_>,
+    ) -> Result<Arc<InstallationOwnership>> {
+        let owner = self.require_runtime_owner()?;
+        if !crate::authority_facts::active_owner(tx).is_some_and(|held| Arc::ptr_eq(&held, &owner))
+            || tx
+                .transaction_state(Some(rusqlite::DatabaseName::Main))
+                .map_err(|_| Error::storage())?
+                != rusqlite::TransactionState::Write
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(owner)
+    }
+}
+
+impl Book {
+    pub(crate) fn movement(
+        self: &Arc<Self>,
+        c: &Connection,
+        limit: u64,
+        rows: u64,
+        released: u64,
+    ) -> Result<DeliveryDebit> {
+        // Each settled operation releases one terminal promise. A return
+        // may also cancel the pending parent consultation in this group.
+        self.deliveries(c, limit, rows, rows.saturating_sub(released))
+    }
+
+    fn deliveries(
+        self: &Arc<Self>,
+        c: &Connection,
+        limit: u64,
+        rows: u64,
+        additional: u64,
+    ) -> Result<DeliveryDebit> {
+        if rows != 0 && !crate::tasks::budget::journal(c, limit, additional)? {
+            return Err(Error::new(
+                "capacity-exceeded",
+                "Journal capacity exhausted",
+            ));
+        }
+        if rows != 0 {
+            let mut totals = self.totals();
+            totals.addressed = totals
+                .addressed
+                .checked_add(rows)
+                .ok_or_else(Error::storage)?;
+        }
+        Ok(DeliveryDebit {
+            book: self.clone(),
+            rows,
+            receipts: 0,
+        })
+    }
+
+    pub(crate) fn activated(&self) -> bool {
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).active
+    }
+
+    pub(crate) fn occupancy(&self) -> Result<Option<(u64, u64)>> {
+        let ledger = self.2.lock().map_err(|_| Error::storage())?;
+        let Some((events, receipts, epoch)) = ledger.current else {
+            return Ok(None);
+        };
+        if epoch != crate::authority_facts::unowned_writes() {
+            return Ok(None);
+        }
+        ledger.effective(events, receipts).map(Some)
+    }
+
+    pub(crate) fn restore_native(&self, held: (u64, u64)) {
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).native = held;
+    }
+    pub(crate) fn transfer_native(
+        self: &Arc<Self>,
+        before: (u64, u64),
+        after: (u64, u64),
+    ) -> Result<NativeHold> {
+        let mut ledger = self.2.lock().map_err(|_| Error::storage())?;
+        let (events, receipts) = ledger.native;
+        ledger.native = (
+            events
+                .checked_sub(before.0)
+                .and_then(|v| v.checked_add(after.0))
+                .ok_or_else(Error::storage)?,
+            receipts
+                .checked_sub(before.1)
+                .and_then(|v| v.checked_add(after.1))
+                .ok_or_else(Error::storage)?,
+        );
+        Ok(NativeHold {
+            book: self.clone(),
+            before,
+            after,
+        })
+    }
+    pub(crate) fn restore_finished(&self, count: u64) {
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).finished = count;
+    }
+
+    // Journal-only admissions hold one terminal event and receipt promise.
+    // Include the promises absent from the historical SQL occupancy fold.
+    pub(crate) fn restore_handoffs(&self, count: u64) {
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).handoffs = count;
+    }
+    pub(crate) fn open_handoff(&self) {
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).handoffs += 1;
+    }
+    pub(crate) fn finish_one(&self) {
+        let mut ledger = self.2.lock().unwrap_or_else(|e| e.into_inner());
+        ledger.finished += 1;
+    }
+
+    pub(crate) fn activate(&self, c: &Connection) -> Result<(u64, u64)> {
+        if let Some(live) = self.occupancy()? {
+            return Ok(live);
+        }
+        if c.transaction_state(Some(rusqlite::DatabaseName::Main))
+            .map_err(|_| Error::storage())?
+            != rusqlite::TransactionState::Write
+        {
+            return Err(Error::storage());
+        }
+        let epoch = crate::authority_facts::unowned_writes();
+        let (events, receipts) = crate::tasks::budget::restore(c)?;
+        let mut ledger = self.2.lock().map_err(|_| Error::storage())?;
+        ledger.active = true;
+        ledger.current = Some((events, receipts, epoch));
+        ledger.effective(events, receipts)
+    }
+
+    pub(crate) fn adjust(&self, delta: Delta) -> Result<()> {
+        let mut ledger = self.2.lock().map_err(|_| Error::storage())?;
+        let Some((events, receipts, epoch)) = ledger.current else {
+            return Ok(());
+        };
+        if epoch != crate::authority_facts::unowned_writes() {
+            ledger.current = None;
+            return Ok(());
+        }
+        let next = Delta {
+            events: events.into(),
+            receipts: receipts.into(),
+        }
+        .add(delta)?;
+        ledger.current = Some((
+            next.events.try_into().map_err(|_| Error::storage())?,
+            next.receipts.try_into().map_err(|_| Error::storage())?,
+            epoch,
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn invalidate_occupancy(&self) {
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).current = None;
+        self.preempt();
+    }
+}
+
+impl Ledger {
+    fn effective(&self, events: u64, receipts: u64) -> Result<(u64, u64)> {
+        Ok((
+            events
+                .checked_add(self.native.0)
+                .and_then(|n| n.checked_add(self.handoffs))
+                .and_then(|n| n.checked_sub(self.finished))
+                .ok_or_else(Error::storage)?,
+            receipts
+                .checked_add(self.native.1)
+                .and_then(|n| n.checked_add(self.handoffs))
+                .and_then(|n| n.checked_sub(self.finished))
+                .ok_or_else(Error::storage)?,
+        ))
+    }
+}
+
+/// Native dispatch reserves the exact remaining obligations. Delivery and
+/// receipt charges transfer separately, once per committed journal entry.
+pub(crate) struct NativeHold {
+    book: Arc<Book>,
+    before: (u64, u64),
+    after: (u64, u64),
+}
+impl NativeHold {
+    pub(crate) fn committed(mut self) {
+        self.before = self.after;
+    }
+}
+impl Drop for NativeHold {
+    fn drop(&mut self) {
+        if self.before == self.after {
+            return;
+        }
+        let mut ledger = self.book.2.lock().unwrap_or_else(|e| e.into_inner());
+        let now = ledger.native;
+        ledger.native = (
+            now.0 - self.after.0 + self.before.0,
+            now.1 - self.after.1 + self.before.1,
+        );
+    }
+}

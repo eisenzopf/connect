@@ -7,6 +7,8 @@ use connect_protocol::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct StoredEffect {
     pub effect: TaskEffect,
     pub operation: Operation,
@@ -16,7 +18,12 @@ pub(super) struct StoredEffect {
     pub grant_id: Option<String>,
     pub wire_request_id: Option<String>,
     pub wait_for_reply: bool,
+    #[serde(skip)]
     pub result: Option<Result<Outcome>>,
+    /// Captured together with the first provider observation. Only the
+    /// initial journal decision owns the durable copy of these identities.
+    #[serde(skip)]
+    pub job_ids: Vec<String>,
 }
 impl StoredEffect {
     pub fn request(&self) -> TaskRequest {
@@ -31,6 +38,9 @@ impl StoredEffect {
     }
 }
 pub(super) fn load(c: &Connection, id: &str, task: &str) -> Result<StoredEffect> {
+    if let Some(index) = super::journal::installed(c) {
+        return index.load(id, Some(task));
+    }
     c.query_row(
         "SELECT e.id,e.task_id,e.step_id,e.request_id,e.state,e.outcome_json,
                 e.operation_json,e.reply_to,e.digest,a.credential_id,a.grant_id,
@@ -60,6 +70,7 @@ pub(super) fn load(c: &Connection, id: &str, task: &str) -> Result<StoredEffect>
                 wire_request_id: r.get(11)?,
                 wait_for_reply: r.get(12)?,
                 result: decode(r.get(13)?)?,
+                job_ids: Vec::new(),
             })
         },
     )
@@ -78,6 +89,9 @@ pub(super) fn matching(
     step: &str,
     request: &str,
 ) -> Result<Option<StoredEffect>> {
+    if let Some(index) = super::journal::installed(c) {
+        return index.matching(task, step, request);
+    }
     let id: Option<String> = c
         .query_row(
             "SELECT id FROM task_effects WHERE task_id=?1 AND step_id=?2 AND request_id=?3",
@@ -125,6 +139,39 @@ pub(super) fn namespaced(operation: &Operation, id: &str) -> Result<Operation> {
     }
     Ok(operation)
 }
+/// Retain the canonical chunk intent only. The issued capability expires
+/// independently and bytes live solely in the upload generation.
+pub(super) fn retained_request(input: &TaskRequest) -> TaskRequest {
+    use sha2::{Digest, Sha256};
+    let mut request = input.clone();
+    if let TaskCommand::Invoke { operation, .. } = &mut request.command {
+        if let Operation::ArtifactAppend {
+            request_id,
+            conversation_id,
+            artifact_id,
+            offset,
+            data,
+        }
+        | Operation::ArtifactLinkAppend {
+            request_id,
+            conversation_id,
+            artifact_id,
+            offset,
+            data,
+            ..
+        } = operation.as_ref()
+        {
+            **operation = Operation::ArtifactAppend {
+                request_id: request_id.clone(),
+                conversation_id: conversation_id.clone(),
+                artifact_id: artifact_id.clone(),
+                offset: *offset,
+                data: format!("sha256:{}", hex::encode(Sha256::digest(data.as_bytes()))),
+            };
+        }
+    }
+    request
+}
 pub(super) fn verify(effect: &StoredEffect) -> Result<()> {
     let request = effect.request();
     if effect.credential_id.is_none()
@@ -143,6 +190,8 @@ pub(super) fn prepare(
     timestamp: i64,
     store: &Store,
 ) -> Result<StoredEffect> {
+    let retained = retained_request(request);
+    let request = &retained;
     let TaskCommand::Invoke {
         request_id,
         task_id,
@@ -154,9 +203,13 @@ pub(super) fn prepare(
     else {
         return Err(Error::forbidden());
     };
-    let count: u64 = c
-        .query_row("SELECT COUNT(*) FROM task_effects", [], |r| r.get(0))
-        .map_err(|_| Error::storage())?;
+    let installed = super::journal::installed(c);
+    let count: u64 = if let Some(index) = &installed {
+        index.count()?
+    } else {
+        c.query_row("SELECT COUNT(*) FROM task_effects", [], |r| r.get(0))
+            .map_err(|_| Error::storage())?
+    };
     if count >= store.limits.operation_receipts {
         return Err(Error::new(
             "capacity-exceeded",
@@ -166,11 +219,36 @@ pub(super) fn prepare(
     let id = uuid::Uuid::new_v4().to_string();
     let intent = storage::digest(request)?;
     let wire = wire_request_id(request)?;
+    if installed.is_some() {
+        return Ok(StoredEffect {
+            effect: TaskEffect {
+                id,
+                task_id: task_id.clone(),
+                step_id: step_id.clone(),
+                request_id: request_id.clone(),
+                state: EffectState::Prepared,
+                outcome: None,
+                error: None,
+            },
+            operation: (**operation).clone(),
+            reply_to: reply_to.clone(),
+            intent,
+            credential_id: Some(actor.credential_id.clone()),
+            grant_id: grant.map(str::to_owned),
+            wire_request_id: Some(wire),
+            wait_for_reply: *wait_for_reply,
+            result: None,
+            job_ids: Vec::new(),
+        });
+    }
     c.execute("INSERT INTO task_effects(id,task_id,step_id,request_id,digest,operation_json,state,reply_to,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,'prepared',?7,?8,?8)",params![id,task_id,step_id,request_id,intent,storage::json(operation)?,reply_to,timestamp]).map_err(|_|Error::storage())?;
     c.execute("INSERT INTO task_effect_authority(effect_id,credential_id,grant_id,wire_request_id,wait_for_reply) VALUES(?1,?2,?3,?4,?5)",params![id,actor.credential_id,grant,wire,wait_for_reply]).map_err(|_|Error::storage())?;
     load(c, &id, task_id)
 }
 pub(super) fn save_result(c: &Connection, effect: &StoredEffect) -> Result<()> {
+    if super::journal::installed(c).is_some() {
+        return Ok(());
+    }
     c.execute(
         "UPDATE task_effects SET outcome_json=?1 WHERE id=?2",
         params![

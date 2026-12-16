@@ -96,6 +96,7 @@ impl RuntimeRoster {
             );
         }
         Ok(Session {
+            closing_hosts: Default::default(),
             codec_policy: self.codec_policy.map(Arc::new),
             counterpart: self.counterpart_identity,
             id: self.session.id.as_str().into(),

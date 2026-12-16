@@ -297,6 +297,35 @@ async fn all_membership_actions_share_receipts_across_mcp_native_http_and_public
         true,
     )
     .await;
+    // The role change alone does not recover the revoked history. A new
+    // explicit grant names the current appearance only.
+    assert!(peer_native
+        .history(&cid, None, 100)
+        .await
+        .unwrap()
+        .messages
+        .is_empty());
+    change(
+        &f,
+        &manager,
+        &owner,
+        &manager,
+        &cid,
+        "share-until-departure",
+        json!({"action":"share_history","resources":[{"kind":"message","id":message}],
+            "participants":[pid],"provenance":"consent for this appearance"}),
+        true,
+    )
+    .await;
+    assert_eq!(
+        peer_native
+            .history(&cid, None, 100)
+            .await
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
     let removed = change(
         &f,
         &manager,
@@ -323,6 +352,15 @@ async fn all_membership_actions_share_receipts_across_mcp_native_http_and_public
     assert_eq!(added["participant"]["participant_id"], *pid);
     assert_eq!(added["participant"]["membership_epoch"], 2);
     assert_eq!(added["participant"]["removal_reason"], Value::Null);
+    assert!(
+        peer_native
+            .history(&cid, None, 100)
+            .await
+            .unwrap()
+            .messages
+            .is_empty(),
+        "A still-live history grant for epoch 1 must never transfer to epoch 2"
+    );
     change(
         &f,
         &manager,

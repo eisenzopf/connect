@@ -5,13 +5,20 @@ pub(super) fn sql(table: &str, action: &str) -> String {
     let write = |record: &str, condition: &str| {
         format!("SELECT {CHANGE}('private-consultation',{record},NULL) WHERE {condition};")
     };
+    // These triggers are installed in main. SQLite cannot resolve a TEMP
+    // projection from a persistent trigger, even for a non-consultation
+    // update. Address the installed attempt by immutable parent ID. Effects
+    // from the private journal never mutate main.operation_effects.
+    let consultation = "(EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=OLD.record_id)
+             OR (OLD.command_type='session.consult' AND connect_private_execution_v1(OLD.record_id,'version') IS NOT NULL))";
     match (table, action) {
         ("operations", "update") => write(
             "OLD.record_id",
-            "EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=OLD.record_id)
+            &format!("{consultation}
              AND (OLD.record_id IS NOT NEW.record_id OR OLD.cancel_requested<NEW.cancel_requested
-               OR (OLD.state IN ('preparing','ready','committing','completed')
-                 AND NEW.state NOT IN ('preparing','ready','committing','completed')))",
+               OR (OLD.state IS NOT NEW.state AND NEW.state NOT IN ('preparing','ready','committing','completed')
+                 AND (OLD.state IN ('preparing','ready','committing','completed')
+                   OR (OLD.state='accepted' AND connect_private_execution_v1(OLD.record_id,'state')='preparing'))))"),
         ),
         ("operation_effects", "update") => format!(
             "SELECT {CHANGE}('private-consultation',n.operation_record_id,NULL)
@@ -21,10 +28,7 @@ pub(super) fn sql(table: &str, action: &str) -> String {
                 OR OLD.submission_generation IS NOT NEW.submission_generation
                 OR (OLD.state IN ('submitting','confirmed') AND NEW.state NOT IN ('submitting','confirmed')));"
         ),
-        ("operations", "delete") => write(
-            "OLD.record_id",
-            "EXISTS(SELECT 1 FROM native_consultation_attempts n WHERE n.operation_record_id=OLD.record_id)",
-        ),
+        ("operations", "delete") => write("OLD.record_id", consultation),
         ("operation_effects", "delete") => format!(
             "SELECT {CHANGE}('private-consultation',n.operation_record_id,NULL)
              FROM native_consultation_attempts n WHERE n.effect_id=OLD.id;"
@@ -80,5 +84,87 @@ pub(super) fn sql(table: &str, action: &str) -> String {
             | "native_private_lifetimes" | "private_provider_contexts", "delete",
         ) => write("OLD.operation_record_id", "1"),
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::{functions::FunctionFlags, Connection};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn persistent_route_triggers_resolve_both_private_origins_without_temporary_views() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE operations(record_id PRIMARY KEY, command_type, state, cancel_requested, intent_json);
+             CREATE TABLE operation_effects(id, operation_record_id, state, provider, attempt, submission_generation);
+             CREATE TABLE native_handoffs(operation_record_id, applied_json);
+             CREATE TABLE native_consultation_attempts(operation_record_id, effect_id);
+             INSERT INTO operations VALUES
+               ('live','session.consult','accepted',0,NULL),
+               ('old','session.consult','preparing',0,NULL),
+               ('offer','connection.offer','accepted',0,NULL);
+             INSERT INTO native_consultation_attempts VALUES('old','e');
+             INSERT INTO operation_effects VALUES('e','old','submitting','native-consultation',1,1);",
+        )
+        .unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let sink = calls.clone();
+        db.create_scalar_function(CHANGE, 3, FunctionFlags::SQLITE_UTF8, move |ctx| {
+            sink.lock().unwrap().push(ctx.get::<String>(1)?);
+            Ok(1_i64)
+        })
+        .unwrap();
+        db.create_scalar_function(
+            "connect_private_execution_v1",
+            2,
+            FunctionFlags::SQLITE_UTF8,
+            |ctx| {
+                Ok(
+                    match (
+                        ctx.get::<String>(0)?.as_str(),
+                        ctx.get::<String>(1)?.as_str(),
+                    ) {
+                        ("live", "version") => Some("1".to_owned()),
+                        ("live", "state") => Some("preparing".to_owned()),
+                        _ => None,
+                    },
+                )
+            },
+        )
+        .unwrap();
+        for (table, action) in [
+            ("operations", "update"),
+            ("operations", "delete"),
+            ("operation_effects", "update"),
+            ("operation_effects", "delete"),
+            ("native_handoffs", "update"),
+        ] {
+            db.execute_batch(&format!(
+                "CREATE TRIGGER {table}_{action} BEFORE {action} ON {table} BEGIN {} END",
+                sql(table, action)
+            ))
+            .unwrap();
+        }
+        db.execute_batch(
+            "UPDATE operations SET state='preparing' WHERE record_id='offer';
+             UPDATE operations SET state=state;
+             UPDATE native_handoffs SET applied_json=NULL;",
+        )
+        .unwrap();
+        assert!(calls.lock().unwrap().is_empty());
+        db.execute_batch(
+            "UPDATE operations SET state='unknown' WHERE record_id='live';
+             UPDATE operations SET cancel_requested=1 WHERE record_id='live';
+             UPDATE operation_effects SET state='unknown';
+             DELETE FROM operation_effects;
+             DELETE FROM operations WHERE record_id='live';",
+        )
+        .unwrap();
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["live", "live", "old", "old", "live"]
+        );
     }
 }

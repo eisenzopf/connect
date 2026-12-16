@@ -134,6 +134,73 @@ impl Fixture {
     }
 }
 #[test]
+fn installed_key_uses_one_signed_binding_and_invalidates_the_exact_principal() {
+    let f = Fixture::new(300);
+    let _writer = crate::artifacts::bind_test_writer(&f.store, &[&f.identity]);
+    let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let pair = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
+    let assign = ProvisioningCommand::SigningKey {
+        operation_id: "grant-key".into(),
+        identity_id: f.identity.clone(),
+        credential_id: f.user.clone(),
+        device_id: "device".into(),
+        key_id: "key-two".into(),
+        algorithm: SigningAlgorithm::EdDSA,
+        public_key: URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
+        not_before: crate::now() - 1,
+        expires_at: crate::now() + 200,
+        expected_revision: None,
+    };
+    f.store
+        .execute_provisioning(&f.admin, assign.clone())
+        .unwrap();
+    f.store.execute_provisioning(&f.admin, assign).unwrap();
+    let tenant = f.store.credential_metadata(&f.user).unwrap().tenant_id;
+    let resolve = |key: &str| {
+        f.store
+            .resolve_peer_signing_key(&f.user, &tenant, key, "EdDSA")
+    };
+    let connection = f.store.connection().unwrap();
+    let bootstrap: usize = connection
+        .query_row(
+            "SELECT COUNT(*) FROM main.credential_signing_keys WHERE key_id='key-two'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let bindings = crate::operations::application::installed(&connection)
+        .unwrap()
+        .resources
+        .keys_for(&f.user)
+        .unwrap();
+    let counts = (
+        bootstrap,
+        bindings.iter().filter(|key| key.id == "key-two").count(),
+    );
+    drop(connection);
+    assert_eq!(counts, (0, 1));
+    assert_eq!(
+        resolve("key-two").unwrap().public_key,
+        pair.public_key().as_ref()
+    );
+    assert!(f
+        .store
+        .resolve_peer_signing_key(&f.admin, &tenant, "key-two", "EdDSA")
+        .is_err());
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeSigningKey {
+                operation_id: "revoke-grant".into(),
+                key_id: "key-two".into(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    assert!(resolve("key-two").is_err());
+    assert!(resolve("key").is_ok());
+}
+#[test]
 fn signed_binding_reads_one_current_row_per_credential_and_honors_revocation() {
     thread_local! {
         static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -366,8 +433,18 @@ fn peer_proof_expiry_can_only_narrow_and_blocks_sql_after_its_validated_source_e
     proof.limit_expiry(original + 100).unwrap();
     assert_eq!(proof.expires_at(), original);
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
+    let movement = crate::runtime_membership::Generation::default();
+    let cutoff = crate::transitions::handoff_control::current;
+    assert!(cutoff(original, Some(&proof), Some(&movement)).is_ok());
+    assert!(cutoff(crate::now(), Some(&proof), None).is_err());
+    crate::runtime_membership::Withdrawals::default().invalidate(&movement);
+    assert!(cutoff(original, Some(&proof), Some(&movement)).is_err());
+    // Recovery does not require fresh engagement, but still needs the
+    // caller's narrower signed proof to be current at the commit cut.
+    assert!(cutoff(original, Some(&proof), None).is_ok());
     assert!(proof.limit_expiry(crate::now()).is_err());
     assert!(!proof.current());
+    assert!(cutoff(original, Some(&proof), None).is_err());
     assert_eq!(
         f.send(&proof, "expired-source").unwrap_err().code,
         "forbidden"
@@ -1282,7 +1359,7 @@ fn delegated_page_checks_each_binding_once_and_projects_only_the_other_credentia
     fn trace(sql: &str) {
         let (bindings, pages) = COUNTS.get();
         COUNTS.set((
-            bindings + usize::from(sql.contains("LEFT JOIN credential_signing_keys b")),
+            bindings + usize::from(sql.contains("LEFT JOIN issued_signing_bindings b")),
             pages + usize::from(sql.contains("FROM visible_journal WHERE recipient=")),
         ));
     }
@@ -1334,7 +1411,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
     }
     fn trace(sql: &str) {
         let (signed, bearer) = COUNTS.get();
-        if sql.contains("LEFT JOIN credential_signing_keys b") {
+        if sql.contains("LEFT JOIN issued_signing_bindings b") {
             COUNTS.set((signed + 1, bearer));
         } else if sql.contains("SELECT c.id,c.identity_id,c.operations,c.recipients,c.expires_at,")
         {
@@ -2116,7 +2193,7 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
         static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
     fn trace(sql: &str) {
-        if sql.contains("LEFT JOIN credential_signing_keys b") {
+        if sql.contains("LEFT JOIN issued_signing_bindings b") {
             READS.set(READS.get() + 1);
         }
     }

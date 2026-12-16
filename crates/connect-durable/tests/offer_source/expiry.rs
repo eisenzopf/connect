@@ -100,6 +100,7 @@ async fn both_explicit_purges_keep_scoped_non_replacement_digests_across_reopen(
         let path = db("typed-expiry");
         let mut d = open(&path);
         let fx = fixture(&d).await;
+        let base = fixture_tip(&d, fx).await;
         let peer = Fixture {
             owner: principals(&d, fx, "other", 1).await[0],
             ..fx
@@ -166,7 +167,10 @@ async fn both_explicit_purges_keep_scoped_non_replacement_digests_across_reopen(
             assert!(matches!(replay.value, Accept::Replay(row) if row == saved));
             assert_eq!(d.counters().live_operations, 1);
             assert_eq!(count(&path, "durable_operation_outcomes"), 0);
-            assert_eq!(count(&path, "durable_journal_facts"), CASES.len() as i64);
+            assert_eq!(
+                count(&path, "durable_journal_facts"),
+                base + CASES.len() as i64
+            );
         }
         d.close();
     }

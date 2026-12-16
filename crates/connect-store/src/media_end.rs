@@ -83,8 +83,9 @@ pub(crate) fn authorize_generation(
     timestamp: i64,
     expected: Option<&str>,
 ) -> Result<(Actor, String)> {
-    let row:Option<(String,Option<String>,Option<String>,String)>=c.query_row("SELECT id,credential_id,effect_id,state FROM media_end_intents WHERE kind=?1 AND resource_id=?2 AND current=1",params![kind.name(),resource],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
-    let (id, credential, effect, state) = row.ok_or_else(Error::forbidden)?;
+    let row:Option<(String,Option<String>,Option<String>,String,Option<String>)>=c.query_row("SELECT id,credential_id,effect_id,state,wire_request_id FROM media_end_intents WHERE kind=?1 AND resource_id=?2 AND current=1",params![kind.name(),resource],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?;
+    let (id, credential, effect, state, wire) = row.ok_or_else(Error::forbidden)?;
+    let effect = task_generation(c, kind, resource, effect, wire)?;
     if match expected {
         Some(expected) => state != "claimed" || id != expected,
         None => state != "pending",
@@ -119,10 +120,11 @@ pub(crate) fn dispatched_authority(
     intent: &str,
     timestamp: i64,
 ) -> Result<(Actor, i64)> {
-    let (credential, effect): (String, Option<String>) = c.query_row(
-        "SELECT credential_id,effect_id FROM media_end_intents WHERE id=?1 AND kind=?2 AND resource_id=?3 AND current=1 AND state='dispatching'",
-        params![intent, kind.name(), resource], |r| Ok((r.get(0)?, r.get(1)?)),
+    let (credential, effect,wire): (String, Option<String>,Option<String>) = c.query_row(
+        "SELECT credential_id,effect_id,wire_request_id FROM media_end_intents WHERE id=?1 AND kind=?2 AND resource_id=?3 AND current=1 AND state='dispatching'",
+        params![intent, kind.name(), resource], |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
     ).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let effect = task_generation(c, kind, resource, effect, wire)?;
     let actor = actor_from_connection_at(c, &credential, timestamp)?;
     actor.require(kind.name())?;
     let expires = match effect {
@@ -198,4 +200,24 @@ pub(crate) fn admit_start(c: &Connection, kind: &str, resource: &str) -> Result<
     )
     .map(|n| n == 1)
     .map_err(|_| Error::storage())
+}
+
+fn task_generation(
+    c: &Connection,
+    kind: Kind,
+    resource: &str,
+    old: Option<String>,
+    wire: Option<String>,
+) -> Result<Option<String>> {
+    let Some(index) = crate::tasks::effect_journal::installed(c) else {
+        return Ok(old);
+    };
+    if old.is_some() {
+        return Err(Error::forbidden());
+    }
+    index.end(
+        kind.name(),
+        resource,
+        wire.as_deref().ok_or_else(Error::forbidden)?,
+    )
 }

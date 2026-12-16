@@ -49,7 +49,7 @@ impl PrivateReplacement {
         }
         let live: bool = c
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM native_private_lifetimes
+                "SELECT EXISTS(SELECT 1 FROM confirmed_private_lifetimes
              WHERE operation_record_id=?1 AND runtime_epoch=?2 AND restored_at IS NULL
                AND selection_json=?3 AND audience_json=?4)",
                 params![

@@ -299,7 +299,7 @@ impl Runtime {
         started: &Arc<StartedReplacement>,
         phase: Phase,
     ) -> Result<Invocation> {
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             self.continuation_read_once(root, started, phase.clone())
         })
         .await
@@ -435,7 +435,7 @@ impl Runtime {
             .push(capture.clone());
         tracing::debug!(target: "connect_service::replacement_phase_trace",
             operation = %root.origin.request().operation_id, ?phase, "Replacement phase recording requested");
-        let result = retry_metadata(&self.stop, || {
+        let result = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let capture = capture.clone();
             store_call(move || store.record_native_replacement_media_phase(&capture))
@@ -458,14 +458,20 @@ impl Runtime {
         started: &Arc<StartedReplacement>,
         until: tokio::time::Instant,
     ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Invocation)> {
-        super::projection::read(&root.role_projection, &self.stop, until, || async {
-            let plan = self
-                .core
-                .plan_staged_device_replacement_muted_activation(&root.handle)
-                .map_err(super::projection::core_plan_error)?;
-            self.continuation_read_once(root, started, Phase::Activate(plan))
-                .await
-        })
+        super::projection::read(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
+            &root.role_projection,
+            &self.stop,
+            until,
+            || async {
+                let plan = self
+                    .core
+                    .plan_staged_device_replacement_muted_activation(&root.handle)
+                    .map_err(super::projection::core_plan_error)?;
+                self.continuation_read_once(root, started, Phase::Activate(plan))
+                    .await
+            },
+        )
         .await
         .map_err(|error| {
             muted_refusal(
@@ -493,11 +499,14 @@ impl Runtime {
             let until = root
                 .deadline
                 .min(tokio::time::Instant::now() + Duration::from_secs(5));
-            let (roles, i) =
-                super::projection::read(&root.role_projection, &self.stop, until, || {
-                    self.continuation_read_once(root, started, Phase::Attach)
-                })
-                .await?;
+            let (roles, i) = super::projection::read(
+                crate::canonical_consultation::MovementWait::new(&self.media.store),
+                &root.role_projection,
+                &self.stop,
+                until,
+                || self.continuation_read_once(root, started, Phase::Attach),
+            )
+            .await?;
             tracing::debug!(target:"connect_service::canonical_replacement",operation=%root.origin.request().operation_id,stage="attach-begin","Replacement continuation");
             *diagnostic_stage = "attach-effect-reservation";
             let attempt = self.begin_continuation(started, &i, Step::Attach).await?;
@@ -508,11 +517,14 @@ impl Runtime {
             drop(i);
             drop(roles);
             *diagnostic_stage = "attach-current-admission";
-            let admission =
-                super::projection::read(&root.role_projection, &self.stop, until, || {
-                    self.continuation_read_once(root, started, Phase::Attach)
-                })
-                .await;
+            let admission = super::projection::read(
+                crate::canonical_consultation::MovementWait::new(&self.media.store),
+                &root.role_projection,
+                &self.stop,
+                until,
+                || self.continuation_read_once(root, started, Phase::Attach),
+            )
+            .await;
             let (roles, mut i) = match admission {
                 Ok(admitted) => admitted,
                 Err(error) => {
@@ -592,10 +604,21 @@ impl Runtime {
                 probe.pause(&self.stop, &root.handle.cancellation(), root.deadline.min(i.deadline),
                     preparation_custody_observation(&i, crate::canonical_media::preparation_custody_fixture::PreparationCustodyPhase::Activate)).await;
             }
+            let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
             let result = loop {
-                let result = self
-                    .core
-                    .activate_staged_device_replacement_with_held(&root.handle, plan, &i)
+                if let Err(error) = events.arm() {
+                    drop(i);
+                    drop(roles);
+                    self.save_continuation(root, started, Step::Activate, attempt.uncertain())
+                        .await?;
+                    return Err(error);
+                }
+                let result = events
+                    .turn(self.core.activate_staged_device_replacement_with_held(
+                        &root.handle,
+                        plan,
+                        &i,
+                    ))
                     .await;
                 let Err(error) = &result else { break result };
                 muted_refusal(
@@ -618,7 +641,7 @@ impl Runtime {
                     _ = cancel.cancelled() => Err(Error::forbidden()),
                     _ = tokio::time::sleep_until(until) =>
                         Err(super::projection::busy()),
-                    _ = tokio::time::sleep(Duration::from_millis(20)) =>
+                    _ = events.changed(true) =>
                         self.muted_activation_read(root, started, until).await,
                 };
                 let (next_roles, mut next) = match fresh {
@@ -796,7 +819,7 @@ impl Runtime {
 
                     let preparation = self.prepare_private_video(root, started, &request).await?;
                     for source in preparation.sources() {
-                        retry_metadata(&self.stop, || async {
+                        retry_metadata(&self.media.store, &self.stop, || async {
                             started.policy.enroll_private_source(source)
                         })
                         .await?;
@@ -812,7 +835,7 @@ impl Runtime {
 
             let prepared = self.prepare_private_audio(root, started).await?;
             for source in prepared.sources() {
-                retry_metadata(&self.stop, || async {
+                retry_metadata(&self.media.store, &self.stop, || async {
                     started.policy.enroll_private_source(source)
                 })
                 .await?;
@@ -827,14 +850,14 @@ impl Runtime {
             .get()
             .cloned()
             .ok_or_else(Error::forbidden)?;
-        let snapshot = retry_metadata(&self.stop, || async {
+        let snapshot = retry_metadata(&self.media.store, &self.stop, || async {
             self.media
                 .store
                 .try_register_native_preparation_snapshot(input.clone())
         })
         .await?;
         let snapshot = Arc::new(snapshot);
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let snapshot = snapshot.clone();
             store_call(move || store.try_prepare_replacement_preparation(&snapshot))
@@ -858,7 +881,7 @@ impl Runtime {
             operation = %root.origin.request().operation_id, "Replacement decoder preparation requested");
         *diagnostic_stage = "endpoint-decoder-preparation";
 
-        let preparation = retry_metadata(&self.stop, || async {
+        let preparation = retry_metadata(&self.media.store, &self.stop, || async {
             self.core
                 .prepare_staged_audio_endpoint(
                     &SessionId::from_string(root.origin.request().session_id.clone()),
@@ -1013,15 +1036,20 @@ impl Runtime {
             drop(i);
             *diagnostic_stage = "duplex-signal-record";
 
-            let (roles, mut recording) =
-                super::projection::read(&root.role_projection, &self.stop, until, || {
+            let (roles, mut recording) = super::projection::read(
+                crate::canonical_consultation::MovementWait::new(&self.media.store),
+                &root.role_projection,
+                &self.stop,
+                until,
+                || {
                     self.continuation_read_once(
                         root,
                         started,
                         Phase::Signal(DeviceReplacementEndpointEvent::MediaObserved),
                     )
-                })
-                .await?;
+                },
+            )
+            .await?;
             recording.deadline = recording.deadline.min(until);
             let attempt = self
                 .begin_continuation(started, &recording, Step::Readiness)

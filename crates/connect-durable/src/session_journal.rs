@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 pub const MAX_FACTS: usize = 256;
 pub const MAX_DELIVERIES: usize = 4096;
+pub const MAX_BATCH_BYTES: usize = check::MAX_BODY;
 pub const FORMAT_VERSION: i64 = 1;
 const DDL: &str = include_str!("../migrations/013_session_journal.sql");
 const ORDER_DDL: &str = include_str!("../migrations/014_installation_order.sql");
@@ -49,7 +50,8 @@ pub enum Phase {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Delivery {
     pub recipient_k: i64,
     /// Absent only for a credential-scoped projection.
@@ -111,6 +113,75 @@ pub const SUBJECT_RETENTION: i64 = 14;
 pub const SUBJECT_SIGNAL: i64 = 15;
 /// Private standalone operation. Never addressed to a Session inbox.
 pub const SUBJECT_RECEIPT: i64 = 16;
+/// Private installation directory and addressed library Session invitations.
+pub const SUBJECT_DIRECTORY: i64 = 19;
+pub const SUBJECT_INVITATION: i64 = 20;
+pub const SUBJECT_MESSAGE: i64 = 21;
+pub const SUBJECT_RECEIPT_STATE: i64 = 22;
+pub const SUBJECT_WORK: i64 = 25;
+/// A private delegated effect, its receipt, typed resource links and inbox transitions.
+pub const SUBJECT_TASK_EFFECT: i64 = 32;
+pub const SUBJECT_PROVIDER_JOB: i64 = 35;
+pub const SUBJECT_TASK_REPLY: i64 = 36;
+
+/// A reply waking an active task adds both its state and the inbox event.
+/// These private events have no Conversation delivery addresses.
+pub fn reply_event_charge(fact: &Fact) -> Result<usize> {
+    if fact.subject_kind == SUBJECT_TASK_REPLY {
+        return Ok(2);
+    }
+    if fact.subject_kind != SUBJECT_MESSAGE {
+        return Ok(0);
+    }
+    #[derive(serde::Deserialize)]
+    struct Envelope {
+        change: Change,
+    }
+    #[derive(serde::Deserialize)]
+    struct Change {
+        reply: Option<Reply>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Reply {
+        record: Option<serde::de::IgnoredAny>,
+    }
+    let env: Envelope =
+        serde_json::from_slice(&fact.body).map_err(|_| Error::Invalid("message reply charge"))?;
+    Ok(if env.change.reply.is_some_and(|r| r.record.is_some()) {
+        2
+    } else {
+        0
+    })
+}
+pub const SUBJECT_PROVISIONING: i64 = 28;
+pub const SUBJECT_RECORD: i64 = 29;
+pub const SUBJECT_RECORD_OBJECT: i64 = 33;
+pub const SUBJECT_TASK_GRANT: i64 = 37;
+/// Private native credentials held by the original operation.
+pub const SUBJECT_PROTECTED_PARENT: i64 = 38;
+pub const SUBJECT_PRIVATE_CONSULTATION: i64 = 39;
+/// Private movement custody with one addressed operation progress projection.
+pub const SUBJECT_NATIVE_ATTEMPT: i64 = 34;
+pub const SUBJECT_NATIVE_CONTROL: i64 = 40;
+/// Commands, physical effects and attributed native publication.
+pub const SUBJECT_NATIVE_COMMAND: i64 = 41;
+pub const SUBJECT_PROVIDER_EFFECT: i64 = 42;
+pub const SUBJECT_CREDENTIAL_GRANT: i64 = 43;
+pub const SUBJECT_CONNECTION_PREPARATION: i64 = 44;
+pub const SUBJECT_RELEASE_CUSTODY: i64 = 45;
+pub const SUBJECT_ASSISTANT_LIFECYCLE: i64 = 46;
+/// Per-target native data reservation or its single attributed disposition.
+pub const SUBJECT_NATIVE_DATA_WRITE: i64 = 47;
+/// Conversation participant grants, invitation and explicit history decisions.
+pub const SUBJECT_MEMBERSHIP: i64 = 26;
+pub const SUBJECT_HISTORY_SOURCE: i64 = 30;
+pub const SUBJECT_ROLE_CHANGE: i64 = 27;
+/// Owner-only progress in a confirmed topology append, immediately after its Session fact.
+pub const SUBJECT_TOPOLOGY_PROGRESS: i64 = 17;
+/// Private references for an original WebRTC peer and its single physical attempt.
+pub const SUBJECT_ICE: i64 = 18;
+pub const SUBJECT_ARTIFACT: i64 = 23;
+pub const SUBJECT_ARTIFACT_RANGE: i64 = 24;
 pub(crate) const PINNED_OPERATIONS: &str =
     "SELECT 1 FROM durable_journal_facts WHERE tenant_k=durable_operations.tenant_k
       AND subject_kind<>16 AND subject_kind=9 AND subject_k=durable_operations.op_k";
@@ -222,12 +293,14 @@ pub(crate) fn restore_names(
     let padding = vec!["NULL"; RECIPIENT - 1].join(",");
     let sql = format!(
         "SELECT f.*,
-           CASE WHEN f.subject_kind IN (?2,?3,?4) THEN
+           CASE WHEN f.subject_kind IN (?2,?3,?4,20) THEN
              CASE WHEN {collision} THEN 1 WHEN f.kind=4 THEN {attempt} ELSE 0 END
            ELSE 0 END AS reused,
            NULL AS recipient, NULL AS epoch, NULL AS projection
          FROM (
-           SELECT b.*, CASE WHEN b.subject_kind=?1 THEN 1 ELSE {disjoint} END AS owns
+           SELECT b.*, CASE WHEN b.subject_kind IN (?1,19)
+               OR (b.subject_kind={SUBJECT_RECORD} AND b.actor_k=0)
+               THEN 1 ELSE {disjoint} END AS owns
            FROM ({READ}) b
          ) f
          UNION ALL
@@ -296,7 +369,7 @@ fn restore_name(
     }
     // The ledger verifies its signed, ordered retirement list and
     // updates the original ownerships. It never claims a public name.
-    if fact.subject_kind == SUBJECT_RETENTION {
+    if matches!(fact.subject_kind, SUBJECT_RETENTION | SUBJECT_DIRECTORY) {
         return Ok(());
     }
     let (id, digest) = match &fact.phase {
@@ -310,7 +383,10 @@ fn restore_name(
         } => (mutation_id, *digest),
         _ => return Ok(()),
     };
-    let name = if matches!(fact.subject_kind, SUBJECT_EXPIRY | SUBJECT_RECEIPT) {
+    let name = if matches!(
+        fact.subject_kind,
+        SUBJECT_EXPIRY | SUBJECT_RECEIPT | SUBJECT_INVITATION
+    ) {
         expiry_name(fact.tenant_k, fact.actor_k, id)?
     } else {
         Name::new(fact.tenant_k, fact.actor_k, id.as_bytes())
@@ -327,7 +403,9 @@ fn restore_name(
             retained.high = retained.high.max(op);
             Owner::Expired(Box::new((command, digest)))
         }
-        SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_RECEIPT => Owner::Operation,
+        SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_RECEIPT | SUBJECT_INVITATION => {
+            Owner::Operation
+        }
         _ => Owner::Journal,
     };
     names.restore(name, owner)
@@ -393,6 +471,39 @@ fn mutation(id: &str) -> Result<()> {
 }
 
 impl Fact {
+    /// Installation policy has no user principal or room. Its reserved
+    /// singleton address cannot claim a user's operation or a delivery.
+    pub fn is_record_policy(&self) -> bool {
+        self.subject_kind == SUBJECT_RECORD
+            && self.tenant_k == i64::MAX
+            && self.actor_k == 0
+            && self.subject_k == 1
+            && self.conversation_k.is_none()
+            && self.session_k.is_none()
+            && self.deliveries.is_empty()
+            && self.revision.is_some_and(|rev| {
+                rev > 0
+                    && matches!(&self.phase, Phase::Immediate { mutation_id, .. }
+                    if mutation_id == &format!("record_policy_{rev}"))
+            })
+    }
+
+    /// Grant revision two closes an existing grant. There is no new user
+    /// request ID to reserve, even when the installation is at capacity.
+    pub fn is_task_grant_revocation(&self) -> bool {
+        self.subject_kind == SUBJECT_TASK_GRANT && self.revision == Some(2)
+    }
+
+    pub fn append_bytes(&self) -> usize {
+        let name = match &self.phase {
+            Phase::Immediate { mutation_id, .. } | Phase::Admission { mutation_id, .. } => {
+                mutation_id.len()
+            }
+            _ => 0,
+        };
+        self.body.len() + name + 160 + self.deliveries.len() * 32
+    }
+
     fn same_scope(&self, other: &Self) -> bool {
         self.tenant_k == other.tenant_k
             && self.actor_k == other.actor_k
@@ -402,7 +513,9 @@ impl Fact {
 
     fn validate(&self) -> Result<()> {
         if self.tenant_k <= 0
-            || self.actor_k <= 0
+            || (self.actor_k <= 0
+                && !(self.actor_k == 0 && self.subject_kind == SUBJECT_DIRECTORY)
+                && !self.is_record_policy())
             || self.subject_k <= 0
             || self.subject_kind <= 0
             || self.conversation_k.is_some_and(|k| k <= 0)
@@ -417,7 +530,15 @@ impl Fact {
         if let Phase::Immediate { mutation_id, .. } | Phase::Admission { mutation_id, .. } =
             &self.phase
         {
-            if self.subject_kind == SUBJECT_RETENTION {
+            if self.subject_kind == SUBJECT_DIRECTORY {
+                if self.actor_k != 0
+                    || !mutation_id.starts_with('\u{3}')
+                    || !matches!(self.phase, Phase::Immediate { .. })
+                    || !self.deliveries.is_empty()
+                {
+                    return Err(Error::Invalid("directory address"));
+                }
+            } else if self.subject_kind == SUBJECT_RETENTION {
                 if mutation_id != &format!("\u{2}{}", self.subject_k)
                     || !matches!(self.phase, Phase::Immediate { .. })
                     || self.revision.is_some()
@@ -427,7 +548,10 @@ impl Fact {
                 {
                     return Err(Error::Invalid("retention address"));
                 }
-            } else if matches!(self.subject_kind, SUBJECT_EXPIRY | SUBJECT_RECEIPT) {
+            } else if matches!(
+                self.subject_kind,
+                SUBJECT_EXPIRY | SUBJECT_RECEIPT | SUBJECT_INVITATION
+            ) {
                 expiry_name(self.tenant_k, self.actor_k, mutation_id)?;
             } else {
                 mutation(mutation_id)?;
@@ -619,6 +743,34 @@ impl Tx<'_> {
             matches!(
                 f.subject_kind,
                 SUBJECT_EXPIRY
+                    | SUBJECT_DIRECTORY
+                    | SUBJECT_INVITATION
+                    | SUBJECT_MESSAGE
+                    | SUBJECT_RECEIPT_STATE
+                    | SUBJECT_ARTIFACT
+                    | SUBJECT_ARTIFACT_RANGE
+                    | SUBJECT_WORK
+                    | SUBJECT_TASK_EFFECT
+                    | SUBJECT_PROVIDER_JOB
+                    | SUBJECT_TASK_REPLY
+                    | SUBJECT_MEMBERSHIP
+                    | SUBJECT_HISTORY_SOURCE
+                    | SUBJECT_ROLE_CHANGE
+                    | SUBJECT_PROVISIONING
+                    | SUBJECT_RECORD
+                    | SUBJECT_RECORD_OBJECT
+                    | SUBJECT_PROTECTED_PARENT
+                    | SUBJECT_PRIVATE_CONSULTATION
+                    | SUBJECT_TASK_GRANT
+                    | SUBJECT_NATIVE_ATTEMPT
+                    | SUBJECT_NATIVE_CONTROL
+                    | SUBJECT_NATIVE_COMMAND
+                    | SUBJECT_NATIVE_DATA_WRITE
+                    | SUBJECT_ASSISTANT_LIFECYCLE
+                    | SUBJECT_PROVIDER_EFFECT
+                    | SUBJECT_RELEASE_CUSTODY
+                    | SUBJECT_CREDENTIAL_GRANT
+                    | SUBJECT_CONNECTION_PREPARATION
                     | SUBJECT_MOVEMENT
                     | SUBJECT_DEVICE
                     | SUBJECT_RECEIPT
@@ -690,7 +842,12 @@ impl Tx<'_> {
         }
         let deliveries = facts
             .iter()
-            .filter(|f| matches!(f.subject_kind, SUBJECT_MOVEMENT | SUBJECT_DEVICE))
+            .filter(|f| {
+                matches!(
+                    f.subject_kind,
+                    SUBJECT_MOVEMENT | SUBJECT_DEVICE | SUBJECT_INVITATION
+                )
+            })
             .map(|f| f.deliveries.len() as u64)
             .sum();
         self.record_deliveries(deliveries)?;
@@ -735,8 +892,7 @@ pub(crate) fn append(
         let bound = if receipt { seq - 1 } else { high };
         let row = Encoded::encode(fact, seq, bound, &rows)?;
         deliveries += fact.deliveries.len();
-        bytes +=
-            fact.body.len() + row.mutation.map_or(0, str::len) + 160 + fact.deliveries.len() * 32;
+        bytes += fact.append_bytes();
         if deliveries > MAX_DELIVERIES || bytes > check::MAX_BODY {
             return Err(Error::Invalid("Session batch budget"));
         }
@@ -786,9 +942,11 @@ pub(crate) fn append(
     // The private retirement namespace starts with U+0002. Public
     // commands cannot claim it or collide with a retirement checkpoint.
     let check_name = shared_operations
-        && rows
-            .iter()
-            .any(|row| row.mutation.is_some() && row.fact.subject_kind != SUBJECT_RETENTION);
+        && rows.iter().any(|row| {
+            row.mutation.is_some()
+                && !row.fact.is_record_policy()
+                && !matches!(row.fact.subject_kind, SUBJECT_RETENTION | SUBJECT_DIRECTORY)
+        });
     if shared_journal || linked || check_name {
         // Sample the allocator once inside this INSERT. The same SQLite
         // writer fence orders ordinary events even in a mixed transaction.
@@ -1119,56 +1277,152 @@ impl Reads<'_> {
         args: impl Params,
         recipient: Option<i64>,
     ) -> Result<Vec<Entry>> {
-        let mut entries = Vec::new();
-        {
-            let mut stmt = self
-                .sql
-                .prepare_cached(&format!("{READ}{filter}"))
-                .map_err(storage)?;
-            let mut rows = stmt.query(args).map_err(storage)?;
-            while let Some(row) = rows.next().map_err(storage)? {
-                entries.push(decode(row)?);
-            }
-        }
-        if entries.is_empty() {
-            return Ok(entries);
-        }
-        let ids: Vec<i64> = entries.iter().map(|e| e.seq).collect();
-        let values = vec!["?"; ids.len()].join(",");
-        let scope = if recipient.is_some() {
-            " AND recipient_k=?"
-        } else {
-            ""
-        };
-        let sql = format!(
-            "SELECT seq,recipient_k,membership_epoch,projection FROM durable_journal_deliveries
-           WHERE seq IN ({values}){scope} ORDER BY seq,recipient_k"
-        );
-        let mut stmt = self.sql.prepare_cached(&sql).map_err(storage)?;
-        let mut rows = stmt
-            .query(params_from_iter(ids.iter().copied().chain(recipient)))
-            .map_err(storage)?;
-        while let Some(row) = rows.next().map_err(storage)? {
-            let seq = row.get(0).map_err(storage)?;
-            let index = ids.binary_search(&seq).map_err(|_| Error::Storage)?;
-            let list = &mut entries[index].fact.deliveries;
-            if list.len() >= MAX_DELIVERIES {
-                return Err(Error::Storage);
-            }
-            list.push(Delivery {
-                recipient_k: row.get(1).map_err(storage)?,
-                membership_epoch: row.get(2).map_err(storage)?,
-                projection: row.get(3).map_err(storage)?,
-            });
-        }
-        for entry in &entries {
-            entry.fact.validate().map_err(|_| Error::Storage)?;
-            if recipient.is_some() && entry.fact.deliveries.len() != 1 {
-                return Err(Error::Storage);
-            }
-        }
-        Ok(entries)
+        page_in(self.sql, filter, args, recipient)
     }
+}
+
+/// Read a bounded page during installation before the runtime accepts work.
+/// Only the typed owner verifies a sealed application payload.
+pub fn application_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(sql, "WHERE f.seq>?1 AND f.subject_kind IN (21,22,25,28,29,32,33,35,36,37,43) ORDER BY f.seq LIMIT 64",
+        [after], None)
+}
+
+/// Private instance and update progress. Only safe lifecycle events have addresses.
+pub fn assistant_lifecycle_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_ASSISTANT_LIFECYCLE],
+        None,
+    )
+}
+
+/// Ordered provider effects, including private observations without delivery.
+pub fn provider_effect_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_PROVIDER_EFFECT],
+        None,
+    )
+}
+
+/// Recover release custody independently of user command and event quotas.
+pub fn release_custody_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_RELEASE_CUSTODY],
+        None,
+    )
+}
+
+/// Recover signed private preparations and their frozen delivery audience.
+pub fn preparation_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_CONNECTION_PREPARATION],
+        None,
+    )
+}
+
+/// Inventory reads only the object history visible to this snapshot transaction.
+pub fn record_snapshot_page(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind IN (?2,?3) ORDER BY f.seq LIMIT 64",
+        [after, SUBJECT_RECORD_OBJECT, SUBJECT_RECORD],
+        None,
+    )
+}
+
+/// Every physical receiver has one ordered stream revision, including
+/// changes that alternate between private consultation and handoff.
+pub fn native_attempts(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND f.subject_kind IN (?2,?3,?4,?5,?6) ORDER BY f.seq LIMIT 64",
+        [
+            after,
+            SUBJECT_NATIVE_COMMAND,
+            SUBJECT_NATIVE_DATA_WRITE,
+            SUBJECT_NATIVE_ATTEMPT,
+            SUBJECT_NATIVE_CONTROL,
+            SUBJECT_PRIVATE_CONSULTATION,
+        ],
+        None,
+    )
+}
+
+/// A role transfer is one sealed topology change followed by issuer
+/// progress and its two addressed default role notices.
+pub fn membership_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
+    page_in(
+        sql,
+        "WHERE f.seq>?1 AND (f.subject_kind IN (26,27,28,30)
+        OR (f.subject_kind=7 AND f.mutation_id GLOB 'topology_*'))
+        ORDER BY f.seq LIMIT 64",
+        [after],
+        None,
+    )
+}
+
+fn page_in(
+    sql: &Connection,
+    filter: &str,
+    args: impl Params,
+    recipient: Option<i64>,
+) -> Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    {
+        let mut stmt = sql
+            .prepare_cached(&format!("{READ}{filter}"))
+            .map_err(storage)?;
+        let mut rows = stmt.query(args).map_err(storage)?;
+        while let Some(row) = rows.next().map_err(storage)? {
+            entries.push(decode(row)?);
+        }
+    }
+    if entries.is_empty() {
+        return Ok(entries);
+    }
+    let ids: Vec<i64> = entries.iter().map(|e| e.seq).collect();
+    let values = vec!["?"; ids.len()].join(",");
+    let scope = if recipient.is_some() {
+        " AND recipient_k=?"
+    } else {
+        ""
+    };
+    let deliveries_sql = format!(
+        "SELECT seq,recipient_k,membership_epoch,projection FROM durable_journal_deliveries
+           WHERE seq IN ({values}){scope} ORDER BY seq,recipient_k"
+    );
+    let mut stmt = sql.prepare_cached(&deliveries_sql).map_err(storage)?;
+    let mut rows = stmt
+        .query(params_from_iter(ids.iter().copied().chain(recipient)))
+        .map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let seq = row.get(0).map_err(storage)?;
+        let index = ids.binary_search(&seq).map_err(|_| Error::Storage)?;
+        let list = &mut entries[index].fact.deliveries;
+        if list.len() >= MAX_DELIVERIES {
+            return Err(Error::Storage);
+        }
+        list.push(Delivery {
+            recipient_k: row.get(1).map_err(storage)?,
+            membership_epoch: row.get(2).map_err(storage)?,
+            projection: row.get(3).map_err(storage)?,
+        });
+    }
+    for entry in &entries {
+        entry.fact.validate().map_err(|_| Error::Storage)?;
+        if recipient.is_some() && entry.fact.deliveries.len() != 1 {
+            return Err(Error::Storage);
+        }
+    }
+    Ok(entries)
 }
 
 pub(crate) fn published_movements() -> String {

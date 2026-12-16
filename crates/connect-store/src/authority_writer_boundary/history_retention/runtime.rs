@@ -47,7 +47,7 @@ impl Store {
                  )
                  SELECT j.observed_at,j.sequence,
                     NOT EXISTS(SELECT 1 FROM tasks t WHERE t.initiating_event_id=j.id)
-                    AND NOT EXISTS(SELECT 1 FROM task_replies r WHERE r.event_id=j.id)
+                    AND NOT EXISTS(SELECT 1 FROM task_replies r WHERE r.event_id=j.id),j.id
                  FROM candidate j ORDER BY j.observed_at,j.sequence",
             )
             .map_err(sql_error)?
@@ -56,15 +56,18 @@ impl Store {
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
                 ))
             })
             .map_err(sql_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sql_error)?;
-        let journal_rows: BTreeSet<_> = journal
-            .iter()
-            .filter_map(|(_, sequence, eligible)| eligible.then_some(*sequence))
-            .collect();
+        let mut journal_rows = BTreeSet::new();
+        for (_, sequence, eligible, id) in &journal {
+            if *eligible && !crate::tasks::journal::protects(&tx, id)? {
+                journal_rows.insert(*sequence);
+            }
+        }
         if !journal_rows.is_empty() {
             let permit =
                 boundary.install_history_batch(&tx, Rows::Journal(journal_rows.clone()))?;
@@ -133,7 +136,7 @@ impl Store {
         cursor.journal = journal
             .last()
             .filter(|_| journal.len() == limit as usize)
-            .map(|(time, sequence, _)| (*time, *sequence));
+            .map(|(time, sequence, _, _)| (*time, *sequence));
         cursor.operation = operations
             .last()
             .filter(|_| operations.len() == limit as usize)

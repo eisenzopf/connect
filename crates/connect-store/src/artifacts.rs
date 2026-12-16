@@ -1,14 +1,60 @@
-//! Durable artifact metadata, upload publication and logical deletion.
+//! One immutable upload generation. The installed registry owns current
+//! visibility, verified ranges, original receipts and audience appearances.
+mod command;
+mod journal;
 mod read;
 mod retention;
 pub(crate) mod verification;
+pub(crate) use command::{mutate, Transaction};
+pub(crate) use journal::{inventory, journal_answer, journal_event, registry, Registry};
 pub(crate) use read::get_chunk;
 
-use crate::{conversations::capacity, conversations::insert_artifact_events, now, Actor, Store};
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use crate::{now, Actor, Store};
 use connect_protocol::{Artifact, Error, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::Connection;
+use std::sync::Arc;
 
+fn io<T>(_: T) -> Error {
+    Error::storage()
+}
+
+pub(crate) fn metadata(c: &Connection, cid: &str, id: &str) -> Result<Artifact> {
+    registry(c)?.metadata(cid, id).map(|(a, _)| a)
+}
+pub(crate) fn authorize_attachment(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    attachment: &connect_protocol::messages::AttachmentRef,
+    recipients: &[connect_protocol::membership::MemberView],
+) -> Result<()> {
+    use connect_protocol::membership::ContentKind;
+    actor.require("artifact_get")?;
+    crate::audience::require(c, actor, cid, ContentKind::Artifact, &attachment.id)?;
+    let artifact = metadata(c, cid, &attachment.id)?;
+    if artifact.state != "ready"
+        || expired(&artifact)
+        || artifact.media_type != attachment.content_type
+        || artifact.size != attachment.size_bytes
+    {
+        return Err(Error::forbidden());
+    }
+    for recipient in recipients {
+        if !recipient.active
+            || recipient.conversation_id != cid
+            || !crate::audience::visible_to_identity(
+                c,
+                &recipient.identity_id,
+                cid,
+                ContentKind::Artifact,
+                &attachment.id,
+            )?
+        {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok(())
+}
 pub(crate) struct BeginRequest<'a> {
     pub conversation_id: &'a str,
     pub name: &'a str,
@@ -16,15 +62,9 @@ pub(crate) struct BeginRequest<'a> {
     pub size: u64,
     pub sha256: &'a str,
     pub expires_at: Option<i64>,
-    pub recipients: &'a [String],
 }
 
-pub(crate) fn begin(
-    c: &Connection,
-    actor: &Actor,
-    request: BeginRequest<'_>,
-    store: &Store,
-) -> Result<Artifact> {
+fn begin(actor: &Actor, request: BeginRequest<'_>, store: &Store) -> Result<Artifact> {
     let BeginRequest {
         conversation_id,
         name,
@@ -32,7 +72,6 @@ pub(crate) fn begin(
         size,
         sha256,
         expires_at,
-        recipients,
     } = request;
     if name.is_empty() || name.len() > 255 || name.contains(['/', '\\', '\0']) {
         return Err(invalid("Artifact name is invalid"));
@@ -57,25 +96,6 @@ pub(crate) fn begin(
     if expires_at.is_some_and(|value| value <= created_at) {
         return Err(invalid("Artifact expiry must be in the future"));
     }
-    let reserved: u64 = c
-        .query_row(
-            "SELECT COALESCE(SUM(expected_size),0) FROM artifacts WHERE state!='deleted' AND (expires_at IS NULL OR expires_at>?1)",
-            [created_at],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if reserved.saturating_add(size) > store.limits.artifact_bytes {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Artifact capacity exceeded",
-        ));
-    }
-    if !capacity(c, recipients.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable event capacity exceeded",
-        ));
-    }
     let artifact = Artifact {
         id: uuid::Uuid::new_v4().to_string(),
         conversation_id: conversation_id.into(),
@@ -89,187 +109,9 @@ pub(crate) fn begin(
         created_at,
         expires_at: retention::upload_deadline(store, created_at, expires_at),
     };
-    let _birth =
-        store
-            .authority_writer_boundary
-            .new_artifact_birth(c, &artifact.id, conversation_id)?;
-    c.execute(
-        "INSERT INTO artifacts(id,conversation_id,owner_id,name,media_type,expected_size,expected_sha256,state,created_at,expires_at,audience_mode) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'explicit')",
-        params![artifact.id, artifact.conversation_id, artifact.owner_id, artifact.name, artifact.media_type, artifact.size, artifact.sha256, artifact.state, artifact.created_at, artifact.expires_at],
-    )
-    .map_err(|_| Error::storage())?;
-    for identity in recipients {
-        let member = crate::audience::member(c, identity, conversation_id, true)?;
-        c.execute(
-            "INSERT INTO artifact_audiences VALUES(?1,?2,?3,?4)",
-            params![
-                artifact.id,
-                conversation_id,
-                member.participant_id,
-                member.membership_epoch
-            ],
-        )
-        .map_err(|_| Error::storage())?;
-    }
-    emit(c, recipients, &artifact, "artifact_started")?;
     Ok(artifact)
 }
 
-pub(crate) fn append(
-    c: &Connection,
-    actor: &Actor,
-    conversation_id: &str,
-    artifact_id: &str,
-    offset: u64,
-    data: &str,
-    store: &Store,
-) -> Result<Artifact> {
-    let artifact = metadata(c, conversation_id, artifact_id)?;
-    if artifact.owner_id != actor.identity_id {
-        return Err(Error::forbidden());
-    }
-    if expired(&artifact) {
-        return Err(Error::forbidden());
-    }
-    if artifact.state != "uploading" {
-        return Err(conflict("Artifact is not accepting chunks"));
-    }
-    if offset != artifact.received {
-        return Err(conflict(
-            "Artifact chunk offset does not match durable progress",
-        ));
-    }
-    let decoded = STANDARD
-        .decode(data)
-        .map_err(|_| invalid("Artifact chunk is not valid padded base64"))?;
-    if decoded.is_empty() || decoded.len() > store.limits.artifact_chunk_bytes as usize {
-        return Err(invalid("Artifact chunk is outside configured bounds"));
-    }
-    if artifact.received.saturating_add(decoded.len() as u64) > artifact.size {
-        return Err(invalid("Artifact chunk exceeds declared size"));
-    }
-    let _upload =
-        store
-            .authority_writer_boundary
-            .artifact_upload(c, artifact_id, conversation_id)?;
-    let changed = c
-        .execute(
-            "UPDATE artifacts SET content=CAST(content || ?1 AS BLOB) WHERE id=?2 AND conversation_id=?3 AND state='uploading' AND length(content)=?4",
-            params![decoded, artifact_id, conversation_id, offset],
-        )
-        .map_err(|_| Error::storage())?;
-    if changed != 1 {
-        return Err(conflict(
-            "Artifact progress changed; read it before retrying",
-        ));
-    }
-    metadata(c, conversation_id, artifact_id)
-}
-
-pub(crate) fn finish(
-    c: &Connection,
-    actor: &Actor,
-    conversation_id: &str,
-    artifact_id: &str,
-    recipients: &[String],
-    store: &Store,
-) -> Result<Artifact> {
-    let artifact = metadata(c, conversation_id, artifact_id)?;
-    if artifact.owner_id != actor.identity_id {
-        return Err(Error::forbidden());
-    }
-    if expired(&artifact) {
-        return Err(Error::forbidden());
-    }
-    if artifact.state == "ready" {
-        return Ok(artifact);
-    }
-    if artifact.state != "uploading" || artifact.received != artifact.size {
-        return Err(conflict("Artifact is incomplete"));
-    }
-    let current_revision = c
-        .query_row(
-            "SELECT state_revision FROM artifacts WHERE id=?1",
-            [artifact_id],
-            |row| row.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let (blob_name, verified_revision) =
-        store.uploads.verified_blob(&artifact, current_revision)?;
-    if !capacity(c, recipients.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable event capacity exceeded",
-        ));
-    }
-    let _upload =
-        store
-            .authority_writer_boundary
-            .artifact_upload(c, artifact_id, conversation_id)?;
-    let changed = c.execute(
-        "UPDATE artifacts SET state='ready',blob_name=?1,content=CASE WHEN ?4 THEN content ELSE X'' END,finalized_at=?2 WHERE id=?3 AND state='uploading' AND state_revision=?5",
-        params![blob_name, now(), artifact_id, store.is_ephemeral(), verified_revision],
-    )
-    .map_err(|_| Error::storage())?;
-    // A concurrently changed generation must reverify on a later attempt;
-    // an infrastructure retry never records a logical business rejection.
-    if changed != 1 {
-        return Err(Error::storage());
-    }
-    let artifact = metadata(c, conversation_id, artifact_id)?;
-    emit(c, recipients, &artifact, "artifact_ready")?;
-    Ok(artifact)
-}
-
-pub(crate) fn delete(
-    c: &Connection,
-    actor: &Actor,
-    conversation_id: &str,
-    artifact_id: &str,
-    recipients: &[String],
-    store: &Store,
-) -> Result<Artifact> {
-    let artifact = metadata(c, conversation_id, artifact_id)?;
-    if artifact.owner_id != actor.identity_id {
-        return Err(Error::forbidden());
-    }
-    if artifact.state == "deleted" {
-        return Ok(artifact);
-    }
-    if !capacity(c, recipients.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable event capacity exceeded",
-        ));
-    }
-    c.execute(
-        "UPDATE artifacts SET state='deleted',content=X'' WHERE id=?1",
-        [artifact_id],
-    )
-    .map_err(|_| Error::storage())?;
-    let artifact = metadata(c, conversation_id, artifact_id)?;
-    emit(c, recipients, &artifact, "artifact_deleted")?;
-    Ok(artifact)
-}
-
-pub(crate) fn metadata(
-    c: &Connection,
-    conversation_id: &str,
-    artifact_id: &str,
-) -> Result<Artifact> {
-    c.query_row(
-        "SELECT id,conversation_id,owner_id,name,media_type,expected_size,CASE WHEN state='ready' THEN expected_size ELSE length(content) END,expected_sha256,state,created_at,expires_at FROM artifacts WHERE id=?1 AND conversation_id=?2",
-        params![artifact_id, conversation_id],
-        |r| Ok(Artifact { id:r.get(0)?,conversation_id:r.get(1)?,owner_id:r.get(2)?,name:r.get(3)?,media_type:r.get(4)?,size:r.get(5)?,received:r.get(6)?,sha256:r.get(7)?,state:r.get(8)?,created_at:r.get(9)?,expires_at:r.get(10)? }),
-    )
-    .optional()
-    .map_err(|_| Error::storage())?
-    .ok_or_else(Error::forbidden)
-}
-
-fn emit(c: &Connection, recipients: &[String], artifact: &Artifact, kind: &str) -> Result<()> {
-    insert_artifact_events(c, recipients, artifact, kind)
-}
 fn invalid(message: &str) -> Error {
     Error::new("invalid-request", message)
 }
@@ -310,4 +152,46 @@ fn final_blob_name(artifact_id: &str) -> Result<String> {
         return Err(Error::storage());
     }
     Ok(name)
+}
+
+#[cfg(test)]
+pub(crate) fn bind_test_writer(
+    store: &Store,
+    identities: &[&str],
+) -> Arc<connect_durable::Durable> {
+    let config = connect_durable::Config {
+        installation_id: [4; 16],
+        id_secret: [3; 32],
+        transition_journal: Some(crate::runtime_transition_journal()),
+        ..Default::default()
+    };
+    let writer = Arc::new(if store.is_ephemeral() {
+        let lease = store.claim_ephemeral_journal().unwrap();
+        let uri = lease.uri().to_owned();
+        connect_durable::Durable::open_ephemeral(&uri, config, lease).unwrap()
+    } else {
+        connect_durable::Durable::open(store.path(), config).unwrap()
+    });
+    for &id in identities {
+        let known = store.identity_durable_keys(id).unwrap();
+        let principal = id.to_owned();
+        let key = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(writer.write(move |tx| {
+                let tenant = match tx.reads().tenant_by_id(&known.tenant_id)? {
+                    Some(t) => t,
+                    None => tx.provision_tenant(&known.tenant_id)?,
+                };
+                tx.provision_principal(tenant, &principal)
+            }))
+            .unwrap()
+            .value;
+        store
+            .record_identity_durable_keys(id, key.tenant().get(), key.get())
+            .unwrap();
+    }
+    store.bind_session_writer(&writer).unwrap();
+    writer
 }

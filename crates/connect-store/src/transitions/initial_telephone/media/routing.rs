@@ -57,7 +57,12 @@ impl Store {
         if !read.is_connected() || !read.may_receive() {
             return Err(Error::forbidden());
         }
-        let old:Option<String>=tx.query_row("SELECT observation_json FROM initial_telephone_receive_projections WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record_id(),participant],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        let root = sip::parent(&tx, origin.record_id())?;
+        let old: Option<String> = if root.is_some() {
+            sip::received(&tx, origin.record_id(), participant)?
+        } else {
+            tx.query_row("SELECT observation_json FROM initial_telephone_receive_projections WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record_id(),participant],|r|r.get(0)).optional().map_err(|_|Error::storage())?
+        };
         if let Some(old) = old {
             if old != details || observation.observe()? != value {
                 return Err(conflict());
@@ -70,6 +75,14 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        if let Some(root) = root {
+            return sip::commit_if(self, tx, &root, PrivateAction::Receive(details), || {
+                if !read.current() || observation.observe()? != value {
+                    return Err(conflict());
+                }
+                Ok(())
+            });
+        }
         let recorded_at = crate::now();
         tx.execute("INSERT INTO initial_telephone_receive_projections(operation_record_id,participant_id,membership_epoch,before_revision,after_revision,observation_json,recorded_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![origin.record_id(),participant,source.membership_epoch,before,value.stream_revision,details,recorded_at]).map_err(|_|Error::storage())?;
         // The schema binds this append-only receipt to the answered original
@@ -77,7 +90,7 @@ impl Store {
         let permit = self
             .authority_writer_boundary
             .initial_receive_projection_ledger(self, &tx, &read, participant, recorded_at)?;
-        let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4),revision=revision+1 WHERE id=?1 AND generation=1 AND state IN ('ready','active') AND observed_runtime_id=?2 AND json_extract(readiness_json,'$.stream_revision')=?3",params![origin.connection_id(),self.runtime_epoch(),before,value.stream_revision]).map_err(|_|Error::storage())?;
+        let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4),revision=revision+1 WHERE id=?1 AND generation=1 AND state IN ('ready','active') AND observed_runtime_id=?2 AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?3",params![origin.connection_id(),self.runtime_epoch(),before,value.stream_revision]).map_err(|_|Error::storage())?;
         if changed != 1 || observation.observe()? != value {
             return Err(conflict());
         }

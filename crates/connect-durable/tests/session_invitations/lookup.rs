@@ -132,24 +132,23 @@ async fn a_public_invitation_name_never_substitutes_for_the_exact_current_target
     bad.invitation_id.clear();
     assert!(matches!(fetch(&d, &bad).await, Err(Error::Invalid(_))));
     let done = fetch(&d, &selected).await.unwrap();
-    assert_eq!(done.cost.data_statements(), 1);
+    assert_eq!(done.cost.data_statements(), 0);
     assert_eq!(done.value.unwrap().source, pending[0].source);
 }
 
 #[tokio::test]
 async fn incomplete_decisions_never_reopen_a_terminal_invitation() {
     for damage in [
-        "DELETE FROM durable_operation_outcomes WHERE op_k=?1",
-        "UPDATE durable_operation_outcomes SET outcome=x'00' WHERE op_k=?1",
-        "UPDATE durable_operations SET command=7 WHERE op_k=?1",
-        "UPDATE durable_session_invitees SET resolved_op_k=issue_op_k WHERE resolved_op_k=?1",
-        "UPDATE durable_session_invitees SET resolved_op_k=NULL WHERE resolved_op_k=?1",
+        "UPDATE durable_journal_facts SET body=x'00' WHERE subject_kind=20 AND subject_k=?1",
+        "UPDATE durable_journal_facts SET revision=revision+1 WHERE subject_kind=20 AND subject_k=?1",
+        "UPDATE durable_journal_facts SET digest=zeroblob(32) WHERE subject_kind=20 AND subject_k=?1",
+        "UPDATE durable_journal_facts SET actor_k=actor_k+1 WHERE subject_kind=20 AND subject_k=?1",
+        "DELETE FROM durable_journal_deliveries WHERE seq IN (SELECT seq FROM durable_journal_facts WHERE subject_kind=20 AND subject_k=?1)",
     ] {
         let path = db("damaged-decision");
         let d = open(&path);
         let f = Context::new(&d, 3).await;
         let pending = targets(&submit(&d, &f.open()).await.unwrap().value);
-        let selected = key(&f, &pending[0]);
         let close = f.cancel(0, pending);
         let result = submit(&d, &close).await.unwrap();
         d.close();
@@ -160,21 +159,7 @@ async fn incomplete_decisions_never_reopen_a_terminal_invitation() {
                 > 0
         );
         drop(db);
-        let d = open(&path);
-        if let Ok(done) = fetch(&d, &selected).await {
-            assert!(
-                done.value.is_none(),
-                "a missing resolution exposed metadata after {damage}"
-            );
-        }
-        assert!(
-            read(&d, &close).await.is_err(),
-            "replayed corrupt receipt after {damage}"
-        );
-        assert!(
-            submit(&d, &close).await.is_err(),
-            "reused damaged original after {damage}"
-        );
-        assert_eq!(count(&path, "durable_journal_events_p1"), 2);
+        assert!(Durable::open(&path,metered()).is_err(),"worker accepted corrupt invitation evidence after {damage}");
+        assert_eq!(invitation_facts(&path), 2);
     }
 }

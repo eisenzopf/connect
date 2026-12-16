@@ -1,5 +1,6 @@
 //! Public mutation admission and durable replay constraints. Private backend
 //! mutation facts alone confer no current audience or administrative authority.
+pub(crate) mod journal;
 use super::*;
 use crate::{identity::actor_from_connection, Actor};
 use connect_protocol::record_mutations::{Action, Mode, Outcome, RemoteDeletion, Request, Target};
@@ -230,14 +231,19 @@ fn replay_current(
     }
     let origin = read::participant_mutation_origin(c, actor, &query(request))?;
     let (participant, epoch) = origin.viewer.participant().ok_or_else(Error::forbidden)?;
-    let mut q=c.prepare("SELECT source_group FROM session_record_audiences WHERE uuid=?1 AND participant_id=?2 AND membership_epoch=?3").map_err(|_|Error::storage())?;
-    let groups = q
-        .query_map(params![request.uuid, participant, epoch], |r| {
-            r.get::<_, String>(0)
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<std::result::Result<BTreeSet<_>, _>>()
-        .map_err(|_| Error::storage())?;
+    let groups = if let Some(current) = objects::current(c, &request.uuid)? {
+        current.groups(participant, epoch)
+    } else {
+        let mut q=c.prepare("SELECT source_group FROM session_record_audiences WHERE uuid=?1 AND participant_id=?2 AND membership_epoch=?3").map_err(|_|Error::storage())?;
+        let groups = q
+            .query_map(params![request.uuid, participant, epoch], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|_| Error::storage())?
+            .collect::<std::result::Result<BTreeSet<_>, _>>()
+            .map_err(|_| Error::storage())?;
+        groups
+    };
     let shared:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM history_share_items i JOIN history_shares h ON h.id=i.sharing_id AND h.active=1 WHERE i.kind='session' AND i.source_id=?1 AND i.conversation_id=?2 AND i.participant_id=?3 AND i.membership_epoch=?4)",params![request.session_id,request.conversation_id,participant,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
     if (!groups.contains("session") && !shared) || !facts.groups.is_subset(&groups) {
         return Err(Error::forbidden());
@@ -267,7 +273,11 @@ impl Store {
         let _record = self.record_reservation(&request.uuid, AuthorityMode::Write)?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
+        let journaled = crate::operations::application::installed(&tx).is_some();
         let actor = actor_from_connection(&tx, credential)?;
         let scope = admission(&tx, &actor, request)?;
         if !self.authority_covers(&held, &scopes(&tx, &actor, request)?) {
@@ -280,20 +290,34 @@ impl Store {
         let prior = row(&tx, &scope, &request.uuid)?
             .ok_or_else(|| Error::new("not-found", "Record unavailable"))?;
         verify(&prior)?;
-        let supported:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM session_record_intents WHERE uuid=?1 AND state='ready' AND format_version=2 AND policy='connect-session-metadata-v1')",[&request.uuid],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let managed = objects::current(&tx, &request.uuid)?;
+        let supported: bool = if let Some(d) = &managed {
+            d.epochs.is_some()
+        } else {
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM session_record_intents WHERE uuid=?1 AND state='ready' AND format_version=2 AND policy='connect-session-metadata-v1')",[&request.uuid],|r|r.get(0)).map_err(|_|Error::storage())?
+        };
         if !supported {
             return Err(Error::new(
                 "unsupported-command",
                 "Record mutation policy unavailable",
             ));
         }
-        let mut applied = false;
-        let saved:Option<(String,String,String)>=tx.query_row("SELECT actor_id,intent_hash,authority_json FROM session_record_mutation_authority WHERE uuid=?1 AND operation_id=?2",params![request.uuid,request.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        let mut prepared = None;
+        let mut next_bytes = None;
+        let saved: Option<(String, String, String)> = if managed.is_some() {
+            None
+        } else {
+            tx.query_row("SELECT actor_id,intent_hash,authority_json FROM session_record_mutation_authority WHERE uuid=?1 AND operation_id=?2",params![request.uuid,request.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?
+        };
         let kind = match request.action {
             Action::Redact { .. } => RecordMutationKind::Redact,
             Action::Delete => RecordMutationKind::Delete,
         };
-        let fact=if let Some((owner,original,authorization))=saved {
+        let fact=if let Some(old)=journal::original(&tx,&request.uuid,&request.operation_id)? {
+            if !old.public || old.owner!=actor.identity_id || old.receipt.fingerprint!=digest || old.expected.revision!=request.expected_revision || old.kind!=kind || old.scope!=scope {return Err(conflict());}
+            replay_current(&tx,&actor,request,&old.authority)?;
+            Some(old.receipt.clone())
+        } else if let Some((owner,original,authorization))=saved {
             if owner!=actor.identity_id || original!=digest {return Err(conflict());}
             let facts:ReplayAuthority=serde_json::from_str(&authorization).map_err(|_|Error::storage())?;
             replay_current(&tx,&actor,request,&facts)?;
@@ -307,7 +331,7 @@ impl Store {
                 Some(read::participant_policy(&tx,&actor,&query(request))?.ok_or_else(Error::forbidden)?.sources)
             };
             let mut remembered=None;
-            let result=mutate_locked(&tx,&scope,&request.operation_id,kind,&digest,&expected,|bytes| {
+            let result=mutate_with_receipt(&tx,&scope,&request.operation_id,kind,&digest,&expected,journaled,managed.is_some().then_some(&mut next_bytes),|bytes| {
                 let selected=select(bytes,request,allowed.as_ref())?;
                 let next=transform(bytes,&expected,&selected)?;
                 let mut changed=affected(bytes,next.as_ref())?;
@@ -317,34 +341,50 @@ impl Store {
                     remember(&tx,request,bytes,&changed)?
                 } else {ReplayAuthority {administrative:true,..Default::default()}};
                 facts.correlation=format!("record_evt_{}",uuid::Uuid::new_v4().simple());
-                remembered=Some(serde_json::to_string(&facts).map_err(|_|Error::storage())?);
+                remembered=Some(facts);
                 Ok(next)
             })?;
             // A private backend operation cannot be adopted as a public receipt.
-            applied=true;
             let facts=remembered.ok_or_else(conflict)?;
-            if facts.len()>1024*1024 {return Err(Error::storage());}
-            tx.execute("INSERT INTO session_record_mutation_authority VALUES(?1,?2,?3,?4,?5)",params![request.uuid,request.operation_id,actor.identity_id,digest,facts]).map_err(|_|Error::storage())?;
+            let metadata=serde_json::to_string(&facts).map_err(|_|Error::storage())?;
+            if metadata.len()>1024*1024 {return Err(Error::storage());}
+            if !journaled {
+            tx.execute("INSERT INTO session_record_mutation_authority VALUES(?1,?2,?3,?4,?5)",params![request.uuid,request.operation_id,actor.identity_id,digest,metadata]).map_err(|_|Error::storage())?;
+            }
+            prepared=Some((expected,facts));
             result
         }.ok_or_else(||Error::new("not-found","Record unavailable"))?;
         // File fences exclude authorization writers; time still advances while
         // canonical transformation runs. Expiry before commit rolls all SQL back.
-        if applied {
-            let saved:String=tx.query_row("SELECT authority_json FROM session_record_mutation_authority WHERE uuid=?1 AND operation_id=?2",params![request.uuid,request.operation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-            let facts: ReplayAuthority =
-                serde_json::from_str(&saved).map_err(|_| Error::storage())?;
-            publish(
-                self,
-                &tx,
-                &scope,
-                &request.uuid,
-                kind,
-                &fact,
-                &facts.correlation,
-            )?;
+        if let Some((expected, facts)) = prepared {
+            if journaled {
+                journal::stage(
+                    self,
+                    &tx,
+                    &scope,
+                    Some(&actor),
+                    &request.uuid,
+                    expected,
+                    kind,
+                    facts,
+                    fact.clone(),
+                    next_bytes,
+                    true,
+                )?;
+            } else {
+                publish(
+                    self,
+                    &tx,
+                    &scope,
+                    &request.uuid,
+                    kind,
+                    &fact,
+                    &facts.correlation,
+                )?;
+            }
         }
         actor_from_connection(&tx, credential)?.require(request.permission())?;
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit()?;
         Ok(Outcome {
             operation_id: fact.operation_id,
             uuid: request.uuid.clone(),

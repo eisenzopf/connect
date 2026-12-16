@@ -101,6 +101,7 @@ async fn a_purged_tail_stays_reserved_across_duplicate_rollback_and_reopen() {
         let path = db(if restart { "reopen-tail" } else { "live-tail" });
         let mut d = open(&path);
         let fx = fixture(&d).await;
+        let base = fixture_tip(&d, fx).await;
         let survivor = accept(&d, fx, "survivor").await;
         let tail = accept(&d, fx, "purged").await;
         let high = tail.op().get();
@@ -140,7 +141,7 @@ async fn a_purged_tail_stays_reserved_across_duplicate_rollback_and_reopen() {
         assert_eq!(d.counters().live_operations, 3);
         // Four admissions, one result and one retirement. Rollback and
         // replay must leave no extra fact.
-        assert_eq!(count(&path, "durable_journal_facts"), 6);
+        assert_eq!(count(&path, "durable_journal_facts"), base + 6);
         assert!(d
             .read(move |r| r.operation(fx.owner, b"purged"))
             .await
@@ -274,9 +275,10 @@ async fn only_the_private_owner_can_advance_a_standalone_receipt() {
     let path = db("private-parent");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    let base = fixture_tip(&durable, fx).await;
     let handle = accept(&durable, fx, "sealed").await;
     let page = durable
-        .read(|read| read.session_recovery(0, 8))
+        .read(move |read| read.session_recovery(base, 8))
         .await
         .unwrap()
         .value;
@@ -284,6 +286,7 @@ async fn only_the_private_owner_can_advance_a_standalone_receipt() {
     let admission = &page[0];
     assert_eq!(admission.fact.subject_kind, SUBJECT_RECEIPT);
     let original_seq = admission.seq;
+    assert_eq!(original_seq, base + 1);
     for phase in [
         Phase::Observation { original_seq },
         Phase::Attempt { original_seq },
@@ -303,7 +306,7 @@ async fn only_the_private_owner_can_advance_a_standalone_receipt() {
             rejected,
             Err(Error::Invalid(_) | Error::Conflict(_))
         ));
-        assert_eq!(count(&path, "durable_journal_facts"), 1);
+        assert_eq!(count(&path, "durable_journal_facts"), base + 1);
     }
     let result = durable
         .write(move |tx| tx.finish(handle, Outcome::Succeeded(Some(b"original"))))

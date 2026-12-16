@@ -171,13 +171,38 @@ async fn exercise(d: &Durable, request: &Request, statements: u64) -> Record {
 }
 
 #[tokio::test]
+async fn unchanged_digest_does_not_authorize_a_different_directory_revision() {
+    let path = db("invitation-original-directory-revision");
+    let d = open(&path);
+    let f = Context::new(&d, 3).await;
+    let request = f.open();
+    let first = exercise(&d, &request, 2).await;
+    assert_eq!(first.conversation_revision, f.revision);
+    let mut altered = request.clone();
+    altered.conversation_revision += 1;
+    assert!(matches!(
+        submit(&d, &altered).await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(exercise(&d, &request, 0).await, first);
+    d.close();
+    let d = open(&path);
+    assert!(matches!(
+        submit(&d, &altered).await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(exercise(&d, &request, 0).await, first);
+    assert_eq!(invitation_facts(&path), 1);
+}
+
+#[tokio::test]
 async fn immutable_invitation_sources_and_recipient_epochs_survive_cancellation_restart_and_purge()
 {
     let path = db("invitation-restart");
     let d = open(&path);
     let f = Context::new(&d, 4).await;
     let first = f.open();
-    let issued = exercise(&d, &first, 8).await;
+    let issued = exercise(&d, &first, 2).await;
     let mut pending = targets(&issued);
     let decline = f.request(
         "decline",
@@ -188,10 +213,10 @@ async fn immutable_invitation_sources_and_recipient_epochs_survive_cancellation_
             reason: reason(486, "busy"),
         },
     );
-    let declined = exercise(&d, &decline, 9).await;
+    let declined = exercise(&d, &decline, 2).await;
     assert!(!declined.ended);
     let cancellation = f.cancel(1, pending);
-    let closed = exercise(&d, &cancellation, 9).await;
+    let closed = exercise(&d, &cancellation, 2).await;
     assert!(closed.ended);
     assert_eq!(closed.revision, 2);
     for m in &f.people {
@@ -222,13 +247,13 @@ async fn immutable_invitation_sources_and_recipient_epochs_survive_cancellation_
     d.close_period().await.unwrap();
     d.drop_period(1).await.unwrap();
     assert_eq!(d.purge_operations(i64::MAX, 8).await.unwrap().removed, 1);
-    assert_eq!(count(&path, "durable_session_invitees"), 4);
+    assert_eq!(invitation_facts(&path), 3);
     d.close();
     let d = open(&path);
     for (request, expected) in [(first, issued), (decline, declined), (cancellation, closed)] {
         assert_eq!(read(&d, &request).await.unwrap().as_ref(), Some(&expected));
-        assert_eq!(exercise(&d, &request, 4).await, expected);
+        assert_eq!(exercise(&d, &request, 0).await, expected);
     }
-    assert_eq!(count(&path, "durable_operations"), 3);
+    assert_eq!(count(&path, "durable_operations"), 0);
     assert_eq!(count(&path, "durable_journal_events_p2"), 0);
 }

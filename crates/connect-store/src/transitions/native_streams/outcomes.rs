@@ -231,7 +231,27 @@ pub(super) fn exact(
     if lease.runtime != store.runtime_epoch() {
         return Err(Error::forbidden());
     }
-    let matches: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN connection_offers mapping ON mapping.connection_id=o.connection_id WHERE n.operation_record_id=?1 AND n.parent_record_id=?2 AND n.attempt_id=?3 AND n.effect_id=?4 AND n.attempt_runtime=?5 AND n.generation=?6 AND o.connection_id=?7 AND o.expected_revision IS ?8 AND o.expires_at=?9 AND mapping.runtime_connection_id=?10 AND e.provider='native-stream' AND e.submission_generation=1 AND o.command_type=?11)",params![lease.record,lease.parent,lease.attempt,lease.effect,lease.runtime,lease.generation,lease.connection,lease.requested_revision,lease.expires_at,lease.core_connection,lease.command.name()],|r|r.get(0)).map_err(|_|Error::storage())?;
+    if let Some(issued) = native_command::get(c, &lease.record)? {
+        let a = &issued.base;
+        let dispatch = issued.dispatch.as_ref().ok_or_else(Error::forbidden)?;
+        if dispatch.runtime != lease.runtime
+            || dispatch.attempt != lease.attempt
+            || dispatch.effect != lease.effect
+            || a.connection != lease.connection
+            || a.generation != lease.generation
+            || a.expected != lease.requested_revision
+            || a.command != lease.command.name()
+            || a.data().map(|d| d.message.as_str()) != lease.data_message.as_deref()
+            || a.data()
+                .is_some_and(|d| d.revision != lease.expected_revision)
+            || a.expires != lease.expires_at
+            || !matches!(&a.source,native_command::Source::Stream{parent,core,..} if parent==&lease.parent && core==&lease.core_connection)
+        {
+            return Err(Error::forbidden());
+        }
+        return rows::by_record(c, &lease.record);
+    }
+    let matches: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_stream_ops n JOIN current_native_operations o ON o.record_id=n.operation_record_id JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN current_native_offers mapping ON mapping.connection_id=o.connection_id WHERE n.operation_record_id=?1 AND n.parent_record_id=?2 AND n.attempt_id=?3 AND n.effect_id=?4 AND n.attempt_runtime=?5 AND n.generation=?6 AND o.connection_id=?7 AND o.expected_revision IS ?8 AND o.expires_at=?9 AND mapping.runtime_connection_id=?10 AND e.provider='native-stream' AND e.submission_generation=1 AND o.command_type=?11)",params![lease.record,lease.parent,lease.attempt,lease.effect,lease.runtime,lease.generation,lease.connection,lease.requested_revision,lease.expires_at,lease.core_connection,lease.command.name()],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !matches {
         return Err(Error::forbidden());
     }
@@ -282,6 +302,9 @@ impl Store {
         &self,
         lease: &NativeStreamLease,
     ) -> Result<OperationRecord> {
+        if lease.ice_restart.is_some() {
+            return ice::settle(self, lease, None, true, None);
+        }
         let owner = self.require_runtime_owner()?;
         let authority = self.native_stream_outcome_authority(lease, None, None)?;
         let mut c = self.try_connection()?;
@@ -294,6 +317,22 @@ impl Store {
         if !row.record.state.terminal() && row.record.state != OperationState::Unknown {
             if row.record.state != OperationState::Preparing {
                 return Err(conflict());
+            }
+            if native_command::get(&tx, &lease.record)?.is_some() {
+                return native_command::commit(
+                    self,
+                    tx,
+                    &lease.record,
+                    native_command::Change::Finish {
+                        state: OperationState::Unknown,
+                        effect: Some(lease.effect.clone()),
+                        result: None,
+                        problem: None,
+                    },
+                    None,
+                    None,
+                    || Ok(()),
+                );
             }
             tx.execute(
                 "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
@@ -317,6 +356,12 @@ impl Store {
         &self,
         receipt: &NativeStreamCommitted,
     ) -> Result<OperationRecord> {
+        if let CommittedOutcome::Ice { generation } = &receipt.outcome {
+            return ice::settle(self, &receipt.lease, Some(*generation), false, None);
+        }
+        if self.issued_command(&receipt.lease.record)? {
+            return self.complete_native_stream_with(receipt, None);
+        }
         if let Some(record) = self.complete_data_control_native_stream(receipt)? {
             return Ok(record);
         }
@@ -408,9 +453,7 @@ impl Store {
             CommittedOutcome::Quality { interval_ms } => {
                 serde_json::json!({"connection_id":lease.connection,"connection_generation":lease.generation,"stream_revision":lease.expected_revision,"resources_changed":false,"quality_interval_ms":interval_ms})
             }
-            CommittedOutcome::Ice { generation } => {
-                serde_json::json!({"connection_id":lease.connection,"connection_generation":lease.generation,"stream_revision":lease.expected_revision,"resources_changed":false,"action":"ice-restart","ice_generation":generation})
-            }
+            CommittedOutcome::Ice { .. } => return Err(conflict()),
             CommittedOutcome::Advertisement { payload } => {
                 serde_json::json!({"connection_id":lease.connection,"connection_generation":lease.generation,"stream_revision":lease.expected_revision,"resources_changed":false,"by_participant":payload["by_participant"],"capabilities":payload["capabilities"],"trigger":payload["trigger"],"advertisement_record_id":lease.record})
             }
@@ -439,19 +482,41 @@ impl Store {
             ) {
                 return Err(conflict());
             }
+            if native_command::get(&tx, &lease.record)?.is_some() {
+                let projection = issued_projection(&tx, receipt, &result)?;
+                return native_command::commit(
+                    self,
+                    tx,
+                    &lease.record,
+                    native_command::Change::Finish {
+                        state: OperationState::Completed,
+                        effect: Some(lease.effect.clone()),
+                        result: Some(result),
+                        problem: None,
+                    },
+                    projection,
+                    None,
+                    || {
+                        if let Some(w) = wait {
+                            w.check()?;
+                        }
+                        Ok(())
+                    },
+                );
+            }
             let changed=tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&lease.effect]).map_err(|_|Error::storage())?;
             if changed != 1 {
                 return Err(conflict());
             }
             // Only advance the matching live original generation. Historical
             // completion after actual retirement must never revive the slot.
-            let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections c JOIN native_connection_lifetimes l ON l.connection_id=c.id WHERE c.id=?1 AND c.generation=?2 AND c.observed_runtime_id=?3 AND c.state IN ('ready','active') AND l.operation_record_id=?4 AND l.retired=0 AND l.runtime_epoch=?3 AND l.generation=c.generation)",params![lease.connection,lease.generation,lease.runtime,lease.parent],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections c JOIN current_native_lifetimes l ON l.connection_id=c.id WHERE c.id=?1 AND c.generation=?2 AND c.observed_runtime_id=?3 AND c.state IN ('ready','active') AND l.operation_record_id=?4 AND l.retired=0 AND l.runtime_epoch=?3 AND l.generation=c.generation)",params![lease.connection,lease.generation,lease.runtime,lease.parent],|r|r.get(0)).map_err(|_|Error::storage())?;
             if let CommittedOutcome::Streams { revision, .. }
             | CommittedOutcome::Codecs { revision, .. }
             | CommittedOutcome::Gates { revision, .. } = &receipt.outcome
             {
                 if live {
-                    let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?2) WHERE id=?1 AND json_extract(readiness_json,'$.stream_revision')=?3",params![lease.connection,revision,lease.expected_revision]).map_err(|_|Error::storage())?;
+                    let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?2) WHERE id=?1 AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?3",params![lease.connection,revision,lease.expected_revision]).map_err(|_|Error::storage())?;
                     if changed != 1 {
                         return Err(conflict());
                     }
@@ -504,19 +569,16 @@ impl Store {
             }
             if let CommittedOutcome::Quality { interval_ms } = &receipt.outcome {
                 if live {
-                    let changed = tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.quality_interval_ms',?2) WHERE id=?1 AND json_extract(readiness_json,'$.stream_revision')=?3", params![lease.connection, interval_ms, lease.expected_revision]).map_err(|_|Error::storage())?;
+                    let changed = tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.quality_interval_ms',?2) WHERE id=?1 AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?3", params![lease.connection, interval_ms, lease.expected_revision]).map_err(|_|Error::storage())?;
                     if changed != 1 {
                         return Err(conflict());
                     }
                 }
             }
-            if let CommittedOutcome::Ice { generation } = &receipt.outcome {
-                ice::complete(&tx, lease, *generation)?;
-            }
             if let CommittedOutcome::Advertisement { payload } = &receipt.outcome {
                 if live {
                     let descriptor = serde_json::json!({"by_participant":payload["by_participant"],"capabilities":payload["capabilities"],"trigger":payload["trigger"],"operation_record_id":lease.record});
-                    let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.advertised_capabilities',json(?2)) WHERE id=?1 AND json_extract(readiness_json,'$.stream_revision')=?3",params![lease.connection,serde_json::to_string(&descriptor).map_err(|_|Error::storage())?,lease.expected_revision]).map_err(|_|Error::storage())?;
+                    let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.advertised_capabilities',json(?2)) WHERE id=?1 AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?3",params![lease.connection,serde_json::to_string(&descriptor).map_err(|_|Error::storage())?,lease.expected_revision]).map_err(|_|Error::storage())?;
                     if changed != 1 {
                         return Err(conflict());
                     }
@@ -567,6 +629,9 @@ impl Store {
         wake: &mut crate::NativeRecoveryWait,
     ) -> Result<OperationRecord> {
         let lease = &receipt.lease;
+        if lease.ice_restart.is_some() {
+            return ice::settle(self, lease, None, false, None);
+        }
         let problem = &receipt.problem;
         let owner = self.require_runtime_owner()?;
         let authority = self.native_stream_outcome_authority(lease, None, Some(wake))?;
@@ -589,9 +654,6 @@ impl Store {
                 return Err(conflict());
             }
         }
-        if lease.ice_restart.is_some() && ice::load(&tx, &lease.record)?.answer().is_some() {
-            return Err(conflict());
-        }
         if row.record.state == OperationState::Failed
             && row.record.problem.as_ref()
                 == Some(&serde_json::to_value(problem).map_err(|_| Error::storage())?)
@@ -607,6 +669,22 @@ impl Store {
         ) {
             return Err(conflict());
         }
+        if native_command::get(&tx, &lease.record)?.is_some() {
+            return native_command::commit(
+                self,
+                tx,
+                &lease.record,
+                native_command::Change::Finish {
+                    state: OperationState::Failed,
+                    effect: Some(lease.effect.clone()),
+                    result: None,
+                    problem: Some(serde_json::to_value(problem).map_err(|_| Error::storage())?),
+                },
+                None,
+                None,
+                || Ok(()),
+            );
+        }
         tx.execute("UPDATE operation_effects SET state='failed' WHERE id=?1 AND state IN ('submitting','unknown')",[&lease.effect]).map_err(|_|Error::storage())?;
         fail_before_effect(&tx, &row, problem, self)?;
         workers::invalidate(&tx, &lease.record)?;
@@ -617,4 +695,164 @@ impl Store {
         tx.commit().map_err(|_| Error::storage())?;
         Ok(result)
     }
+}
+
+impl Store {
+    /// Await queue space only for a captured original result. An accepted
+    /// append is never resubmitted on a missing commit acknowledgement.
+    async fn settle_ice_receipt(
+        &self,
+        lease: &NativeStreamLease,
+        generation: Option<u64>,
+        uncertain: bool,
+    ) -> Result<OperationRecord> {
+        if lease.ice_restart.is_none() {
+            return Err(Error::forbidden());
+        }
+        let writer = witness::writer(self)?;
+        let slot = writer
+            .wait_for_queue_space()
+            .await
+            .map_err(|_| Error::storage())?;
+        ice::settle(self, lease, generation, uncertain, Some(slot))
+    }
+    pub async fn settle_ice_success(
+        &self,
+        receipt: &NativeStreamCommitted,
+    ) -> Result<OperationRecord> {
+        let CommittedOutcome::Ice { generation } = &receipt.outcome else {
+            return Err(Error::forbidden());
+        };
+        self.settle_ice_receipt(&receipt.lease, Some(*generation), false)
+            .await
+    }
+    pub async fn settle_ice_refusal(
+        &self,
+        receipt: &NativeStreamNoEffect,
+    ) -> Result<OperationRecord> {
+        self.settle_ice_receipt(&receipt.lease, None, false).await
+    }
+    pub async fn settle_ice_uncertain(&self, lease: &NativeStreamLease) -> Result<OperationRecord> {
+        self.settle_ice_receipt(lease, None, true).await
+    }
+}
+
+/// Fold the effect into the exact live receiver, or record only its history
+/// when it no longer owns a route. Never infer a successful media publication.
+fn issued_projection(
+    c: &Connection,
+    receipt: &NativeStreamCommitted,
+    result: &serde_json::Value,
+) -> Result<Option<native_command::Media>> {
+    let lease = &receipt.lease;
+    if matches!(
+        receipt.outcome,
+        CommittedOutcome::Ended | CommittedOutcome::Queued { .. }
+    ) {
+        return Ok(None);
+    }
+    let Some(mut media) = native_command::capture(c, &lease.connection)? else {
+        return Ok(None);
+    };
+    if media.parent != lease.parent
+        || media.generation != lease.generation
+        || media.runtime.as_ref() != Some(&lease.runtime)
+        || !matches!(media.state.as_str(), "ready" | "active")
+    {
+        return Ok(None);
+    }
+    media.audience.clear();
+    let ready = media.readiness.as_mut().ok_or_else(conflict)?;
+    let base = ready["stream_revision"].as_u64().ok_or_else(conflict)?;
+    let revision = crate::runtime_membership::topology::attempts::media::revision(
+        c,
+        &lease.connection,
+        lease.generation,
+        &lease.runtime,
+        base,
+    )?;
+    if revision != lease.expected_revision {
+        return Err(conflict());
+    }
+    let projected = crate::native_stream_projection::projected(c, &lease.connection)?;
+    let previous = projected
+        .as_ref()
+        .filter(|(generation, version, available, _)| {
+            *generation == lease.generation && *version == revision && *available
+        })
+        .map(|(_, _, _, raw)| {
+            serde_json::from_str::<serde_json::Value>(raw).map_err(|_| Error::storage())
+        })
+        .transpose()?;
+    ready["stream_revision"] = revision.into();
+    media.snapshot = previous;
+    match &receipt.outcome {
+        CommittedOutcome::Streams {
+            revision: next,
+            projection,
+            ..
+        } => {
+            ready["stream_revision"] = (*next).into();
+            if let Some(bindings) = projection {
+                let mut snapshot = media
+                    .snapshot
+                    .take()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                crate::native_stream_projection::replace(
+                    &mut snapshot,
+                    lease.generation,
+                    Some(revision),
+                    *next,
+                    bindings,
+                )?;
+                media.snapshot = Some(snapshot);
+            } else {
+                media.snapshot = None;
+            }
+        }
+        CommittedOutcome::Codecs {
+            revision: next,
+            bindings,
+            ..
+        } => {
+            ready["stream_revision"] = (*next).into();
+            ready["codec_bindings"] =
+                serde_json::to_value(bindings).map_err(|_| Error::storage())?;
+            let mut snapshot = media
+                .snapshot
+                .take()
+                .unwrap_or_else(|| serde_json::json!({}));
+            crate::native_stream_projection::replace(
+                &mut snapshot,
+                lease.generation,
+                Some(revision),
+                *next,
+                bindings,
+            )?;
+            media.snapshot = Some(snapshot);
+        }
+        CommittedOutcome::Gates {
+            revision: next,
+            streams,
+        } => {
+            ready["stream_revision"] = (*next).into();
+            ready["last_gate"] = result.clone();
+            if let Some(snapshot) = media.snapshot.as_mut() {
+                crate::native_stream_projection::advance_gates(
+                    snapshot,
+                    lease.generation,
+                    *next,
+                    streams,
+                )?;
+            }
+        }
+        CommittedOutcome::Quality { interval_ms } => {
+            ready["quality_interval_ms"] = (*interval_ms).into()
+        }
+        CommittedOutcome::Advertisement { payload } => {
+            ready["advertised_capabilities"] = serde_json::json!({"by_participant":payload["by_participant"],"capabilities":payload["capabilities"],"trigger":payload["trigger"],"operation_record_id":lease.record});
+        }
+        _ => return Err(conflict()),
+    }
+    Ok(Some(media))
 }

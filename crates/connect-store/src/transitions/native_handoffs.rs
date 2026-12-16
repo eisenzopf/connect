@@ -1,6 +1,9 @@
 //! Exactly one native handoff attempt; captured results only authorize recording.
 use super::*;
 mod owned_journal;
+use crate::runtime_membership::topology::attempts::{
+    self, Binding as AttemptBinding, Step as AttemptStep,
+};
 mod retired_candidate;
 use crate::{NativeHandoffRead, NativeHandoffSelection};
 use std::sync::Weak;
@@ -8,41 +11,6 @@ use std::sync::Weak;
 /// Begin waits at most this long for current readers of its Writer scopes to
 /// drain after it reserves admission. Busy beyond it returns before any DML.
 const BEGIN_AUTHORITY_DRAIN: std::time::Duration = std::time::Duration::from_millis(10);
-fn emit_role_defaults(
-    c: &Connection,
-    store: &Store,
-    request: &TransitionRequest,
-    record: &str,
-    revision: u64,
-    participants: [&str; 2],
-) -> Result<()> {
-    let mut st=c.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id").map_err(|_|Error::storage())?;
-    let recipients = st
-        .query_map([&request.conversation_id], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    if !crate::conversations::capacity(c, (recipients.len() * 2) as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Conversation role journal capacity exceeded",
-        ));
-    }
-    for pid in participants {
-        let (identity,epoch,role):(String,u64,String)=c.query_row("SELECT identity_id,membership_epoch,role FROM participants WHERE conversation_id=?1 AND participant_id=?2",params![request.conversation_id,pid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
-        let data = serde_json::json!({"identity_id":identity,"participant_id":pid,"membership_epoch":epoch,"active":true,"role":role,"removal_reason":null});
-        crate::events::append_member_events(
-            c,
-            &recipients,
-            &request.conversation_id,
-            "conversation_participant_updated",
-            &data,
-            revision,
-            Some(record),
-        )?;
-    }
-    Ok(())
-}
 fn validate_observation(
     lease: &NativeHandoffLease,
     plan: &serde_json::Value,
@@ -145,13 +113,17 @@ pub(super) fn recovery_started(
     {
         return Ok(None);
     }
-    let (started, runtime): (bool, String) = c
-        .query_row(
-            "SELECT started,runtime_epoch FROM native_handoffs WHERE operation_record_id=?1",
-            [&row.record.record_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| Error::storage())?;
+    let (started, runtime) =
+        if let Some((binding, started, _)) = attempts::physical(c, &row.record.record_id)? {
+            (started, binding.runtime.clone())
+        } else {
+            c.query_row(
+                "SELECT started,runtime_epoch FROM native_handoffs WHERE operation_record_id=?1",
+                [&row.record.record_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| Error::storage())?
+        };
     let now = crate::now();
     let due = row.record.expires_at.is_none_or(|t| t <= now)
         || (store.recover_foreign_runtime && runtime != store.runtime_epoch())
@@ -173,7 +145,11 @@ pub(super) fn apply_recovery(
     started: bool,
 ) -> Result<()> {
     row.require_handoff_model()?;
-    c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
+    if attempts::owns(c, &row.record.record_id)? {
+        attempts::recovery_worker(c, &row.record.record_id)?;
+    } else {
+        c.execute("UPDATE operation_effects SET state=?2 WHERE operation_record_id=?1 AND state IN ('prepared','submitting')",params![row.record.record_id,if started{"unknown"}else{"cancelled"}]).map_err(|_|Error::storage())?;
+    }
     c.execute(
         "UPDATE operations SET state=?2 WHERE record_id=?1",
         params![
@@ -257,6 +233,12 @@ impl NativeHandoffApplied {
     }
 }
 impl NativeHandoffLease {
+    /// The immutable request and tenant bound at admission. It carries no
+    /// current media authority. The final grant must still cover this plan.
+    pub fn publication_origin(&self) -> &NativeHandoffOrigin {
+        &self.selection.origin
+    }
+
     pub fn session_owner_reservation(&self) -> Option<&crate::NativeSessionReservation> {
         self.session_owner.as_ref()
     }
@@ -304,10 +286,20 @@ impl NativeHandoffAdmission {
     pub(crate) fn require_unpublished(&self, store: &Store, c: &Connection) -> Result<()> {
         let lease = &self.lease;
         let row = bound(c, store, lease)?;
-        let exact:bool=c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM native_handoffs n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.runtime_epoch=?4 AND n.plan_digest=?5 AND n.started=1 AND n.applied_json IS NULL AND e.provider='native-handoff' AND e.correlation_key=n.operation_record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.observation_json IS NULL AND e.provider_ref IS NULL AND e.attempt=1 AND e.submission_generation=1 AND o.worker_runtime=?6 AND o.cancel_requested=0 AND o.expires_at>?7)",
+        let exact: bool = if let Some((b, started, observed)) =
+            attempts::physical(c, lease.record_id())?
+        {
+            started
+                && observed.is_none()
+                && b.worker == store.transition_runtime
+                && !row.record.cancel_requested
+                && row.record.expires_at.is_some_and(|t| t > crate::now())
+        } else {
+            c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id JOIN handoff_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.runtime_epoch=?4 AND n.plan_digest=?5 AND n.started=1 AND n.applied_json IS NULL AND e.provider='native-handoff' AND e.correlation_key=n.operation_record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.observation_json IS NULL AND e.provider_ref IS NULL AND e.attempt=1 AND e.submission_generation=1 AND n.worker_runtime=?6 AND o.cancel_requested=0 AND o.expires_at>?7)",
                 params![lease.record_id(),lease.attempt,lease.effect,lease.selection.origin.runtime,lease.hash,store.transition_runtime,crate::now()],|row|row.get(0)
-            ).map_err(|_|Error::storage())?;
+            ).map_err(|_|Error::storage())?
+        };
         if !exact
             || row.record.state != OperationState::Preparing
             || crate::now() >= self.expires_at()
@@ -447,7 +439,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let held = self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock(),
             || {
                 let c = self.connection()?;
                 let row = rows::by_record(&c, &receipt.record)?;
@@ -472,7 +464,19 @@ impl Store {
         let tx = connect_durable::MovementTransaction::new(tx);
         let row = rows::by_record(&tx, &receipt.record)?;
         admission::require_row(self, &held, &row)?;
-        let saved:Option<(String,String)>=tx.query_row("SELECT n.plan_json,n.selection_json FROM native_handoffs n JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.plan_digest=?4 AND n.runtime_epoch=?5 AND n.started=1 AND n.applied_json=?6",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime,receipt.observation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let saved: Option<(String, String)> = if let Some((b, started, observed)) =
+            attempts::physical(&tx, &receipt.record)?
+        {
+            (b.attempt == receipt.attempt
+                && b.effect == receipt.effect
+                && b.hash == receipt.hash
+                && b.runtime == receipt.runtime
+                && started
+                && observed.as_ref() == Some(&receipt.observation))
+            .then(|| (b.plan.clone(), b.selection.clone()))
+        } else {
+            tx.query_row("SELECT n.plan_json,n.selection_json FROM issued_native_handoffs n JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.plan_digest=?4 AND n.runtime_epoch=?5 AND n.started=1 AND n.applied_json=?6",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime,receipt.observation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?
+        };
         let (plan, selected) = saved.ok_or_else(Error::forbidden)?;
         if row.tombstoned {
             return Err(Error::new("gone", "Operation progress has expired"));
@@ -532,8 +536,18 @@ impl Store {
                 &request.conversation_id,
                 &request.session_id,
             )?;
-            let current=active.session.topology_revision==request.expected_revision && tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?1 AND p.participant_id IS NULL)",params![receipt.record],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
-            if !current {
+            if active.session.topology_revision != request.expected_revision {
+                return Ok(None);
+            }
+            if let Some(a)=native_control::admission(&tx,&receipt.record)? {
+                for (participant,(identity,epoch)) in &a.members {
+                    match crate::audience::member(&tx,identity,&request.conversation_id,true){
+                        Ok(m) if m.active && m.participant_id==*participant && m.membership_epoch==*epoch=>(),
+                        Err(e) if e.code!="forbidden"=>return Err(e),
+                        _=>return Ok(None),
+                    }
+                }
+            }else if !tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN connect_current_participants_v161 p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?1 AND p.participant_id IS NULL)",params![receipt.record],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())? {
                 return Ok(None);
             }
             for (pid, epoch) in [
@@ -552,13 +566,7 @@ impl Store {
                 }
             }
             if *role_scope == RoleScope::Conversation {
-                let rev: u64 = tx
-                    .query_row(
-                        "SELECT revision FROM conversations WHERE id=?1",
-                        [&request.conversation_id],
-                        |r| r.get(0),
-                    )
-                    .map_err(|_| Error::storage())?;
+                let rev = crate::membership::provisioned_revision(&tx, &request.conversation_id)?;
                 if Some(rev) != *expected_conversation_revision {
                     return Ok(None);
                 }
@@ -575,7 +583,7 @@ impl Store {
                 let id = source["connection_id"]
                     .as_str()
                     .ok_or_else(Error::storage)?;
-                let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections c JOIN connection_offers o ON o.connection_id=c.id WHERE c.id=?1 AND c.generation=?2 AND c.participant_id=?3 AND c.membership_epoch=?4 AND c.observed_runtime_id=?5 AND o.runtime_connection_id=?6 AND (?7=0 OR (c.state IN ('ready','active') AND EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=c.id AND l.generation=c.generation AND l.runtime_epoch=c.observed_runtime_id AND l.retired=0))))",params![id,source["generation"].as_u64().ok_or_else(Error::storage)?,source["participant_id"].as_str().ok_or_else(Error::storage)?,source["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,source["runtime_connection_id"].as_str().ok_or_else(Error::storage)?,source["participant_id"]!=*source_participant || *outgoing==OutgoingDisposition::Observe],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections c JOIN current_native_offers o ON o.connection_id=c.id WHERE c.id=?1 AND c.generation=?2 AND c.participant_id=?3 AND c.membership_epoch=?4 AND c.observed_runtime_id=?5 AND o.runtime_connection_id=?6 AND (?7=0 OR (c.state IN ('ready','active') AND EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=c.id AND l.generation=c.generation AND l.runtime_epoch=c.observed_runtime_id AND l.retired=0))))",params![id,source["generation"].as_u64().ok_or_else(Error::storage)?,source["participant_id"].as_str().ok_or_else(Error::storage)?,source["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,source["runtime_connection_id"].as_str().ok_or_else(Error::storage)?,source["participant_id"]!=*source_participant || *outgoing==OutgoingDisposition::Observe],|r|r.get(0)).map_err(|_|Error::storage())?;
                 // Core leave closes the outgoing physical port before the Store
                 // can project its captured role fact. Its exact native retirement
                 // may therefore win this race and advance the tombstone generation.
@@ -585,12 +593,12 @@ impl Store {
                     && source["participant_id"] == *source_participant
                     && *outgoing == OutgoingDisposition::Leave
                 {
-                    tx.query_row("SELECT EXISTS(SELECT 1 FROM connections c
-                    JOIN connection_offers m ON m.connection_id=c.id
-                    JOIN native_connection_lifetimes l ON l.connection_id=c.id AND l.generation=?2 AND l.runtime_epoch=?5 AND l.retired=1
-                    JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=l.generation AND n.attempt_runtime=l.runtime_epoch
-                    JOIN operations original ON original.record_id=n.operation_record_id AND original.state='completed'
-                    JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed'
+                    tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections c
+                    JOIN current_native_offers m ON m.connection_id=c.id
+                    JOIN current_native_lifetimes l ON l.connection_id=c.id AND l.generation=?2 AND l.runtime_epoch=?5 AND l.retired=1
+                    JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=l.generation AND n.attempt_runtime=l.runtime_epoch
+                    JOIN current_native_operations original ON original.record_id=n.operation_record_id AND original.state='completed'
+                    JOIN current_native_effects e ON e.id=n.effect_id AND e.state='confirmed'
                     WHERE c.id=?1 AND c.generation=?2+1 AND c.participant_id=?3 AND c.membership_epoch=?4
                       AND m.runtime_connection_id=?6 AND c.state='retired' AND c.observed_runtime_id IS NULL AND c.readiness_json IS NULL
                       AND c.endpoint_id=?7 AND n.credential_id=?8 AND n.key_id=?9 AND n.device_id=?10)",
@@ -620,7 +628,36 @@ impl Store {
             return Err(conflict());
         }
         let incoming_role = role["incoming_role"].as_str().ok_or_else(Error::storage)?;
+        let conversation_revision = if *role_scope == RoleScope::Conversation {
+            Some(
+                expected_conversation_revision
+                    .and_then(|v| v.checked_add(1))
+                    .filter(|v| *v < 9_007_199_254_740_991)
+                    .ok_or_else(conflict)?,
+            )
+        } else {
+            None
+        };
         let handoff = crate::ConfirmedHandoff {
+            retirements: selected
+                .as_array()
+                .ok_or_else(Error::storage)?
+                .iter()
+                .filter(|source| {
+                    *outgoing == OutgoingDisposition::Leave
+                        && source["participant_id"] == *source_participant
+                })
+                .map(|source| {
+                    Ok((
+                        source["connection_id"]
+                            .as_str()
+                            .ok_or_else(Error::storage)?
+                            .to_owned(),
+                        source["generation"].as_u64().ok_or_else(Error::storage)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?,
+            conversation_revision,
             incoming: target_participant.clone(),
             epoch: role["incoming_epoch"].as_u64().ok_or_else(Error::storage)?,
             role: incoming_role.into(),
@@ -628,75 +665,21 @@ impl Store {
             prior_epoch: role["outgoing_epoch"].as_u64().ok_or_else(Error::storage)?,
             leave: *outgoing == OutgoingDisposition::Leave,
         };
-        let conversation_revision = if *role_scope == RoleScope::Conversation {
-            tx.execute("UPDATE participants SET role=CASE WHEN participant_id=?2 THEN ?4 ELSE 'observer' END WHERE conversation_id=?1 AND participant_id IN (?2,?3)",params![request.conversation_id,target_participant,source_participant,incoming_role]).map_err(|_|Error::storage())?;
-            tx.execute(
-                "UPDATE conversations SET revision=revision+1 WHERE id=?1 AND revision=?2",
-                params![request.conversation_id, expected_conversation_revision],
-            )
-            .map_err(|_| Error::storage())?;
-            expected_conversation_revision.and_then(|v| v.checked_add(1))
-        } else {
-            None
-        };
-        if let Some(revision) = conversation_revision {
-            emit_role_defaults(
-                &tx,
-                self,
-                &request,
-                &receipt.record,
-                revision,
-                [source_participant, target_participant],
-            )?;
-        }
         let revision = request
             .expected_revision
             .checked_add(1)
             .filter(|r| *r < 9_007_199_254_740_991)
             .ok_or_else(conflict)?;
+        let result = serde_json::json!({"retained_connection_ids":[retained_connid],"admitted_connection_ids":[admitted],"retired_connection_ids":retired,"session_revision":revision,"conversation_revision":conversation_revision,"native_handoff":{"participant_revision":role["revision"],"role_scope":role_scope,"outgoing":outgoing,"source_participant":source_participant,"target_participant":target_participant,"cleanup":if *outgoing==OutgoingDisposition::Leave{"pending"}else{"not_requested"}}});
         let pending = self.stage_confirmed_topology(
             &tx,
             &row.record,
             &row.owner,
             request.expected_revision,
             Some(handoff),
+            Some((&row.digest, result)),
         )?;
-        for id in &retired {
-            tx.execute("UPDATE connections SET state='retiring',revision=revision+1 WHERE id=?1 AND state IN ('ready','active') AND revision<9007199254740990",params![id]).map_err(|_|Error::storage())?;
-        }
-        let result = serde_json::json!({"retained_connection_ids":[retained_connid],"admitted_connection_ids":[admitted],"retired_connection_ids":retired,"session_revision":revision,"conversation_revision":conversation_revision,"native_handoff":{"participant_revision":role["revision"],"role_scope":role_scope,"outgoing":outgoing,"source_participant":source_participant,"target_participant":target_participant,"cleanup":if *outgoing==OutgoingDisposition::Leave{"pending"}else{"not_requested"}}});
-        if row.record.state == OperationState::Preparing {
-            tx.execute(
-                "UPDATE operations SET state='committing' WHERE record_id=?1",
-                [&receipt.record],
-            )
-            .map_err(|_| Error::storage())?;
-            touch(&tx, &receipt.record, self)?;
-        }
-        tx.execute(
-            "UPDATE operations SET state='completed',result_json=?2 WHERE record_id=?1",
-            params![
-                receipt.record,
-                crate::provisioning::canonical_json(&result)?
-            ],
-        )
-        .map_err(|_| Error::storage())?;
-        touch(&tx, &receipt.record, self)?;
-        workers::invalidate(&tx, &receipt.record)?;
-        crate::session_control::emit_transition(
-            &tx,
-            &row.owner,
-            &row.record.operation_id,
-            &request.conversation_id,
-            &request.session_id,
-            "session.handoff",
-            &pending.session,
-            self,
-        )?;
-        if !owner.current() {
-            return Err(Error::forbidden());
-        }
-        let result = rows::by_record(&tx, &receipt.record)?.record;
+        let result = pending.result(row.record, &row.owner, &row.digest)?;
         pending.commit(tx, || {})?;
         Ok(Some(result))
     }
@@ -710,7 +693,18 @@ fn bound(c: &Connection, store: &Store, lease: &NativeHandoffLease) -> Result<ro
     } else {
         origin.require(store, c)?;
     }
-    let matches:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.runtime_epoch=?3 AND n.credential_id=?4 AND n.effect_id=?5 AND n.plan_json=?6 AND n.selection_json=?7 AND n.plan_digest=?8 AND o.lease_owner=?2 AND o.lease_expires_at=?9)",params![origin.record,lease.attempt,origin.runtime,origin.credential,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let matches: bool = if let Some((b, _, _)) = attempts::physical(c, &origin.record)? {
+        b.attempt == lease.attempt
+            && b.runtime == origin.runtime
+            && b.credential == origin.credential
+            && b.effect == lease.effect
+            && b.plan == lease.plan
+            && b.selection == lease.selection_json
+            && b.hash == lease.hash
+            && b.until == lease.expires_at
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.runtime_epoch=?3 AND n.credential_id=?4 AND n.effect_id=?5 AND n.plan_json=?6 AND n.selection_json=?7 AND n.plan_digest=?8 AND n.lease_owner=?2 AND n.lease_expires_at=?9)",params![origin.record,lease.attempt,origin.runtime,origin.credential,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],|r|r.get(0)).map_err(|_|Error::storage())?
+    };
     if !matches || crate::now() >= lease.expires_at {
         return Err(Error::forbidden());
     }
@@ -731,7 +725,7 @@ fn event_in(c: &Connection, record: &str, store: &Store, check: bool) -> Result<
     // binding. Public recovery renders effects and event history separately.
     let (owner, conversation, session, operation, state, revision, reconcile, participant, epoch) =
         c.prepare_cached(
-            "SELECT o.owner_id,o.conversation_id,o.session_id,o.operation_id,o.state,o.revision,
+            "SELECT o.owner_id,o.conversation_id,o.session_id,o.operation_id,o.state,o.revision+connect_attempt_steps_v1(o.record_id),
                     (o.state!='preparing' OR o.cancel_requested) AND EXISTS
                     (SELECT 1 FROM native_replacements n WHERE n.operation_record_id=o.record_id),
                     m.participant_id,m.membership_epoch
@@ -755,6 +749,7 @@ fn event_in(c: &Connection, record: &str, store: &Store, check: bool) -> Result<
             })
         })
         .map_err(|_| Error::storage())?;
+    attempts::recovery_notice(c, store, record, revision, &state)?;
     if reconcile {
         if let (Some(cid), Some(sid)) = (&conversation, &session) {
             crate::session_participant_lifecycle::reconcile(c, store, cid, sid, None)?;
@@ -857,7 +852,7 @@ impl Store {
         if encoded.len() > 32768 || selected.len() > 32768 {
             return Err(invalid());
         }
-        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+        let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock();
         loop {
             wait.check()?;
             let held = match &scope_hint {
@@ -885,20 +880,31 @@ impl Store {
                 scope_hint = Some(scopes);
                 continue;
             }
+            let mut pending = None;
             let Some((attempt, effect, expires_at)) = self.record_native_handoff_reservation(
                 &tx,
                 &selection.origin,
                 &encoded,
                 &selected,
                 &hash,
+                &mut pending,
             )?
             else {
                 return Ok(None);
             };
-            if !selection.origin.movement.current() {
-                return Err(Error::forbidden());
+            let approve = || {
+                if selection.origin.movement.current() {
+                    Ok(())
+                } else {
+                    Err(Error::forbidden())
+                }
+            };
+            if let Some(p) = pending {
+                p.commit(self, tx, approve)?;
+            } else {
+                approve()?;
+                tx.commit().map_err(|_| Error::storage())?;
             }
-            tx.commit().map_err(|_| Error::storage())?;
             return Ok(Some(NativeHandoffLease {
                 session_owner: None,
                 prepared_writer_scopes: retain_writer_scopes.then(|| Arc::from(scopes)),
@@ -920,12 +926,29 @@ impl Store {
         encoded: &str,
         selected: &str,
         hash: &str,
+        pending: &mut Option<attempts::Pending>,
     ) -> Result<Option<(String, String, i64)>> {
-        let existing = tx
-            .prepare_cached(
+        let existing = if native_control::admission(tx, &origin.record)?.is_some() {
+            let row = rows::unlisted(tx, &origin.record)?;
+            attempts::physical(tx, &origin.record)?.map(|(b, started, _)| {
+                (
+                    b.attempt.clone(),
+                    b.effect.clone(),
+                    b.plan.clone(),
+                    b.selection.clone(),
+                    b.hash.clone(),
+                    started,
+                    b.runtime.clone(),
+                    b.credential.clone(),
+                    b.until,
+                    row.record.state == OperationState::Preparing && !row.record.cancel_requested,
+                )
+            })
+        } else {
+            tx.prepare_cached(
                 "SELECT n.attempt_id,n.effect_id,n.plan_json,n.selection_json,n.plan_digest,
-                    n.started,n.runtime_epoch,n.credential_id,o.lease_expires_at,o.state='preparing'
-             FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id
+                    n.started,n.runtime_epoch,n.credential_id,n.lease_expires_at,n.operation_state='preparing'
+             FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id
              WHERE n.operation_record_id=?1 AND n.attempt_id IS NOT NULL",
             )
             .map_err(|_| Error::storage())?
@@ -944,7 +967,8 @@ impl Store {
                 ))
             })
             .optional()
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if let Some((
             attempt,
             effect,
@@ -978,6 +1002,27 @@ impl Store {
         let effect = format!("nhe_{}", uuid::Uuid::new_v4());
         let attempt = origin.attempt_id(&effect)?;
         let expires = (crate::now() + 60).min(origin.request.expires_at);
+        if attempts::installed(tx) {
+            *pending = Some(attempts::stage(
+                self,
+                tx,
+                &origin.record,
+                &attempt,
+                &effect,
+                AttemptStep::Reserve(AttemptBinding {
+                    credential: origin.credential.clone(),
+                    runtime: origin.runtime.clone(),
+                    worker: self.transition_runtime.clone(),
+                    until: expires,
+                    attempt: attempt.clone(),
+                    effect: effect.clone(),
+                    plan: encoded.into(),
+                    selection: selected.into(),
+                    hash: hash.into(),
+                }),
+            )?);
+            return Ok(Some((attempt, effect, expires)));
+        }
         let reserved = tx
             .execute(
                 "UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,
@@ -1151,8 +1196,9 @@ impl Store {
     ) -> Result<Option<(NativeHandoffAttempt, NativeHandoffRead)>> {
         let started = std::time::Instant::now();
         let remaining = std::time::Duration::from_secs((cutoff - crate::now()).max(0) as u64);
-        let default_wait =
-            crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).bounded(remaining);
+        let default_wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT)
+            .on_unlock()
+            .bounded(remaining);
         let (held, mut c) = if let Some(wait) = control_wait {
             // Only this pre-DML admission may return None. The compatible
             // planning read was already consumed; no Writer exists while SQL
@@ -1170,9 +1216,7 @@ impl Store {
                 }
             };
             wait.check()?;
-            let drain = wait
-                .bounded(BEGIN_AUTHORITY_DRAIN)
-                .poll_every(std::time::Duration::from_micros(100));
+            let drain = wait.bounded(BEGIN_AUTHORITY_DRAIN).on_unlock();
             let held = match self.acquire_authority(&scopes, &drain) {
                 Ok(held) => held,
                 Err(error) if error.code == "authority-busy" => return Ok(None),
@@ -1239,32 +1283,63 @@ impl Store {
         if let Some(wait) = control_wait {
             wait.check()?;
         }
-        issue_begin()?;
-        let changed = tx
-            .execute(
-                "UPDATE native_handoffs SET started=1 WHERE operation_record_id=?1 AND started=0",
-                [lease.record_id()],
-            )
-            .map_err(|_| Error::storage())?;
-        if changed != 1 {
-            return Err(Error::new(
-                "reconciliation-required",
-                "Native handoff already attempted",
-            ));
-        }
-        let changed=tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1 AND state='prepared' AND attempt=0",[&lease.effect]).map_err(|_|Error::storage())?;
-        if changed != 1 {
-            return Err(conflict());
-        }
-        touch(&tx, lease.record_id(), self)?;
-        if !read.current() {
-            return Err(Error::forbidden());
-        }
-        if let Some(wait) = control_wait {
-            wait.check()?;
-        }
+        let pending = if attempts::owns(&tx, lease.record_id())? {
+            let p = attempts::stage(
+                self,
+                &tx,
+                lease.record_id(),
+                &lease.attempt,
+                &lease.effect,
+                AttemptStep::Begin,
+            )?;
+            Some((p, issue_begin))
+        } else {
+            issue_begin()?;
+            let changed = tx
+                .execute(
+                    "UPDATE native_handoffs SET started=1 WHERE operation_record_id=?1 AND started=0",
+                    [lease.record_id()],
+                )
+                .map_err(|_| Error::storage())?;
+            if changed != 1 {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "Native handoff already attempted",
+                ));
+            }
+            let changed=tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1 AND state='prepared' AND attempt=0",[&lease.effect]).map_err(|_|Error::storage())?;
+            if changed != 1 {
+                return Err(conflict());
+            }
+            touch(&tx, lease.record_id(), self)?;
+            None
+        };
+        let approve = || {
+            if !read.current() {
+                return Err(Error::forbidden());
+            }
+            if let Some(wait) = control_wait {
+                wait.check()?;
+            }
+            Ok(())
+        };
         let before_commit_us = started.elapsed().as_micros() as u64;
-        tx.commit().map_err(|_| Error::storage())?;
+        if let Some((p, issue)) = pending {
+            p.commit_with_issue(
+                self,
+                tx,
+                || {
+                    if let Some(wait) = control_wait {
+                        wait.check()?;
+                    }
+                    issue()
+                },
+                approve,
+            )?;
+        } else {
+            approve()?;
+            tx.commit().map_err(|_| Error::storage())?;
+        }
         tracing::debug!(target: "connect_store::handoff_timing", phase = "begin-committed",
             before_commit_us, elapsed_us = started.elapsed().as_micros() as u64, "Handoff Begin timing");
         if lease.session_owner_reservation().is_none() {
@@ -1366,7 +1441,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let held = self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock(),
             || {
                 let c = self.connection()?;
                 admission::mutation_row_scopes(&rows::by_record(&c, &origin.record)?)
@@ -1379,7 +1454,15 @@ impl Store {
         let row = rows::by_record(&tx, &origin.record)?;
         row.require_handoff_model()?;
         admission::require_row(self, &held, &row)?;
-        let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_handoffs WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND runtime_epoch=?4 AND plan_digest=?5 AND started=1)",params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact: bool = if let Some((b, started, _)) = attempts::physical(&tx, &origin.record)? {
+            started
+                && b.attempt == lease.attempt
+                && b.effect == lease.effect
+                && b.runtime == origin.runtime
+                && b.hash == lease.hash
+        } else {
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND runtime_epoch=?4 AND plan_digest=?5 AND started=1)",params![origin.record,lease.attempt,lease.effect,origin.runtime,lease.hash],|r|r.get(0)).map_err(|_|Error::storage())?
+        };
         if !exact
             || !matches!(
                 row.record.state,
@@ -1388,11 +1471,27 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        tx.execute(
-            "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
-            [&lease.effect],
-        )
-        .map_err(|_| Error::storage())?;
+        if native_control::admission(&tx, &origin.record)?.is_some() {
+            if row.record.state == OperationState::Unknown {
+                return Ok(());
+            }
+            return native_control::settle(self, &tx, &row, None, None)?.commit(
+                self,
+                tx,
+                || Ok(()),
+            );
+        }
+        if attempts::owns(&tx, &origin.record)? {
+            if row.record.state != OperationState::Unknown {
+                attempts::recovery_worker(&tx, &origin.record)?;
+            }
+        } else {
+            tx.execute(
+                "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
+                [&lease.effect],
+            )
+            .map_err(|_| Error::storage())?;
+        }
         if row.record.state != OperationState::Unknown {
             tx.execute(
                 "UPDATE operations SET state='unknown' WHERE record_id=?1",
@@ -1420,7 +1519,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let held = self.stable_authority(
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT).on_unlock(),
             || {
                 let c = self.connection()?;
                 let row = rows::by_record(&c, &receipt.record)?;
@@ -1436,7 +1535,19 @@ impl Store {
             row.require_handoff_model()?;
         }
         admission::require_row(self, &held, &row)?;
-        let existing:Option<Option<String>>=tx.query_row("SELECT applied_json FROM native_handoffs WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND plan_digest=?4 AND runtime_epoch=?5 AND started=1",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        let mut pending = None;
+        let existing: Option<Option<String>> = if let Some((b, started, observed)) =
+            attempts::physical(&tx, &receipt.record)?
+        {
+            (started
+                && b.attempt == receipt.attempt
+                && b.effect == receipt.effect
+                && b.hash == receipt.hash
+                && b.runtime == receipt.runtime)
+                .then_some(observed)
+        } else {
+            tx.query_row("SELECT applied_json FROM issued_native_handoffs WHERE operation_record_id=?1 AND attempt_id=?2 AND effect_id=?3 AND plan_digest=?4 AND runtime_epoch=?5 AND started=1",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime],|r|r.get(0)).optional().map_err(|_|Error::storage())?
+        };
         let existing = existing.ok_or_else(Error::forbidden)?;
         if let Some(existing) = existing {
             if existing != receipt.observation {
@@ -1449,22 +1560,32 @@ impl Store {
             ) {
                 return Err(conflict());
             }
-            tx.execute(
-                "UPDATE native_handoffs SET applied_json=?2 WHERE operation_record_id=?1",
-                params![receipt.record, receipt.observation],
-            )
-            .map_err(|_| Error::storage())?;
-            let changed=tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&receipt.effect]).map_err(|_|Error::storage())?;
-            if changed != 1 {
-                return Err(conflict());
+            let journal = attempts::owns(&tx, &receipt.record)?;
+            if !journal {
+                tx.execute(
+                    "UPDATE native_handoffs SET applied_json=?2 WHERE operation_record_id=?1",
+                    params![receipt.record, receipt.observation],
+                )
+                .map_err(|_| Error::storage())?;
+                let changed=tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&receipt.effect]).map_err(|_|Error::storage())?;
+                if changed != 1 {
+                    return Err(conflict());
+                }
             }
-            let (plan,selected):(String,String)=tx.query_row("SELECT plan_json,selection_json FROM native_handoffs WHERE operation_record_id=?1",[&receipt.record],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+            let (plan, selected): (String, String) = if let Some((b, _, _)) =
+                attempts::physical(&tx, &receipt.record)?
+            {
+                (b.plan.clone(), b.selection.clone())
+            } else {
+                tx.query_row("SELECT plan_json,selection_json FROM issued_native_handoffs WHERE operation_record_id=?1",[&receipt.record],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?
+            };
             let plan: serde_json::Value =
                 serde_json::from_str(&plan).map_err(|_| Error::storage())?;
             let selected: serde_json::Value =
                 serde_json::from_str(&selected).map_err(|_| Error::storage())?;
             let observed: serde_json::Value =
                 serde_json::from_str(&receipt.observation).map_err(|_| Error::storage())?;
+            let mut media = Vec::new();
             for binding in selected.as_array().ok_or_else(Error::storage)? {
                 let id = binding["connection_id"]
                     .as_str()
@@ -1479,6 +1600,19 @@ impl Store {
                 let Some(revision) = observed["receiver_revisions"][runtime].as_u64() else {
                     continue;
                 };
+                if journal {
+                    if let Some(stream) = attempts::media::capture(
+                        &tx,
+                        binding,
+                        &receipt.runtime,
+                        previous,
+                        revision,
+                        receipt.metadata.get(runtime).ok_or_else(invalid)?,
+                    )? {
+                        media.push(stream);
+                    }
+                    continue;
+                }
                 if matches!(
                     binding["source_kind"].as_str(),
                     Some("initial-sip" | "private-initial-sip" | "established-sip")
@@ -1503,7 +1637,7 @@ impl Store {
                 }
                 // Historical metadata never revives a retired/replaced generation
                 // or rewrites a later native observation.
-                let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?5 AND EXISTS(SELECT 1 FROM native_connection_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![id,generation,receipt.runtime,revision,previous]).map_err(|_|Error::storage())?;
+                let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?5 AND EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![id,generation,receipt.runtime,revision,previous]).map_err(|_|Error::storage())?;
                 if changed == 1 {
                     crate::native_stream_projection::audience(
                         &tx,
@@ -1521,8 +1655,27 @@ impl Store {
             let role = &observed["participant_handoff"];
             let fact = serde_json::json!({"operation_id":row.record.operation_id,"native_handoff_applied":true,"source_participant":role["outgoing"],"target_participant":role["incoming"],"outgoing_epoch":role["outgoing_epoch"],"incoming_epoch":role["incoming_epoch"],"outgoing_role":role["outgoing_role"],"incoming_role":role["incoming_role"],"participant_revision":role["revision"],"audience_revision":observed["audience_revision"]});
             let (hash, encoded) = digest(&fact)?;
-            tx.execute("INSERT INTO operation_observations(id,operation_record_id,source,source_event_id,digest,actor_id,data_json,observed_at) VALUES(?1,?2,'native-handoff',?3,?4,?5,?6,?7)",params![format!("nho_{}",uuid::Uuid::new_v4()),receipt.record,receipt.attempt,hash,row.owner,encoded,crate::now()]).map_err(|_|Error::storage())?;
-            touch(&tx, &receipt.record, self)?;
+            if journal {
+                pending = Some(attempts::stage(
+                    self,
+                    &tx,
+                    &receipt.record,
+                    &receipt.attempt,
+                    &receipt.effect,
+                    AttemptStep::Applied {
+                        observation: receipt.observation.clone(),
+                        public: encoded,
+                        media,
+                    },
+                )?);
+            } else {
+                tx.execute("INSERT INTO operation_observations(id,operation_record_id,source,source_event_id,digest,actor_id,data_json,observed_at) VALUES(?1,?2,'native-handoff',?3,?4,?5,?6,?7)",params![format!("nho_{}",uuid::Uuid::new_v4()),receipt.record,receipt.attempt,hash,row.owner,encoded,crate::now()]).map_err(|_|Error::storage())?;
+                touch(&tx, &receipt.record, self)?;
+            }
+        }
+        if let Some(p) = pending {
+            p.commit(self, tx, || Ok(()))?;
+            return Ok(rows::by_record(&c, &receipt.record)?.record);
         }
         if !owner.current() {
             return Err(Error::forbidden());

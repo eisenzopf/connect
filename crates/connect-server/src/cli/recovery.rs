@@ -108,19 +108,33 @@ pub fn verified_manifest(directory: &Path) -> Result<BackupManifest> {
             "Backup checksum mismatch: {name}"
         );
     }
-    let referenced = Store::artifact_blob_names(&directory.join("state.sqlite3"))?;
+    let captured = chrono::DateTime::parse_from_rfc3339(&manifest.created_at)?.timestamp();
+    let inventory = Store::snapshot_blobs(&directory.join("state.sqlite3"), captured)?;
+    let referenced = inventory
+        .iter()
+        .map(|blob| blob.name.clone())
+        .collect::<Vec<_>>();
     anyhow::ensure!(
         referenced == manifest.blobs.keys().cloned().collect::<Vec<_>>(),
         "Backup blob set does not match database references"
     );
-    for (name, expected) in &manifest.blobs {
+    for blob in &inventory {
+        let name = &blob.name;
+        let expected = &manifest.blobs[name];
+        anyhow::ensure!(
+            *expected == blob.sha256,
+            "Backup blob differs from the committed digest"
+        );
         anyhow::ensure!(valid_blob_name(name), "Backup has an invalid blob name");
         let path = directory.join("blobs").join(name);
         anyhow::ensure!(
             std::fs::symlink_metadata(&path)?.file_type().is_file(),
             "Backup blob must be a regular file"
         );
-        anyhow::ensure!(&hash(&path)? == expected, "Backup blob checksum mismatch");
+        anyhow::ensure!(
+            std::fs::metadata(&path)?.len() == blob.size && &hash(&path)? == expected,
+            "Backup blob checksum mismatch"
+        );
     }
     anyhow::ensure!(
         Store::inspect_snapshot(&directory.join("state.sqlite3"))? == manifest.snapshot,
@@ -192,20 +206,26 @@ pub fn backup(server_path: &Path, operator_path: &Path, output: &Path) -> Result
         }
     }
     let mut blobs = BTreeMap::new();
-    let blob_names = Store::artifact_blob_names(&output.join("state.sqlite3"))?;
+    let captured = chrono::Utc::now();
+    let blob_names = Store::snapshot_blobs(&output.join("state.sqlite3"), captured.timestamp())?;
     if !blob_names.is_empty() {
         private_directory(&output.join("blobs"))?;
     }
     let source_blobs = Store::blob_directory_for(&server.database);
-    for name in blob_names {
+    for blob in blob_names {
+        let name = blob.name;
         let source = source_blobs.join(&name);
         let destination = output.join("blobs").join(&name);
         copy_private_file(&source, &destination)?;
-        blobs.insert(name, hash(&destination)?);
+        anyhow::ensure!(
+            hash(&destination)? == blob.sha256,
+            "Artifact data differs from the committed digest"
+        );
+        blobs.insert(name, blob.sha256);
     }
     let manifest = BackupManifest {
         version: 2,
-        created_at: chrono::Utc::now().to_rfc3339(),
+        created_at: captured.to_rfc3339(),
         binary_version: env!("CARGO_PKG_VERSION").into(),
         snapshot,
         files,

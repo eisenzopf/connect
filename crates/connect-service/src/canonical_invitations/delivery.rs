@@ -2,8 +2,9 @@
 use super::*;
 use rvoip_uctp::v2::Identifier;
 use std::sync::Weak;
+mod queue;
 
-fn invitation_frame(source: &Source) -> Result<Envelope> {
+pub(crate) fn invitation_frame(source: &Source) -> Result<Envelope> {
     let offer = &source.offer;
     Envelope::from_value(json!({
         "v":2, "type":"session.invite", "id":format!("env_{}", uuid::Uuid::new_v4().simple()),
@@ -107,54 +108,55 @@ impl Service {
         let owner = Arc::downgrade(&runtime);
         let mut work = runtime.work.lock().map_err(|_| Error::storage())?;
         runtime.reap_control_work(&mut work);
-        if stop.is_cancelled() || work.len() >= self.store.limits().connections {
+        if stop.is_cancelled() {
             return Ok(());
         }
-        work.spawn(async move {
-            for source in batch.iter().cloned() {
-                let (Some(service), Some(runtime)) = (service.upgrade(), owner.upgrade()) else {
-                    return;
-                };
-                if let Some(value) = source.resolved() {
-                    if let Resolution::Decided(outcome) = value.as_ref() {
-                        let _ = service.relay_session_decision(&source, outcome).await;
-                    }
-                    continue;
-                }
-                let id = format!(
-                    "{}:{}",
-                    source.invitation_id(),
-                    source.target_participant_id()
-                );
-                let Ok(mut jobs) = runtime.invitation_jobs.lock() else {
-                    return;
-                };
-                if jobs.len() >= service.store.limits().connections || !jobs.insert(id.clone()) {
-                    continue;
-                }
-                drop(jobs);
-                let job = Job {
-                    runtime: Arc::downgrade(&runtime),
-                    id,
-                };
+        queue::dispatch(
+            &mut work,
+            self.store.limits().connections,
+            batch.len(),
+            move |index| {
+                let source = batch[index].clone();
+                let service = service.clone();
+                let owner = owner.clone();
                 let registry = registry.clone();
                 let installation = installation.clone();
                 let stop = stop.clone();
-                let Ok(mut work) = runtime.work.lock() else {
-                    return;
-                };
-                runtime.reap_control_work(&mut work);
-                if stop.is_cancelled() || work.len() >= service.store.limits().connections {
-                    continue;
-                }
-                work.spawn(async move {
-                    let _job = job;
+                async move {
+                    let (Some(service), Some(runtime)) = (service.upgrade(), owner.upgrade())
+                    else {
+                        return;
+                    };
+                    if stop.is_cancelled() {
+                        return;
+                    }
+                    if let Some(value) = source.resolved() {
+                        if let Resolution::Decided(outcome) = value.as_ref() {
+                            let _ = service.relay_session_decision(&source, outcome).await;
+                        }
+                        return;
+                    }
+                    let id = format!(
+                        "{}:{}",
+                        source.invitation_id(),
+                        source.target_participant_id()
+                    );
+                    {
+                        let Ok(mut jobs) = runtime.invitation_jobs.lock() else {
+                            return;
+                        };
+                        if !jobs.insert(id.clone()) {
+                            return;
+                        }
+                    }
+                    let _job = Job { runtime: owner, id };
+                    drop(runtime);
                     let _ = service
                         .run_session_invitation(registry, installation, source, stop)
                         .await;
-                });
-            }
-        });
+                }
+            },
+        );
         Ok(())
     }
     async fn run_session_invitation(

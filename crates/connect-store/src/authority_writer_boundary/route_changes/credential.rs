@@ -6,7 +6,7 @@ use std::collections::HashSet;
 const LOSS: &str = "connect_store_credential_loss_v1";
 
 /// Keep signed metadata current even for permission extensions. These
-/// two update notifications survive removal of the result-cache triggers.
+/// notifications retire direct grants before changes become visible.
 pub(super) fn install_signed_metadata(connection: &Connection) -> Result<()> {
     connection
         .execute_batch(&format!(
@@ -15,6 +15,16 @@ pub(super) fn install_signed_metadata(connection: &Connection) -> Result<()> {
          WHEN OLD.operations IS NOT NEW.operations OR OLD.recipients IS NOT NEW.recipients
               OR OLD.expires_at IS NOT NEW.expires_at
          BEGIN SELECT {CHANGE}('signed-credential', OLD.id, NULL); END;
+         CREATE TEMP TRIGGER IF NOT EXISTS connect_direct_issuer_enrollment
+         AFTER INSERT ON main.client_enrollments WHEN NEW.credential_id IS NOT NULL
+         BEGIN SELECT {CHANGE}('signed-credential', NEW.credential_id, NULL); END;
+         CREATE TEMP TRIGGER IF NOT EXISTS connect_direct_issuer_enrollment_bind
+         AFTER UPDATE OF credential_id ON main.client_enrollments
+         WHEN NEW.credential_id IS NOT NULL AND OLD.credential_id IS NOT NEW.credential_id
+         BEGIN SELECT {CHANGE}('signed-credential', NEW.credential_id, NULL); END;
+         CREATE TEMP TRIGGER IF NOT EXISTS connect_direct_issuer_delegation
+         AFTER INSERT ON main.user_delegations
+         BEGIN SELECT {CHANGE}('signed-credential', NEW.credential_id, NULL); END;
          CREATE TEMP TRIGGER IF NOT EXISTS connect_signed_principal_update
          AFTER UPDATE OF durable_tenant_k,durable_principal_k ON main.identities
          WHEN OLD.durable_tenant_k IS NOT NEW.durable_tenant_k
@@ -56,11 +66,23 @@ fn operation_loss(old: &str, new: &str) -> Option<&'static str> {
     let (Ok(old), Ok(new)) = (parse(old), parse(new)) else {
         return None;
     };
+    classify(&old, &new)
+}
+
+#[cfg(feature = "test-support")]
+pub(super) fn changed_operations(old: &[String], new: &[String]) -> Option<&'static str> {
+    classify(
+        &old.iter().cloned().collect(),
+        &new.iter().cloned().collect(),
+    )
+}
+
+fn classify(old: &HashSet<String>, new: &HashSet<String>) -> Option<&'static str> {
     let sip = new.contains("sip_dial")
         && new.len() < old.len()
-        && new.is_subset(&old)
+        && new.is_subset(old)
         && old
-            .difference(&new)
+            .difference(new)
             .all(|op| matches!(op.as_str(), "dtmf.send" | "dtmf.receive"));
     // A live direct signal listener can also lose its last signal direction
     // temporarily while it retains its metadata-only control connection.

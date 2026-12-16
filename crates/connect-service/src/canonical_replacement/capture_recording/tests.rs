@@ -45,21 +45,25 @@ async fn same_capture_serializes_store_calls_and_followers_still_recheck() {
         let mut entered = Some(entered);
         let mut blocked = Some(blocked);
         first_recorder
-            .record(&CancellationToken::new(), false, || {
-                let store = first_store.clone();
-                let calls = first_calls.clone();
-                let entered = entered.take().unwrap();
-                let blocked = blocked.take().unwrap();
-                move || {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    let _read = store.try_acquire_authority(&[scope(AuthorityMode::Read)])?;
-                    let _ = entered.send(());
-                    blocked
-                        .recv_timeout(Duration::from_secs(2))
-                        .map_err(|_| Error::storage())?;
-                    Ok(())
-                }
-            })
+            .record(
+                &CancellationToken::new(),
+                crate::canonical_consultation::MovementWait::Inject(true),
+                || {
+                    let store = first_store.clone();
+                    let calls = first_calls.clone();
+                    let entered = entered.take().unwrap();
+                    let blocked = blocked.take().unwrap();
+                    move || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        let _read = store.try_acquire_authority(&[scope(AuthorityMode::Read)])?;
+                        let _ = entered.send(());
+                        blocked
+                            .recv_timeout(Duration::from_secs(2))
+                            .map_err(|_| Error::storage())?;
+                        Ok(())
+                    }
+                },
+            )
             .await
     });
     ready.await.unwrap();
@@ -68,15 +72,20 @@ async fn same_capture_serializes_store_calls_and_followers_still_recheck() {
     let follower_calls = calls.clone();
     let mut follower = tokio::spawn(async move {
         follower_recorder
-            .record(&CancellationToken::new(), false, || {
-                let store = follower_store.clone();
-                let calls = follower_calls.clone();
-                move || {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    let _writer = store.try_acquire_authority(&[scope(AuthorityMode::Write)])?;
-                    Ok(())
-                }
-            })
+            .record(
+                &CancellationToken::new(),
+                crate::canonical_consultation::MovementWait::Inject(true),
+                || {
+                    let store = follower_store.clone();
+                    let calls = follower_calls.clone();
+                    move || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        let _writer =
+                            store.try_acquire_authority(&[scope(AuthorityMode::Write)])?;
+                        Ok(())
+                    }
+                },
+            )
             .await
     });
     let early = tokio::select! { biased;
@@ -92,13 +101,17 @@ async fn same_capture_serializes_store_calls_and_followers_still_recheck() {
     };
     // A previous successful record must never turn a later refusal into success.
     let refused = recorder
-        .record(&CancellationToken::new(), false, || {
-            let calls = calls.clone();
-            move || {
-                calls.fetch_add(1, Ordering::Relaxed);
-                Err::<(), _>(Error::forbidden())
-            }
-        })
+        .record(
+            &CancellationToken::new(),
+            crate::canonical_consultation::MovementWait::Inject(true),
+            || {
+                let calls = calls.clone();
+                move || {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    Err::<(), _>(Error::forbidden())
+                }
+            },
+        )
         .await;
     assert!(first_result.is_ok() && follower_result.is_ok());
     assert_eq!(
@@ -153,13 +166,18 @@ async fn cancelled_async_owner_keeps_running_store_custody_until_return_or_panic
         release.release();
         let original_result = actual_call.await.unwrap();
         let follower = recorder
-            .record(&CancellationToken::new(), false, || {
-                let store = store.clone();
-                move || {
-                    let _writer = store.try_acquire_authority(&[scope(AuthorityMode::Write)])?;
-                    Ok(())
-                }
-            })
+            .record(
+                &CancellationToken::new(),
+                crate::canonical_consultation::MovementWait::Inject(true),
+                || {
+                    let store = store.clone();
+                    move || {
+                        let _writer =
+                            store.try_acquire_authority(&[scope(AuthorityMode::Write)])?;
+                        Ok(())
+                    }
+                },
+            )
             .await;
         assert!(cancelled && cleanup_still_refused);
         assert_eq!(original_result.is_err(), panic_in_store);
@@ -171,7 +189,7 @@ async fn cancelled_async_owner_keeps_running_store_custody_until_return_or_panic
 }
 
 #[tokio::test]
-async fn retry_owner_survives_sleep_without_retaining_store_authority() {
+async fn retry_owner_survives_release_wait_without_retaining_store_authority() {
     let (_directory, store) = store();
     let recorder = Arc::new(Recorder::default());
     let calls = Arc::new(AtomicUsize::new(0));
@@ -185,32 +203,37 @@ async fn retry_owner_survives_sleep_without_retaining_store_authority() {
         let mut first = Some(first);
         let mut blocked = Some(blocked);
         original_recorder
-            .record(&CancellationToken::new(), true, || {
-                let store = original_store.clone();
-                let calls = original_calls.clone();
-                let first = first.take();
-                let blocked = if first.is_none() {
-                    blocked.take()
-                } else {
-                    None
-                };
-                move || {
-                    let attempt = calls.fetch_add(1, Ordering::Relaxed);
-                    if let Some(first) = first {
-                        let read = store.try_acquire_authority(&[scope(AuthorityMode::Read)])?;
-                        drop(read);
-                        let _ = first.send(());
-                        return Err(Error::new("authority-busy", "bounded first attempt"));
+            .record(
+                &CancellationToken::new(),
+                crate::canonical_consultation::MovementWait::Inject(true),
+                || {
+                    let store = original_store.clone();
+                    let calls = original_calls.clone();
+                    let first = first.take();
+                    let blocked = if first.is_none() {
+                        blocked.take()
+                    } else {
+                        None
+                    };
+                    move || {
+                        let attempt = calls.fetch_add(1, Ordering::Relaxed);
+                        if let Some(first) = first {
+                            let read =
+                                store.try_acquire_authority(&[scope(AuthorityMode::Read)])?;
+                            drop(read);
+                            let _ = first.send(());
+                            return Err(Error::new("authority-busy", "bounded first attempt"));
+                        }
+                        assert_eq!(attempt, 1);
+                        blocked
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(2))
+                            .map_err(|_| Error::storage())?;
+                        let _read = store.try_acquire_authority(&[scope(AuthorityMode::Read)])?;
+                        Ok(())
                     }
-                    assert_eq!(attempt, 1);
-                    blocked
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(2))
-                        .map_err(|_| Error::storage())?;
-                    let _read = store.try_acquire_authority(&[scope(AuthorityMode::Read)])?;
-                    Ok(())
-                }
-            })
+                },
+            )
             .await
     });
     first_done.await.unwrap();
@@ -234,13 +257,18 @@ async fn waiting_for_recorder_consumes_original_deadline_without_a_new_attempt()
     let follower_calls = calls.clone();
     let follower = tokio::spawn(async move {
         follower_recorder
-            .record_until(&CancellationToken::new(), until, false, || {
-                let calls = follower_calls.clone();
-                move || {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    Ok(())
-                }
-            })
+            .record_until(
+                &CancellationToken::new(),
+                until,
+                crate::canonical_consultation::MovementWait::Inject(true),
+                || {
+                    let calls = follower_calls.clone();
+                    move || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    }
+                },
+            )
             .await
     });
     // Releasing after the absolute cut must not start a fresh five seconds.
@@ -262,18 +290,26 @@ async fn stopped_waiter_does_not_block_a_different_capture_or_replace_original_o
     let waiting_calls = calls.clone();
     let waiter = tokio::spawn(async move {
         waiting
-            .record(&waiter_stop, false, || {
-                let calls = waiting_calls.clone();
-                move || {
-                    calls.fetch_add(1, Ordering::Relaxed);
-                    Ok(())
-                }
-            })
+            .record(
+                &waiter_stop,
+                crate::canonical_consultation::MovementWait::Inject(true),
+                || {
+                    let calls = waiting_calls.clone();
+                    move || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    }
+                },
+            )
             .await
     });
     let separate = Arc::new(Recorder::default());
     let unrelated = separate
-        .record(&CancellationToken::new(), false, || || Ok(()))
+        .record(
+            &CancellationToken::new(),
+            crate::canonical_consultation::MovementWait::Inject(true),
+            || || Ok(()),
+        )
         .await;
     stop.cancel();
     let result = waiter.await.unwrap();
@@ -295,13 +331,17 @@ async fn recorder_release_wakes_all_original_followers_without_lost_notification
         let calls = calls.clone();
         followers.push(tokio::spawn(async move {
             recorder
-                .record(&CancellationToken::new(), false, || {
-                    let calls = calls.clone();
-                    move || {
-                        calls.fetch_add(1, Ordering::Relaxed);
-                        Ok(())
-                    }
-                })
+                .record(
+                    &CancellationToken::new(),
+                    crate::canonical_consultation::MovementWait::Inject(true),
+                    || {
+                        let calls = calls.clone();
+                        move || {
+                            calls.fetch_add(1, Ordering::Relaxed);
+                            Ok(())
+                        }
+                    },
+                )
                 .await
         }));
     }

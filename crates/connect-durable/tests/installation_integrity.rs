@@ -20,7 +20,7 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
             "missing-media-version",
             "DELETE FROM durable_schema WHERE version=12",
         ),
-        ("missing-invitees", "DROP TABLE durable_session_invitees"),
+        ("unexpected-invitees","CREATE TABLE durable_session_invitees(bogus INTEGER)"),
         ("missing-facts", "DROP TABLE durable_journal_facts"),
         ("missing-deliveries", "DROP TABLE durable_journal_deliveries"),
         ("missing-terminal", "DROP INDEX journal_terminal"),
@@ -37,8 +37,8 @@ fn the_backup_reader_and_writer_refuse_incomplete_or_foreign_schema_before_chang
             "DELETE FROM durable_schema WHERE version=11",
         ),
         (
-            "missing-session-revision",
-            "ALTER TABLE durable_sessions DROP COLUMN invitation_revision",
+            "unexpected-sessions",
+            "CREATE TABLE durable_sessions(bogus INTEGER)",
         ),
         ("missing-period", "DROP TABLE durable_journal_deliveries_p1"),
         (
@@ -120,15 +120,33 @@ async fn invitation_installation_preserves_preexisting_sessions_operations_and_f
     open(&path).close();
     assert_eq!(installation_fingerprint(&path).unwrap(), Some(expected));
     assert_eq!(count(&path, "durable_operations"), 1);
-    assert_eq!(count(&path, "durable_session_invitees"), 0);
     let db = Connection::open(&path).unwrap();
-    let recovered: (i64, i64, Option<i64>, Option<i64>) = db.query_row(
-        "SELECT session_k, conversation_k, invitation_revision, invitation_terminal_op_k FROM durable_sessions",
-        [], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))
-    ).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM sqlite_schema WHERE name IN (
+       'durable_sessions','durable_session_invitees','durable_conversations','durable_members','durable_invitations')",
+       [],|r|r.get::<_,u64>(0)).unwrap(),0);
+}
+
+#[test]
+fn populated_membership_is_never_discarded_or_reinterpreted_as_recovery_evidence() {
+    let path = db("v16-occupied");
+    open(&path).close();
+    let c = Connection::open(&path).unwrap();
+    fixture_before_directory(&c);
+    c.execute(
+        "INSERT INTO durable_sessions(session_k,conversation_k) VALUES(42,17)",
+        [],
+    )
+    .unwrap();
+    drop(c);
+    assert!(Durable::open(&path, metered()).is_err());
+    assert_eq!(count(&path, "durable_sessions"), 1);
     assert_eq!(
-        recovered,
-        (fx.session.get(), fx.conversation.get(), None, None)
+        Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT MAX(version) FROM durable_schema", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        16
     );
 }
 
@@ -183,7 +201,7 @@ async fn a_v5_installation_with_replacements_is_refused_before_migration() {
                     .query_row("SELECT max(version) FROM durable_schema", [], |row| row
                         .get::<_, i64>(0))
                     .expect("version"),
-                16
+                17
             );
         }
     }

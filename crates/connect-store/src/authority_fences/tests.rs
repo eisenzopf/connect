@@ -90,10 +90,10 @@ fn brief_metadata_wait_bounds_local_registry_and_preserves_original_owner() {
     let f = Fixture::new();
     let write = f.scope(AuthorityMode::Write);
     let record = AuthorityScope::record("captured-record", AuthorityMode::Read).unwrap();
-    let wait = AuthorityWait::new(Duration::from_millis(5)).poll_every(Duration::from_micros(100));
+    let wait = AuthorityWait::new(Duration::from_millis(5)).on_unlock();
     let narrowed = wait.bounded(Duration::from_secs(1));
     assert_eq!(narrowed.deadline, wait.deadline);
-    assert_eq!(narrowed.poll_interval, wait.poll_interval);
+    assert!(!narrowed.kernel_release);
 
     // File identity metadata still has a bounded acquisition wait. A busy
     // identity check cannot keep any partial kernel custody.
@@ -113,8 +113,7 @@ fn brief_metadata_wait_bounds_local_registry_and_preserves_original_owner() {
         .try_raw_exclusive_authority_probe_for_test(&write)
         .unwrap());
 
-    let cancelled =
-        AuthorityWait::new(Duration::from_millis(5)).poll_every(Duration::from_micros(100));
+    let cancelled = AuthorityWait::new(Duration::from_millis(5)).on_unlock();
     let child = cancelled.bounded(Duration::from_secs(1));
     cancelled.cancel();
     assert_eq!(

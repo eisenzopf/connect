@@ -59,6 +59,15 @@ fn replacement_offer(
     };
     let record = root.record_id.as_ref().ok_or(ClientError::Protocol)?;
     if root.operation_id.as_str() != command.operation_id
+        || root.command_type.as_deref() != Some("connection.replace")
+        || root.expected_revision != Some(command.expected_revision)
+        || root.revision == 0
+        || root.result.is_some()
+        || root.problem.is_some()
+        || offer.substrate != "quic"
+        || offer.substrate_setup.is_some()
+        || offer.handoff_preparation.is_some()
+        || offer.handoff_receipt_track.is_some()
         || !matches!(
             root.state,
             rvoip_uctp::v2::OperationState::Accepted | rvoip_uctp::v2::OperationState::Preparing
@@ -472,5 +481,54 @@ mod tests {
             );
         }
         assert!(answer_frame(&request, answer, &CommandScope::default()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+    use connect_protocol::transitions::{TransitionCommand, TransitionIntent};
+
+    #[test]
+    fn neither_replacement_phase_can_borrow_a_different_command_or_purpose() {
+        let command = TransitionCommand {
+            operation_id: "move".into(),
+            conversation_id: "room".into(),
+            session_id: "call".into(),
+            connection_id: Some("old".into()),
+            expected_revision: 7,
+            intent: TransitionIntent::Replace {
+                endpoint_id: Some("phone".into()),
+                candidate_connid: None,
+                retained_connid: "remote".into(),
+                video: None,
+            },
+            payload_extensions: Default::default(),
+        };
+        let mut root: payloads::OperationUpdated = serde_json::from_value(json!({
+            "operation_id":"move","record_id":"record_one","command_type":"connection.replace",
+            "expected_revision":7,"state":"preparing","revision":2
+        }))
+        .unwrap();
+        let offer: payloads::ConnectionOffer = serde_json::from_value(json!({
+            "substrate":"quic","capabilities":{},"streams_offered":[
+                {"id":"voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}
+            ]
+        })).unwrap();
+        for profile in [
+            "connect-replacement-preparation-v1",
+            "connect-replacement-media-v1",
+        ] {
+            assert!(replacement_offer(&command, &root, offer.clone(), profile).is_ok());
+            root.command_type = Some("session.handoff".into());
+            assert!(replacement_offer(&command, &root, offer.clone(), profile).is_err());
+            root.command_type = Some("connection.replace".into());
+            root.expected_revision = Some(6);
+            assert!(replacement_offer(&command, &root, offer.clone(), profile).is_err());
+            root.expected_revision = Some(7);
+            let mut crossed = offer.clone();
+            crossed.substrate_setup = Some(json!({"kind":"websocket+webrtc"}));
+            assert!(replacement_offer(&command, &root, crossed, profile).is_err());
+        }
     }
 }

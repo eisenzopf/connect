@@ -80,6 +80,8 @@ impl NativeReplacementOrigin {
     ) -> Result<(Vec<crate::AuthorityScope>, i64)> {
         let owner = store.require_runtime_owner()?;
         if self.runtime != store.runtime_epoch()
+            || owner.session_writer.get().is_some()
+            || owner.replacement_admission.get().is_some()
             || !owner.current()
             || self
                 .owner
@@ -109,7 +111,7 @@ impl NativeReplacementOrigin {
         // The original reservation belongs to this database-bound worker, while
         // the native resource epoch remains separately pinned above.
         let expires: Option<i64> = c.query_row(
-            "SELECT n.expires_at FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner AND o.worker_runtime=?6 AND o.lease_expires_at=n.expires_at AND n.expires_at>?5",
+            "SELECT n.expires_at FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3 AND n.original_digest=?4 AND n.reservation_id=o.lease_owner AND o.worker_runtime=?6 AND o.lease_expires_at=n.expires_at AND n.expires_at>?5",
             params![self.record,self.credential,self.runtime,self.digest,crate::now(),store.transition_runtime], |r|r.get(0)
         ).optional().map_err(|_| Error::storage())?;
         let mut scopes = vec![
@@ -119,7 +121,7 @@ impl NativeReplacementOrigin {
                 crate::AuthorityMode::Read,
             )?,
         ];
-        for value in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM operation_members WHERE operation_record_id=?1", rusqlite::params![&self.record], |r| {
+        for value in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM current_native_members WHERE operation_record_id=?1", rusqlite::params![&self.record], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -162,6 +164,8 @@ impl NativeReplacementOrigin {
     pub(crate) fn require(&self, store: &Store, c: &Connection) -> Result<Actor> {
         let owner = store.require_runtime_owner()?;
         if self.runtime != store.runtime_epoch()
+            || owner.session_writer.get().is_some()
+            || owner.replacement_admission.get().is_some()
             || !owner.current()
             || !self
                 .owner
@@ -188,7 +192,7 @@ impl NativeReplacementOrigin {
             let expires_at: Option<i64> = crate::authority_facts::row(
                 c,
                 "SELECT /*rows of operation ?1*/ n.expires_at
-                 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id
+                 FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id
                  WHERE n.operation_record_id=?1 AND n.credential_id=?2 AND n.runtime_epoch=?3
                  AND n.original_digest=?4 AND n.reservation_id=o.lease_owner
                  AND o.lease_expires_at=n.expires_at",
@@ -259,7 +263,9 @@ impl Store {
         mut command: TransitionCommand,
     ) -> Result<NativeReplacementOrigin> {
         command.normalize()?;
-        if !matches!(command.intent, TransitionIntent::Replace { .. }) {
+        if !matches!(command.intent, TransitionIntent::Replace { .. })
+            || self.replacement_route()?.is_some()
+        {
             return Err(Error::forbidden());
         }
         let _held = self.transition_operation_authority(
@@ -321,7 +327,7 @@ struct Source {
 }
 fn source(store: &Store, c: &Connection, request: &TransitionRequest, id: &str) -> Result<Source> {
     crate::runtime_membership::adapters::ready(c, &request.conversation_id, &request.session_id)?;
-    let mut source=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ v.participant_id,v.identity_id,v.membership_epoch,v.generation,v.endpoint_id,m.runtime_connection_id FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.session_id=?2 AND p.conversation_id=?3 AND v.observed_runtime_id=?4 AND v.state IN ('ready','active','held') AND (EXISTS(SELECT 1 FROM native_connection_lifetimes l JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=v.generation AND n.endpoint_id=v.endpoint_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.candidate_runtime_id=m.runtime_connection_id AND n.generation=v.generation JOIN operations o ON o.record_id=t.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0))", params![id,request.session_id,request.conversation_id,store.runtime_epoch()], |r|Ok(Source {participant:r.get(0)?,identity:r.get(1)?,epoch:r.get(2)?,generation:r.get(3)?,endpoint:r.get(4)?,runtime:r.get(5)?,role:String::new()}))?.ok_or_else(Error::forbidden)?;
+    let mut source=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ v.participant_id,v.identity_id,v.membership_epoch,v.generation,v.endpoint_id,m.runtime_connection_id FROM current_native_connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN current_native_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.session_id=?2 AND p.conversation_id=?3 AND v.observed_runtime_id=?4 AND v.state IN ('ready','active','held') AND (EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=v.generation AND n.endpoint_id=v.endpoint_id JOIN current_native_operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN current_native_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0) OR EXISTS(SELECT 1 FROM telephone_connection_lifetimes l JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.candidate_runtime_id=m.runtime_connection_id AND n.generation=v.generation JOIN current_native_operations o ON o.record_id=t.operation_record_id AND o.state='completed' JOIN current_native_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0))", params![id,request.session_id,request.conversation_id,store.runtime_epoch()], |r|Ok(Source {participant:r.get(0)?,identity:r.get(1)?,epoch:r.get(2)?,generation:r.get(3)?,endpoint:r.get(4)?,runtime:r.get(5)?,role:String::new()}))?.ok_or_else(Error::forbidden)?;
     let member = crate::runtime_membership::adapters::require(
         c,
         &request.session_id,
@@ -363,7 +369,7 @@ fn context(
     } else {
         // Candidate selection still grants no readiness or right to adopt an
         // ordinary binding. Managed replacement must separately own its ticket.
-        c.query_row("SELECT candidate.endpoint_id FROM connections candidate WHERE candidate.id=?1 AND candidate.session_id=?2 AND candidate.participant_id=?3 AND candidate.membership_epoch=?4 AND (candidate.state IN ('preparing','ready','active') OR EXISTS(SELECT 1 FROM native_candidate_retired_slots q WHERE q.operation_record_id=?5 AND q.candidate_connection_id=candidate.id AND q.runtime_epoch=?6 AND q.credential_id=?7 AND q.original_digest=?8))",params![candidate_connid,origin.request.session_id,old.participant,old.epoch,origin.record,origin.runtime,origin.credential,origin.digest],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
+        c.query_row("SELECT candidate.endpoint_id FROM current_native_connections candidate WHERE candidate.id=?1 AND candidate.session_id=?2 AND candidate.participant_id=?3 AND candidate.membership_epoch=?4 AND (candidate.state IN ('preparing','ready','active') OR EXISTS(SELECT 1 FROM native_candidate_retired_slots q WHERE q.operation_record_id=?5 AND q.candidate_connection_id=candidate.id AND q.runtime_epoch=?6 AND q.credential_id=?7 AND q.original_digest=?8))",params![candidate_connid,origin.request.session_id,old.participant,old.epoch,origin.record,origin.runtime,origin.credential,origin.digest],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
     };
     if endpoint == old.endpoint {
         return Err(Error::new(

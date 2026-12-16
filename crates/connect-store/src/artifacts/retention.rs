@@ -1,9 +1,7 @@
 //! Payload retention only. Existing references and artifact metadata remain
 //! resolvable; existing expiry checks already refuse use of the bytes.
-use crate::authority_writer_boundary::history_retention::sql_error;
 use crate::Store;
 use connect_protocol::{Error, Result};
-use rusqlite::TransactionBehavior;
 
 pub(super) fn upload_deadline(
     store: &Store,
@@ -19,35 +17,40 @@ pub(super) fn upload_deadline(
 }
 
 impl Store {
-    /// Release expired upload and finalized payload pages on the ephemeral
-    /// backend. The transaction never acquires resource write authority, so it
-    /// does not invalidate current packet admission snapshots.
+    /// Expire only ephemeral bytes. Receipts and generation metadata stay
+    /// available for exact replay. A staged reader keeps its bounded buffer
+    /// and must still pass the current deadline before disclosure.
     pub fn sweep_expired_artifact_payloads(&self, limit: u32) -> Result<u32> {
         if !self.is_ephemeral() {
             return Ok(0);
         }
-        let mut connection = self.try_connection()?;
-        let tx = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(sql_error)?;
-        let (rows, permit) = self
-            .authority_writer_boundary
-            .capture_artifact_retention(self, &tx, limit)?;
-        let mut count = 0;
-        {
-            let mut clear = tx
-                .prepare_cached("UPDATE artifacts SET content=X'' WHERE id=?1")
-                .map_err(sql_error)?;
-            for id in rows {
-                if clear.execute([id]).map_err(sql_error)? != 1 {
-                    return Err(Error::storage());
-                }
-                count += 1;
-            }
+        if !(1..=1000).contains(&limit) {
+            return Err(Error::forbidden());
         }
-        permit.artifact_rows_complete()?;
-        drop(permit);
-        tx.commit().map_err(sql_error)?;
+        let reg = self.artifact_registry()?;
+        let mut state = reg.state.lock().map_err(super::io)?;
+        let at = crate::now();
+        let mut bytes = 0u64;
+        let mut count = 0;
+        while count < limit {
+            let Some(((expiry, _), size)) = state.payload_expiry.first_key_value() else {
+                break;
+            };
+            bytes = bytes.saturating_add(*size);
+            if *expiry > at || (count != 0 && bytes > 16 * 1024 * 1024) {
+                break;
+            }
+            let ((_, id), _) = state
+                .payload_expiry
+                .pop_first()
+                .ok_or_else(Error::storage)?;
+            let u = state.uploads.get(&id).ok_or_else(Error::storage)?;
+            let names = u.pieces.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
+            for name in names {
+                state.memory.remove(&name);
+            }
+            count += 1;
+        }
         Ok(count)
     }
 }

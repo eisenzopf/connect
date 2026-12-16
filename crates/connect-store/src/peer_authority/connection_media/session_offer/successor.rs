@@ -91,6 +91,7 @@ impl SignedRole {
         let active = Arc::new(Active {
             record: record.into(),
             ready_sequence: Default::default(),
+            ready_streams: Default::default(),
             actor: self.actor.clone(),
             signed: None,
             view,

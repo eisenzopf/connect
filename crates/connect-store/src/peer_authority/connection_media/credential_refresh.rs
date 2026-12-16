@@ -5,6 +5,7 @@ use super::*;
 use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::transitions::native_command::epochs;
 mod rtp;
 mod session;
 pub(super) use rtp::RtpCredentialProjection;
@@ -104,9 +105,27 @@ fn require_recorded_epoch(
     origin: &NativeMediaOrigin,
     reject_pending: bool,
 ) -> Result<()> {
-    let uncertain: bool = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='uncertain')", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0))?;
-    let current: Option<(u64,String,String,String,i64)> = crate::authority_facts::row(c, "SELECT epoch,credential_id,key_id,device_id,source_expires_at FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='applied' ORDER BY epoch DESC LIMIT 1", params![origin.offer_record_id(),store.runtime_epoch()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
-    let pending: bool = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='prepared' AND started=1)", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0))?;
+    let (uncertain, current, pending) = if store.issued_command(origin.offer_record_id())? {
+        let (applied, reserved) = epochs::current(c, origin.offer_record_id())?;
+        (
+            reserved.as_ref().is_some_and(|r| r.state == "uncertain"),
+            applied.map(|r| {
+                (
+                    r.epoch,
+                    r.credential_id,
+                    r.key_id,
+                    r.device_id,
+                    r.source_expires_at,
+                )
+            }),
+            reserved.is_some_and(|r| r.started && r.state == "prepared"),
+        )
+    } else {
+        let uncertain: bool = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='uncertain')", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0))?;
+        let current: Option<(u64,String,String,String,i64)> = crate::authority_facts::row(c, "SELECT epoch,credential_id,key_id,device_id,source_expires_at FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='applied' ORDER BY epoch DESC LIMIT 1", params![origin.offer_record_id(),store.runtime_epoch()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
+        let pending: bool = crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND runtime_epoch=?2 AND state='prepared' AND started=1)", params![origin.offer_record_id(),store.runtime_epoch()], |r|r.get(0))?;
+        (uncertain, current, pending)
+    };
     if reject_pending && pending {
         return Err(Error::new(
             "authority-busy",
@@ -217,14 +236,14 @@ fn derive(
             views.push(view);
             continue;
         }
-        let active: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes life JOIN native_admission_sources n ON n.operation_record_id=life.operation_record_id WHERE life.operation_record_id=?1 AND life.runtime_epoch=?2 AND life.generation=?3 AND life.retired=0 AND n.state='completed' AND n.effect_started=1)",params![origin.offer_record_id(),store.runtime_epoch(),origin.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let active: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes life JOIN current_native_sources n ON n.operation_record_id=life.operation_record_id WHERE life.operation_record_id=?1 AND life.runtime_epoch=?2 AND life.generation=?3 AND life.retired=0 AND n.state='completed' AND n.effect_started=1)",params![origin.offer_record_id(),store.runtime_epoch(),origin.generation()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !active
             || !matches!(view.connection.state.as_str(), "ready" | "active")
             || view.session.actor.identity_id != meta.actor.identity_id
         {
             return Err(Error::forbidden());
         }
-        let pending:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations WHERE parent_record_id=?1 AND closed=0)",[origin.offer_record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let pending:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_stream_ops WHERE parent_record_id=?1 AND closed=0)",[origin.offer_record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if pending {
             return Err(Error::new(
                 "authority-busy",
@@ -284,6 +303,17 @@ fn exact_row(
     refresh: &str,
     row: &Reserved,
 ) -> Result<(String, bool)> {
+    if let Some(item) = epochs::existing(c, &row.id)? {
+        if item.parent_record_id != row.parent
+            || item.runtime_epoch != runtime
+            || item.refresh_id != refresh
+            || item.epoch != row.epoch
+            || item.snapshot_json != row.snapshot
+        {
+            return Err(Error::forbidden());
+        }
+        return Ok((item.state.to_owned(), item.started));
+    }
     c.query_row("SELECT state,started FROM native_media_credential_bindings WHERE id=?1 AND parent_record_id=?2 AND runtime_epoch=?3 AND refresh_id=?4 AND epoch=?5 AND snapshot_json=?6",params![row.id,row.parent,runtime,refresh,row.epoch,row.snapshot],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
 }
 impl NativeCredentialRefreshAttempt {
@@ -359,7 +389,7 @@ impl Store {
             let revision = if session.is_some() {
                 next.stage_session_credential(&owner, &metadata, &key)?
             } else {
-                crate::authority_facts::one(&c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![origin.connection_id(),origin.generation()], |r|r.get(0))?
+                crate::authority_facts::one(&c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![origin.connection_id(),origin.generation()], |r|r.get(0))?
             };
             targets.push(NativeCredentialRefreshTarget {
                 original: origin,
@@ -379,6 +409,7 @@ impl Store {
         };
         Ok((
             PeerAuthorityGuard {
+                controller_pair: None,
                 session_admission: None,
 
                 offer_issuer: None,
@@ -442,8 +473,9 @@ impl Store {
             return Err(Error::forbidden());
         }
         let mut rows = Vec::new();
+        let mut pending = Vec::new();
         for target in &plan.targets {
-            let revision:u64=tx.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[target.original.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let revision:u64=tx.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",[target.original.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
             if revision != target.stream_revision {
                 return Err(Error::new(
                     "conflict",
@@ -451,7 +483,7 @@ impl Store {
                 ));
             }
             let encoded = snapshot(target, &plan.binding)?;
-            let saved:Option<(String,String,bool,String)>=tx.query_row("SELECT id,snapshot_json,started,state FROM native_media_credential_bindings WHERE parent_record_id=?1 AND refresh_id=?2",params![target.original.offer_record_id(),refresh],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+            let saved:Option<(String,String,bool,String)>=tx.query_row("SELECT id,snapshot_json,started,state FROM current_native_rotations WHERE parent_record_id=?1 AND refresh_id=?2",params![target.original.offer_record_id(),refresh],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
             let id = if let Some((id, old, started, state)) = saved {
                 if old != encoded {
                     return Err(Error::new(
@@ -467,7 +499,7 @@ impl Store {
                 }
                 id
             } else {
-                let reserved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM native_media_credential_bindings WHERE parent_record_id=?1 AND epoch=?2 AND state!='refused')", params![target.original.offer_record_id(),target.next.credential_epoch], |r|r.get(0)).map_err(|_|Error::storage())?;
+                let reserved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_rotations WHERE parent_record_id=?1 AND epoch=?2 AND state!='refused')", params![target.original.offer_record_id(),target.next.credential_epoch], |r|r.get(0)).map_err(|_|Error::storage())?;
                 if reserved {
                     return Err(Error::new(
                         "reconciliation-required",
@@ -475,7 +507,28 @@ impl Store {
                     ));
                 }
                 let id = format!("ncr_{}", uuid::Uuid::new_v4().simple());
-                tx.execute("INSERT INTO native_media_credential_bindings(id,parent_record_id,refresh_id,runtime_epoch,epoch,previous_credential_id,credential_id,key_id,device_id,source_expires_at,stream_revision,snapshot_json,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![id,target.original.offer_record_id(),refresh,plan.runtime,target.next.credential_epoch,plan.binding.credentials[0],plan.binding.credentials[1],plan.binding.key_id,plan.binding.device.id,target.next.expires_at,target.stream_revision,encoded,crate::now()]).map_err(|_|Error::storage())?;
+                if self.issued_command(target.original.offer_record_id())? {
+                    pending.push(epochs::Epoch {
+                        id: id.clone(),
+                        parent_record_id: target.original.offer_record_id().to_owned(),
+                        refresh_id: refresh.to_owned(),
+                        runtime_epoch: plan.runtime.clone(),
+                        epoch: target.next.credential_epoch,
+                        previous_credential_id: plan.binding.credentials[0].clone(),
+                        credential_id: plan.binding.credentials[1].clone(),
+                        key_id: plan.binding.key_id.clone(),
+                        device_id: plan.binding.device.id.clone(),
+                        source_expires_at: target.next.expires_at,
+                        stream_revision: target.stream_revision,
+                        snapshot_json: encoded.clone(),
+                        created_at: crate::now(),
+                        started: false,
+                        state: "prepared",
+                        observed_at: None,
+                    });
+                } else {
+                    tx.execute("INSERT INTO native_media_credential_bindings(id,parent_record_id,refresh_id,runtime_epoch,epoch,previous_credential_id,credential_id,key_id,device_id,source_expires_at,stream_revision,snapshot_json,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",params![id,target.original.offer_record_id(),refresh,plan.runtime,target.next.credential_epoch,plan.binding.credentials[0],plan.binding.credentials[1],plan.binding.key_id,plan.binding.device.id,target.next.expires_at,target.stream_revision,encoded,crate::now()]).map_err(|_|Error::storage())?;
+                }
                 id
             };
             rows.push(Reserved {
@@ -488,7 +541,17 @@ impl Store {
         if !proof.current() || !plan.current() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        if !pending.is_empty() {
+            epochs::publish(self, tx, pending, || {
+                if proof.current() && plan.current() {
+                    Ok(())
+                } else {
+                    Err(Error::forbidden())
+                }
+            })?;
+        } else {
+            tx.commit().map_err(|_| Error::storage())?;
+        }
         Ok(NativeCredentialRefreshAttempt {
             session: None,
             owner: plan.owner.clone(),
@@ -582,6 +645,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        let mut pending = Vec::new();
         for (row, target) in attempt.rows.iter().zip(&plan.targets) {
             if row.parent != target.original.offer_record_id()
                 || row.snapshot != snapshot(target, &plan.binding)?
@@ -592,6 +656,11 @@ impl Store {
                     "Native credential refresh cannot submit again",
                 ));
             }
+            if let Some(mut item) = epochs::existing(&tx, &row.id)? {
+                item.started = true;
+                pending.push(item);
+                continue;
+            }
             tx.execute(
                 "UPDATE native_media_credential_bindings SET started=1 WHERE id=?1",
                 [&row.id],
@@ -600,6 +669,15 @@ impl Store {
         }
         if !proof.current() || !plan.current() {
             return Err(Error::forbidden());
+        }
+        if !pending.is_empty() {
+            return epochs::publish(self, tx, pending, || {
+                if proof.current() && plan.current() {
+                    Ok(())
+                } else {
+                    Err(Error::forbidden())
+                }
+            });
         }
         tx.commit().map_err(write_error)
     }
@@ -670,12 +748,19 @@ impl Store {
         let tx = c
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(write_error)?;
+        let mut pending = Vec::new();
         for row in &a.rows {
             match exact(&tx, a, row)? {
                 (state, true) if state == "applied" => (),
                 (state, true) if state == "prepared" || state == "uncertain" => {
                     // Uncertain rows cannot be overwritten: only this original
                     // captured result may resolve them, not a reconstructed map.
+                    if let Some(mut item) = epochs::existing(&tx, &row.id)? {
+                        item.observed_at = Some(crate::now());
+                        item.state = "applied";
+                        pending.push(item);
+                        continue;
+                    }
                     tx.execute("UPDATE native_media_credential_bindings SET state='applied',core_credential_revision=?2,observed_at=?3 WHERE id=?1",params![row.id,row.epoch+1,crate::now()]).map_err(write_error)?;
                 }
                 _ => {
@@ -686,7 +771,11 @@ impl Store {
                 }
             }
         }
-        tx.commit().map_err(write_error)?;
+        if !pending.is_empty() {
+            epochs::publish(self, tx, pending, || Ok(()))?;
+        } else {
+            tx.commit().map_err(write_error)?;
+        }
         committed();
         Ok(())
     }
@@ -708,6 +797,7 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let desired = if uncertain { "uncertain" } else { "refused" };
+        let mut pending = Vec::new();
         for row in &a.rows {
             let (state, started) = exact(&tx, a, row)?;
             if state == desired {
@@ -716,11 +806,20 @@ impl Store {
             if state != "prepared" || (uncertain && !started) || (!uncertain && started) {
                 return Err(Error::forbidden());
             }
+            if let Some(mut item) = epochs::existing(&tx, &row.id)? {
+                item.observed_at = Some(crate::now());
+                item.state = desired;
+                pending.push(item);
+                continue;
+            }
             tx.execute(
                 "UPDATE native_media_credential_bindings SET state=?2,observed_at=?3 WHERE id=?1",
                 params![row.id, desired, crate::now()],
             )
             .map_err(|_| Error::storage())?;
+        }
+        if !pending.is_empty() {
+            return epochs::publish(self, tx, pending, || Ok(()));
         }
         tx.commit().map_err(|_| Error::storage())
     }
@@ -734,7 +833,7 @@ impl Store {
         self.require_runtime_owner()?;
         let selected = {
             let c = self.connection()?;
-            let mut query = c.prepare("SELECT n.id,o.owner_id,o.conversation_id FROM native_media_credential_bindings n JOIN operations o ON o.record_id=n.parent_record_id WHERE n.runtime_epoch!=?1 AND n.state='prepared' ORDER BY n.id LIMIT ?2").map_err(|_| Error::storage())?;
+            let mut query = c.prepare("SELECT n.id,o.owner_id,o.conversation_id FROM native_media_credential_bindings n JOIN current_native_operations o ON o.record_id=n.parent_record_id WHERE n.runtime_epoch!=?1 AND n.state='prepared' ORDER BY n.id LIMIT ?2").map_err(|_| Error::storage())?;
             let rows = query
                 .query_map(params![self.runtime_epoch(), limit], |row| {
                     Ok((
@@ -775,7 +874,7 @@ impl Store {
             // Recheck the exact selected ownership and still-foreign epoch under
             // this writer before changing a recovery row. A new row waits for a
             // later bounded page; it cannot borrow this footprint.
-            count += tx.execute("UPDATE native_media_credential_bindings SET state=CASE WHEN started=1 THEN 'uncertain' ELSE 'refused' END,observed_at=?2 WHERE id=?1 AND runtime_epoch!=?3 AND state='prepared' AND EXISTS(SELECT 1 FROM operations o WHERE o.record_id=native_media_credential_bindings.parent_record_id AND o.owner_id=?4 AND o.conversation_id IS ?5)",params![id,crate::now(),self.runtime_epoch(),identity,conversation]).map_err(|_| Error::storage())?;
+            count += tx.execute("UPDATE native_media_credential_bindings SET state=CASE WHEN started=1 THEN 'uncertain' ELSE 'refused' END,observed_at=?2 WHERE id=?1 AND runtime_epoch!=?3 AND state='prepared' AND EXISTS(SELECT 1 FROM current_native_operations o WHERE o.record_id=native_media_credential_bindings.parent_record_id AND o.owner_id=?4 AND o.conversation_id IS ?5)",params![id,crate::now(),self.runtime_epoch(),identity,conversation]).map_err(|_| Error::storage())?;
         }
         tx.commit().map_err(|_| Error::storage())?;
         Ok(count)

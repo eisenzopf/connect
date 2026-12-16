@@ -47,6 +47,48 @@ struct Receipt {
     issuer_credential_id: String,
     issued_at: i64,
 }
+fn recorded(
+    c: &Connection,
+    tenant: &str,
+    owner: &str,
+    issuer: &str,
+    request: &CredentialIssueRequest,
+    digest: &str,
+) -> Result<Option<Receipt>> {
+    use crate::operations::application;
+    use connect_protocol::provisioning::ProvisioningOutcome;
+    let Some(name) = application::find(c, tenant, owner, &request.operation_id)? else {
+        return Ok(None);
+    };
+    let original = application::get(c, &name)?.ok_or_else(Error::storage)?;
+    // The digest includes the exact issuing credential, target, expiry,
+    // requested operations and every recipient. A rotation is a new intent.
+    if original.command != "credential.issue"
+        || original.digest != digest
+        || original.receipt.is_some()
+    {
+        return Err(conflict());
+    }
+    let result = original.result.clone().ok_or_else(Error::storage)?;
+    let ProvisioningOutcome::Credential {
+        credential_id,
+        identity_id,
+        expires_at,
+        revoked: false,
+    } = serde_json::from_value(result).map_err(|_| Error::storage())?
+    else {
+        return Err(Error::storage());
+    };
+    if identity_id != request.identity_id || expires_at != request.expires_at {
+        return Err(conflict());
+    }
+    Ok(Some(Receipt {
+        credential_id,
+        issuer_credential_id: issuer.into(),
+        issued_at: original.at,
+    }))
+}
+
 fn conflict() -> Error {
     Error::new(
         "conflict",
@@ -116,7 +158,7 @@ pub(crate) fn insert(
     credential: &str,
     now: i64,
 ) -> Result<()> {
-    c.execute("INSERT INTO credentials(id,identity_id,verifier,operations,recipients,expires_at,issued_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,request.identity_id,crate::verifier(credential),serde_json::to_string(&request.operations).map_err(|_|Error::storage())?,serde_json::to_string(&request.recipients).map_err(|_|Error::storage())?,request.expires_at,now]).map_err(|_|Error::storage())?;
+    c.execute("INSERT INTO main.credentials(id,identity_id,verifier,operations,recipients,expires_at,issued_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,request.identity_id,crate::verifier(credential),serde_json::to_string(&request.operations).map_err(|_|Error::storage())?,serde_json::to_string(&request.recipients).map_err(|_|Error::storage())?,request.expires_at,now]).map_err(|_|Error::storage())?;
     Ok(())
 }
 impl Store {
@@ -149,10 +191,24 @@ impl Store {
             "identity_id":request.identity_id,"operations":request.operations,"recipients":request.recipients,
             "expires_at":request.expires_at,"issuer_credential_id":issuer}))?;
         let digest = hex::encode(Sha256::digest(intent.as_bytes()));
-        let saved:Option<(String,String,String,Option<String>,bool)>=tx.query_row(
-            "SELECT digest,command_type,state,result_json,tombstoned FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
-            params![tenant,actor.identity_id,request.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?;
-        let receipt = if let Some((old_digest, kind, state, result, tombstoned)) = saved {
+        let installed = crate::operations::application::installed(&tx).is_some();
+        let original = recorded(&tx, &tenant, &actor.identity_id, issuer, &request, &digest)?;
+        let saved: Option<(String, String, String, Option<String>, bool)> = if original.is_some() {
+            None
+        } else {
+            tx.query_row(
+                "SELECT digest,command_type,state,result_json,tombstoned FROM operations
+                 WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",
+                params![tenant, actor.identity_id, request.operation_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|_| Error::storage())?
+        };
+        let created = original.is_none() && saved.is_none();
+        let receipt = if let Some(original) = original {
+            original
+        } else if let Some((old_digest, kind, state, result, tombstoned)) = saved {
             if old_digest != digest || kind != "credential.issue" {
                 return Err(conflict());
             }
@@ -175,48 +231,20 @@ impl Store {
             }
             saved
         } else {
-            let count: u64 = tx
-                .query_row(
-                    "SELECT (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            if count >= self.limits.operation_receipts {
+            if !installed
+                && !crate::tasks::budget::receipts(&tx, self.limits.operation_receipts, 1)?
+            {
                 return Err(Error::new(
                     "capacity-exceeded",
                     "Credential issuance receipt capacity exhausted",
                 ));
             }
-            let receipt = Receipt {
+            Receipt {
                 credential_id: uuid::Uuid::new_v4().to_string(),
                 issuer_credential_id: issuer.into(),
                 issued_at: now,
-            };
-            let credential = token(
-                &tx,
-                &receipt.credential_id,
-                issuer,
-                &request.operation_id,
-                &intent,
-            )?;
-            insert(&tx, &receipt.credential_id, &request, &credential, now)?;
-            crate::operations::namespace::insert!(
-                tx,
-                "digest,command_type,intent_json,state,result_json,created_at,updated_at,expires_at",
-                "?5,'credential.issue',?6,'completed',?7,?8,?8,?9",
-                params![format!("opr_{}",uuid::Uuid::new_v4()),tenant,actor.identity_id,request.operation_id,digest,intent,serde_json::to_string(&receipt).map_err(|_|Error::storage())?,now,request.expires_at],
-            )?;
-            receipt
+            }
         };
-        let child = actor_from_connection_at(&tx, &receipt.credential_id, now)?;
-        let (issued_at, verifier): (i64, String) = tx
-            .query_row(
-                "SELECT issued_at,verifier FROM credentials WHERE id=?1",
-                [&receipt.credential_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|_| Error::storage())?;
         let credential = token(
             &tx,
             &receipt.credential_id,
@@ -224,6 +252,94 @@ impl Store {
             &request.operation_id,
             &intent,
         )?;
+        let digest_address = crate::verifier(&credential);
+        let grant = if installed && created {
+            crate::identity::grants::Issued::prepare(
+                &tx,
+                &receipt.credential_id,
+                &request.identity_id,
+                crate::Scope {
+                    operations: request.operations.clone(),
+                    recipients: request.recipients.clone(),
+                },
+                now,
+                request.expires_at,
+                &digest_address,
+            )?
+        } else {
+            None
+        };
+        let prior = if installed && !created {
+            crate::identity::grants::find(&tx, &receipt.credential_id)?
+        } else {
+            None
+        };
+        if created && grant.is_none() {
+            // Bootstrap credentials can precede allocation of durable principal keys.
+            insert(&tx, &receipt.credential_id, &request, &credential, now)?;
+            if !installed {
+                crate::operations::namespace::insert!(
+                    tx,
+                    "digest,command_type,intent_json,state,result_json,created_at,updated_at,expires_at",
+                    "?5,'credential.issue',?6,'completed',?7,?8,?8,?9",
+                    params![format!("opr_{}",uuid::Uuid::new_v4()),tenant,actor.identity_id,
+                        request.operation_id,digest,intent,
+                        serde_json::to_string(&receipt).map_err(|_|Error::storage())?,
+                        now,request.expires_at],
+                )?;
+            }
+        }
+        // A current direct child is required even for exact replay. Check
+        // issuance and verifier with the same row, excluding other grant types.
+        let (child, issued_at, verifier, installation_id, keys) = if let Some(g) =
+            grant.as_ref().or(prior.as_deref())
+        {
+            if g.enrollment.is_some()
+                || g.consent.is_some()
+                || !g.matches(&digest_address)
+                || g.tenant != tenant
+            {
+                return Err(Error::forbidden());
+            }
+            let meta = if created {
+                g.metadata(now)?
+            } else {
+                crate::identity::direct::Directory::admission(&tx, &receipt.credential_id, now)?
+                    .ok_or_else(Error::unauthorized)?
+            };
+            (
+                meta.actor,
+                meta.issued_at,
+                digest_address,
+                meta.installation_id,
+                meta.durable_keys,
+            )
+        } else {
+            let mut stmt = tx.prepare_cached(
+                "SELECT c.id,c.identity_id,c.operations,c.recipients,c.expires_at,c.issued_at,
+                        c.verifier,n.id,i.durable_tenant_k,i.durable_principal_k
+                 FROM credentials c JOIN identities i ON i.id=c.identity_id CROSS JOIN installation n
+                 WHERE c.id=?1 AND c.revoked=0 AND i.revoked=0 AND n.singleton=1
+                   AND NOT EXISTS(SELECT 1 FROM user_delegations u WHERE u.credential_id=c.id)
+                   AND NOT EXISTS(SELECT 1 FROM client_enrollments e WHERE e.credential_id=c.id)"
+            ).map_err(|_| Error::storage())?;
+            let mut rows = stmt
+                .query([&receipt.credential_id])
+                .map_err(|_| Error::storage())?;
+            let row = rows
+                .next()
+                .map_err(|_| Error::storage())?
+                .ok_or_else(Error::unauthorized)?;
+            (
+                crate::identity::lookup::actor(row, now)?,
+                row.get::<_, i64>(5).map_err(|_| Error::storage())?,
+                row.get::<_, String>(6).map_err(|_| Error::storage())?,
+                row.get::<_, String>(7).map_err(|_| Error::storage())?,
+                row.get::<_, Option<i64>>(8)
+                    .map_err(|_| Error::storage())?
+                    .zip(row.get::<_, Option<i64>>(9).map_err(|_| Error::storage())?),
+            )
+        };
         if child.identity_id != request.identity_id
             || child.scope.operations != request.operations
             || child.scope.recipients != request.recipients
@@ -236,17 +352,41 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let installation_id: String = crate::authority_facts::one(
-            &tx,
-            "SELECT id FROM installation WHERE singleton=1",
-            rusqlite::params![],
-            |r| r.get(0),
-        )?;
         let until = actor.expires_at.min(child.expires_at);
         if until <= crate::now() {
             return Err(Error::unauthorized());
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        if installed && created {
+            crate::provisioning::journal::issue(
+                self,
+                tx,
+                &actor,
+                &tenant,
+                &request,
+                &digest,
+                &receipt.credential_id,
+                issued_at,
+                grant,
+            )?;
+        } else {
+            tx.commit().map_err(|_| Error::storage())?;
+        }
+        if installed && created {
+            crate::identity::direct::Directory::publish(
+                self,
+                &c,
+                &verifier,
+                crate::CredentialMetadata {
+                    actor: child,
+                    tenant_id: tenant,
+                    installation_id: installation_id.clone(),
+                    issued_at,
+                    durable_keys: keys,
+                    user_authorization: None,
+                    enrollment: None,
+                },
+            )?;
+        }
         Ok(IssuedScopedCredential {
             outcome: CredentialIssueOutcome {
                 operation_id: request.operation_id,

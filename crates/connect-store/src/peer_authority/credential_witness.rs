@@ -298,3 +298,21 @@ pub(crate) fn gateway(
         )?
         .ok_or_else(Error::forbidden)
 }
+
+pub(crate) fn issued_key(
+    owner: &Arc<InstallationOwnership>,
+    credential: &str,
+    id: &str,
+    device: &str,
+    identity: &str,
+    until: i64,
+) -> Result<RuntimeCredentialWitness> {
+    let mut sources = Sources::default();
+    sources.add("credential", credential);
+    sources.add("signed-credential", credential);
+    sources.add("identity", identity);
+    sources.add("signed-principal", identity);
+    sources.add("signing-key", id);
+    sources.add("device", device);
+    sources.pin(owner, until)?.ok_or_else(Error::forbidden)
+}

@@ -284,7 +284,7 @@ impl NativeHandoffSelection {
             source.runtime_connection_id(),
         )?;
         for s in &self.sources {
-            let quarantine:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2)",params![s.connection_id(),ctx.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let quarantine:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2)",params![s.connection_id(),ctx.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
             if quarantine || previous.contains(s.runtime_connection_id()) {
                 required_receivers.insert(s.connection_id());
             }
@@ -297,7 +297,7 @@ impl NativeHandoffSelection {
             return Err(Error::forbidden());
         }
         for receiver in &self.sources {
-            let revision:u64=crate::authority_facts::one(c, "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1 AND generation=?2", params![receiver.connection_id(),receiver.generation()], |r|r.get(0))?;
+            let revision:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![receiver.connection_id(),receiver.generation()], |r|r.get(0))?;
             if revision >= 9_007_199_254_740_990
                 || revisions
                     .get(receiver.runtime_connection_id())
@@ -507,7 +507,7 @@ fn resolve_in(
             if foreign {
                 return Err(Error::forbidden());
             }
-            let held_elsewhere: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN native_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id IS NOT ?2 AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![source.connection_id(),context.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let held_elsewhere: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state IN ('prepared','submitting','confirmed','unknown') LEFT JOIN confirmed_private_lifetimes l ON l.operation_record_id=n.operation_record_id WHERE json_extract(n.selection_json,'$.remote.connection_id')=?1 AND n.operation_record_id IS NOT ?2 AND l.restored_at IS NULL AND NOT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects re ON re.id=r.effect_id AND re.state='confirmed' WHERE r.consultation_record_id=n.operation_record_id AND r.applied_json IS NOT NULL))",params![source.connection_id(),context.consultation_record_id],|r|r.get(0)).map_err(|_|Error::storage())?;
             if held_elsewhere {
                 return Err(Error::forbidden());
             }
@@ -522,7 +522,7 @@ fn resolve_in(
         )?;
         let candidate_context: Option<String> = c
             .query_row(
-                "SELECT operation_record_id FROM native_consultation_legs WHERE connection_id=?1",
+                "SELECT operation_record_id FROM issued_native_consultation_legs WHERE connection_id=?1",
                 [source.connection_id()],
                 |r| r.get(0),
             )

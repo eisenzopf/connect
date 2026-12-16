@@ -119,7 +119,7 @@ fn submitted_current(c: &Connection, submitted: &TelephoneReplacementSubmitted) 
     }
     allocated_current_from_submission(c, submitted)?;
     let exact: bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='start' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.state='confirmed' AND e.observation_json=?5 AND e.correlation_key=?6 AND e.attempt=1 AND e.submission_generation=1)",
+        "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN current_native_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='start' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json=?4 AND e.state='confirmed' AND e.observation_json=?5 AND e.correlation_key=?6 AND e.attempt=1 AND e.submission_generation=1)",
         params![a.prepared.record,a.attempt,a.effect,submitted.observation,a.descriptor,a.allocated.as_ref().ok_or_else(Error::forbidden)?.call_id()], |r|r.get(0),
     ).map_err(|_| Error::storage())?;
     if !exact {
@@ -137,7 +137,7 @@ fn allocated_current_from_submission(
         .as_ref()
         .ok_or_else(Error::forbidden)?;
     let a = &allocated.attempt;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.observation_json=?4 AND e.state='confirmed' AND e.observation_json=?5)",params![a.prepared.record,a.attempt,a.effect,allocated.observation,a.descriptor],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN current_native_effects e ON e.id=s.effect_id WHERE s.operation_record_id=?1 AND s.phase='allocate' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.observation_json=?4 AND e.state='confirmed' AND e.observation_json=?5)",params![a.prepared.record,a.attempt,a.effect,allocated.observation,a.descriptor],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !exact {
         return Err(Error::forbidden());
     }
@@ -571,7 +571,7 @@ impl Store {
         let read =
             self.telephone_media_read_in(&c, attempt.origin.clone(), held, attempt.expires_at)?;
         read.requires_resources_attempt(&attempt)?;
-        let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_resources r JOIN operation_effects e ON e.id=r.effect_id WHERE r.operation_record_id=?1 AND r.runtime_epoch=?2 AND r.attempt_id=?3 AND r.effect_id=?4 AND r.descriptor_json=?5 AND r.observation_json IS NULL AND e.state='submitting' AND e.observation_json=?5 AND e.attempt=1 AND e.submission_generation=1)", params![p.record,p.runtime,attempt.attempt,attempt.effect,attempt.descriptor], |r| r.get(0)).map_err(|_|Error::storage())?;
+        let exact: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM telephone_replacement_resources r JOIN current_native_effects e ON e.id=r.effect_id WHERE r.operation_record_id=?1 AND r.runtime_epoch=?2 AND r.attempt_id=?3 AND r.effect_id=?4 AND r.descriptor_json=?5 AND r.observation_json IS NULL AND e.state='submitting' AND e.observation_json=?5 AND e.attempt=1 AND e.submission_generation=1)", params![p.record,p.runtime,attempt.attempt,attempt.effect,attempt.descriptor], |r| r.get(0)).map_err(|_|Error::storage())?;
         if !exact
             || read.source().source().accepted_capabilities() != &attempt.accepted
             || read
@@ -602,7 +602,7 @@ impl Store {
             .map_err(|_| Error::storage())?;
         let row = rows::by_record(&tx, &p.record)?;
         admission::require_row(self, &held, &row)?;
-        let old:Option<(Option<String>,String)>=tx.query_row("SELECT r.observation_json,e.state FROM telephone_replacement_resources r JOIN operation_effects e ON e.id=r.effect_id WHERE r.operation_record_id=?1 AND r.runtime_epoch=?2 AND r.attempt_id=?3 AND r.effect_id=?4 AND r.descriptor_json=?5 AND e.observation_json=?5 AND e.attempt=1 AND e.submission_generation=1",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let old:Option<(Option<String>,String)>=tx.query_row("SELECT r.observation_json,e.state FROM telephone_replacement_resources r JOIN current_native_effects e ON e.id=r.effect_id WHERE r.operation_record_id=?1 AND r.runtime_epoch=?2 AND r.attempt_id=?3 AND r.effect_id=?4 AND r.descriptor_json=?5 AND e.observation_json=?5 AND e.attempt=1 AND e.submission_generation=1",params![p.record,p.runtime,a.attempt,a.effect,a.descriptor],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
         let (old, state) = old.ok_or_else(Error::forbidden)?;
         use crate::authority_writer_boundary::phase_ledger::{Key, Stage};
         let recorded_at = crate::now();

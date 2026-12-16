@@ -12,10 +12,10 @@
     "contracts/connect-events.md:11",
     "crates/connect-durable/migrations/013_session_journal.sql:4",
     "crates/connect-durable/migrations/013_session_journal.sql:40",
-    "crates/connect-durable/src/session_journal.rs:493",
-    "crates/connect-durable/src/session_journal.rs:559",
-    "crates/connect-durable/src/session_journal.rs:770",
-    "crates/connect-durable/src/session_journal.rs:833"
+    "crates/connect-durable/src/session_journal.rs:617",
+    "crates/connect-durable/src/session_journal.rs:683",
+    "crates/connect-durable/src/session_journal.rs:926",
+    "crates/connect-durable/src/session_journal.rs:991"
   ],
   "flows": {
     "invite": {
@@ -118,8 +118,8 @@
         "contracts/sdk-gate-6-api.json:566",
         "orchestration/connect.yaml:5965",
         "orchestration/connect.yaml:5996",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:560",
-        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:170",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:568",
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:182",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:68",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:110"
       ],
@@ -167,7 +167,7 @@
         "orchestration/connect.yaml:5356",
         "orchestration/connect.yaml:5537",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:587"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:594"
       ],
       "variants": [
         {
@@ -528,8 +528,8 @@
         "contracts/device-replacement.md:911",
         "orchestration/connect.yaml:4232",
         "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
-        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:975",
-        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1574"
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:981",
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1583"
       ],
       "variants": [
         {
@@ -1143,9 +1143,9 @@
         "orchestration/connect.yaml:5845",
         "contracts/native-signals-profile.md:475",
         "contracts/native-signals-profile.md:500",
-        "crates/connect-store/src/session_signal.rs:346",
-        "crates/connect-store/src/session_signal.rs:534",
-        "crates/connect-store/src/session_signal.rs:581"
+        "crates/connect-store/src/session_signal.rs:347",
+        "crates/connect-store/src/session_signal.rs:535",
+        "crates/connect-store/src/session_signal.rs:582"
       ],
       "variants": [
         {

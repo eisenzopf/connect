@@ -1,0 +1,558 @@
+//! An installation cursor counts ordinary and durable facts in commit order.
+//! Only the source address is durable. Resolve current viewers and intersect
+//! the exact recipient appearances before projecting content into a model.
+use super::*;
+use crate::{audience, messages::journal::providers::context_messages};
+use connect_protocol::{
+    events::{JournalData, RecordAvailability},
+    membership::{ContentKind, MemberView},
+};
+
+fn storage<T>(_: T) -> Error {
+    Error::storage()
+}
+
+struct Scope<'a> {
+    actor: &'a Actor,
+    delegate: Option<&'a Actor>,
+    peer: Option<&'a str>,
+    current: MemberView,
+    listeners: Vec<MemberView>,
+    private: Option<&'a str>,
+}
+impl<'a> Scope<'a> {
+    fn capture(
+        c: &Connection,
+        actor: &'a Actor,
+        cid: &str,
+        peer: Option<&'a str>,
+        delegate: Option<&'a Actor>,
+        private: Option<&'a str>,
+        audience: Option<&[(String, String, u64)]>,
+    ) -> Result<Self> {
+        let current = audience::member(c, &actor.identity_id, cid, true)?;
+        let mut listeners = Vec::new();
+        for (who, pid, epoch) in audience.unwrap_or_default() {
+            let listener = audience::member(c, who, cid, true)?;
+            if listener.participant_id != *pid || listener.membership_epoch != *epoch {
+                return Err(Error::forbidden());
+            }
+            listeners.push(listener);
+        }
+        for identity in peer
+            .into_iter()
+            .chain(delegate.map(|a| a.identity_id.as_str()))
+        {
+            if !listeners.iter().any(|m| m.identity_id == identity) {
+                listeners.push(audience::member(c, identity, cid, true)?);
+            }
+        }
+        if let Some(record) = private {
+            let raw:String=c.query_row("SELECT l.audience_json FROM issued_native_consultation_legs l
+                JOIN private_execution_operations o ON o.record_id=l.operation_record_id
+                WHERE l.operation_record_id=?1 AND o.conversation_id=?2 AND
+                ((o.state IN ('accepted','preparing','ready','committing') AND connect_topology_at_v1(o.record_id) IS NULL)
+                OR (connect_topology_at_v1(o.record_id) IS NOT NULL AND EXISTS(SELECT 1 FROM confirmed_private_lifetimes t
+                    WHERE t.operation_record_id=o.record_id AND t.restored_at IS NULL)))",params![record,cid],|r|r.get(0))
+                .map_err(|_|Error::forbidden())?;
+            let pair: Vec<(String, String, u64)> = serde_json::from_str(&raw).map_err(storage)?;
+            if pair.len() != 2 || pair[0].0 == pair[1].0 {
+                return Err(Error::forbidden());
+            }
+            for (who, pid, epoch) in pair {
+                let m = audience::member(c, &who, cid, true)?;
+                if m.participant_id != pid || m.membership_epoch != epoch {
+                    return Err(Error::forbidden());
+                }
+                if !listeners.iter().any(|v| v.identity_id == who) {
+                    listeners.push(m)
+                }
+            }
+        }
+        Ok(Self {
+            actor,
+            delegate,
+            peer,
+            current,
+            listeners,
+            private,
+        })
+    }
+    fn visible(&self, c: &Connection, kind: ContentKind, id: &str) -> Result<bool> {
+        let cid = &self.current.conversation_id;
+        if !audience::visible(c, self.actor, cid, kind, id)? {
+            return Ok(false);
+        }
+        if let Some(delegate) = self.delegate {
+            if !audience::visible(c, delegate, cid, kind, id)? {
+                return Ok(false);
+            }
+        }
+        for listener in &self.listeners {
+            if !audience::visible_to_identity(c, &listener.identity_id, cid, kind, id)? {
+                return Ok(false);
+            }
+        }
+        if !self.listeners.is_empty() && self.private.is_none() {
+            let restricted: bool = c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM private_content_sources
+                WHERE kind=?1 AND source_id=?2 AND conversation_id=?3)",
+                    params![kind.as_str(), id, cid],
+                    |r| r.get(0),
+                )
+                .map_err(storage)?;
+            if restricted {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+enum Source {
+    Message(String),
+    Record(String),
+    Snapshot(ContentKind, String, String),
+}
+impl Source {
+    fn id(&self) -> (ContentKind, &str) {
+        match self {
+            Self::Message(id) => (ContentKind::Message, id),
+            Self::Record(id) => (ContentKind::Record, id),
+            Self::Snapshot(k, id, _) => (*k, id),
+        }
+    }
+}
+struct Candidate {
+    rank: u64,
+    kind: String,
+    source: Source,
+}
+
+fn metadata(
+    c: &Connection,
+    scope: &Scope<'_>,
+    first: i64,
+    last: i64,
+    limit: usize,
+    exact: Option<(&str, &str)>,
+) -> Result<(u64, Vec<Candidate>)> {
+    let mut total = 0;
+    let mut selected = Vec::new();
+    let cid = &scope.current.conversation_id;
+    let records =
+        scope.actor.permits("record_get") && scope.delegate.is_none_or(|d| d.permits("record_get"));
+    let mut q = c
+        .prepare_cached(concat!(
+            crate::events::addressed!(),
+            "AND d.projection=1 AND d.seq BETWEEN ?4 AND ?5
+         AND (f.subject_kind IN (23,30) OR (?6 AND f.subject_kind IN (29,33))
+           OR (?7 AND f.subject_kind IN (7,8,41,42,44))) ORDER BY d.seq DESC"
+        ))
+        .map_err(storage)?;
+    let mut rows = q
+        .query(params![
+            scope.actor.identity_id,
+            cid,
+            scope.current.membership_epoch,
+            first,
+            last,
+            records,
+            scope.actor.permits("session_get")
+        ])
+        .map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let Some(event) = crate::events::context_event(c, scope.actor, &scope.current, row)? else {
+            continue;
+        };
+        let source = match event.data {
+            JournalData::Message(v) => Source::Message(v.id),
+            JournalData::Artifact(v) => Source::Snapshot(
+                ContentKind::Artifact,
+                v.id.clone(),
+                serde_json::to_string(&v).map_err(storage)?,
+            ),
+            JournalData::Session(v) => Source::Snapshot(
+                ContentKind::Session,
+                v.id.clone(),
+                serde_json::to_string(&v).map_err(storage)?,
+            ),
+            JournalData::SessionControl(v) => Source::Snapshot(
+                ContentKind::Session,
+                v.id.clone(),
+                serde_json::to_string(&v).map_err(storage)?,
+            ),
+            JournalData::SessionEnded(v) if event.kind == "session_control" => Source::Snapshot(
+                ContentKind::Session,
+                v.session.id.clone(),
+                serde_json::to_string(&v.session).map_err(storage)?,
+            ),
+            JournalData::Record(RecordAvailability::Ready { uuid, .. }) if records => {
+                Source::Record(uuid)
+            }
+            JournalData::Changed {
+                resource_kind: Some(kind),
+                resource_id: Some(id),
+            } if records && event.kind == "record_history_shared" && kind == "record" => {
+                Source::Record(id)
+            }
+            _ => continue,
+        };
+        let (kind, id) = source.id();
+        if exact.is_some_and(|(evt, source)| event.event_id != evt || id != source) {
+            continue;
+        }
+        if !scope.visible(c, kind, id)? {
+            continue;
+        }
+        total += 1;
+        if selected.len() < limit {
+            selected.push(Candidate {
+                rank: row.get(6).map_err(storage)?,
+                kind: event.kind,
+                source,
+            })
+        }
+        if exact.is_some() {
+            break;
+        }
+    }
+    Ok((total, selected))
+}
+
+fn project(
+    store: &Store,
+    c: &Connection,
+    scope: &Scope<'_>,
+    candidate: Candidate,
+    budget: &mut usize,
+) -> Result<ContextItem> {
+    let cid = &scope.current.conversation_id;
+    let mut record = None;
+    let (source_id, actor_id, body) = match candidate.source {
+        Source::Message(id) => {
+            let message =
+                crate::messages::project(c, scope.actor, cid, &id, scope.peer, scope.delegate)?;
+            let body = crate::messages::context_body(&message)?;
+            (id, message.sender, body)
+        }
+        Source::Snapshot(kind, id, body) => {
+            let owner = audience::source_owner(c, cid, kind, &id)?.ok_or_else(Error::forbidden)?;
+            (id, owner, body)
+        }
+        Source::Record(id) => {
+            let addresses: Vec<_> = scope
+                .listeners
+                .iter()
+                .map(|m| {
+                    (
+                        m.identity_id.clone(),
+                        m.participant_id.clone(),
+                        m.membership_epoch,
+                    )
+                })
+                .collect();
+            let selected = crate::records::context::select(
+                store,
+                c,
+                scope.actor,
+                cid,
+                &id,
+                scope.delegate,
+                (!addresses.is_empty()).then_some(addresses.as_slice()),
+                budget,
+            )?;
+            record = Some(selected.reference);
+            (id, selected.owner, selected.body)
+        }
+    };
+    Ok(ContextItem {
+        sequence: candidate.rank,
+        kind: candidate.kind,
+        source_id,
+        actor_id,
+        body,
+        record,
+    })
+}
+
+fn ordinary_through(c: &Connection, rank: u64) -> Result<u64> {
+    let rows: u64 = c
+        .query_row(
+            "SELECT coalesce((SELECT seq FROM durable_journal_facts WHERE seq+ordinary_anchor<=?1
+        ORDER BY seq+ordinary_anchor DESC LIMIT 1),0)",
+            [rank],
+            |r| r.get(0),
+        )
+        .map_err(storage)?;
+    rank.checked_sub(rows).ok_or_else(Error::storage)
+}
+
+fn lift(c: &Connection, view: &mut ContextView) -> Result<()> {
+    if view.watermark == 0 {
+        return Ok(());
+    }
+    let mut seq: Vec<_> = view.items.iter().map(|v| v.sequence).collect();
+    seq.push(view.watermark);
+    let mut q=c.prepare_cached("SELECT a.value+coalesce((SELECT seq FROM durable_journal_facts WHERE ordinary_anchor<a.value
+        ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0) FROM json_each(?1) a ORDER BY a.key").map_err(storage)?;
+    let mut rows = q
+        .query([serde_json::to_string(&seq).map_err(storage)?])
+        .map_err(storage)?;
+    for item in &mut view.items {
+        item.sequence = rows
+            .next()
+            .map_err(storage)?
+            .ok_or_else(Error::storage)?
+            .get(0)
+            .map_err(storage)?;
+    }
+    view.watermark = rows
+        .next()
+        .map_err(storage)?
+        .ok_or_else(Error::storage)?
+        .get(0)
+        .map_err(storage)?;
+    Ok(())
+}
+
+pub(super) fn view(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    limit: u32,
+    peer: Option<&str>,
+    delegate: Option<&Actor>,
+    through: Option<u64>,
+    private: Option<&str>,
+    listeners: Option<&[(String, String, u64)]>,
+) -> Result<ContextView> {
+    let ordinary = through.map(|n| ordinary_through(c, n)).transpose()?;
+    let mut view = ordinary_view(
+        store, c, actor, cid, limit, peer, delegate, ordinary, private, listeners,
+    )?;
+    if delegate.is_some_and(|d| !d.permits("context_view")) || through == Some(0) {
+        return Ok(view);
+    }
+    let scope = Scope::capture(c, actor, cid, peer, delegate, private, listeners)?;
+    lift(c, &mut view)?;
+    let last = match (through, ordinary) {
+        (Some(rank), Some(old)) => i64::try_from(rank - old).map_err(storage)?,
+        _ => i64::MAX,
+    };
+    if last == 0 {
+        return Ok(view);
+    }
+    let take = (limit as usize).max(1);
+    let (messages, ids) = context_messages(
+        c,
+        actor,
+        delegate,
+        &scope.current,
+        &scope.listeners,
+        scope.private,
+        1,
+        last,
+        take,
+    )?;
+    let (other, mut candidates) = metadata(c, &scope, 1, last, take, None)?;
+    let total = view.items.len() as u64 + view.omitted + messages + other;
+    candidates.extend(ids.into_iter().map(|(rank, id)| Candidate {
+        rank,
+        kind: "message".into(),
+        source: Source::Message(id),
+    }));
+    candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.rank));
+    let mut budget = 32 * 1024 * 1024;
+    if let Some(first) = candidates.first() {
+        view.watermark = view.watermark.max(first.rank)
+    }
+    let mut bytes = 0;
+    for item in candidates.into_iter().take(limit as usize) {
+        let rank = item.rank;
+        let selected = match project(store, c, &scope, item, &mut budget) {
+            Ok(projected) => projected,
+            Err(e) if e.code == "forbidden" => continue,
+            Err(e) if e.code == "capacity-exceeded" => {
+                view.items.retain(|v| v.sequence > rank);
+                break;
+            }
+            Err(e) => return Err(e),
+        };
+        bytes += selected.body.len();
+        if bytes > MAX_CONTEXT_BYTES {
+            view.items.retain(|v| v.sequence > rank);
+            break;
+        }
+        view.items.push(selected);
+    }
+    finish(&mut view, total, limit)?;
+    Ok(view)
+}
+fn finish(view: &mut ContextView, total: u64, limit: u32) -> Result<()> {
+    view.items
+        .sort_unstable_by_key(|i| std::cmp::Reverse(i.sequence));
+    let mut bytes = 0;
+    let mut count = 0;
+    for item in view.items.iter().take(limit as usize) {
+        bytes += item.kind.len()
+            + item.source_id.len()
+            + item.actor_id.len()
+            + item.body.len()
+            + 8
+            + item
+                .record
+                .as_ref()
+                .map(serde_json::to_vec)
+                .transpose()
+                .map_err(storage)?
+                .map_or(0, |v| v.len());
+        if bytes > MAX_CONTEXT_BYTES {
+            break;
+        }
+        count += 1;
+    }
+    view.items.truncate(count);
+    view.items.reverse();
+    view.omitted = total.saturating_sub(view.items.len() as u64);
+    Ok(())
+}
+
+/// Return only ordinary sequence numbers for the legacy source check. A
+/// durable rank is never offered to the ordinary journal, even on denial.
+pub(super) fn authorize(
+    c: &Connection,
+    actor: &Actor,
+    peer: &str,
+    delegate: Option<&Actor>,
+    cid: &str,
+    sequences: &[u64],
+    private: Option<&str>,
+) -> Result<Vec<u64>> {
+    if let Some(d) = delegate {
+        d.require("context_view")?
+    }
+    let scope = Scope::capture(c, actor, cid, Some(peer), delegate, private, None)?;
+    let mut ordinary = Vec::new();
+    let mut q=c.prepare_cached("SELECT a.value,coalesce(f.seq,0),f.ordinary_anchor,f.subject_kind
+        FROM json_each(?1) a LEFT JOIN durable_journal_facts f ON f.seq=(SELECT seq FROM durable_journal_facts
+            WHERE seq+ordinary_anchor<=a.value ORDER BY seq+ordinary_anchor DESC LIMIT 1)").map_err(storage)?;
+    let mut rows = q
+        .query([serde_json::to_string(sequences).map_err(storage)?])
+        .map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let rank: i64 = row.get(0).map_err(storage)?;
+        let seq: i64 = row.get(1).map_err(storage)?;
+        if rank < 1 {
+            return Err(Error::forbidden());
+        }
+        if seq == 0 || seq + row.get::<_, i64>(2).map_err(storage)? != rank {
+            ordinary.push((rank - seq) as u64);
+            continue;
+        }
+        let ok = if row.get::<_, i64>(3).map_err(storage)? == 21 {
+            !context_messages(
+                c,
+                actor,
+                delegate,
+                &scope.current,
+                &scope.listeners,
+                scope.private,
+                seq,
+                seq,
+                1,
+            )?
+            .1
+            .is_empty()
+        } else {
+            !metadata(c, &scope, seq, seq, 1, None)?.1.is_empty()
+        };
+        if !ok {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok(ordinary)
+}
+
+/// Resolve the exact task proof. A bare resource ID can name several
+/// revisions or a grant and cannot identify the recalled event alone.
+pub(crate) fn task_rank(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    event: &str,
+    id: &str,
+) -> Result<u64> {
+    use rusqlite::OptionalExtension;
+    let current = crate::messages::journal::index(c).is_some();
+    if current {
+        let member = audience::member(c, &actor.identity_id, cid, true)?;
+        if let Some(rank) =
+            crate::messages::journal::providers::task_message_rank(c, &member, event, id)?
+        {
+            return Ok(rank);
+        }
+    }
+    let old:Option<u64>=c.query_row("SELECT sequence FROM visible_journal WHERE id=?1 AND recipient=?2 AND conversation_id=?3 AND source_id=?4",
+        params![event,actor.identity_id,cid,id],|r|r.get(0)).optional().map_err(storage)?;
+    if let Some(sequence) = old {
+        if !current {
+            return Ok(sequence);
+        }
+        return c
+            .query_row(
+                "SELECT ?1+coalesce((SELECT seq FROM durable_journal_facts WHERE ordinary_anchor<?1
+            ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0)",
+                [sequence],
+                |r| r.get(0),
+            )
+            .map_err(storage);
+    }
+    if !current {
+        return Err(Error::forbidden());
+    }
+    let scope = Scope::capture(c, actor, cid, None, None, None, None)?;
+    metadata(c, &scope, 1, i64::MAX, 1, Some((event, id)))?
+        .1
+        .first()
+        .map(|v| v.rank)
+        .ok_or_else(Error::forbidden)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(n: u64) -> ContextItem {
+        ContextItem {
+            sequence: n,
+            kind: "message".into(),
+            source_id: n.to_string(),
+            actor_id: "actor".into(),
+            body: "x".into(),
+            record: None,
+        }
+    }
+    #[test]
+    fn apply_one_newest_first_budget_across_ordinary_and_durable_sources() {
+        let mut v = ContextView {
+            conversation_id: "c".into(),
+            watermark: 7,
+            items: vec![sample(2), sample(7), sample(5)],
+            omitted: 0,
+            deliveries: vec![],
+            deliveries_omitted: 0,
+        };
+        finish(&mut v, 5, 2).unwrap();
+        assert_eq!(
+            v.items.iter().map(|i| i.sequence).collect::<Vec<_>>(),
+            [5, 7]
+        );
+        assert_eq!(v.omitted, 3);
+        v.items[1].body = "x".repeat(MAX_CONTEXT_BYTES);
+        finish(&mut v, 5, 2).unwrap();
+        assert!(v.items.is_empty());
+        assert_eq!(v.omitted, 5);
+    }
+}

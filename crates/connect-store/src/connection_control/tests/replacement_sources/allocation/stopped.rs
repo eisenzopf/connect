@@ -92,21 +92,15 @@ fn allocation_only_stop_preserves_the_original_sibling_media_generation() {
 fn allocation_only_stop_rolls_back_before_a_required_departure_writer() {
     let (f, allocation, gone, sources) = allocated_scene();
     let departing = &sources[1];
+    let appearance =
+        crate::connection_control::tests::replacement_sources::appearance::Appearance::new(
+            &f.store, departing, true,
+        );
     {
         let writer = f.controlled_conversation_writer(0);
         let mut c = f.store.connection_with_authority(&writer).unwrap();
         let tx = c.transaction().unwrap();
-        crate::session_participant_lifecycle::observed_join(
-            &tx,
-            &f.store,
-            departing.conversation_id(),
-            departing.session_id(),
-            departing.participant_id(),
-            departing.membership_epoch(),
-            departing.connection_id(),
-            crate::now() * 1000,
-        )
-        .unwrap();
+        assert!(appearance.active());
         assert_eq!(
             tx.execute(
                 "UPDATE connections SET state='retired' WHERE id=?1",
@@ -130,26 +124,16 @@ fn allocation_only_stop_rolls_back_before_a_required_departure_writer() {
     assert!(held.current());
     drop(held);
 
+    assert!(
+        appearance.active(),
+        "a refused writer must leave the previous appearance intact"
+    );
     let settled = f
         .store
         .record_native_replacement_allocation_stopped(&allocation, &gone)
         .unwrap();
     assert_eq!(settled.state, OperationState::Failed);
     assert_eq!(settled.effects.len(), 2);
-    let state: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT state FROM session_connected_presence
-         WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",
-            rusqlite::params![
-                departing.session_id(),
-                departing.participant_id(),
-                departing.membership_epoch()
-            ],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "left");
+    appearance.retire(&f.store, departing);
+    assert!(!appearance.active());
 }

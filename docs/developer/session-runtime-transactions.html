@@ -44,12 +44,107 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
 </tbody></table></div></details>
 <section><h2>Transaction explorer</h2><p id="inventory"></p><div id="tabs" class="bar"></div><div class="bar"><select id="which" aria-label="Filter by transaction"></select><input id="q" type="search" aria-label="Search names and sources" placeholder="Search session.invite, CO-R008, route or method"><button id="clear">Reset</button></div>
 <p class="sub" id="count" aria-live="polite"></p><div id="entries"></div></section>
+<details id="field-map"><summary>ALIGN-037 · SDK and HTTP fields</summary>
+<p>Follow a field to its contract pointer, producers, decoders and source assertions. The tests exercise the original value and a malformed input. The checks below describe source coverage. Runtime qualification requires separate results.</p>
+<div id="sdk-fields"></div>
+<p><a href="connect-contract-master.html">Browse HTTP and JSON Schema properties and variants</a> by searching for <code>Field/</code>. A route links only to schemas it references. A boundary with no registered route carries no dispatch claim. The <a href="../../scripts/check-application-http-schema.py">application codec checks</a> also challenge the fields present in the dispatch samples. Untested optional fields and response branches retain structural coverage only.</p>
+</details>
 <details id="measure"><summary>Measured SQLite cost by recipient count</summary><h3>Ordered worker</h3><p>The <a href="../../crates/connect-durable/tests/session_journal.rs">writer test</a> submits one immediate fact with a synthetic 192-byte body per commit on a disposable WAL file using FULL synchronization. Each size has one timed call after warm-up. The timer covers queuing through completion. Each call issued two transaction controls. The worker meter counts all data statements and records a progress callback every SQLite VM instruction. It does not report triggers separately.</p><div id="worker" class="scroll"></div>
 <h3>Direct SQL</h3><p>The <a href="../../crates/connect-durable/tests/session_journal_design.rs">direct SQL fixture</a> uses the journal schema in a disposable WAL file on the Mac, FULL synchronization and a synthetic 192-byte payload. It times nine writes after warm-up per size, including BEGIN IMMEDIATE and COMMIT. SQLite statement counters report VM steps. Each commit issued two control statements, with zero reads, trigger invocations or trigger body statements.</p><div id="cost" class="scroll"></div>
 <p class="sub">More recipients increase row and index work even when the statement count stays fixed. The 4,096-row stress case does not change Session admission limits. Progress callbacks in the host trace use a different counter from the statement VM steps in the direct SQL fixture.</p></details>
 <details><summary>Transport boundaries and refused selectors</summary><div id="limits"></div></details>
 <footer><p>Source inventory and design targets · <a href="../../orchestration/connect.yaml">Executable YAML v3</a> · <a href="session-runtime-migration-plan.html#current">Migration plan</a> · <a href="runtime-boundary-exceptions.md">Remaining exceptions</a></p></footer></main>
 <script type="application/json" id="map">{
+ "nonwire": {
+  "session_snapshot": {
+   "fields": [
+    "id",
+    "conversation_id",
+    "state",
+    "media",
+    "intent",
+    "capabilities_offer",
+    "codec_preferences",
+    "is_main",
+    "revision",
+    "topology_revision",
+    "created_at",
+    "updated_at",
+    "ended_reason"
+   ],
+   "assertions": [
+    [
+     "crates/connect-client/src/sdk/sessions.rs",
+     "fn every_session_snapshot_field_has_a_type_counterexample("
+    ],
+    [
+     "sdk/tests/test_python_sessions.py",
+     "def test_every_session_snapshot_field_has_a_type_counterexample("
+    ],
+    [
+     "sdk/tests/node_sessions.test.mjs",
+     "every Session snapshot field has a type counterexample in the managed decoder"
+    ],
+    [
+     "sdk/tests/browser_sdk.test.mjs",
+     "every Session snapshot field has a type counterexample in the browser and event decoders"
+    ]
+   ]
+  },
+  "saved_reference": {
+   "fields": [
+    "schema",
+    "operation_id",
+    "command",
+    "scope"
+   ],
+   "scope_fields": [
+    "conversation_id",
+    "session_id",
+    "connection_id"
+   ],
+   "assertions": [
+    [
+     "crates/connect-client/src/sdk/operation.rs",
+     "fn all_24_mutation_descriptors_enforce_command_and_continuation_provenance_before_io("
+    ],
+    [
+     "sdk/tests/test_python_movements.py",
+     "def test_all_24_mutation_descriptors_enforce_command_and_continuation_provenance_before_io("
+    ],
+    [
+     "sdk/tests/check_continuations.mjs",
+     "function checkReferenceCommands("
+    ]
+   ]
+  },
+  "session_codec_reconciliation": {
+   "fields": [
+    "kind",
+    "record_id",
+    "policy_operation_id",
+    "policy_revision"
+   ],
+   "assertions": [
+    [
+     "crates/connect-client/src/sdk/codec_reconciliation.rs",
+     "fn codec_policy_issues_a_distinct_portable_session_operation("
+    ],
+    [
+     "sdk/tests/test_python_sessions.py",
+     "def test_codec_rejects_crossed_references_and_changed_aggregate_evidence("
+    ],
+    [
+     "sdk/tests/node_sessions.test.mjs",
+     "...Object.keys(saved.continuation).map(k=>({...saved.continuation,[k]:null}))"
+    ],
+    [
+     "sdk/tests/browser_sdk.test.mjs",
+     "...Object.keys(saved.continuation).map(k=>({...saved.continuation,[k]:null}))"
+    ]
+   ]
+  }
+ },
  "tx": [
   [
    "invite",
@@ -367,12 +462,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::open",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 184
+     "line": 185
     },
     {
      "symbol": "CanonicalClient::open_inner",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 194
+     "line": 195
     }
    ],
    "service": [],
@@ -410,12 +505,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::open",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 184
+     "line": 185
     },
     {
      "symbol": "CanonicalClient::open_inner",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 194
+     "line": 195
     }
    ],
    "service": [],
@@ -453,12 +548,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::open",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 184
+     "line": 185
     },
     {
      "symbol": "CanonicalClient::open_inner",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 194
+     "line": 195
     }
    ],
    "service": [
@@ -512,12 +607,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::open",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 184
+     "line": 185
     },
     {
      "symbol": "CanonicalClient::refresh_credential",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 451
+     "line": 453
     },
     {
      "symbol": "CanonicalClient::complete_step_up",
@@ -566,7 +661,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::keepalive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 554
+     "line": 556
     }
    ],
    "service": [
@@ -610,7 +705,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -638,9 +733,18 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Accept peer departure or deliver authority retirement. CanonicalClient::close closes QUIC directly.",
-   "gaps": [
-    "No dedicated Rust outbound bye method found."
-   ],
+   "profile": {
+    "owner": "Transport lifecycle",
+    "scope": "Signed peer retirement invalidates the physical reader. Explicit Rust close retires QUIC locally. No outbound shared command is required.",
+    "fields": [
+     "reason"
+    ],
+    "proof": {
+     "path": "crates/connect-client/src/canonical/tests/owned_signaling.rs",
+     "symbol": "owned_reader_partial_signature_or_terminal_auth_stops_the_original_peer_without_foreground_signaling_reads"
+    }
+   },
+   "gaps": [],
    "chart": [],
    "flow": "transport"
   },
@@ -661,12 +765,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::refresh_credential",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 451
+     "line": 453
     },
     {
      "symbol": "CanonicalClient::refresh_credential_with_cancel",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 458
+     "line": 460
     }
    ],
    "service": [
@@ -752,7 +856,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -986,7 +1090,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -1012,8 +1116,20 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Apply closure policy and append an audience-scoped closure fact.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "Rust owns the signed command. Browser sends it directly. Node and Python restore the same close result through the helper. Only confirmed joined children permit publication.",
+    "fields": [
+     "reason",
+     "reason_code"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+     "symbol": "solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart"
+    }
+   },
    "gaps": [
-    "Close after the owner has joined all child Sessions. The public Store still blocks active children. Complete normal server and SDK requalification."
+    "Qualify replay through a new server and credential with the original terminal evidence."
    ],
    "chart": [
     {
@@ -1081,7 +1197,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -1175,22 +1291,22 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::queue_session_invitations",
      "path": "crates/connect-service/src/canonical_invitations/delivery.rs",
-     "line": 84
+     "line": 85
     },
     {
      "symbol": "Service::run_session_invitation",
      "path": "crates/connect-service/src/canonical_invitations/delivery.rs",
-     "line": 160
+     "line": 162
     },
     {
      "symbol": "crate::Service::queue_session_initialization",
      "path": "crates/connect-service/src/session_init.rs",
-     "line": 148
+     "line": 242
     },
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -1216,8 +1332,22 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Create a Session or invite more participants at the current topology revision. The correlated offer to a reachable physical recipient is a separate delivery.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "An empty initial audience admits the issuer. An empty extension is refused. Restored status requires a named command and record.",
+    "fields": [
+     "to",
+     "medium",
+     "intent",
+     "capabilities_offer"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+     "symbol": "solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart"
+    }
+   },
    "gaps": [
-    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
+    "Exercise both dispatchers and replay after another appearance joins."
    ],
    "variants": [
     "new Session",
@@ -1307,7 +1437,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::commit_session_invitation",
      "path": "crates/connect-service/src/canonical_invitations.rs",
-     "line": 181
+     "line": 183
     },
     {
      "symbol": "Service::relay_session_decision",
@@ -1317,12 +1447,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "crate::Service::queue_session_initialization",
      "path": "crates/connect-service/src/session_init.rs",
-     "line": 148
+     "line": 242
     },
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -1348,8 +1478,20 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Accept for the current appearance and capabilities. A signed correlated decision can be relayed to the caller.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "Signed offers bind the original invitation. HTTP resolves one pending target. Neither acceptance nor a status read proves media readiness.",
+    "fields": [
+     "by",
+     "capabilities_answer"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+     "symbol": "one_accept_or_cancel_survives_a_restart_before_the_next_observation"
+    }
+   },
    "gaps": [
-    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
+    "Race cancellation and verify the winning original after restart."
    ],
    "chart": [
     {
@@ -1420,7 +1562,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::commit_session_invitation",
      "path": "crates/connect-service/src/canonical_invitations.rs",
-     "line": 181
+     "line": 183
     },
     {
      "symbol": "Service::relay_session_decision",
@@ -1430,7 +1572,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -1456,8 +1598,21 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Record a refusal and reason. A correlated physical decision can be relayed to the caller.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "Rejection resolves one current target. A stale hint cannot authorize another appearance.",
+    "fields": [
+     "by",
+     "reason_code",
+     "reason"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/support/sdk_handles/invitations.rs",
+     "symbol": "public_sdk_incoming_invitations_keep_original_metadata_and_decide_without_copied_callee_ids"
+    }
+   },
    "gaps": [
-    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
+    "Verify current rejection and stale invitation refusal through the installed owner."
    ],
    "chart": [
     {
@@ -1538,12 +1693,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::resolved_invitation",
      "path": "crates/connect-service/src/canonical_invitations.rs",
-     "line": 149
+     "line": 151
     },
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -1569,8 +1724,21 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Cancel a pending invitation. Signed correlated cancellation requires the originating caller. HTTP accepts the uncorrelated command.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "Cancellation and acceptance compete for the same revision. A settled acceptance requires Session end.",
+    "fields": [
+     "by",
+     "reason_code",
+     "reason"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+     "symbol": "one_accept_or_cancel_survives_a_restart_before_the_next_observation"
+    }
+   },
    "gaps": [
-    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
+    "Verify the single winner through both transports after restart."
    ],
    "chart": [
     {
@@ -1636,7 +1804,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -1705,7 +1873,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -1774,7 +1942,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -1860,7 +2028,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -1886,8 +2054,20 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Apply a Session change at the expected topology revision. Codec negotiation also starts the reconciliation worker.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "Role, leave, medium and codec variants share one revision guard. Codec policy and each observed device outcome are separate.",
+    "fields": [
+     "kind",
+     "details"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
+     "symbol": "production_session_codec_bad_confirmation_retains_partial_unknown_and_never_resubmits"
+    }
+   },
    "gaps": [
-    "Both server entry points use the membership journal. Signed, HTTP and restart behavior require fresh verification on schema 155."
+    "Verify the original policy and refused or uncertain physical outcome."
    ],
    "variants": [
     "participant-leave",
@@ -1955,7 +2135,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -2024,7 +2204,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -2083,12 +2263,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::allocate_native_replacement_target",
      "path": "crates/connect-client/src/canonical/native.rs",
-     "line": 123
+     "line": 132
     },
     {
      "symbol": "CanonicalClient::answer_connection_offer",
      "path": "crates/connect-client/src/canonical/native.rs",
-     "line": 202
+     "line": 211
     }
    ],
    "service": [
@@ -2170,12 +2350,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::answer_connection_offer",
      "path": "crates/connect-client/src/canonical/native.rs",
-     "line": 202
+     "line": 211
     },
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -2241,7 +2421,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     },
     {
      "symbol": "Inbox::push",
@@ -2327,7 +2507,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 96
+     "line": 100
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -2448,7 +2628,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 96
+     "line": 100
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -2509,9 +2689,20 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "service": [],
    "server": [],
    "notes": "The browser signaling adapter can consume scoped candidates. ICE restart travels through connection.update.",
-   "gaps": [
-    "No standalone canonical candidate producer or Rust SDK binding found."
-   ],
+   "profile": {
+    "owner": "WebRTC signaling",
+    "scope": "Browser WebRTC accepts candidates only for the negotiated connection and operation. ICE restarts use connection.update. Native QUIC clients have no ICE exchange.",
+    "fields": [
+     "candidate",
+     "sdp_mid",
+     "sdp_m_line_index"
+    ],
+    "proof": {
+     "path": "sdk/tests/browser_webrtc_signaling.test.mjs",
+     "symbol": "ICE before answer waits, serializes after answer, and refuses foreign scope or operation"
+    }
+   },
+   "gaps": [],
    "browser_sdk": [
     {
      "symbol": "CanonicalWebRtcSignaling.receive",
@@ -2546,7 +2737,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     },
     {
      "symbol": "Inbox::push",
@@ -2600,7 +2791,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     },
     {
      "symbol": "Inbox::push",
@@ -2681,7 +2872,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 96
+     "line": 100
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -2757,7 +2948,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 96
+     "line": 100
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -2806,9 +2997,20 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "service": [],
    "server": [],
    "notes": "The v2 payload reserves active-speaker notification.",
-   "gaps": [
-    "No installed canonical producer or dedicated Rust consumer found."
-   ],
+   "profile": {
+    "owner": "Optional observation",
+    "scope": "An authenticated receiver may display a current speaker or silence. No producer is required for profiles without speaker detection. This event grants no media or readiness.",
+    "fields": [
+     "active_participant",
+     "strm_id",
+     "changed_at"
+    ],
+    "proof": {
+     "path": "crates/connect-client/src/canonical/tests/owned_signaling.rs",
+     "symbol": "signed_session_speaker_and_explicit_silence_remain_advisory_while_rpc_completes"
+    }
+   },
+   "gaps": [],
    "chart": [],
    "flow": "notice"
   },
@@ -2866,7 +3068,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::native_data",
      "path": "crates/connect-service/src/canonical_native_data.rs",
-     "line": 90
+     "line": 94
     },
     {
      "symbol": "history_payload",
@@ -2876,7 +3078,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -2950,7 +3152,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -3036,7 +3238,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -3063,7 +3265,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -3089,8 +3291,21 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Record a client report for the current membership epoch. The projected hint retains its provenance and server observation time.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "One explicit report is bound to its original recipient and membership epoch. History does not imply read.",
+    "fields": [
+     "msg_id",
+     "read_at",
+     "by_participant"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+     "symbol": "history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance"
+    }
+   },
    "gaps": [
-    "Report an explicit read on behalf of the authenticated participant. The Store still writes mutable receipt state. Complete normal server and SDK requalification."
+    "Verify duplicate originals, changed evidence and withdrawal on the public routes."
    ],
    "chart": [
     {
@@ -3146,7 +3361,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -3172,8 +3387,24 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Page authorized historical messages and their original captured audiences. Return message.send frames and a cursor.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "Page the original audience under current authority on every target. A page is a read with no mutation handle.",
+    "fields": [
+     "limit",
+     "cursor",
+     "since",
+     "until",
+     "since_msg_id",
+     "include_attachments"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+     "symbol": "history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance"
+    }
+   },
    "gaps": [
-    "Request a bounded page under current authority and the original message audience. The Store still supplies history. Complete normal server and SDK requalification."
+    "Verify bounded pages after the reader loses membership."
    ],
    "chart": [],
    "flow": "history"
@@ -3200,7 +3431,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -3227,7 +3458,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 96
+     "line": 100
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -3352,7 +3583,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -3390,9 +3621,21 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Deliver route-authorized observed tone evidence to the selected endpoint.",
-   "gaps": [
-    "Generic Rust envelope reception only. No dedicated typed DTMF receive method found."
-   ],
+   "profile": {
+    "owner": "Native observation",
+    "scope": "Route-authorized digits arrive through the authenticated native ordered reader. This is a receive-only signal. No SDK mutation, playback guarantee or synthetic receipt is implied.",
+    "fields": [
+     "source",
+     "digits",
+     "duration_ms",
+     "received_at"
+    ],
+    "proof": {
+     "path": "crates/connect-client/src/canonical/tests/owned_signaling.rs",
+     "symbol": "owned_reader_drains_signed_passive_bursts_and_preserves_ordered_dtmf_and_ack"
+    }
+   },
+   "gaps": [],
    "chart": [],
    "flow": "notice"
   },
@@ -3428,7 +3671,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -3615,7 +3858,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     },
     {
      "symbol": "Inbox::push",
@@ -3669,7 +3912,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     },
     {
      "symbol": "CanonicalClient::complete_step_up_with_cancel",
@@ -3723,7 +3966,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReplyBatch::step_up_request",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 878
+     "line": 886
     },
     {
      "symbol": "CanonicalClient::step_up_required",
@@ -3826,17 +4069,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::request",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 674
+     "line": 676
     },
     {
      "symbol": "remote_error",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 898
+     "line": 906
     },
     {
      "symbol": "CanonicalClient::decline_connection_offer",
      "path": "crates/connect-client/src/canonical/native.rs",
-     "line": 86
+     "line": 95
     }
    ],
    "service": [
@@ -3890,12 +4133,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "ReplyBatch::ack",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 884
+     "line": 892
     },
     {
      "symbol": "CanonicalClient::request",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 674
+     "line": 676
     },
     {
      "symbol": "CanonicalClient::history",
@@ -3922,7 +4165,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     }
    ],
    "server": [
@@ -4016,7 +4259,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4090,7 +4333,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4171,7 +4414,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4252,7 +4495,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4392,7 +4635,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4584,17 +4827,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "command",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 9
+     "line": 10
     },
     {
      "symbol": "Service::canonical_transition_held",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 99
+     "line": 100
     },
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4620,8 +4863,21 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Admit the retained remote and private participants at the current revision. Physical preparation and completion are separate.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "The retained connection remains under its current owner. Private participants require their own observed route.",
+    "fields": [
+     "retained_connid",
+     "private_participants",
+     "hold_treatment"
+    ],
+    "proof": {
+     "path": "crates/connect-client/src/canonical/tests/sdk_consultations.rs",
+     "symbol": "consultation_reference_roundtrip_recovers_original_record_then_returns_without_resubmission"
+    }
+   },
    "gaps": [
-    "Admission still calls Store transition handling."
+    "Verify retained media through withdrawal and consultation return."
    ],
    "chart": [
     {
@@ -4673,17 +4929,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "command",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 9
+     "line": 10
     },
     {
      "symbol": "Service::canonical_transition_held",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 99
+     "line": 100
     },
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4709,8 +4965,25 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Choose incoming and outgoing participants, retained route, and Session or Conversation role scope. Physical publication follows admission.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "Bind the original role, topology, retained source and successor. Keep the predecessor until the selected successor proves readiness.",
+    "fields": [
+     "source_participant",
+     "target_participant",
+     "retained_connid",
+     "candidate_connid",
+     "outgoing",
+     "role_scope",
+     "expected_conversation_revision"
+    ],
+    "proof": {
+     "path": "crates/connect-client/src/canonical/tests/sdk_movements.rs",
+     "symbol": "handoff_preserves_role_scope_outgoing_and_saved_parent_without_borrowing_media"
+    }
+   },
    "gaps": [
-    "Admission still calls Store transition handling."
+    "Verify physical publication under withdrawal and replay."
    ],
    "variants": [
     "observe",
@@ -4778,17 +5051,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "command",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 9
+     "line": 10
     },
     {
      "symbol": "Service::canonical_transition_held",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 99
+     "line": 100
     },
     {
      "symbol": "Service::submit_replace",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 213
+     "line": 214
     },
     {
      "symbol": "admission",
@@ -4798,7 +5071,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4858,17 +5131,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Operation::status",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 562
+     "line": 547
     },
     {
      "symbol": "Operation::wait",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 565
+     "line": 550
     },
     {
      "symbol": "Operation::wait_until_ready",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 591
+     "line": 576
     },
     {
      "symbol": "CanonicalClient::operation_get",
@@ -4900,7 +5173,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -4969,7 +5242,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -5057,7 +5330,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -5111,7 +5384,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Operation::status",
      "path": "crates/connect-client/src/sdk/operation.rs",
-     "line": 562
+     "line": 547
     },
     {
      "symbol": "CanonicalClient::operation_get",
@@ -5136,7 +5409,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     }
    ],
    "service": [
@@ -5179,6 +5452,23 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Project correlated operation state or a later authorized progress notification. An acknowledgement alone cannot establish final completion.",
+   "profile": {
+    "owner": "Status and wakeup",
+    "scope": "An unidentified unknown wakes a fresh authorized read. Invitation, close and read status require the original named command and record on each SDK.",
+    "fields": [
+     "operation_id",
+     "command_type",
+     "record_id",
+     "state",
+     "revision",
+     "result",
+     "problem"
+    ],
+    "proof": {
+     "path": "crates/connect-client/src/canonical/tests/sdk_invitations/outbound.rs",
+     "symbol": "direct_invitation_status_pins_the_signed_record_without_changing_portable_references"
+    }
+   },
    "gaps": [],
    "chart": [],
    "flow": "notice"
@@ -5200,8 +5490,23 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "service": [],
    "server": [],
    "notes": "A separate application operation exposes Session observations. The v2 event needs an explicit wire producer and consumer.",
+   "profile": {
+    "owner": "Application observation",
+    "scope": "The application observation reader has its own authority and cursor. It does not establish a signed UCTP producer or a supported typed push method.",
+    "fields": [
+     "kind",
+     "participant_id",
+     "source",
+     "correlation_id",
+     "data"
+    ],
+    "proof": {
+     "path": "crates/connect-server/tests/gate6_events.rs",
+     "symbol": "native_and_http_share_snapshot_catchup_private_observations_and_restart_boundaries"
+    }
+   },
    "gaps": [
-    "No canonical Session observation producer or typed Rust UCTP method found."
+    "The registry reserves signed Session observations. No installed UCTP producer or decoder is qualified."
    ],
    "related_application": [
     {
@@ -5257,17 +5562,17 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "command",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 9
+     "line": 10
     },
     {
      "symbol": "Service::canonical_transition_held",
      "path": "crates/connect-service/src/canonical_transitions.rs",
-     "line": 99
+     "line": 100
     },
     {
      "symbol": "Service::execute_canonical_http",
      "path": "crates/connect-service/src/canonical_http.rs",
-     "line": 12
+     "line": 21
     },
     {
      "symbol": "CanonicalHandler::handle_replies_body",
@@ -5293,8 +5598,20 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Reference the original consultation and restore the retained remote under a new operation.",
+   "profile": {
+    "owner": "Shared SDK",
+    "scope": "Return names the authenticated original consultation record and retained connection. A different parent cannot be substituted.",
+    "fields": [
+     "consultation_record_id",
+     "retained_connid"
+    ],
+    "proof": {
+     "path": "crates/connect-client/src/canonical/tests/sdk_consultations.rs",
+     "symbol": "consultation_return_refuses_foreign_parent_and_preserves_remote_eof_as_observation"
+    }
+   },
    "gaps": [
-    "Admission still calls Store transition handling."
+    "Verify original return with the peer present and after remote completion."
    ],
    "chart": [
     {
@@ -5323,7 +5640,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "CanonicalClient::receive",
      "path": "crates/connect-client/src/canonical.rs",
-     "line": 569
+     "line": 571
     },
     {
      "symbol": "frame",
@@ -5409,9 +5726,25 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Publish a scoped handoff receipt challenge for the selected receiver. This is negotiated WebSocket receiver signaling.",
-   "gaps": [
-    "Browser SDK binding only. No typed Rust SDK receipt method found."
-   ],
+   "profile": {
+    "owner": "Negotiated browser receiver",
+    "scope": "A signed WebSocket challenge belongs to the negotiated receiver incarnation. An ordinary SDK handoff handle cannot acknowledge it.",
+    "fields": [
+     "operation_id",
+     "publication_id",
+     "notice_id",
+     "target_connection_id",
+     "target_generation",
+     "owner_incarnation",
+     "track_set_sha256",
+     "remaining_ms"
+    ],
+    "proof": {
+     "path": "sdk/tests/browser_handoff_receipts.test.mjs",
+     "symbol": "scope, generation, signup, fixed local authority and six envelope aliases fence receipt handling"
+    }
+   },
+   "gaps": [],
    "browser_sdk": [
     {
      "symbol": "BrowserHandoffReceipt.accept",
@@ -5466,9 +5799,25 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Acknowledge the publication under the bound physical receiver and attempt. This is negotiated WebSocket receiver signaling.",
-   "gaps": [
-    "Browser SDK binding only. No typed Rust SDK receipt method found."
-   ],
+   "profile": {
+    "owner": "Negotiated browser receiver",
+    "scope": "The same physical receiver may acknowledge another alias for the identical cut. A generic SDK command cannot forge receipt.",
+    "fields": [
+     "operation_id",
+     "publication_id",
+     "notice_id",
+     "target_connection_id",
+     "target_generation",
+     "owner_incarnation",
+     "track_set_sha256",
+     "status"
+    ],
+    "proof": {
+     "path": "sdk/tests/browser_handoff_receipts.test.mjs",
+     "symbol": "authenticated physical receiver re-acks a fresh alias for the exact original cut"
+    }
+   },
+   "gaps": [],
    "browser_sdk": [
     {
      "symbol": "BrowserHandoffReceipt.accept",
@@ -5523,9 +5872,25 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     }
    ],
    "notes": "Confirm the exact frozen track set presented by the receiver. This is negotiated WebSocket receiver signaling.",
-   "gaps": [
-    "Browser SDK binding only. No typed Rust SDK receipt method found."
-   ],
+   "profile": {
+    "owner": "Negotiated browser receiver",
+    "scope": "Only the receiver that accepted this publication can attest the presented tracks once. Other profiles cannot substitute a command acknowledgement.",
+    "fields": [
+     "operation_id",
+     "publication_id",
+     "notice_id",
+     "target_connection_id",
+     "target_generation",
+     "owner_incarnation",
+     "track_set_sha256",
+     "presented_track_ids"
+    ],
+    "proof": {
+     "path": "sdk/tests/browser_handoff_receipts.test.mjs",
+     "symbol": "CO-R043 signed takeover names the accepted publication and is sent once"
+    }
+   },
+   "gaps": [],
    "browser_sdk": [
     {
      "symbol": "BrowserHandoffReceipt.present",
@@ -5581,7 +5946,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mutations.rs:147)",
+     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mod.rs:171)",
      "flow": "chunk"
     }
    ],
@@ -5632,7 +5997,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_link_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mutations.rs:154)",
+     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mod.rs:172)",
      "flow": "chunk"
     }
    ],
@@ -5661,14 +6026,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "dispatch",
    "mode": "dispatch",
-   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:95) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1191)",
+   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1191)",
    "client": "ApplicationClient::execute (crates/connect-client/src/application.rs:122) | HttpClient.request (sdk/python/connect_sdk/http.py:26) | HttpClient.request (sdk/typescript/src/http.ts:33) | BrowserHttpClient.request (sdk/typescript/src/browser_http.ts:39)",
    "operations": [
     {
      "name": "session_observations",
      "family": "journal",
      "mode": "read / wait",
-     "implementation": "Operation::SessionObservations (crates/connect-store/src/conversations.rs:95)",
+     "implementation": "Operation::SessionObservations (crates/connect-store/src/conversations.rs:100)",
      "sdk": "Operations.session_observations (sdk/python/connect_sdk/operations.py:26) | Operations.sessionObservations (sdk/typescript/src/operations.ts:67)",
      "response": "session_observations",
      "flow": "history"
@@ -5738,14 +6103,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
        "name": "task.get",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:104",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:105",
        "flow": "read"
       },
       {
        "name": "task.cancel",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:105",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:106",
        "flow": "admin"
       },
       {
@@ -5780,7 +6145,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
        "name": "task.inbox",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:108",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:109",
        "flow": "history"
       },
       {
@@ -5801,21 +6166,21 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
        "name": "task.recall",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:111",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:112",
        "flow": "read"
       },
       {
        "name": "task.wait",
        "family": "task",
        "mode": "read / wait",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:108",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:109",
        "flow": "read"
       },
       {
        "name": "task.effect_get",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:101",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:102",
        "flow": "read"
       },
       {
@@ -5945,7 +6310,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership_snapshot",
      "family": "membership",
      "mode": "read",
-     "implementation": "Operation::MembershipSnapshot (crates/connect-store/src/conversations.rs:83)",
+     "implementation": "Operation::MembershipSnapshot (crates/connect-store/src/conversations.rs:88)",
      "sdk": "Operations.membership_snapshot (sdk/python/connect_sdk/operations.py:95) | Operations.membershipSnapshot (sdk/typescript/src/operations.ts:196)",
      "response": "membership_snapshot",
      "flow": "read"
@@ -5954,7 +6319,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership_invitations",
      "family": "membership",
      "mode": "read",
-     "implementation": "Operation::MembershipInvitations (crates/connect-store/src/conversations.rs:88)",
+     "implementation": "Operation::MembershipInvitations (crates/connect-store/src/conversations.rs:93)",
      "sdk": "Operations.membership_invitations (sdk/python/connect_sdk/operations.py:100) | Operations.membershipInvitations (sdk/typescript/src/operations.ts:202)",
      "response": "membership_invitations",
      "flow": "read"
@@ -6062,7 +6427,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_begin",
      "family": "artifact",
      "mode": "write",
-     "implementation": "Operation::ArtifactBegin (crates/connect-store/src/operations/mutations.rs:124)",
+     "implementation": "Operation::ArtifactBegin (crates/connect-store/src/operations/mod.rs:170)",
      "sdk": "Operations.artifact_begin (sdk/python/connect_sdk/operations.py:218) | Operations.artifactBegin (sdk/typescript/src/operations.ts:500)",
      "response": "artifact",
      "flow": "file"
@@ -6071,7 +6436,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mutations.rs:147)",
+     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mod.rs:171)",
      "sdk": "Operations.artifact_append (sdk/python/connect_sdk/operations.py:241) | Operations.artifactAppend (sdk/typescript/src/operations.ts:582)",
      "response": "artifact",
      "flow": "chunk"
@@ -6080,7 +6445,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_finish",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactFinish (crates/connect-store/src/operations/mutations.rs:162)",
+     "implementation": "Operation::ArtifactFinish (crates/connect-store/src/operations/mod.rs:173)",
      "sdk": "Operations.artifact_finish (sdk/python/connect_sdk/operations.py:246) | Operations.artifactFinish (sdk/typescript/src/operations.ts:598)",
      "response": "artifact",
      "flow": "file"
@@ -6136,7 +6501,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_link_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mutations.rs:154)",
+     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mod.rs:172)",
      "sdk": "Operations.artifact_link_append (sdk/python/connect_sdk/operations.py:237) | Operations.artifactLinkAppend (sdk/typescript/src/operations.ts:566)",
      "response": "artifact",
      "flow": "chunk"
@@ -6145,7 +6510,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_delete",
      "family": "artifact",
      "mode": "write",
-     "implementation": "Operation::ArtifactDelete (crates/connect-store/src/operations/mutations.rs:168)",
+     "implementation": "Operation::ArtifactDelete (crates/connect-store/src/operations/mod.rs:174)",
      "sdk": "Operations.artifact_delete (sdk/python/connect_sdk/operations.py:256) | Operations.artifactDelete (sdk/typescript/src/operations.ts:624)",
      "response": "artifact",
      "flow": "file"
@@ -6176,7 +6541,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "dispatch",
    "mode": "dispatch",
-   "service": "Service::execute_canonical_http (crates/connect-service/src/canonical_http.rs:12) → CanonicalHandler::execute_command (crates/connect-service/src/canonical.rs:130)",
+   "service": "Service::execute_canonical_http (crates/connect-service/src/canonical_http.rs:21) → CanonicalHandler::execute_command (crates/connect-service/src/canonical.rs:130)",
    "client": "CanonicalHttpClient::request (crates/connect-client/src/canonical/http.rs:75) | CanonicalHttpClient::request_value (crates/connect-client/src/canonical/http.rs:94) | CanonicalHttpClient.request (sdk/python/connect_sdk/sdk_http.py:76) | CanonicalHttpClient.request (sdk/typescript/src/canonical_http.ts:68)",
    "operations": [
     {
@@ -6276,7 +6641,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "family": "operation",
      "mode": "read",
      "implementation": "Service::canonical_operation_held (crates/connect-service/src/canonical_operations.rs:99)",
-     "peer_sdk": "Operation::status (crates/connect-client/src/sdk/operation.rs:467)",
+     "peer_sdk": "Operation::status (crates/connect-client/src/sdk/operation.rs:452)",
      "flow": "read"
     },
     {
@@ -6352,7 +6717,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "session.consult",
      "family": "transition",
      "mode": "write",
-     "implementation": "Service::canonical_transition_held (crates/connect-service/src/canonical_transitions.rs:99)",
+     "implementation": "Service::canonical_transition_held (crates/connect-service/src/canonical_transitions.rs:100)",
      "peer_sdk": "Session::consult (crates/connect-client/src/sdk/consultations.rs:280)",
      "flow": "consult"
     },
@@ -6360,7 +6725,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "session.consult.return",
      "family": "transition",
      "mode": "write",
-     "implementation": "Service::canonical_transition_held (crates/connect-service/src/canonical_transitions.rs:99)",
+     "implementation": "Service::canonical_transition_held (crates/connect-service/src/canonical_transitions.rs:100)",
      "peer_sdk": "Operation::return_to_retained (crates/connect-client/src/sdk/consultations.rs:404)",
      "flow": "consult"
     },
@@ -6368,7 +6733,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "session.handoff",
      "family": "transition",
      "mode": "write",
-     "implementation": "Service::canonical_transition_held (crates/connect-service/src/canonical_transitions.rs:99)",
+     "implementation": "Service::canonical_transition_held (crates/connect-service/src/canonical_transitions.rs:100)",
      "peer_sdk": "Session::handoff (crates/connect-client/src/sdk/movements.rs:186)",
      "flow": "handoff"
     },
@@ -6376,7 +6741,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "connection.replace",
      "family": "transition",
      "mode": "write",
-     "implementation": "Service::canonical_transition_held (crates/connect-service/src/canonical_transitions.rs:99)",
+     "implementation": "Service::canonical_transition_held (crates/connect-service/src/canonical_transitions.rs:100)",
      "note": "Admission only. Real preparation, confirmation, media cut and retirement are separate phases.",
      "peer_sdk": "Connection::replace_device (crates/connect-client/src/sdk/movements.rs:662)",
      "flow": "replace"
@@ -6546,14 +6911,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Administration HTTPS or combined listener",
    "family": "identity",
    "mode": "write",
-   "service": "Store::issue_scoped_credential (crates/connect-store/src/credential_issuance.rs:126)",
+   "service": "Store::issue_scoped_credential (crates/connect-store/src/credential_issuance.rs:168)",
    "client": "ApplicationClient::issue_scoped_credential (crates/connect-client/src/application/credential_issuance.rs:8)",
    "operations": [
     {
      "name": "issueScopedCredential",
      "family": "identity",
      "mode": "write",
-     "implementation": "Store::issue_scoped_credential (crates/connect-store/src/credential_issuance.rs:126)",
+     "implementation": "Store::issue_scoped_credential (crates/connect-store/src/credential_issuance.rs:168)",
      "flow": "identity"
     }
    ],
@@ -6916,14 +7281,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Administration HTTPS or combined listener",
    "family": "identity",
    "mode": "write",
-   "service": "Store::issue_user_delegation (crates/connect-store/src/user_delegation.rs:83)",
+   "service": "Store::issue_user_delegation (crates/connect-store/src/user_delegation.rs:145)",
    "client": "ApplicationClient::issue_user_delegation (crates/connect-client/src/application/user_delegation.rs:8)",
    "operations": [
     {
      "name": "issueUserDelegation",
      "family": "identity",
      "mode": "write",
-     "implementation": "Store::issue_user_delegation (crates/connect-store/src/user_delegation.rs:83)",
+     "implementation": "Store::issue_user_delegation (crates/connect-store/src/user_delegation.rs:145)",
      "flow": "identity"
     }
    ],
@@ -6940,14 +7305,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Callbacks HTTPS, standalone webhook listener or combined listener",
    "family": "provider",
    "mode": "conditional write",
-   "service": "Store::receive_sms (crates/connect-store/src/providers.rs:571) | Store::delivery_sms (crates/connect-store/src/providers.rs:581)",
+   "service": "Store::receive_sms (crates/connect-store/src/providers.rs:587) | Store::delivery_sms (crates/connect-store/src/providers.rs:597)",
    "client": null,
    "operations": [
     {
      "name": "message.received",
      "family": "provider",
      "mode": "conditional write",
-     "implementation": "Store::receive_sms (crates/connect-store/src/providers.rs:571)",
+     "implementation": "Store::receive_sms (crates/connect-store/src/providers.rs:587)",
      "note": "STOP, START and HELP take receive_sms_control or receive_sms_control_for_routes. Outbound echoes are ignored.",
      "flow": "external"
     },
@@ -6955,7 +7320,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message.finalized",
      "family": "provider",
      "mode": "conditional write",
-     "implementation": "Store::delivery_sms (crates/connect-store/src/providers.rs:581)",
+     "implementation": "Store::delivery_sms (crates/connect-store/src/providers.rs:597)",
      "flow": "external"
     }
    ],
@@ -7019,7 +7384,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "transport": "Signed native QUIC",
    "path": null,
    "registration": "crates/connect-server/src/canonical.rs:583",
-   "client": "CanonicalClient::request (crates/connect-client/src/canonical.rs:674) | Client::connect (crates/connect-client/src/sdk.rs:152) | CanonicalNativeClient.request (sdk/typescript/src/canonical_native.ts:103)",
+   "client": "CanonicalClient::request (crates/connect-client/src/canonical.rs:676) | Client::connect (crates/connect-client/src/sdk.rs:152) | CanonicalNativeClient.request (sdk/typescript/src/canonical_native.ts:103)",
    "handler": "CanonicalHandler::handle_replies_body (crates/connect-service/src/canonical.rs:465)",
    "family": "dispatch",
    "operations_ref": "peer_operations",
@@ -7051,7 +7416,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "registration": "start_interfaces_inner (crates/connect-server/src/runtime.rs:93) | websocket::peer (crates/connect-server/src/transports/websocket.rs:94)",
    "client": "ConnectClient::request (crates/connect-client/src/client.rs:189)",
    "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1368)",
-   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:95)",
+   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98)",
    "family": "dispatch",
    "operations_ref": "POST /v1/operations",
    "note": "Separate application profile on the corresponding configured interfaces. Service checks the same named-operation allowlist."
@@ -9305,6 +9670,9 @@ function render(x,show){
   return details('<code>'+esc(x.verb)+'</code> · '+esc(name),
    '<p>'+esc(x.notes)+'</p>'+(mixed?'':tag(x.flow))+'<dl>'+
    field('Transport',esc(x.direction)+(x.http?" · HTTP command":"")+(x.id?' · '+esc(x.id):''))+
+   (x.profile ? field('Profile',esc(x.profile.owner)+' · '+esc(x.profile.scope))+
+     field('Fields under review',x.profile.fields.map(name=>'<code>'+esc(name)+'</code>').join(' · '))+
+     field('Source test',ref([x.profile.proof])) : '')+
    field('Variants',ref(x.variants))+
    field('Rust SDK and library',ref(x.sdk)||'No Rust binding identified')+
    field('Browser',ref(x.browser_sdk))+field('Related application API',ref(x.related_application))+
@@ -9351,5 +9719,8 @@ function table(headings,rows){
 el('worker').innerHTML=table(['Recipients','Data statements','Controls','Progress callbacks','Elapsed µs'],data.worker.map(x=>[x.recipients,x.data,x.controls,x.progress_callbacks,x.worker_us]));
 el('cost').innerHTML=table(['Recipients','Writes','VM steps','Median µs','Range µs'],data.cost.map(x=>[x.n,x.writes,x.vm,x.us,x.min+'–'+x.max]));
 el('limits').innerHTML=data.extra.map(x=>field(x.transport,ref(x.registration)+' · '+ref(x.handler)+(x.service?' · '+ref(x.service):'')+' · '+ref(x.client||x.no_sdk_reason)+(x.note?'<p>'+ref(x.note)+'</p>':''))).join('')+data.unsupported.map(x=>field(x.path,esc(x.selectors.join(', '))+'<p>'+esc(x.reason)+'</p>')).join('');
+el('sdk-fields').innerHTML=Object.entries(data.nonwire).map(([name,p])=>'<h3>'+esc(name)+'</h3>'+
+ [...p.fields,...(p.scope_fields||[])].map(key=>'<a href="connect-contract-master.html#item=Field/SDK/'+name+'/'+key+'"><code>'+esc(key)+'</code></a>').join(' · ')).join('');
+if(location.hash==='#field-map')el('field-map').open=true;
 if(location.hash==='#measure')el('measure').open=true;draw()
 </script></html>

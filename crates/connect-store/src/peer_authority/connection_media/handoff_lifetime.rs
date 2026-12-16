@@ -26,7 +26,7 @@ pub(super) fn previous_members(
     source_runtime: &str,
 ) -> Result<BTreeSet<String>> {
     let plan: Option<String> = c.query_row(
-        "SELECT n.plan_json FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.runtime_epoch=?1 AND o.session_id=?2 AND n.applied_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(n.plan_json,'$.private_connections') g WHERE g.value=?3) ORDER BY json_extract(n.applied_json,'$.audience_revision') DESC,o.rowid DESC LIMIT 1",
+        "SELECT n.plan_json FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.runtime_epoch=?1 AND o.session_id=?2 AND n.applied_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(n.plan_json,'$.private_connections') g WHERE g.value=?3) ORDER BY json_extract(n.applied_json,'$.audience_revision') DESC,o.record_id DESC LIMIT 1",
         params![store.runtime_epoch(),session,source_runtime],|r|r.get(0)
     ).optional().map_err(|_|Error::storage())?;
     let Some(plan) = plan else {
@@ -61,7 +61,7 @@ pub(super) fn current_except(
         origin.generation(),
     )?)
     .map_err(|_| Error::storage())?;
-    let saved:Option<(String,String,String,String,Option<String>,String,Option<String>)>=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ n.operation_record_id,o.intent_json,n.plan_json,n.selection_json,n.applied_json,o.operation_id,o.result_json FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state IN ('submitting','unknown','confirmed') WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1 AND o.state IN ('preparing','unknown','completed') AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2)) AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant') OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained')))) ORDER BY o.created_at DESC,o.rowid DESC LIMIT 1", params![store.runtime_epoch(),ancestors,own_unpublished], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+    let saved:Option<(String,String,String,String,Option<String>,String,Option<String>)>=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ n.operation_record_id,o.intent_json,n.plan_json,n.selection_json,n.applied_json,o.operation_id,connect_topology_result_v1(o.record_id) FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state IN ('submitting','unknown','confirmed') WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1 AND n.operation_state IN ('preparing','unknown','completed') AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2)) AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant') OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained')))) ORDER BY o.created_at DESC,o.record_id DESC LIMIT 1", params![store.runtime_epoch(),ancestors,own_unpublished], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
     let Some((record, request, plan, selected, observed, operation, result)) = saved else {
         return Ok(None);
     };
@@ -190,8 +190,8 @@ pub(super) fn validate_physical(
             .to_owned();
         let key = slot["credential_id"].as_str().ok_or_else(Error::storage)?;
         let physical:Option<(String,i64,Vec<u8>,String,String,i64)>=c.query_row(
-            "SELECT v.identity_id,k.expires_at,k.public_key,n.operation_record_id,n.credential_id,n.source_expires_at FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN native_admission_sources n ON n.operation_record_id=l.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN connection_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints ep ON ep.id=v.endpoint_id AND ep.verification_state='verified' AND ep.device_id=n.device_id JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0 JOIN credentials cr ON cr.id=n.credential_id AND cr.identity_id=v.identity_id AND cr.revoked=0 AND cr.expires_at>?9 JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.identity_id=v.identity_id AND k.device_id=d.id AND k.revoked=0 AND k.not_before<=?9 AND k.expires_at>?9 JOIN credential_signing_keys b ON b.credential_id=cr.id AND b.key_id=k.key_id JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND (n.credential_id=?8 OR EXISTS(
-                SELECT 1 FROM native_media_credential_bindings applied
+            "SELECT v.identity_id,k.expires_at,k.public_key,n.operation_record_id,n.credential_id,n.source_expires_at FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN current_native_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints ep ON ep.id=v.endpoint_id AND ep.verification_state='verified' AND ep.device_id=n.device_id JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0 JOIN credentials cr ON cr.id=n.credential_id AND cr.identity_id=v.identity_id AND cr.revoked=0 AND cr.expires_at>?9 JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.identity_id=v.identity_id AND k.device_id=d.id AND k.revoked=0 AND k.not_before<=?9 AND k.expires_at>?9 JOIN issued_signing_bindings b ON b.credential_id=cr.id AND b.key_id=k.key_id JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND (n.credential_id=?8 OR EXISTS(
+                SELECT 1 FROM current_native_rotations applied
                 WHERE applied.parent_record_id=l.operation_record_id AND applied.runtime_epoch=l.runtime_epoch
                  AND applied.state='applied' AND applied.started=1 AND applied.core_credential_revision=applied.epoch+1
                  AND applied.credential_id=n.credential_id AND applied.key_id=n.key_id
@@ -235,16 +235,16 @@ pub(super) fn validate_physical(
         let other_floor: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_private_content_floors f
              WHERE f.connection_id=?1 AND f.operation_record_id IS NOT ?2 AND NOT EXISTS(
-                 SELECT 1 FROM native_consultation_attempts n
-                 JOIN operations previous ON previous.record_id=n.selection_json->>'predecessor_handoff_record'
+                 SELECT 1 FROM issued_native_consultations n
+                 JOIN handoff_operations previous ON previous.record_id=n.selection_json->>'predecessor_handoff_record'
                  WHERE n.operation_record_id=?2 AND n.runtime_epoch=?3 AND n.applied_json IS NOT NULL
-                   AND previous.state='completed' AND previous.session_id=?4
+                   AND connect_topology_at_v1(previous.record_id) IS NOT NULL AND previous.session_id=?4
                    AND previous.intent_json->>'$.payload_extensions.consultation_record_id'=f.operation_record_id
-                   AND previous.result_json->>'$.admitted_connection_ids[0]'=?1
+                   AND connect_topology_result_v1(previous.record_id)->>'$.admitted_connection_ids[0]'=?1
                    AND ?1=?5 AND f.is_candidate=1)
                AND NOT (?6 AND f.is_candidate=0 AND EXISTS(
-                 SELECT 1 FROM native_consultation_attempts next
-                 JOIN operations consult ON consult.record_id=next.operation_record_id
+                 SELECT 1 FROM issued_native_consultations next
+                 JOIN private_execution_operations consult ON consult.record_id=next.operation_record_id
                  WHERE next.operation_record_id=f.operation_record_id AND next.runtime_epoch=?3
                    AND consult.command_type='session.consult' AND consult.session_id=?4 AND consult.connection_id=?1
                    AND next.selection_json->>'$.predecessor_handoff_record'=?7

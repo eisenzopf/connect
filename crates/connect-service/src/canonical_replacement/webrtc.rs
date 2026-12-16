@@ -73,6 +73,7 @@ impl ReplacementLifecycle {
                         .set(entry.origin.clone())
                         .map_err(|_| Error::forbidden())?;
                 }
+                source.published.cancel();
                 if let Some(gate) = &source.policy.readiness {
                     if let Some(preroll) = gate.preroll.get() {
                         preroll.close();
@@ -89,6 +90,7 @@ pub(super) struct Source {
     origin: Arc<NativeReplacementStartOrigin>,
     offer: ReplacementOffer,
     adopted: OnceLock<Arc<connect_store::NativeMediaOrigin>>,
+    published: tokio_util::sync::CancellationToken,
     reserved_video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
 }
 impl ReplacementSource for Source {
@@ -246,7 +248,41 @@ impl Runtime {
             let source = owned.source.as_ref().ok_or_else(Error::forbidden)?;
             let driver = owned.driver.as_ref().ok_or_else(Error::forbidden)?;
             let mut reconciled_role = None;
+            let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
+            let mut first = true;
+            let mut busy = false;
             loop {
+                let id = source.policy.pending.binding().connection().clone();
+                let observation = watch::observe(self.as_ref(), &id);
+                let pending = source.adopted.get().is_none();
+                let lifetime = source
+                    .adopted
+                    .get()
+                    .and_then(|origin| origin.session_offer_lifetime());
+                let expiry = if let Some((until, _)) = lifetime.as_ref() {
+                    Some(watch::deadline(*until))
+                } else if pending {
+                    source
+                        .policy
+                        .root
+                        .upgrade()
+                        .filter(|root| !root.handle.is_committed())
+                        .map(|root| {
+                            root.deadline
+                                .min(watch::deadline(source.origin.expires_at()))
+                        })
+                } else {
+                    None
+                };
+                let cancelled = if pending {
+                    source
+                        .policy
+                        .root
+                        .upgrade()
+                        .map(|r| r.handle.cancellation())
+                } else {
+                    None
+                };
                 tokio::select! {biased;
                     _=self.stop.cancelled()=>{
                         tracing::debug!(target:"connect_service::original_replacement_terminal",boundary="service-rtc-lifetime-exit",stage="runtime-cancelled",
@@ -271,7 +307,18 @@ impl Runtime {
                             elapsed_us=diagnostic_started.elapsed().as_micros() as u64,"Original replacement terminal boundary");
                         break;
                     },
-                    _=tokio::time::sleep(Duration::from_millis(100))=>{},
+                    _=std::future::ready(()), if first=>{},
+                    _=source.published.cancelled(), if pending=>{},
+                    _=watch::optional(cancelled.map(|c|c.cancelled_owned()))=>{},
+                    _=watch::optional(expiry.map(tokio::time::sleep_until))=>{},
+                    _=watch::optional(lifetime.map(|(_,wake)|wake))=>{},
+                    _=observation=>{},
+                    _=events.changed(busy)=>{},
+                }
+                first = false;
+                busy = false;
+                if events.arm().is_err() {
+                    break;
                 }
                 match source.current() {
                     Ok(()) => {}
@@ -281,6 +328,7 @@ impl Runtime {
                             "authority-busy" | "storage-unavailable" | "handoff-pending"
                         ) =>
                     {
+                        busy = error.code != "handoff-pending";
                         continue;
                     }
                     Err(error) => {
@@ -336,7 +384,7 @@ impl Runtime {
                         "authority-busy" | "storage-unavailable"
                     ) =>
                 {
-                    retry_metadata(&self.stop, || {
+                    retry_metadata(&self.media.store, &self.stop, || {
                         let store = self.media.store.clone();
                         let uncertain = uncertain.clone();
                         self.owned_store_call(move || {
@@ -436,7 +484,9 @@ impl Runtime {
     ) -> Result<()> {
         let id = ConnectionId::from_string(origin.runtime_connection_id());
         let mut cutoff = None;
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
         loop {
+            events.arm()?;
             self.check_custodian_stop_deadline(&mut cutoff)?;
             let store = self.media.store.clone();
             let origin = origin.clone();
@@ -456,7 +506,11 @@ impl Runtime {
                     tracing::debug!(code=%error.code,"RTC replacement durable retirement remains pending")
                 }
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::select! {
+                _=events.changed(true)=>(),
+                _=self.stop.cancelled(), if cutoff.is_none()=>(),
+                _=watch::optional(cutoff.map(tokio::time::sleep_until))=>(),
+            }
         }
     }
     async fn webrtc_replacement_start(
@@ -591,7 +645,9 @@ impl Runtime {
         let root_cancel = root.handle.cancellation();
         let invocation_cancel = a.invocation_cancellation();
         let mut original_plan = None;
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
         let (attempt, read, origin, entries, profile, plan, readiness, admission) = loop {
+            events.arm()?;
             if self.stop.is_cancelled()
                 || physical.lifetime.is_cancelled()
                 || root_cancel.is_cancelled()
@@ -817,7 +873,8 @@ impl Runtime {
                 _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
                 _=root_cancel.cancelled()=>return Err(Error::forbidden()),
                 _=invocation_cancel.cancelled()=>return Err(Error::forbidden()),
-                _=tokio::time::sleep_until(deadline.min(Instant::now()+Duration::from_millis(20)))=>{},
+                _=tokio::time::sleep_until(deadline)=>return Err(Error::forbidden()),
+                _=events.changed(true)=>(),
             }
         };
         #[cfg(feature = "test-support")]
@@ -861,6 +918,7 @@ impl Runtime {
                 offer: read.target().offer.clone(),
             },
             adopted: OnceLock::new(),
+            published: tokio_util::sync::CancellationToken::new(),
             reserved_video: allocated.reserved_video.clone(),
         });
         owned.source = Some(source.clone());
@@ -946,6 +1004,7 @@ impl Runtime {
         let _cancel_record_wait = wait.cancel_on_drop();
         let root_cancelled = root.handle.cancellation();
         let record = admission::read_busy(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
             until,
             &wait,
             async {
@@ -1020,6 +1079,7 @@ impl Runtime {
         // resource deadline; SDP/prepare work above retains its own limits.
         let root_cancelled = root.handle.cancellation();
         let (proof, read, entries) = admission::read_start(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
             deadline,
             async {
                 tokio::select! { biased;
@@ -1190,6 +1250,7 @@ impl Runtime {
         // exclusion cannot destroy the original prepared physical owner. Reuse
         // the SAME admission cutoff; no successful IO is repeated or renewed.
         admission::read_busy(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
             until,
             &wait,
             async {
@@ -1237,6 +1298,7 @@ impl Runtime {
         // never configure/mute, start recording, or the once-only physical IO.
         // Reuse the SAME admission cutoff and cancellation owner.
         let origin = admission::read_busy(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
             until,
             &wait,
             async {

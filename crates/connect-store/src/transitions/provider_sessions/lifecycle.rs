@@ -8,6 +8,12 @@ fn provider_effect_scopes(
     origin: &ProviderSessionVoiceOrigin,
 ) -> Result<Vec<AuthorityScope>> {
     exact(c, origin)?;
+    if journal::get(c, &origin.id)?.is_some() {
+        return Ok(vec![AuthorityScope::conversation(
+            origin.conversation_id(),
+            crate::AuthorityMode::Write,
+        )?]);
+    }
     let conversation: String = c.query_row(
         "SELECT json_extract(p.source_json,'$.request.conversation_id') FROM provider_session_voice p WHERE p.id=?1 AND p.invitation_record_id=?2",
         params![origin.id, origin.invitation_record_id()], |row| row.get(0),
@@ -45,6 +51,9 @@ fn projection(c: &Connection, id: &str) -> Result<Projection> {
     serde_json::from_str(&raw).map_err(|_| Error::storage())
 }
 pub(super) fn exact(c: &Connection, o: &ProviderSessionVoiceOrigin) -> Result<()> {
+    if let Some(call) = journal::get(c, &o.id)? {
+        return call.exact(o);
+    }
     let (credential,source,policy,expires):(String,String,String,i64)=c.query_row("SELECT caller_credential_id,source_json,policy_json,expires_at FROM provider_session_voice WHERE id=?1",[&o.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
     if credential != o.credential
         || serde_json::from_str::<Source>(&source).map_err(|_| Error::storage())? != o.source
@@ -318,10 +327,17 @@ impl Store {
             if action == ProviderSessionVoiceAction::Start {
                 origin.current(self, &c)?;
             }
-            let (started, ending, closed): (bool, bool, bool) = c.query_row(
+            let (started, ending, closed): (bool, bool, bool) = if let Some(call) =
+                journal::get(&c, &origin.id)?
+            {
+                let (started, ending) = call.started();
+                (started, ending, call.closed())
+            } else {
+                c.query_row(
                 "SELECT create_started,end_started,closed_at IS NOT NULL FROM provider_session_voice WHERE id=?1",
                 [&origin.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            ).map_err(|_| Error::storage())?;
+            ).map_err(|_| Error::storage())?
+            };
             if closed
                 || (action == ProviderSessionVoiceAction::Start && started)
                 || (action == ProviderSessionVoiceAction::End && ending)
@@ -366,93 +382,104 @@ impl Store {
                 return Err(Error::forbidden());
             }
         }
-        let (started,end_started,_create_effect,provider_id,control_url,closed):(bool,bool,Option<String>,Option<String>,Option<String>,Option<i64>)=tx.query_row("SELECT create_started,end_started,create_effect_id,provider_id,control_url,closed_at FROM provider_session_voice WHERE id=?1",[&origin.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|_|Error::storage())?;
-        if closed.is_some() {
-            return Ok(None);
-        }
-        let mut expires = crate::now() + 2;
-        let mut quarantine = None;
-        match action {
-            ProviderSessionVoiceAction::Start => {
-                if started {
-                    return Ok(None);
-                }
-                expires = expires.min(origin.current(self, &tx)?);
-                let (normal, total) = effect_counts(&tx, &origin.source.invitation_record_id)?;
-                if normal >= 32 || total >= 64 {
-                    return Err(Error::new(
-                        "capacity-exceeded",
-                        "Provider Session effect capacity exhausted",
-                    ));
-                }
-                let effect = format!("pvcreate_{}", origin.id);
-                external_effects::begin(
-                    &tx,
-                    &external_effects::Effect {
-                        id: &effect,
-                        operation_record_id: &origin.source.invitation_record_id,
-                        provider: &origin.policy.provider,
-                        idempotency_key: &origin.id,
-                        provider_ref: None,
-                    },
-                )?;
-                tx.execute("UPDATE provider_session_voice SET create_started=1,create_effect_id=?2,attempt_runtime=?3 WHERE id=?1",params![origin.id,effect,origin.runtime]).map_err(|_|Error::storage())?;
-                touch(&tx, &origin.id, self)?;
+        let (expires, provider_id, control_url, quarantine) = if let Some(call) =
+            journal::get(&tx, &origin.id)?
+        {
+            let Some(dispatch) = journal::issue(self, tx, origin, action, &call, crate::now() + 2)?
+            else {
+                return Ok(None);
+            };
+            dispatch
+        } else {
+            let (started,end_started,_create_effect,provider_id,control_url,closed):(bool,bool,Option<String>,Option<String>,Option<String>,Option<i64>)=tx.query_row("SELECT create_started,end_started,create_effect_id,provider_id,control_url,closed_at FROM provider_session_voice WHERE id=?1",[&origin.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|_|Error::storage())?;
+            if closed.is_some() {
+                return Ok(None);
             }
-            ProviderSessionVoiceAction::Status => {
-                if !started || provider_id.is_none() {
-                    return Err(Error::new(
-                        "reconciliation-required",
-                        "Provider Session has no attributed resource to observe",
-                    ));
+            let mut expires = crate::now() + 2;
+            let mut quarantine = None;
+            match action {
+                ProviderSessionVoiceAction::Start => {
+                    if started {
+                        return Ok(None);
+                    }
+                    expires = expires.min(origin.current(self, &tx)?);
+                    let (normal, total) = effect_counts(&tx, &origin.source.invitation_record_id)?;
+                    if normal >= 32 || total >= 64 {
+                        return Err(Error::new(
+                            "capacity-exceeded",
+                            "Provider Session effect capacity exhausted",
+                        ));
+                    }
+                    let effect = format!("pvcreate_{}", origin.id);
+                    external_effects::begin(
+                        &tx,
+                        &external_effects::Effect {
+                            id: &effect,
+                            operation_record_id: &origin.source.invitation_record_id,
+                            provider: &origin.policy.provider,
+                            idempotency_key: &origin.id,
+                            provider_ref: None,
+                        },
+                    )?;
+                    tx.execute("UPDATE provider_session_voice SET create_started=1,create_effect_id=?2,attempt_runtime=?3 WHERE id=?1",params![origin.id,effect,origin.runtime]).map_err(|_|Error::storage())?;
+                    touch(&tx, &origin.id, self)?;
+                }
+                ProviderSessionVoiceAction::Status => {
+                    if !started || provider_id.is_none() {
+                        return Err(Error::new(
+                            "reconciliation-required",
+                            "Provider Session has no attributed resource to observe",
+                        ));
+                    }
+                }
+                ProviderSessionVoiceAction::Reconcile => {
+                    let eligible: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_session_voice p JOIN external_effects e ON e.id=p.create_effect_id WHERE p.id=?1 AND p.direction='outbound' AND p.create_started=1 AND p.provider_id IS NULL AND p.quarantine_json IS NULL AND e.state='unknown')",[&origin.id],|r|r.get(0)).map_err(|_|Error::storage())?;
+                    if !eligible {
+                        return Err(Error::new(
+                            "reconciliation-required",
+                            "Only an original uncertain, unattributed submission can be correlated",
+                        ));
+                    }
+                }
+                ProviderSessionVoiceAction::ResolveQuarantine => {
+                    quarantine = Some(quarantine::admit(&tx, origin)?);
+                }
+                ProviderSessionVoiceAction::End => {
+                    if end_started {
+                        return Ok(None);
+                    }
+                    if !started || provider_id.is_none() {
+                        return Err(Error::new(
+                            "reconciliation-required",
+                            "Unknown provider creation cannot be blindly ended",
+                        ));
+                    }
+                    let (_, total) = effect_counts(&tx, &origin.source.invitation_record_id)?;
+                    if total >= 64 {
+                        return Err(Error::new(
+                            "capacity-exceeded",
+                            "Provider cleanup effect capacity exhausted",
+                        ));
+                    }
+                    let effect = format!("pvend_{}", origin.id);
+                    let key = format!("cleanup_{}", origin.id);
+                    external_effects::begin(
+                        &tx,
+                        &external_effects::Effect {
+                            id: &effect,
+                            operation_record_id: &origin.source.invitation_record_id,
+                            provider: &origin.policy.provider,
+                            idempotency_key: &key,
+                            provider_ref: provider_id.as_deref(),
+                        },
+                    )?;
+                    tx.execute("UPDATE provider_session_voice SET end_started=1,end_effect_id=?2,end_runtime=?3 WHERE id=?1",params![origin.id,effect,origin.runtime]).map_err(|_|Error::storage())?;
+                    touch(&tx, &origin.id, self)?;
                 }
             }
-            ProviderSessionVoiceAction::Reconcile => {
-                let eligible: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_session_voice p JOIN external_effects e ON e.id=p.create_effect_id WHERE p.id=?1 AND p.direction='outbound' AND p.create_started=1 AND p.provider_id IS NULL AND p.quarantine_json IS NULL AND e.state='unknown')",[&origin.id],|r|r.get(0)).map_err(|_|Error::storage())?;
-                if !eligible {
-                    return Err(Error::new(
-                        "reconciliation-required",
-                        "Only an original uncertain, unattributed submission can be correlated",
-                    ));
-                }
-            }
-            ProviderSessionVoiceAction::ResolveQuarantine => {
-                quarantine = Some(quarantine::admit(&tx, origin)?);
-            }
-            ProviderSessionVoiceAction::End => {
-                if end_started {
-                    return Ok(None);
-                }
-                if !started || provider_id.is_none() {
-                    return Err(Error::new(
-                        "reconciliation-required",
-                        "Unknown provider creation cannot be blindly ended",
-                    ));
-                }
-                let (_, total) = effect_counts(&tx, &origin.source.invitation_record_id)?;
-                if total >= 64 {
-                    return Err(Error::new(
-                        "capacity-exceeded",
-                        "Provider cleanup effect capacity exhausted",
-                    ));
-                }
-                let effect = format!("pvend_{}", origin.id);
-                let key = format!("cleanup_{}", origin.id);
-                external_effects::begin(
-                    &tx,
-                    &external_effects::Effect {
-                        id: &effect,
-                        operation_record_id: &origin.source.invitation_record_id,
-                        provider: &origin.policy.provider,
-                        idempotency_key: &key,
-                        provider_ref: provider_id.as_deref(),
-                    },
-                )?;
-                tx.execute("UPDATE provider_session_voice SET end_started=1,end_effect_id=?2,end_runtime=?3 WHERE id=?1",params![origin.id,effect,origin.runtime]).map_err(|_|Error::storage())?;
-                touch(&tx, &origin.id, self)?;
-            }
-        }
-        tx.commit().map_err(|_| Error::storage())?;
+            tx.commit().map_err(|_| Error::storage())?;
+            (expires, provider_id, control_url, quarantine)
+        };
         drop(c);
         drop(writer);
         let dispatch = ProviderSessionVoiceDispatch {
@@ -534,6 +561,18 @@ impl Store {
         exact(&tx, origin)?;
         if !self.authority_covers(&writer, &provider_effect_scopes(&tx, origin)?) {
             return Err(Error::forbidden());
+        }
+        if let Some(call) = journal::get(&tx, &origin.id)? {
+            journal::observe(self, tx, captured, &call)?;
+            let view = Self::provider_session_voice_view_internal(&c, origin)?;
+            if view.closed_at.is_some() {
+                self.retire_provider_release(
+                    origin.conversation_id(),
+                    origin.session_id(),
+                    format!("voice:{}", origin.id),
+                )?;
+            }
+            return Ok(view);
         }
         let (create_effect,end_effect,provider_id,attempt_runtime,end_runtime):(String,Option<String>,Option<String>,String,Option<String>)=tx.query_row("SELECT create_effect_id,end_effect_id,provider_id,attempt_runtime,end_runtime FROM provider_session_voice WHERE id=?1 AND create_started=1",[&origin.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::forbidden())?;
         if (captured.action == ProviderSessionVoiceAction::Start
@@ -717,6 +756,13 @@ impl Store {
         tx.execute("UPDATE provider_session_voice SET projection_json=?2,provider_id=COALESCE(provider_id,?3),control_url=COALESCE(?4,control_url),ended_reason=COALESCE(?5,ended_reason),observed_at=?6,closed_at=CASE WHEN ?7 THEN COALESCE(closed_at,?6) ELSE closed_at END WHERE id=?1",params![origin.id,encoded(&p)?,captured.provider_id,captured.control_url,captured.ended_reason,crate::now(),terminal]).map_err(|_|Error::storage())?;
         touch(&tx, &origin.id, self)?;
         tx.commit().map_err(|_| Error::storage())?;
+        if terminal {
+            self.retire_provider_release(
+                origin.conversation_id(),
+                origin.session_id(),
+                format!("voice:{}", origin.id),
+            )?;
+        }
         Self::provider_session_voice_view_internal(&c, origin)
     }
     fn provider_session_voice_view_internal(
@@ -733,6 +779,7 @@ impl Store {
         worker: &ProviderSessionVoiceWorker,
     ) -> Result<usize> {
         let mut exclusive = worker.require_recovery(self)?;
+        let repaired = journal::reconcile_all(self)?;
         let writer = self.stable_authority(
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
@@ -785,7 +832,7 @@ impl Store {
         }
         tx.commit().map_err(|_| Error::storage())?;
         *exclusive = false;
-        Ok(rows.len())
+        Ok(repaired + rows.len())
     }
     /// Only the same live owner may retire an intent that never acquired a
     /// dispatch. Submitted effects retain their original uncertainty and quota.
@@ -818,6 +865,9 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         exact(&tx, origin)?;
+        if journal::get(&tx, &origin.id)?.is_some() {
+            return journal::refuse(self, tx, &origin.id, problem);
+        }
         let (started, closed): (bool, Option<i64>) = tx
             .query_row(
                 "SELECT create_started,closed_at FROM provider_session_voice WHERE id=?1",

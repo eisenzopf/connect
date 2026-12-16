@@ -143,7 +143,7 @@ impl RuntimeSessionEnd {
     ) -> impl FnOnce(&crate::AuthorityWait) -> Result<()> + Send + 'static {
         let signal = self.store.sql_released.clone();
         let seen = signal.seen();
-        move |wait| wait.block(&signal, seen, false)
+        move |wait| wait.block(&signal, seen)
     }
 
     fn enter(

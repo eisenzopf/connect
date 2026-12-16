@@ -9,6 +9,9 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
 mod authority;
+use crate::transitions::private_execution::provider::{
+    self as evidence, Observation as ProviderStep,
+};
 use authority::*;
 pub(crate) use authority::{ready, ready_until, require_for_native};
 mod media;
@@ -207,7 +210,7 @@ impl Store {
     )> {
         let needed = {
             let c = self.try_connection()?;
-            let root: String = c.query_row("SELECT operation_record_id FROM private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3", params![delivery, attempt, runtime], |row| row.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+            let root: String = c.query_row("SELECT operation_record_id FROM issued_private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3", params![delivery, attempt, runtime], |row| row.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
             mutation_scopes(&c, &root)?
         };
         let held = self.try_acquire_authority(&needed)?;
@@ -223,7 +226,7 @@ impl Store {
         attempt: &str,
         runtime: &str,
     ) -> Result<()> {
-        let root: String = c.query_row("SELECT operation_record_id FROM private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3", params![delivery, attempt, runtime], |row| row.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let root: String = c.query_row("SELECT operation_record_id FROM issued_private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3", params![delivery, attempt, runtime], |row| row.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         if !self.authority_covers(held, &mutation_scopes(c, &root)?) {
             return Err(Error::forbidden());
         }
@@ -262,7 +265,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let facts = resolve(self, &tx, &context)?;
-        let existing:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM private_provider_contexts WHERE operation_record_id=?1)",[context.consultation_record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let existing:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM issued_private_provider_contexts WHERE operation_record_id=?1)",[context.consultation_record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if existing {
             return Err(Error::new(
                 "conflict",
@@ -287,7 +290,32 @@ impl Store {
                 "Private provider context exceeds its byte budget",
             ));
         }
-        tx.execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id) VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?6,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?7)",params![context.delivery,facts.conversation,context.selection.origin.request.session_id,view.watermark,encoded,crate::now(),facts.actor.identity_id]).map_err(|_|Error::storage())?;
+        if evidence::installed(&tx, context.consultation_record_id())? {
+            let r = evidence::Reservation {
+                id: context.delivery.clone(),
+                attempt: context.attempt.clone(),
+                candidate: facts.candidate,
+                runtime: self.runtime_epoch().into(),
+                digest: context.selection.origin.digest.clone(),
+                credential: context.context_credential.clone(),
+                delegate: facts.delegate.credential_id,
+                audience: facts.audience_json,
+                endpoint: context.endpoint.clone(),
+                description: crate::provisioning::canonical_json(&facts.endpoint)?,
+                selection: crate::provisioning::canonical_json(&context.selection.snapshot())?,
+                view: encoded,
+                watermark: view.watermark,
+            };
+            evidence::commit(
+                self,
+                tx,
+                context.consultation_record_id(),
+                ProviderStep::Reserve(Box::new(r)),
+                || crate::now() < facts.expires_at,
+            )?;
+            return Ok(context);
+        }
+        tx.execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id) VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?6,(SELECT COALESCE(MAX(sequence),0)+1 FROM issued_private_context_deliveries),?7)",params![context.delivery,facts.conversation,context.selection.origin.request.session_id,view.watermark,encoded,crate::now(),facts.actor.identity_id]).map_err(|_|Error::storage())?;
         tx.execute("INSERT INTO private_provider_contexts(delivery_id,operation_record_id,connection_id,runtime_epoch,source_digest,selection_json,audience_json,context_credential_id,delegate_credential_id,endpoint_id,endpoint_json,attempt_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",params![context.delivery,context.consultation_record_id(),facts.candidate,self.runtime_epoch(),context.selection.origin.digest,crate::provisioning::canonical_json(&context.selection.snapshot())?,facts.audience_json,context.context_credential,facts.delegate.credential_id,context.endpoint,crate::provisioning::canonical_json(&facts.endpoint)?,context.attempt]).map_err(|_|Error::storage())?;
         for (_, pid, epoch) in &facts.audience {
             tx.execute("INSERT OR IGNORE INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch) VALUES('context_delivery',?1,?2,?3,?4)",params![context.delivery,facts.conversation,pid,epoch]).map_err(|_|Error::storage())?;
@@ -414,7 +442,7 @@ impl Store {
             ReadPhase::Creation { .. } => "p.started=1 AND p.provider_ref IS NULL AND p.created_at IS NULL AND p.export_started=0 AND p.creation_expires_at=?2 AND p.creation_expires_at>?3",
             ReadPhase::Export { .. } => "p.started=1 AND p.provider_ref IS NOT NULL AND p.created_at IS NOT NULL AND p.export_started=1 AND p.export_uncertain=0 AND p.delivered_at IS NULL AND p.export_expires_at=?2 AND p.export_expires_at>?3",
         };
-        let query = format!("SELECT d.selection_json,p.provider_ref FROM context_deliveries d JOIN private_provider_contexts p ON p.delivery_id=d.id WHERE d.id=?1 AND d.state='pending' AND p.uncertain=0 AND p.closed_at IS NULL AND ({phase_predicate})");
+        let query = format!("SELECT d.selection_json,p.provider_ref FROM issued_private_context_deliveries d JOIN issued_private_provider_contexts p ON p.delivery_id=d.id WHERE d.id=?1 AND d.state='pending' AND p.uncertain=0 AND p.closed_at IS NULL AND ({phase_predicate})");
         let (encoded, provider_ref): (String, Option<String>) =
             if matches!(phase, ReadPhase::Planning) {
                 c.query_row(&query, [&context.delivery], |row| {
@@ -525,6 +553,19 @@ impl Store {
             return Err(Error::forbidden());
         }
         let until = until.min(current.expires_at);
+        if evidence::installed(&tx, context.consultation_record_id())? {
+            evidence::commit(
+                self,
+                tx,
+                context.consultation_record_id(),
+                ProviderStep::Start(until),
+                || current.current() && crate::now() < until,
+            )?;
+            return Ok(PrivateProviderAttempt {
+                context,
+                expires_at: until,
+            });
+        }
         if tx.execute("UPDATE private_provider_contexts SET started=1,creation_expires_at=?2 WHERE delivery_id=?1 AND started=0 AND uncertain=0 AND delivered_at IS NULL",params![context.delivery,until]).map_err(|_|Error::storage())?!=1{return Err(Error::new("reconciliation-required","Private provider initialization already attempted"));}
         tx.execute(
             "UPDATE operations SET state='preparing' WHERE record_id=?1 AND state='accepted'",
@@ -639,7 +680,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let row:Option<(String,Option<String>)>=tx.query_row("SELECT operation_record_id,provider_ref FROM private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3 AND started=1",params![receipt.delivery,receipt.attempt,receipt.runtime],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let row:Option<(String,Option<String>)>=tx.query_row("SELECT operation_record_id,provider_ref FROM issued_private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3 AND started=1",params![receipt.delivery,receipt.attempt,receipt.runtime],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
         let (root, existing) = row.ok_or_else(Error::forbidden)?;
         if let Some(existing) = existing {
             if existing != receipt.provider_ref {
@@ -655,6 +696,15 @@ impl Store {
             &receipt.provider_ref,
             &receipt.delivery,
         )?;
+        if evidence::installed(&tx, &root)? {
+            return evidence::commit(
+                self,
+                tx,
+                &root,
+                ProviderStep::Created(receipt.provider_ref.clone()),
+                || owner.current(),
+            );
+        }
         tx.execute("UPDATE private_provider_contexts SET provider_ref=?2,created_at=?3 WHERE delivery_id=?1 AND provider_ref IS NULL",params![receipt.delivery,receipt.provider_ref,crate::now()]).map_err(|_|Error::storage())?;
         progress(&tx, &root, self)?;
         if !owner.current() {
@@ -704,6 +754,20 @@ impl Store {
             return Err(Error::forbidden());
         }
         let until = until.min(current.expires_at);
+        if evidence::installed(&tx, context.consultation_record_id())? {
+            evidence::commit(
+                self,
+                tx,
+                context.consultation_record_id(),
+                ProviderStep::Export(provider_ref.clone(), until),
+                || current.current() && crate::now() < until,
+            )?;
+            return Ok(PrivateProviderExport {
+                context,
+                provider_ref,
+                expires_at: until,
+            });
+        }
         if tx.execute("UPDATE private_provider_contexts SET export_started=1,export_expires_at=?3 WHERE delivery_id=?1 AND started=1 AND provider_ref=?2 AND created_at IS NOT NULL AND export_started=0 AND export_uncertain=0 AND uncertain=0 AND closed_at IS NULL AND delivered_at IS NULL",params![context.delivery,provider_ref,until]).map_err(|_|Error::storage())?!=1{return Err(Error::new("reconciliation-required","Private provider export already attempted"));}
         progress(&tx, context.consultation_record_id(), self)?;
         if !current.current() || crate::now() >= until {
@@ -747,10 +811,19 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let row:Option<(String,Option<i64>)>=tx.query_row("SELECT operation_record_id,delivered_at FROM private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3 AND started=1 AND export_started=1 AND provider_ref=?4 AND created_at IS NOT NULL",params![receipt.delivery,receipt.attempt,receipt.runtime,receipt.provider_ref],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let row:Option<(String,Option<i64>)>=tx.query_row("SELECT operation_record_id,delivered_at FROM issued_private_provider_contexts WHERE delivery_id=?1 AND attempt_id=?2 AND runtime_epoch=?3 AND started=1 AND export_started=1 AND provider_ref=?4 AND created_at IS NOT NULL",params![receipt.delivery,receipt.attempt,receipt.runtime,receipt.provider_ref],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
         let (root, delivered) = row.ok_or_else(Error::forbidden)?;
         if delivered.is_some() {
             return Ok(());
+        }
+        if evidence::installed(&tx, &root)? {
+            return evidence::commit(
+                self,
+                tx,
+                &root,
+                ProviderStep::Delivered(receipt.provider_ref.clone()),
+                || owner.current(),
+            );
         }
         tx.execute("UPDATE private_provider_contexts SET delivered_at=?2 WHERE delivery_id=?1 AND delivered_at IS NULL",params![receipt.delivery,crate::now()]).map_err(|_|Error::storage())?;
         tx.execute("UPDATE context_deliveries SET state='delivered',provider_ref=?2,updated_at=?3 WHERE id=?1 AND state IN ('pending','uncertain')",params![receipt.delivery,receipt.provider_ref,crate::now()]).map_err(|_|Error::storage())?;

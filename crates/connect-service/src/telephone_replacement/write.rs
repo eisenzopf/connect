@@ -55,9 +55,11 @@ impl InviteAuthority {
                 {
                     return Err(denied());
                 }
-                let read = crate::canonical_consultation::retry_metadata(&runtime.stop, || async {
-                    runtime.media.store.try_telephone_media_read(origin.clone())
-                })
+                let read = crate::canonical_consultation::retry_metadata(
+                    &runtime.media.store,
+                    &runtime.stop,
+                    || async { runtime.media.store.try_telephone_media_read(origin.clone()) },
+                )
                 .await
                 .map_err(|_| denied())?;
                 let until = tokio::time::Instant::now()

@@ -37,14 +37,21 @@ pub(super) fn dispatch(
     sender: &str,
     conversation: &str,
 ) -> Result<Option<std::result::Result<String, &'static str>>> {
-    let task: Option<String> = c
+    let task: Option<String> = if let Some(index) = super::effect_journal::installed(c) {
+        index
+            .unique("provider_job", job)?
+            .map(|id| index.task(&id))
+            .transpose()?
+    } else {
+        c
         .query_row(
             "SELECT e.task_id FROM task_effect_links l JOIN task_effects e ON e.id=l.effect_id WHERE l.kind='provider_job' AND l.resource_id=?1",
             [job],
             |r| r.get(0),
         )
         .optional()
-        .map_err(|_| Error::storage())?;
+        .map_err(|_| Error::storage())?
+    };
     let Some(task) = task else { return Ok(None) };
     let task = storage::load(c, &task)?.record;
     if crate::sms_eligibility::suppressed(c, phone)? {

@@ -193,7 +193,14 @@ impl Session {
     /// An explicit end also holds the directory slot through the terminal
     /// journal commit. Late admissions cannot open a successor in this gap.
     pub fn can_release(&self) -> bool {
-        self.terminal_commit.is_none() && self.physically_released()
+        !self.interrupted_end && self.terminal_commit.is_none() && self.physically_released()
+    }
+
+    /// A crash between issue and receipt is not a join. The recovered
+    /// roster is historical, and no route effects may escape this turn.
+    pub(crate) fn hold_interrupted_end(&mut self) {
+        self.interrupted_end = true;
+        drop(self.end());
     }
 
     pub fn fenced_for_end(&self) -> bool {

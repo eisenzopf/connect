@@ -66,6 +66,10 @@ impl Runtime {
                 self.stop.cancel();
             }
             let _ = self.replacer.set(replacer);
+            if let Err(error)=crate::canonical_transitions::library::install(self){
+                tracing::error!(target:"connect_service::membership",code=%error.code,"Failed to register direct replacement admission");
+                self.stop.cancel();
+            }
             owner
         });
         if let Some(writer) = owner.membership.get() {

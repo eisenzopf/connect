@@ -1,4 +1,4 @@
-//! Compare fresh Session-end authorization before and after activation.
+//! Compare fresh Session-end authorization across confirmed roster publications.
 //! A historical receipt always checks its own original scope.
 use super::*;
 
@@ -28,11 +28,84 @@ fn grant(f: &Fixture, index: usize, ops: &[&str], recipients: Vec<String>) -> cr
     f.store.credential_metadata(&key.id).unwrap().actor
 }
 
+// The service supplies the confirmed roster. Exercise the actual Store
+// installation, including the same conversation key and participant epochs.
+fn publish(f: &Fixture, declined: bool) {
+    f.store.load_runtime_memberships().unwrap();
+    let snapshot = f.store.membership_snapshot(&f.keys[0], &f.cid).unwrap();
+    let (conversation_k, tenant) = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT conversation_k,tenant_id FROM conversations WHERE id=?1",
+            [&f.cid],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let members = f
+        .pids
+        .iter()
+        .enumerate()
+        .map(|(index, pid)| {
+            let member = snapshot
+                .participants
+                .iter()
+                .find(|member| &member.participant_id == pid)
+                .unwrap()
+                .clone();
+            let state = match index {
+                0 | 1 => "present",
+                3 if declined => "left",
+                _ => "invited",
+            };
+            crate::RuntimeRosterMember {
+                member,
+                invitation: None,
+                state: state.into(),
+                role: "participant".into(),
+                accepted: (index == 1).then(|| json!({"audio":["opus"]})),
+            }
+        })
+        .collect();
+    let revision = 1 + u64::from(declined);
+    let now = crate::now();
+    f.store
+        .publish_runtime_roster(crate::RuntimeRoster {
+            closed: false,
+            codec_policy: None,
+            record_retention: None,
+            terminal_reason_code: None,
+            record_connections: Vec::new(),
+            counterpart_identity: f.ids[1].clone(),
+            session: SessionView {
+                id: f.invite().session_id,
+                conversation_id: f.cid.clone(),
+                state: "accepted".into(),
+                media: vec!["audio".into()],
+                intent: Some("conference".into()),
+                capabilities_offer: Some(json!({"audio":["opus","g.711-mu"],"video":["vp8"]})),
+                codec_preferences: Vec::new(),
+                is_main: true,
+                revision: revision + 1,
+                topology_revision: revision,
+                created_at: now,
+                updated_at: now,
+                ended_reason: None,
+            },
+            reconnect_deadline: None,
+            initiator_identity: f.ids[0].clone(),
+            conversation_k,
+            conversation_revision: snapshot.revision,
+            tenant,
+            members,
+        })
+        .unwrap();
+}
+
 #[test]
 fn one_generation_covers_issuer_manager_pending_targets_and_departures() {
     let f = Fixture::new();
-    f.apply(0, f.invite());
-    f.accept(1, 0);
     let all = || vec!["*".to_string()];
     let caller = grant(&f, 1, &["session.end"], all());
     let manager = grant(&f, 2, &["session.end", "session.manage"], all());
@@ -40,8 +113,16 @@ fn one_generation_covers_issuer_manager_pending_targets_and_departures() {
     let missing = grant(&f, 1, &["session_get"], all());
     let narrow = grant(&f, 1, &["session.end"], f.ids[..3].to_vec());
     let request = end(&f, 1);
+    assert!(f
+        .store
+        .live_session_end(&caller, &request)
+        .unwrap()
+        .is_none());
+    publish(&f, false);
     let check = |a: &crate::Actor| {
-        crate::session_control::resources(&f.store.connection().unwrap(), &f.store, a, &request)
+        f.store
+            .live_session_end(a, &request)
+            .map(|scope| scope.unwrap().targets)
             .map_err(|e| e.code)
     };
     let before = [
@@ -63,7 +144,7 @@ fn one_generation_covers_issuer_manager_pending_targets_and_departures() {
             Err("forbidden".into())
         ]
     );
-    f.store.load_runtime_memberships().unwrap();
+    publish(&f, false);
     assert_eq!(
         before,
         [
@@ -89,17 +170,7 @@ fn one_generation_covers_issuer_manager_pending_targets_and_departures() {
     let mut expired = caller.clone();
     expired.expires_at = crate::now();
     assert!(live(&expired, &request).is_err());
-    f.apply(
-        3,
-        f.request(
-            "decline",
-            Some(1),
-            Action::Reject {
-                reason_code: 486,
-                reason: "busy".into(),
-            },
-        ),
-    );
+    publish(&f, true);
     assert!(!plan.generation.current());
     let next = live(&narrow, &end(&f, 2)).unwrap().unwrap();
     assert_eq!(next.view.session.topology_revision, 2);
@@ -171,23 +242,39 @@ fn active_end_authority_eliminates_the_topology_reads_but_preserves_receipt_look
         }
     }
     let f = Fixture::new();
-    f.apply(0, f.invite());
-    f.accept(1, 0);
     let actor = grant(&f, 1, &["session.end"], vec!["*".into()]);
     let measure = |operation: &str| {
         let mut request = end(&f, 1);
         request.operation_id = operation.into();
-        let mut c = f.store.connection().unwrap();
         READS.set((0, 0));
-        c.trace(Some(trace));
-        let ids = crate::session_control::resources(&c, &f.store, &actor, &request).unwrap();
+        f.store.connection().unwrap().trace(Some(trace));
+        if !f
+            .store
+            .require_runtime_owner()
+            .unwrap()
+            .memberships
+            .installed()
+        {
+            publish(&f, false);
+        }
+        let ids = f
+            .store
+            .live_session_end(&actor, &request)
+            .unwrap()
+            .unwrap()
+            .targets;
+        let mut c = f.store.connection().unwrap();
+        assert!(
+            crate::operations::receipts::receipt(&c, &actor.identity_id, operation)
+                .unwrap()
+                .is_none()
+        );
         c.trace(None);
         let reads = READS.get();
         crate::native_handoff_pilot_for_test::watch(&mut c);
         (reads, ids)
     };
     let (before, old) = measure("unloaded-original");
-    f.store.load_runtime_memberships().unwrap();
     // An absent durable receipt is never memoized. Both attempts must ask
     // the journal, and neither may reload the active Session roster.
     let (after, live) = measure("active-original");

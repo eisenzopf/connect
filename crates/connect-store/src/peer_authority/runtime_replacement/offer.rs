@@ -91,7 +91,7 @@ impl RuntimeOffer {
         }
     }
 
-    fn scopes(&self, claim: &PeerOperationClaim) -> Result<Vec<AuthorityScope>> {
+    pub(super) fn scopes(&self, claim: &PeerOperationClaim) -> Result<Vec<AuthorityScope>> {
         if self.operation(claim)? != "operation.cancel" {
             return self.scopes_in(AuthorityMode::Read);
         }
@@ -120,10 +120,10 @@ impl RuntimeOffer {
         ])
     }
 
-    fn check(
+    pub(super) fn check(
         &self,
         store: &Store,
-        c: &Connection,
+        c: AudienceRead<'_>,
         meta: &CredentialMetadata,
         claim: &PeerOperationClaim,
     ) -> Result<Option<Generation>> {
@@ -134,7 +134,7 @@ impl RuntimeOffer {
     fn current(
         &self,
         store: &Store,
-        c: &Connection,
+        c: AudienceRead<'_>,
         meta: &CredentialMetadata,
         wire: Option<&connect_protocol::native_streams::Intent>,
     ) -> Result<Option<Generation>> {
@@ -146,7 +146,9 @@ impl RuntimeOffer {
             return Err(Error::forbidden());
         }
         if let Some(audience) = &self.audience {
-            actor.require(crate::runtime_journal::offer::permission(self.command.name()))?;
+            actor.require(crate::runtime_journal::offer::permission(
+                self.command.name(),
+            ))?;
             let installation = store.require_runtime_owner()?;
             if !audience.installed(&installation, self) {
                 return Err(Error::forbidden());
@@ -170,7 +172,7 @@ impl RuntimeOffer {
             epoch: self.epoch,
             accepted_revision: self.accepted_revision,
         };
-        if !reference.permits(c, actor, Some(self), wire)? {
+        if !c.read(|db| reference.permits(db, actor, Some(self), wire))? {
             return Err(Error::forbidden());
         }
         Ok(None)
@@ -189,13 +191,14 @@ impl RuntimeOffer {
         let PeerCommand::NativeStream(intent) = &request.command else {
             return Err(Error::forbidden());
         };
-        if !matches!(self.current(store, c, meta, Some(intent)), Err(e) if e.code == "conflict") {
+        if !matches!(self.current(store, AudienceRead::Held(c), meta, Some(intent)), Err(e) if e.code == "conflict")
+        {
             return Err(Error::forbidden());
         }
         // A live observation must keep the exact in-memory generation. Cold
         // comparisons already checked the sealed acceptance in this snapshot.
         let generation = if self.audience.is_some() {
-            self.current(store, c, meta, None)?
+            self.current(store, AudienceRead::Held(c), meta, None)?
         } else {
             None
         };
@@ -217,7 +220,7 @@ impl RuntimeOffer {
             if self.command == RuntimeConnectionCommand::Offer {
                 return Err(Error::forbidden());
             }
-            let generation = self.current(store, c, meta, Some(intent))?;
+            let generation = self.current(store, AudienceRead::Held(c), meta, Some(intent))?;
             let mut scopes = self.scopes_in(AuthorityMode::Read)?;
             // A separate resource activation can only resume a live
             // selection. Retained metadata stays readable after release.
@@ -240,7 +243,7 @@ impl RuntimeOffer {
         let PeerCommand::Operation(claim) = &request.command else {
             return Err(Error::forbidden());
         };
-        let generation = self.check(store, c, meta, claim)?;
+        let generation = self.check(store, AudienceRead::Held(c), meta, claim)?;
         Ok((self.scopes(claim)?, meta.actor.expires_at, generation))
     }
 }

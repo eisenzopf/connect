@@ -2,9 +2,9 @@
 //! All checks here run on the control path. Media never opens this observation.
 use crate::{Error, Result};
 use connect_orchestration::compiler::{
-    MODEL_HASH, MODEL_VERSION, supports_native_handoff_recovery,
+    supports_native_handoff_recovery, MODEL_HASH, MODEL_VERSION,
 };
-use rusqlite::{Connection, functions::FunctionFlags};
+use rusqlite::{functions::FunctionFlags, Connection};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -23,7 +23,7 @@ struct Admission<'a> {
     store_schema_version: u32,
 }
 
-pub(super) fn incarnation<'a>(digest: &str, data: &'a str) -> Option<&'a str> {
+pub(crate) fn incarnation<'a>(digest: &str, data: &'a str) -> Option<&'a str> {
     let binding: Admission<'a> = serde_json::from_str(data).ok()?;
     (!binding.incarnation.is_empty()
         && binding.store_schema_version == crate::SCHEMA_VERSION

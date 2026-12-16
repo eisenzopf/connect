@@ -3,7 +3,9 @@ use connect_protocol::{ContextDelivery, ContextItem, ContextView, Error, Result}
 use rusqlite::{params, Connection};
 
 mod delivery;
+mod installed;
 mod session;
+pub(crate) use installed::task_rank;
 
 const MAX_CONTEXT_BYTES: usize = 32 * 1024;
 
@@ -32,7 +34,7 @@ fn can_export(kind: &str, id: &str, cid: &str, identity: &str, exact: bool) -> S
 // read the historical source; sharing a logical AI identity alone is insufficient.
 fn private_export_refusal(kind: &str, id: &str, cid: &str, purpose: &str) -> String {
     let allowed = can_export(kind, id, cid, "json_extract(receiver.value,'$[0]')", true);
-    format!("({purpose} IS NULL OR NOT EXISTS(SELECT 1 FROM native_consultation_legs target JOIN operations target_operation ON target_operation.record_id=target.operation_record_id WHERE target.operation_record_id={purpose} AND target_operation.conversation_id={cid} AND json_array_length(target.audience_json)=2 AND (target_operation.state IN ('accepted','preparing','ready','committing') OR (target_operation.state='completed' AND EXISTS(SELECT 1 FROM native_private_lifetimes life WHERE life.operation_record_id=target.operation_record_id AND life.restored_at IS NULL))) AND NOT EXISTS(SELECT 1 FROM json_each(target.audience_json) receiver WHERE NOT {allowed})))")
+    format!("({purpose} IS NULL OR NOT EXISTS(SELECT 1 FROM issued_native_consultation_legs target JOIN private_execution_operations target_operation ON target_operation.record_id=target.operation_record_id WHERE target.operation_record_id={purpose} AND target_operation.conversation_id={cid} AND json_array_length(target.audience_json)=2 AND ((target_operation.state IN ('accepted','preparing','ready','committing') AND connect_topology_at_v1(target_operation.record_id) IS NULL) OR (connect_topology_at_v1(target_operation.record_id) IS NOT NULL AND EXISTS(SELECT 1 FROM confirmed_private_lifetimes life WHERE life.operation_record_id=target.operation_record_id AND life.restored_at IS NULL))) AND NOT EXISTS(SELECT 1 FROM json_each(target.audience_json) receiver WHERE NOT {allowed})))")
 }
 
 pub(crate) fn authorize_export_event(
@@ -68,6 +70,19 @@ pub(crate) fn authorize_private_export_events(
     sequences: &[u64],
     private_record: Option<&str>,
 ) -> Result<()> {
+    if sequences.is_empty() {
+        return Ok(());
+    }
+    let ordinary;
+    let sequences = if crate::messages::journal::index(c).is_some() {
+        ordinary = installed::authorize(c, actor, peer, delegate, cid, sequences, private_record)?;
+        if ordinary.is_empty() {
+            return Ok(());
+        }
+        ordinary.as_slice()
+    } else {
+        sequences
+    };
     let selected = serde_json::to_string(sequences).map_err(|_| Error::storage())?;
     let private_floor = private_export_refusal("s.kind", "s.id", "s.conversation_id", "?2");
     let wrong:bool=c.query_row(&format!("SELECT EXISTS(SELECT 1 FROM journal_sources s LEFT JOIN private_content_sources p ON p.kind=s.kind AND p.source_id=s.id AND p.conversation_id=s.conversation_id WHERE s.sequence IN (SELECT value FROM json_each(?1)) AND (?2 IS NOT NULL OR p.kind IS NOT NULL) AND {private_floor})"),params![selected,private_record],|r|r.get(0)).map_err(|_|Error::storage())?;
@@ -178,7 +193,7 @@ pub(crate) fn view_for_private_scope_at(
     private_record: Option<&str>,
 ) -> Result<ContextView> {
     let audience: Option<Vec<(String,String,u64)>> = private_record.map(|record| {
-        let raw: String = c.query_row("SELECT audience_json FROM native_consultation_legs WHERE operation_record_id=?1",[record],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+        let raw: String = c.query_row("SELECT audience_json FROM issued_native_consultation_legs WHERE operation_record_id=?1",[record],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         let members: Vec<(String,String,u64)> = serde_json::from_str(&raw).map_err(|_|Error::storage())?;
         if members.len()!=2 {return Err(Error::forbidden());}
         Ok(members)
@@ -198,6 +213,46 @@ pub(crate) fn view_for_private_scope_at(
 }
 
 pub(crate) fn view_for_audience_scope_at(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    conversation_id: &str,
+    limit: u32,
+    recipient: Option<&str>,
+    delegate: Option<&Actor>,
+    through: Option<u64>,
+    private_record: Option<&str>,
+    audience: Option<&[(String, String, u64)]>,
+) -> Result<ContextView> {
+    if crate::messages::journal::index(c).is_some() {
+        return installed::view(
+            store,
+            c,
+            actor,
+            conversation_id,
+            limit,
+            recipient,
+            delegate,
+            through,
+            private_record,
+            audience,
+        );
+    }
+    ordinary_view(
+        store,
+        c,
+        actor,
+        conversation_id,
+        limit,
+        recipient,
+        delegate,
+        through,
+        private_record,
+        audience,
+    )
+}
+
+fn ordinary_view(
     store: &Store,
     c: &Connection,
     actor: &Actor,
@@ -418,7 +473,9 @@ pub(crate) fn view_for_audience_scope_at(
     let delivery_count: u64 = if recipient.is_some() {
         0
     } else {
-        c.query_row("SELECT COUNT(*) FROM context_deliveries d JOIN content_audiences a ON a.kind='context_delivery' AND a.id=d.id JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE d.conversation_id=?1 AND p.identity_id=?2 AND (d.owner_id=?2 OR EXISTS(SELECT 1 FROM json_each(?3) WHERE value IN(d.owner_id,'*')))",params![conversation_id,actor.identity_id,recipients],|r|r.get(0)).map_err(|_|Error::storage())?
+        let current =
+            crate::messages::journal::providers::contexts(c, actor, conversation_id, 0, 0)?.0;
+        current+crate::assistant_lifecycle::contexts(c,actor,conversation_id,0,0)?.0+c.query_row::<u64,_,_>("SELECT COUNT(*) FROM context_deliveries d JOIN content_audiences a ON a.kind='context_delivery' AND a.id=d.id JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE d.conversation_id=?1 AND p.identity_id=?2 AND (d.owner_id=?2 OR EXISTS(SELECT 1 FROM json_each(?3) WHERE value IN(d.owner_id,'*')))",params![conversation_id,actor.identity_id,recipients],|r|r.get(0)).map_err(|_|Error::storage())?
     };
     Ok(ContextView {
         conversation_id: conversation_id.into(),
@@ -527,108 +584,139 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let mut record_budget = 32 * 1024 * 1024;
-        for item in &selection.items {
-            authorize_export_event(
+        if crate::messages::journal::index(&c).is_some() {
+            // One exact, current reconstruction also proves the source at
+            // each installation rank. Do not match that rank to a legacy ID.
+            let authorized = view_for_scope_at(
+                self,
                 &c,
                 &actor,
-                &peer,
-                delegate.as_ref(),
                 &selection.conversation_id,
-                item.sequence,
+                1000,
+                Some(&peer),
+                delegate.as_ref(),
+                Some(selection.watermark),
             )?;
-            let kind = crate::audience::context_kind(&item.kind);
-            if kind != connect_protocol::membership::ContentKind::Record && item.record.is_some() {
+            if selection
+                .items
+                .windows(2)
+                .any(|w| w[0].sequence >= w[1].sequence)
+                || selection.items.iter().any(|item| {
+                    authorized
+                        .items
+                        .binary_search_by_key(&item.sequence, |v| v.sequence)
+                        .ok()
+                        .is_none_or(|n| &authorized.items[n] != item)
+                })
+            {
                 return Err(Error::forbidden());
             }
-            if let Some(delegate) = &delegate {
-                delegate.require("context_view")?;
+        } else {
+            let mut record_budget = 32 * 1024 * 1024;
+            for item in &selection.items {
+                authorize_export_event(
+                    &c,
+                    &actor,
+                    &peer,
+                    delegate.as_ref(),
+                    &selection.conversation_id,
+                    item.sequence,
+                )?;
+                let kind = crate::audience::context_kind(&item.kind);
+                if kind != connect_protocol::membership::ContentKind::Record
+                    && item.record.is_some()
+                {
+                    return Err(Error::forbidden());
+                }
+                if let Some(delegate) = &delegate {
+                    delegate.require("context_view")?;
+                    crate::audience::require(
+                        &c,
+                        delegate,
+                        &selection.conversation_id,
+                        kind,
+                        &item.source_id,
+                    )?;
+                }
                 crate::audience::require(
                     &c,
-                    delegate,
+                    &actor,
                     &selection.conversation_id,
                     kind,
                     &item.source_id,
                 )?;
-            }
-            crate::audience::require(
-                &c,
-                &actor,
-                &selection.conversation_id,
-                kind,
-                &item.source_id,
-            )?;
-            if !crate::audience::visible_to_identity(
-                &c,
-                &peer,
-                &selection.conversation_id,
-                kind,
-                &item.source_id,
-            )? {
-                return Err(Error::forbidden());
-            }
-            let (source_actor, body) = match kind {
-                connect_protocol::membership::ContentKind::Record => {
-                    let member =
-                        crate::audience::member(&c, &peer, &selection.conversation_id, true)?;
+                if !crate::audience::visible_to_identity(
+                    &c,
+                    &peer,
+                    &selection.conversation_id,
+                    kind,
+                    &item.source_id,
+                )? {
+                    return Err(Error::forbidden());
+                }
+                let (source_actor, body) = match kind {
+                    connect_protocol::membership::ContentKind::Record => {
+                        let member =
+                            crate::audience::member(&c, &peer, &selection.conversation_id, true)?;
 
-                    let current = crate::records::context::select(
-                        self,
-                        &c,
-                        &actor,
-                        &selection.conversation_id,
-                        &item.source_id,
-                        delegate.as_ref(),
-                        Some(&[(peer.clone(), member.participant_id, member.membership_epoch)]),
-                        &mut record_budget,
-                    )?;
-                    if item.record.as_ref() != Some(&current.reference) {
-                        return Err(Error::forbidden());
-                    }
-                    (current.owner, current.body)
-                }
-                connect_protocol::membership::ContentKind::Artifact
-                | connect_protocol::membership::ContentKind::Session => {
-                    let (source, owner, body) = if item.kind == "session_control" {
-                        session::canonical_session(
+                        let current = crate::records::context::select(
+                            self,
                             &c,
-                            &actor.identity_id,
+                            &actor,
                             &selection.conversation_id,
-                            item.sequence,
-                        )?
-                    } else {
-                        session::saved_metadata(
-                            &c,
-                            &actor.identity_id,
-                            &selection.conversation_id,
-                            item.sequence,
-                            kind,
-                        )?
-                    };
-                    if source != item.source_id {
-                        return Err(Error::forbidden());
+                            &item.source_id,
+                            delegate.as_ref(),
+                            Some(&[(peer.clone(), member.participant_id, member.membership_epoch)]),
+                            &mut record_budget,
+                        )?;
+                        if item.record.as_ref() != Some(&current.reference) {
+                            return Err(Error::forbidden());
+                        }
+                        (current.owner, current.body)
                     }
-                    (owner, body)
+                    connect_protocol::membership::ContentKind::Artifact
+                    | connect_protocol::membership::ContentKind::Session => {
+                        let (source, owner, body) = if item.kind == "session_control" {
+                            session::canonical_session(
+                                &c,
+                                &actor.identity_id,
+                                &selection.conversation_id,
+                                item.sequence,
+                            )?
+                        } else {
+                            session::saved_metadata(
+                                &c,
+                                &actor.identity_id,
+                                &selection.conversation_id,
+                                item.sequence,
+                                kind,
+                            )?
+                        };
+                        if source != item.source_id {
+                            return Err(Error::forbidden());
+                        }
+                        (owner, body)
+                    }
+                    _ => {
+                        let message = crate::messages::project(
+                            &c,
+                            &actor,
+                            &selection.conversation_id,
+                            &item.source_id,
+                            Some(&peer),
+                            delegate.as_ref(),
+                        )?;
+                        let body = crate::messages::context_body(&message)?;
+                        (message.sender, body)
+                    }
+                };
+                if source_actor != item.actor_id || body != item.body {
+                    return Err(Error::forbidden());
                 }
-                _ => {
-                    let message = crate::messages::project(
-                        &c,
-                        &actor,
-                        &selection.conversation_id,
-                        &item.source_id,
-                        Some(&peer),
-                        delegate.as_ref(),
-                    )?;
-                    let body = crate::messages::context_body(&message)?;
-                    (message.sender, body)
+                let reference:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM visible_journal WHERE sequence=?1 AND conversation_id=?2 AND recipient=?3 AND source_id=?4 AND kind=?5)",params![item.sequence,selection.conversation_id,actor.identity_id,item.source_id,item.kind],|r|r.get(0)).map_err(|_|Error::storage())?;
+                if !reference {
+                    return Err(Error::forbidden());
                 }
-            };
-            if source_actor != item.actor_id || body != item.body {
-                return Err(Error::forbidden());
-            }
-            let reference:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM visible_journal WHERE sequence=?1 AND conversation_id=?2 AND recipient=?3 AND source_id=?4 AND kind=?5)",params![item.sequence,selection.conversation_id,actor.identity_id,item.source_id,item.kind],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if !reference {
-                return Err(Error::forbidden());
             }
         }
         let id = uuid::Uuid::new_v4().to_string();
@@ -691,6 +779,10 @@ pub(crate) fn deliveries(
 ) -> Result<connect_protocol::ContextDeliveryPage> {
     let resource = format!("context-deliveries:{cid}");
     let boundary = crate::cursor::decode(c, &actor.identity_id, &resource, before)?;
+    let (_, boundary, assistants) =
+        crate::assistant_lifecycle::contexts(c, actor, cid, boundary, limit + 1)?;
+    let (_, boundary, dispatches) =
+        crate::messages::journal::providers::contexts(c, actor, cid, boundary, limit + 1)?;
     let mut statement = c.prepare("SELECT d.sequence,d.id,d.session_id,d.provider,d.watermark,d.state,d.provider_ref,d.created_at,d.updated_at FROM context_deliveries d WHERE d.conversation_id=?1 AND (?2=0 OR d.sequence<?2) AND (d.owner_id=?4 OR EXISTS(SELECT 1 FROM json_each(?5) WHERE value IN(d.owner_id,'*'))) AND EXISTS(SELECT 1 FROM content_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE a.kind='context_delivery' AND a.id=d.id AND p.identity_id=?4) ORDER BY d.sequence DESC LIMIT ?3").map_err(|_|Error::storage())?;
     let mut rows = statement
         .query_map(
@@ -723,10 +815,14 @@ pub(crate) fn deliveries(
         .map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Error::storage())?;
+    crate::messages::journal::providers::merge_contexts(c, &mut rows, dispatches)?;
+    crate::assistant_lifecycle::merge(c, &mut rows, assistants)?;
     let more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     for (_, receipt) in &mut rows {
-        delivery::metadata(c, receipt)?;
+        if receipt.destination.is_none() {
+            delivery::metadata(c, receipt)?;
+        }
     }
 
     let next = if more {
@@ -750,8 +846,11 @@ pub(crate) fn require_fresh_provider_reference(
     reference: &str,
     delivery: &str,
 ) -> Result<()> {
-    let reused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM context_deliveries WHERE provider='vapi' AND provider_ref=?1 AND id!=?2) OR EXISTS(SELECT 1 FROM provider_jobs WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM voice_calls WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM private_provider_contexts WHERE provider_ref=?1 AND delivery_id!=?2) OR EXISTS(SELECT 1 FROM native_assistant_providers WHERE provider_ref=?1 AND delivery_id!=?2)",params![reference,delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
-    if reused {
+    let reused:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM context_deliveries WHERE provider='vapi' AND provider_ref=?1 AND id!=?2) OR EXISTS(SELECT 1 FROM provider_jobs WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM voice_calls WHERE provider_id=?1) OR EXISTS(SELECT 1 FROM issued_private_provider_contexts WHERE provider_ref=?1 AND delivery_id!=?2) OR EXISTS(SELECT 1 FROM native_assistant_providers WHERE provider_ref=?1 AND delivery_id!=?2)",params![reference,delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
+    if reused
+        || crate::assistant_lifecycle::reserved(c, reference, delivery)?
+        || crate::messages::journal::providers::owns_reference(c, reference)?
+    {
         return Err(Error::new(
             "conflict",
             "Provider context reference is already in use",

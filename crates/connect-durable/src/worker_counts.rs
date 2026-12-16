@@ -46,6 +46,8 @@ impl Tally {
 
 /// In-memory state that must be undone when a job rolls back.
 pub(crate) enum Undo {
+    Directory(crate::membership::Prior),
+    Invitation(Box<crate::session_invitees::Prior>),
     Move(Box<crate::movement_ledger::Prior>),
     JournalExpiry(crate::OpKey, Option<Vec<u8>>),
     JournalPin((i64, crate::OpKey)),
@@ -101,6 +103,8 @@ impl Live {
                     self.moves.retention.closed.remove(&key);
                 }
                 Undo::Move(prior) => self.moves.undo(*prior),
+                Undo::Directory(prior) => self.moves.directory.undo(prior),
+                Undo::Invitation(prior) => self.moves.invitations.undo(*prior),
                 Undo::Principal(key) => {
                     self.originals.principals.remove(&key);
                 }

@@ -2,6 +2,7 @@
 pub(crate) mod control;
 #[cfg(test)]
 mod guarded_fixture_tests;
+pub(crate) mod journal;
 pub(crate) mod mutations;
 mod queries;
 use crate::{audience, identity::actor_from_connection, now, Actor, Store};
@@ -27,13 +28,15 @@ fn revision(c: &Connection, cid: &str) -> Result<u64> {
     }
 }
 
-fn provisioned_revision(c: &Connection, cid: &str) -> Result<u64> {
-    c.query_row(
-        "SELECT revision FROM conversations WHERE id=?1",
-        [cid],
-        |r| r.get(0),
-    )
-    .map_err(|_| Error::storage())
+pub(crate) fn provisioned_revision(c: &Connection, cid: &str) -> Result<u64> {
+    let base = c
+        .query_row(
+            "SELECT revision FROM conversations WHERE id=?1",
+            [cid],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    journal::revision(c, cid, base)
 }
 fn manage(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
     tenant(c, actor, cid)?;
@@ -43,7 +46,9 @@ fn manage(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
     Ok(())
 }
 fn invitation(c: &Connection, id: &str, cid: &str) -> Result<InvitationView> {
-    c.query_row("SELECT x.id,x.conversation_id,x.identity_id,x.expires_at,x.state,v.revision FROM membership_invitations x JOIN conversations v ON v.id=x.conversation_id WHERE x.id=?1 AND x.conversation_id=?2",params![id,cid],|r|Ok(InvitationView{invitation_id:r.get(0)?,conversation_id:r.get(1)?,identity_id:r.get(2)?,expires_at:r.get(3)?,state:r.get(4)?,conversation_revision:r.get(5)?})).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
+    let mut view=c.query_row("SELECT x.id,x.conversation_id,x.identity_id,x.expires_at,x.state,v.revision FROM membership_invitations x JOIN conversations v ON v.id=x.conversation_id WHERE x.id=?1 AND x.conversation_id=?2",params![id,cid],|r|Ok(InvitationView{invitation_id:r.get(0)?,conversation_id:r.get(1)?,identity_id:r.get(2)?,expires_at:r.get(3)?,state:r.get(4)?,conversation_revision:r.get(5)?})).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    view.conversation_revision = journal::revision(c, cid, view.conversation_revision)?;
+    Ok(view)
 }
 pub(crate) fn authorize(c: &Connection, actor: &Actor, request: &MembershipRequest) -> Result<()> {
     actor.require(request.required_scope())?;

@@ -190,7 +190,11 @@ async fn scenario(withdraw_video: bool) {
             &AuthorityWait::new(Duration::from_millis(500)),
         )?;
         if withdraw_video {
-            store.withdraw_native_session_video_for_test(&held, "quarantine-target")?;
+            store.withdraw_native_session_video_for_test(
+                &held,
+                "native-session",
+                "quarantine-target",
+            )?;
         }
         drop(held);
         connect_protocol::Result::Ok(())

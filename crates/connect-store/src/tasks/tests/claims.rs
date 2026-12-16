@@ -196,3 +196,173 @@ fn cancelled_task_and_narrow_invocation_cannot_acquire_worker_authority() {
     .unwrap();
     assert_eq!(f.run(&claim).unwrap_err().code, "forbidden");
 }
+
+#[test]
+fn installed_lease_has_one_private_append_and_does_not_extend_on_cold_replay() {
+    use std::cell::Cell;
+    thread_local! {static WRITES:Cell<(usize,usize)>=const{Cell::new((0,0))};}
+    let f = Fixture::new();
+    let writer = crate::artifacts::bind_test_writer(&f.store, &[&f.owner]);
+    let record = f.task();
+    let req = request(&record, "first-lease", "step", "worker", None);
+    f.store.connection().unwrap().trace(Some(|sql| {
+        let sql = sql.trim_start();
+        if matches!(
+            sql.split_whitespace().next(),
+            Some("INSERT" | "UPDATE" | "DELETE" | "REPLACE")
+        ) {
+            let (facts, other) = WRITES.get();
+            if sql.starts_with("INSERT INTO durable_journal_facts") {
+                WRITES.set((facts + 1, other))
+            } else {
+                WRITES.set((facts, other + 1))
+            }
+        }
+    }));
+    WRITES.set((0, 0));
+    let lease = claim(f.run(&req).unwrap());
+    assert_eq!(WRITES.get(), (1, 0));
+    assert_eq!(claim(f.run(&req).unwrap()), lease);
+    assert_eq!(WRITES.get(), (1, 0));
+    let rows: i64 = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT count(*) FROM task_claims)+(SELECT count(*) FROM tasks)+
+                (SELECT count(*) FROM task_requests)+(SELECT count(*) FROM task_events)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    drop(writer);
+    let Fixture {
+        _dir,
+        store,
+        key,
+        now,
+        ..
+    } = f;
+    drop(store);
+    let store = crate::Store::open(
+        &_dir.path().join("state.sqlite3"),
+        connect_protocol::Limits::default(),
+    )
+    .unwrap();
+    let _capacity = store
+        .session_capacity(crate::runtime_transition_journal())
+        .unwrap();
+    let before = store
+        .require_runtime_owner()
+        .unwrap()
+        .facts()
+        .session_budget()
+        .occupancy()
+        .unwrap()
+        .unwrap();
+    let _writer = crate::artifacts::bind_test_writer(&store, &[]);
+    let after = store
+        .require_runtime_owner()
+        .unwrap()
+        .facts()
+        .session_budget()
+        .occupancy()
+        .unwrap()
+        .unwrap();
+    assert_eq!(after, (before.0 + 1, before.1 + 1));
+    assert_eq!(
+        claim(store.execute_task_at(&key.id, &req, now + 5).unwrap()),
+        lease
+    );
+    let stale = request(
+        &record,
+        "new-lease",
+        "step",
+        "worker",
+        Some(lease.revision + 1),
+    );
+    assert_eq!(
+        store
+            .execute_task_at(&key.id, &stale, now + 5)
+            .unwrap_err()
+            .code,
+        "task-claim-conflict"
+    );
+}
+
+#[test]
+fn installed_renewal_and_release_replace_imported_slots_once_across_restart() {
+    let f = Fixture::new();
+    let task = f.task();
+    for i in 0..MAX_RUNNING_TASKS {
+        f.run(&request(
+            &task,
+            &format!("old-{i}"),
+            &format!("s-{i}"),
+            "worker",
+            None,
+        ))
+        .unwrap();
+    }
+    let writer = crate::artifacts::bind_test_writer(&f.store, &[&f.owner]);
+    let renewed = claim(
+        f.run(&request(&task, "renew", "s-0", "worker", Some(0)))
+            .unwrap(),
+    );
+    assert_eq!(renewed.revision, 1);
+    let fresh = request(&task, "new", "free", "worker", None);
+    assert_eq!(f.run(&fresh).unwrap_err().code, "capacity-exceeded");
+    let release = TaskRequest::new(TaskCommand::ReleaseClaim {
+        request_id: "release".into(),
+        task_id: task.id.clone(),
+        step_id: "s-1".into(),
+        worker_id: "worker".into(),
+        expected_revision: 0,
+    });
+    let released = claim(f.run(&release).unwrap());
+    assert_eq!(released.expires_at, f.now);
+    assert_eq!(
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM task_claims WHERE revision=0",
+                [],
+                |r| r.get::<_, u32>(0)
+            )
+            .unwrap(),
+        MAX_RUNNING_TASKS
+    );
+    drop(writer);
+    let Fixture {
+        _dir,
+        store,
+        key,
+        now,
+        ..
+    } = f;
+    drop(store);
+    let store = crate::Store::open(
+        &_dir.path().join("state.sqlite3"),
+        connect_protocol::Limits::default(),
+    )
+    .unwrap();
+    let _writer = crate::artifacts::bind_test_writer(&store, &[]);
+    assert_eq!(
+        claim(store.execute_task_at(&key.id, &release, now).unwrap()),
+        released
+    );
+    assert_eq!(
+        claim(store.execute_task_at(&key.id, &fresh, now).unwrap()).revision,
+        0
+    );
+    let overflow = request(&task, "another", "overflow", "worker", None);
+    assert_eq!(
+        store
+            .execute_task_at(&key.id, &overflow, now)
+            .unwrap_err()
+            .code,
+        "capacity-exceeded"
+    );
+}

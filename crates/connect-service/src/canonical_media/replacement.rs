@@ -692,22 +692,17 @@ impl super::Policy {
         }))
     }
 }
+/// Executed only on the blocking Store worker. Subscribe before each turn,
+/// with no route guards held while suspended. Never replay a Core submission.
 fn retry_dormant_unary<T>(
     unary: bool,
-    until: tokio::time::Instant,
     current: impl Fn() -> bool,
+    mut pause: impl FnMut() -> connect_protocol::Result<()>,
     mut attempt: impl FnMut() -> connect_protocol::Result<T>,
 ) -> connect_protocol::Result<T> {
     while current() {
         match attempt() {
-            Err(error) if unary && error.code == "authority-busy" => {
-                // This is the existing off-media Store worker. Each attempt
-                // has returned without retaining a route, phase or Store guard.
-                let remaining = until.saturating_duration_since(tokio::time::Instant::now());
-                std::thread::sleep(
-                    remaining.min(super::final_control::MANAGED_METADATA_RETRY_DELAY),
-                );
-            }
+            Err(error) if unary && error.code == "authority-busy" => pause()?,
             result => return result,
         }
     }
@@ -718,7 +713,7 @@ fn retry_dormant_unary<T>(
 /// contended pair. This runs on the existing off-media Store worker.
 fn prepare_armed_routes<T>(
     routes: Vec<T>,
-    until: tokio::time::Instant,
+    mut pause: impl FnMut() -> connect_protocol::Result<()>,
     current: impl Fn() -> bool,
     retry_until_deadline: impl Fn(&T) -> bool,
     mut prepare: impl FnMut(&T) -> connect_protocol::Result<()>,
@@ -731,7 +726,9 @@ fn prepare_armed_routes<T>(
             return Err(connect_protocol::Error::forbidden());
         }
         let retry_for_full_window = retry_until_deadline(&route);
-        match retry_dormant_unary(retry_for_full_window, until, &current, || prepare(&route)) {
+        match retry_dormant_unary(retry_for_full_window, &current, &mut pause, || {
+            prepare(&route)
+        }) {
             Ok(()) => prepared += 1,
             Err(error) if !retry_for_full_window && error.code == "authority-busy" => {
                 deferred.push(route)
@@ -747,13 +744,7 @@ fn prepare_armed_routes<T>(
     if !current() {
         return Err(connect_protocol::Error::forbidden());
     }
-    // One shared retry delay lets the original Store slot's backoff elapse.
-    // No route lock, authority lease or packet is retained here.
-    std::thread::sleep(
-        until
-            .saturating_duration_since(tokio::time::Instant::now())
-            .min(super::final_control::MANAGED_METADATA_RETRY_DELAY),
-    );
+    // Exactly one final pass after every independent pair had an opportunity.
     let retried = deferred.len();
     for route in deferred {
         if !current() {
@@ -1015,11 +1006,26 @@ impl ReplacementAdoption {
         let mut first_error = None;
         let mut active = Vec::new();
         let mut existing = 0usize;
+        let cancel = root.handle.cancellation();
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|_| connect_protocol::Error::storage())?;
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.target.base.store);
+        events.arm()?;
+        let mut pause = || {
+            runtime.block_on(async {
+                tokio::select! {biased;
+                    _=stop.cancelled()=>Err(connect_protocol::Error::forbidden()),
+                    _=cancel.cancelled()=>Err(connect_protocol::Error::forbidden()),
+                    _=tokio::time::sleep_until(until)=>Err(connect_protocol::Error::forbidden()),
+                    _=events.changed(true)=>events.arm(),
+                }
+            })
+        };
         for route in staged {
             if !current() {
                 return Err(connect_protocol::Error::forbidden());
             }
-            match retry_dormant_unary(route.is_unary(), until, &current, || {
+            match retry_dormant_unary(route.is_unary(), &current, &mut pause, || {
                 route.activate_and_publish(&self.target.base.store)
             }) {
                 Ok((route, already_registered)) => {
@@ -1034,7 +1040,7 @@ impl ReplacementAdoption {
         let published = active.len() - existing;
         let (prepared, retried) = prepare_armed_routes(
             active,
-            until,
+            &mut pause,
             &current,
             super::native_snapshots::ActiveRoutePreparation::is_unary,
             |route| route.prepare_current(&self.target.base.store),
@@ -1106,7 +1112,7 @@ impl ReplacementAdoption {
         // one busy entry. All work remains off the packet path.
         prepare_armed_routes(
             routes.iter().collect(),
-            until,
+            || Ok(()),
             current,
             |_| false,
             |(target, source)| {
@@ -1400,7 +1406,7 @@ mod dormant_route_tests {
         let mut first_error = None;
         let result = prepare_armed_routes(
             vec![0, 1, 2, 3],
-            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            || Ok(()),
             || true,
             |route| *route == 2,
             |route| {
@@ -1430,7 +1436,7 @@ mod dormant_route_tests {
         let mut first_error = None;
         let result = prepare_armed_routes(
             vec![()],
-            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            || Ok(()),
             || current.get(),
             |_| false,
             |_| {

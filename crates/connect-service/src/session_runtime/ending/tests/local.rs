@@ -4,6 +4,38 @@ use crate::{Service, StoreValidator};
 use connect_protocol::transitions::OperationState;
 use connect_store::{OperationStateChange, StoreChange, StoreChangeSignal};
 
+fn verify_one_end(
+    facts: &[connect_durable::session_journal::Entry],
+    operation: &str,
+    conversation: i64,
+) {
+    use connect_durable::session_journal::Phase;
+    let [open, admission, attempt, ended] = facts else {
+        panic!(
+            "expected one invite, a private issue pair and one settlement, got {} facts",
+            facts.len()
+        )
+    };
+    assert!(
+        matches!(&admission.fact.phase, Phase::Admission { mutation_id, .. } if mutation_id == operation)
+    );
+    assert_eq!(attempt.seq, admission.seq + 1);
+    assert!(
+        matches!(attempt.fact.phase, Phase::Attempt { original_seq } if original_seq == admission.seq)
+    );
+    assert!(admission.fact.deliveries.is_empty() && attempt.fact.deliveries.is_empty());
+    assert!(
+        matches!(ended.fact.phase, Phase::Settlement { original_seq, attempt_seq, terminal: true }
+        if original_seq == admission.seq && attempt_seq == attempt.seq)
+    );
+    assert!(!ended.fact.deliveries.is_empty());
+    for row in [admission, attempt, ended] {
+        assert_eq!(row.fact.subject_k, open.fact.subject_k);
+        assert_eq!(row.fact.conversation_k, Some(conversation));
+        assert_eq!(row.fact.actor_k, open.fact.actor_k);
+    }
+}
+
 struct Notices(std::sync::mpsc::SyncSender<OperationStateChange>);
 
 impl StoreChangeSignal for Notices {
@@ -154,18 +186,7 @@ async fn local_and_authenticated_session_end_share_one_runtime_record_without_a_
         .unwrap()
         .value;
     assert!(legacy.is_none(), "second receipt in durable_operations");
-    let [open, ended] = facts.as_slice() else {
-        panic!(
-            "expected invite and one immediate end, got {} facts",
-            facts.len()
-        )
-    };
-    assert_eq!(ended.fact.subject_k, open.fact.subject_k);
-    assert_eq!(ended.fact.conversation_k, Some(world.conversation_k));
-    assert_eq!(ended.fact.actor_k, open.fact.actor_k);
-    assert!(
-        matches!(&ended.fact.phase, connect_durable::session_journal::Phase::Immediate { mutation_id, .. } if mutation_id == &end.operation_id)
-    );
+    verify_one_end(&facts, &end.operation_id, world.conversation_k);
     assert_eq!(
         runtime
             .session_operation(&world.owner, &end.operation_id)
@@ -252,9 +273,10 @@ async fn end_commit_and_replay_do_not_disclose_after_the_caller_expires() {
         },
         ..invite
     };
-    for checks_before_release in [2, 1] {
-        // A new end checks its pin at the physical fence and COMMIT. A replay
-        // checks it on the original receipt. Both lose it before reply.
+    for checks_before_release in [4, 1] {
+        // Fresh end checks the held pin on reservation, issue commit, physical
+        // dispatch and settlement commit. Replay checks only the original.
+        // Lose the same pin at disclosure in both cases.
         let calls = AtomicUsize::new(0);
         let answer = service
             .runtime_session_command(world.key.clone(), end.clone(), None, None, move || {
@@ -265,16 +287,13 @@ async fn end_commit_and_replay_do_not_disclose_after_the_caller_expires() {
         assert!(runtime
             .session_operation(&world.owner, &end.operation_id)
             .is_some());
-        assert_eq!(
-            runtime
-                .durable
-                .read(|r| r.session_recovery(0, 8))
-                .await
-                .unwrap()
-                .value
-                .len(),
-            2
-        );
+        let facts = runtime
+            .durable
+            .read(|r| r.session_recovery(0, 8))
+            .await
+            .unwrap()
+            .value;
+        verify_one_end(&facts, &end.operation_id, world.conversation_k);
     }
     let (record, _) = service
         .runtime_session_command(world.key.clone(), end.clone(), None, None, || true)

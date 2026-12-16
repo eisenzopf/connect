@@ -192,6 +192,45 @@ impl PrivateNativeAudio {
         self.peer.shutdown().await
     }
 }
+/// The signed operation hint carries no readiness authority. Latch its
+/// revision even if it arrived while the original status reply was in flight.
+pub(super) struct Progress {
+    operation: String,
+    conversation: String,
+    session: String,
+    connection: String,
+    revision: u64,
+    consumed: u64,
+}
+
+impl Progress {
+    pub(super) fn observe(&mut self, frame: &Envelope) {
+        let payload = &frame.original()["payload"];
+        if frame.kind() == "operation.updated"
+            && frame.scope(Scope::Reply).is_none()
+            && frame.scope(Scope::Operation) == Some(self.operation.as_str())
+            && payload["operation_id"].as_str() == Some(self.operation.as_str())
+            && frame
+                .scope(Scope::Conversation)
+                .is_none_or(|v| v == self.conversation)
+            && frame
+                .scope(Scope::Session)
+                .is_none_or(|v| v == self.session)
+            && frame
+                .scope(Scope::Connection)
+                .is_none_or(|v| v == self.connection)
+        {
+            self.revision = self.revision.max(payload["revision"].as_u64().unwrap_or(0));
+        }
+    }
+    fn pending(&self, revision: u64) -> bool {
+        self.revision > revision.max(self.consumed)
+    }
+    fn consume(&mut self) {
+        self.consumed = self.revision;
+    }
+}
+
 pub(crate) enum AudioPreparation {
     Public,
     Consultation(String),
@@ -258,6 +297,18 @@ impl CanonicalClient {
             }
         };
         if !purpose_valid
+            || offer["substrate"] != "quic"
+            || [
+                "replacement_preparation",
+                "replacement_media",
+                "handoff_receipt_track",
+                "webrtc_video_receive_reservation",
+                "substrate_setup",
+            ]
+            .iter()
+            .any(|field| offer.get(*field).is_some())
+            || scope.conversation_id.is_none()
+            || scope.session_id.is_none()
             || scope.expected_revision != Some(0)
             || scope.connection_id.is_none()
             || scope.operation_id.is_none()
@@ -337,7 +388,19 @@ impl CanonicalClient {
         }
         // A native offer ends with its actual answer, without an invented final
         // ACK. Query the signed durable result separately after confirmation.
+        self.own_signaling()?;
         let deadline = tokio::time::Instant::now() + self.deadline;
+        self.offer_progress = Some(Progress {
+            operation: scope.operation_id.clone().ok_or(ClientError::Protocol)?,
+            conversation: scope.conversation_id.clone().ok_or(ClientError::Protocol)?,
+            session: scope.session_id.clone().ok_or(ClientError::Protocol)?,
+            connection: scope.connection_id.clone().ok_or(ClientError::Protocol)?,
+            revision: 0,
+            consumed: 0,
+        });
+        let mut original = None::<String>;
+        let mut observed = 0;
+        let mut final_read = false;
         loop {
             let status = self
                 .operation_get(
@@ -348,7 +411,32 @@ impl CanonicalClient {
                     },
                 )
                 .await?;
+            let revision = status.revision;
             let value = serde_json::to_value(status).map_err(|_| ClientError::Protocol)?;
+            if revision < observed
+                || value["operation_id"].as_str() != scope.operation_id.as_deref()
+                || value["command_type"]
+                    .as_str()
+                    .is_some_and(|v| v != "connection.offer")
+                || value["conversation_id"]
+                    .as_str()
+                    .is_some_and(|v| Some(v) != scope.conversation_id.as_deref())
+                || value["session_id"]
+                    .as_str()
+                    .is_some_and(|v| Some(v) != scope.session_id.as_deref())
+                || value["connection_id"]
+                    .as_str()
+                    .is_some_and(|v| Some(v) != scope.connection_id.as_deref())
+            {
+                return Err(ClientError::Protocol);
+            }
+            if let Some(id) = value["record_id"].as_str() {
+                if id.is_empty() || original.as_deref().is_some_and(|v| v != id) {
+                    return Err(ClientError::Protocol);
+                }
+                original.get_or_insert_with(|| id.to_owned());
+            }
+            observed = revision;
             if value["state"] == "completed" {
                 let purpose_confirmed = match &preparation {
                     AudioPreparation::Public => {
@@ -374,7 +462,7 @@ impl CanonicalClient {
                     .filter(|s| !s.is_empty())
                     .ok_or(ClientError::Protocol)?
                     .to_owned();
-                self.own_signaling()?;
+                self.offer_progress = None;
                 return Ok((
                     NativeAudioPeer {
                         client: self,
@@ -393,11 +481,36 @@ impl CanonicalClient {
             if !matches!(
                 value["state"].as_str(),
                 Some("accepted" | "preparing" | "ready" | "committing")
-            ) || tokio::time::Instant::now() >= deadline
+            ) || final_read
             {
                 return Err(ClientError::Protocol);
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            // Only the owned reader consumes raw frames. Timing out this
+            // inbox wait leaves the verified stream intact for one final
+            // authoritative read if an advisory notice was lost.
+            while self
+                .offer_progress
+                .as_ref()
+                .is_some_and(|p| !p.pending(revision))
+            {
+                if tokio::time::Instant::now() >= deadline {
+                    final_read = true;
+                    break;
+                }
+                let reader = self.owned_signaling.as_ref().ok_or(ClientError::Protocol)?;
+                match tokio::time::timeout_at(deadline, reader.receive()).await {
+                    Ok(Ok(frame)) => self.queue_event(frame)?,
+                    Ok(Err(error)) => return Err(error),
+                    Err(_) => {
+                        final_read = true;
+                        break;
+                    }
+                }
+            }
+            if let Some(progress) = self.offer_progress.as_mut() {
+                progress.consume();
+            }
+            final_read |= tokio::time::Instant::now() >= deadline;
         }
     }
 }
@@ -406,6 +519,54 @@ impl CanonicalClient {
 mod clock_read_tests {
     use super::*;
     use crate::canonical::tests::{controlled, native_media::Traffic, Fault};
+    #[test]
+    fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait() {
+        let notice = |operation: &str, revision: u64, reply: bool| {
+            let mut value = json!({
+                "v":2, "type":"operation.updated", "id":"notice", "ts":chrono::Utc::now(),
+                "operation_id":operation,
+                "payload":{"operation_id":operation, "state":"preparing","revision":revision}
+            });
+            if reply {
+                value["in_reply_to"] = json!("query");
+            }
+            Envelope::from_value(value).unwrap()
+        };
+        let mut progress = Progress {
+            operation: "prepare".into(),
+            conversation: "room".into(),
+            session: "session".into(),
+            connection: "candidate".into(),
+            revision: 0,
+            consumed: 0,
+        };
+        progress.observe(&notice("foreign", 10, false));
+        progress.observe(&notice("prepare", 2, true));
+        assert_eq!(progress.revision, 0);
+        progress.observe(&notice("prepare", 4, false));
+        progress.observe(&notice("prepare", 3, false));
+        assert_eq!(progress.revision, 4);
+        assert!(progress.pending(3));
+        progress.consume();
+        progress.observe(&notice("prepare", 4, false));
+        assert!(
+            !progress.pending(3),
+            "a repeated hint must not spin the status reader"
+        );
+        for field in ["cid", "sid", "connid"] {
+            let mut crossed = notice("prepare", 5, false).original().clone();
+            crossed["cid"] = json!("room");
+            crossed["sid"] = json!("session");
+            crossed["connid"] = json!("candidate");
+            crossed[field] = json!("elsewhere");
+            progress.observe(&Envelope::from_value(crossed).unwrap());
+            assert!(!progress.pending(3), "crossed {field}");
+        }
+        progress.observe(&notice("prepare", 5, false));
+        assert!(progress.pending(4));
+        assert!(!progress.pending(5));
+    }
+
     async fn peer(traffic: Traffic) -> (NativeAudioPeer, tokio::task::JoinHandle<()>) {
         let (mut client, server, ready) = controlled(Fault::NativeDatagrams(traffic)).await;
         client

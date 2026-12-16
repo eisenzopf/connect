@@ -45,21 +45,66 @@ impl Publication {
         lease_record == reserved_record && lease_record == physical_record
     }
 
+    fn same_disposition(
+        authorized: OutgoingDisposition,
+        reserved: &str,
+        actual: OldHandoffDisposition,
+    ) -> bool {
+        matches!(
+            (authorized, reserved, actual),
+            (
+                OutgoingDisposition::Observe,
+                "observe",
+                OldHandoffDisposition::Observer
+            ) | (
+                OutgoingDisposition::Leave,
+                "leave",
+                OldHandoffDisposition::Leave
+            )
+        )
+    }
+
     pub(super) fn prepare(
         lease: &connect_store::NativeHandoffLease,
-        reservation: &connect_store::NativeSessionReservation,
         plan: &ManagedAudioHandoffPlan,
         until: Instant,
     ) -> Result<Self> {
         let saved: ReservedPlan =
             serde_json::from_value(lease.plan()?).map_err(|_| Error::storage())?;
-        let owner = reservation.owner();
-        let scope = (owner.tenant(), owner.session_id(), owner.incarnation());
+        let origin = lease.publication_origin();
+        let command = origin.request();
+        let connect_protocol::transitions::TransitionIntent::Handoff {
+            outgoing,
+            role_scope,
+            expected_conversation_revision,
+            ..
+        } = &command.intent
+        else {
+            return Err(Error::forbidden());
+        };
+        let owner = lease.session_owner_reservation().map(|r| r.owner());
+        if owner
+            .as_ref()
+            .is_some_and(|o| o.tenant() != origin.tenant() || o.session_id() != command.session_id)
+        {
+            return Err(Error::forbidden());
+        }
+        let scope = (
+            origin.tenant(),
+            &command.conversation_id,
+            &command.session_id,
+            owner.as_ref().map(|o| o.incarnation()),
+            role_scope,
+            expected_conversation_revision,
+            command.expected_revision,
+        );
         let endpoint = &saved.handoff;
         let request = plan.media().request();
-        if !Self::same_original(lease.record_id(), &saved.operation_id, &request.operation_id)
-            || endpoint.disposition != "observe"
-            || request.old_disposition != OldHandoffDisposition::Observer
+        if !Self::same_original(
+            lease.record_id(),
+            &saved.operation_id,
+            &request.operation_id,
+        ) || !Self::same_disposition(*outgoing, &endpoint.disposition, request.old_disposition)
         {
             return Err(Error::forbidden());
         }
@@ -163,9 +208,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn leave_and_observe_cannot_trade_their_grant_or_prepared_plan() {
+        for (authorized, reserved, physical, expected) in [
+            (
+                OutgoingDisposition::Leave,
+                "leave",
+                OldHandoffDisposition::Leave,
+                true,
+            ),
+            (
+                OutgoingDisposition::Observe,
+                "observe",
+                OldHandoffDisposition::Observer,
+                true,
+            ),
+            (
+                OutgoingDisposition::Observe,
+                "leave",
+                OldHandoffDisposition::Leave,
+                false,
+            ),
+            (
+                OutgoingDisposition::Leave,
+                "observe",
+                OldHandoffDisposition::Leave,
+                false,
+            ),
+            (
+                OutgoingDisposition::Leave,
+                "leave",
+                OldHandoffDisposition::Observer,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                Publication::same_disposition(authorized, reserved, physical),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn native_publication_requires_the_bound_original_generation_and_usable_audio() {
         assert!(Publication::same_original("op", "op", "op"));
-        assert!(!Publication::same_original("op", "op", "other-physical-operation"));
+        assert!(!Publication::same_original(
+            "op",
+            "op",
+            "other-physical-operation"
+        ));
         assert!(!Publication::same_original("op", "other-reservation", "op"));
         let original = ("op", "attempt", "effect");
         let state = production_model()

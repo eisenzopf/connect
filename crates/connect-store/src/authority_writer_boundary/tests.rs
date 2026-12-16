@@ -333,6 +333,17 @@ fn original_journal_append_fills_metadata_but_cannot_rewrite_a_saved_export_pref
 }
 
 #[test]
+fn runtime_views_preserve_writer_validation_and_cannot_hide_new_unique_keys() {
+    let fixture = Fixture::new("boundary-projection");
+    let c = fixture.store.connection().unwrap();
+    crate::provisioning::resources::install_authority(&c).unwrap();
+    schema::validate(&c).unwrap();
+    c.execute_batch("CREATE UNIQUE INDEX main.extra_credential_key ON credentials(issued_at)")
+        .unwrap();
+    assert!(schema::validate(&c).is_err());
+}
+
+#[test]
 fn watcher_cannot_enable_after_a_guard_trigger_or_schema_table_changes() {
     for ddl in [
         "DROP TRIGGER connect_writer_credentials_update",
@@ -369,13 +380,6 @@ fn native_flow_phase_and_join_projection_preserve_permissions_but_control_mutati
         c.execute("INSERT INTO conversations(id) VALUES(?1)", [cid])
             .unwrap();
         c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES(?1,?2,'part_flow','participant')", rusqlite::params![cid, fixture.identity]).unwrap();
-        c.execute("INSERT INTO sessions(id,conversation_id,initiator_id,participant_id,state,media,created_at,updated_at) VALUES(?1,?2,?3,?3,'accepted','[\"audio\"]',100,100)", rusqlite::params![sid,cid,fixture.identity]).unwrap();
-        c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default','part_flow',1,'participant','present')", rusqlite::params![sid,cid]).unwrap();
-        // A public observation is now bound to a named attachment. Seed it
-        // under writer custody. The following interval only observes it.
-        c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('boundary-device',?1,'tnt_default','fixture','fixture')",[&fixture.identity]).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('boundary-endpoint',?1,'tnt_default','boundary-device','webrtc','fixture-address','[\"audio\"]','verified','fixture-proof',?2)",rusqlite::params![fixture.identity,crate::now()]).unwrap();
-        c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES('original_observed_connection',?1,'part_flow',1,?2,'tnt_default','boundary-endpoint',1,'active',?3,?4,'{}')",rusqlite::params![sid,fixture.identity,fixture.store.runtime_epoch(),crate::now()]).unwrap();
     }
     drop(writer);
     let read = fixture
@@ -388,64 +392,25 @@ fn native_flow_phase_and_join_projection_preserve_permissions_but_control_mutati
         .unwrap();
     {
         let c = fixture.store.connection_with_authority(&read).unwrap();
-        // The same statement as verified public flow's Session observation. No
-        // media/codec, membership, topology or terminal grant changes here.
-        c.execute("UPDATE sessions SET state='active',updated_at=101 WHERE id=?1 AND state IN ('accepted','ready')", [sid]).unwrap();
-        // Exercise the actual metadata-only join helper, including its original
-        // revision, fact and journal writes. This is not physical IO evidence.
-        let before_revision: u64 = c
-            .query_row(
-                "SELECT state_revision FROM sessions WHERE id=?1",
-                [sid],
-                |r| r.get(0),
-            )
+        // Native flow only schedules the Rust owner. Even a valid
+        // conversation reader cannot turn that wake into a control writer.
+        let before = c.total_changes();
+        crate::session_participant_lifecycle::reconcile(&c, &fixture.store, cid, sid, None)
             .unwrap();
-        assert_eq!(
-            crate::session_participant_lifecycle::observed_join(
-                &c,
-                &fixture.store,
-                cid,
-                sid,
-                "part_flow",
-                1,
-                "foreign_connection",
-                chrono::Utc::now().timestamp_millis(),
+        assert_eq!(c.total_changes(), before);
+        assert!(c
+            .execute(
+                "UPDATE participants SET role='observer' WHERE conversation_id=?1",
+                [cid]
             )
-            .unwrap_err()
-            .code,
-            "forbidden"
-        );
-        crate::session_participant_lifecycle::observed_join(
-            &c,
-            &fixture.store,
-            cid,
-            sid,
-            "part_flow",
-            1,
-            "original_observed_connection",
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .unwrap();
-        let (state, revision): (String, u64) = c
-            .query_row(
-                "SELECT state,state_revision FROM sessions WHERE id=?1",
-                [sid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+            .is_err());
+        assert!(c
+            .execute(
+                "INSERT INTO sessions(id,conversation_id) VALUES(?1,?2)",
+                rusqlite::params![sid, cid]
             )
-            .unwrap();
-        assert_eq!(state, "active");
-        assert_eq!(revision, before_revision + 1);
-        for sql in [
-            "UPDATE sessions SET state='ended' WHERE id=?1",
-            "UPDATE sessions SET state='accepted' WHERE id=?1",
-            "UPDATE sessions SET media='[\"video\"]' WHERE id=?1",
-            "UPDATE sessions SET topology_revision=topology_revision+1 WHERE id=?1",
-        ] {
-            assert!(
-                c.execute(sql, [sid]).is_err(),
-                "control mutation borrowed an observation exception: {sql}"
-            );
-        }
+            .is_err());
+        assert!(!c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('sessions','session_participants'))",[],|r|r.get::<_,bool>(0)).unwrap());
     }
     drop(read);
 }

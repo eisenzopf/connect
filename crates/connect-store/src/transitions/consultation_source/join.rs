@@ -8,7 +8,7 @@ use connect_protocol::{
 pub(crate) fn effective_revision(c: &Connection, row: &rows::Saved) -> Result<u64> {
     let original = rows::request(row)?.expected_revision;
     let revision: Option<u64> = c.query_row(
-        "SELECT effective_revision FROM native_consultation_joins WHERE operation_record_id=?1 AND original_digest=?2 AND base_revision=?3",
+        "SELECT effective_revision FROM issued_native_consultation_joins WHERE operation_record_id=?1 AND original_digest=?2 AND base_revision=?3",
         params![row.record.record_id,row.digest,original], |r|r.get(0)
     ).optional().map_err(|_|Error::storage())?;
     Ok(revision.unwrap_or(original))
@@ -33,8 +33,8 @@ pub(crate) fn admission_revision(
         .ok_or_else(Error::storage)?
         .remove("operation_id");
     let (hash, intent) = digest(&value)?;
-    let revision:Option<u64>=c.prepare_cached("SELECT j.effective_revision FROM operations o
-        JOIN native_consultation_joins j ON j.operation_record_id=o.record_id AND j.original_digest=o.digest AND j.base_revision=o.expected_revision
+    let revision:Option<u64>=c.prepare_cached("SELECT j.effective_revision FROM private_execution_operations o
+        JOIN issued_native_consultation_joins j ON j.operation_record_id=o.record_id AND j.original_digest=o.digest AND j.base_revision=o.expected_revision
         JOIN identities i ON i.id=o.owner_id AND i.tenant_id=o.tenant_id AND i.revoked=0
         WHERE o.owner_id=?1 AND o.operation_id=?2 AND o.ledger_version=1 AND o.command_type='session.consult'
         AND o.expected_revision=?3 AND o.digest=?4 AND o.intent_json=?5 AND j.runtime_epoch=?6")
@@ -71,7 +71,7 @@ impl NativeConsultationOrigin {
         };
         let primary: String = crate::authority_facts::row(
             c,
-            "SELECT participant_id FROM connections WHERE id=?1 AND session_id=?2",
+            "SELECT participant_id FROM current_native_connections WHERE id=?1 AND session_id=?2",
             params![
                 self.request
                     .connection_id
@@ -89,9 +89,23 @@ impl NativeConsultationOrigin {
         {
             return Err(Error::forbidden());
         }
-        let endpoint_revision:u64=crate::authority_facts::row(c,
+        let endpoint_revision: u64 = if let Some(e) = crate::operations::application::installed(c)
+            .map(|o| o.resources.endpoint(endpoint))
+            .transpose()?
+            .flatten()
+        {
+            if !e.verified()
+                || e.device.identity != actor.identity_id
+                || !matches!(e.transport.as_str(), "quic" | "webtransport")
+            {
+                return Err(Error::forbidden());
+            }
+            e.revision
+        } else {
+            crate::authority_facts::row(c,
             "SELECT e.revision FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id AND i.kind='ai' AND i.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport IN ('quic','webtransport') AND e.verification_state='verified'",
-            params![endpoint,actor.identity_id],|r|r.get(0))?.ok_or_else(Error::forbidden)?;
+            params![endpoint,actor.identity_id],|r|r.get(0))?.ok_or_else(Error::forbidden)?
+        };
         let sid = &self.request.session_id;
         let current =
             crate::runtime_membership::adapters::ready(c, &self.request.conversation_id, sid)?;
@@ -103,7 +117,7 @@ impl NativeConsultationOrigin {
         )?
         .is_some_and(|m| m.identity == actor.identity_id);
         let prior:Option<(String,String,u64)>=crate::authority_facts::row(c,
-            "SELECT delegate_credential_id,endpoint_id,endpoint_revision FROM native_consultation_joins WHERE operation_record_id=?1",
+            "SELECT delegate_credential_id,endpoint_id,endpoint_revision FROM issued_native_consultation_joins WHERE operation_record_id=?1",
             params![self.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         if let Some((saved, key, revision)) = prior {
             self.require(store, c)?;
@@ -287,6 +301,30 @@ impl Store {
         )?;
         if initial != final_plan || live.session.topology_revision != effective {
             return Err(conflict());
+        }
+        if crate::runtime_membership::topology::attempts::control::admission(&tx, &origin.record)?
+            .is_some()
+        {
+            use crate::transitions::private_execution::links::{self, Link};
+            let pending = links::stage(
+                self,
+                &tx,
+                &origin.record,
+                Link::Joined {
+                    participant: initial.member.participant_id,
+                    epoch: initial.member.membership_epoch,
+                    credential: delegate.into(),
+                    endpoint: endpoint.into(),
+                    revision: initial.endpoint_revision,
+                    base,
+                    effective,
+                    invite: initial.invite.operation_id,
+                    accept: initial.accept.operation_id,
+                },
+            )?;
+            origin.require(self, &tx)?;
+            links::commit(tx, Some(pending))?;
+            return Ok(true);
         }
         tx.execute("INSERT INTO native_consultation_joins VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             params![origin.record,origin.runtime,origin.digest,initial.member.participant_id,

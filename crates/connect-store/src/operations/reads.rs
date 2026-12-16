@@ -264,6 +264,12 @@ pub(super) fn read(
         )?,
         Operation::RequestStatus { request_id } => {
             valid_id(request_id)?;
+            if let Some(value) = crate::artifacts::journal_answer(c, actor, request_id)? {
+                return Ok(Some(Outcome::RequestStatus {
+                    state: "accepted".into(),
+                    outcome: Some(Box::new(value)),
+                }));
+            }
             let saved = receipt(c, &actor.identity_id, request_id)?;
             if let Some(saved) = saved {
                 check_receipt_authority(c, actor, &saved, context)?;

@@ -104,7 +104,7 @@ fn require_predecessor(
 ) -> Result<()> {
     let p = &lineage.predecessor;
     let historical:bool=c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_admission_sources n JOIN native_connection_lifetimes l ON l.operation_record_id=n.operation_record_id AND l.connection_id=n.connection_id AND l.runtime_epoch=n.attempt_runtime AND l.generation=n.generation JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' JOIN connection_offers m ON m.connection_id=n.connection_id WHERE n.operation_record_id=?1 AND n.connection_id=?2 AND n.attempt_runtime=?3 AND n.generation=?4 AND m.runtime_connection_id=?5 AND n.credential_id=?6 AND n.key_id=?7 AND n.device_id=?8 AND n.endpoint_id=?9 AND n.participant_id=?10 AND n.membership_epoch=?11 AND n.state='completed')",
+        "SELECT EXISTS(SELECT 1 FROM current_native_sources n JOIN current_native_lifetimes l ON l.operation_record_id=n.operation_record_id AND l.connection_id=n.connection_id AND l.runtime_epoch=n.attempt_runtime AND l.generation=n.generation JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' JOIN current_native_offers m ON m.connection_id=n.connection_id WHERE n.operation_record_id=?1 AND n.connection_id=?2 AND n.attempt_runtime=?3 AND n.generation=?4 AND m.runtime_connection_id=?5 AND n.credential_id=?6 AND n.key_id=?7 AND n.device_id=?8 AND n.endpoint_id=?9 AND n.participant_id=?10 AND n.membership_epoch=?11 AND n.state='completed')",
         params![lineage.predecessor_record_id,text(p,"connection_id")?,runtime,number(p,"generation")?,text(p,"runtime_connection_id")?,text(p,"credential_id")?,text(p,"key_id")?,text(p,"device_id")?,text(p,"endpoint_id")?,text(p,"participant_id")?,number(p,"membership_epoch")?],|r|r.get(0),
     ).map_err(|_|Error::storage())?;
     if !historical {
@@ -117,7 +117,7 @@ fn require_predecessor(
         return Ok(());
     }
     let captured:Option<String>=c.query_row(
-        "SELECT s.observation_json FROM native_replacement_steps s JOIN native_replacements n ON n.operation_record_id=s.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN native_replacement_lifetimes l ON l.operation_record_id=n.operation_record_id AND l.attempt_runtime=n.runtime_epoch AND l.generation=n.generation AND l.attempt_id=s.attempt_id AND l.effect_id=s.effect_id JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.candidate_connection_id=?3 AND n.candidate_runtime_id=?4 AND n.generation=?5 AND s.phase='commit' AND s.started=1 AND json_extract(o.result_json,'$.activation_state')='ready'",
+        "SELECT s.observation_json FROM native_replacement_steps s JOIN native_replacements n ON n.operation_record_id=s.operation_record_id JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN native_replacement_lifetimes l ON l.operation_record_id=n.operation_record_id AND l.attempt_runtime=n.runtime_epoch AND l.generation=n.generation AND l.attempt_id=s.attempt_id AND l.effect_id=s.effect_id JOIN issued_consultation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.candidate_connection_id=?3 AND n.candidate_runtime_id=?4 AND n.generation=?5 AND s.phase='commit' AND s.started=1 AND json_extract(o.result_json,'$.activation_state')='ready'",
         params![lineage.predecessor_record_id,runtime,text(p,"connection_id")?,text(p,"runtime_connection_id")?,number(p,"generation")?],|r|r.get(0),
     ).optional().map_err(|_|Error::storage())?;
     let captured = captured.ok_or_else(Error::forbidden)?;
@@ -159,9 +159,9 @@ pub(crate) fn resolve(
     let mut statement = c.prepare_cached(
         "SELECT s.observation_json,n.plan_json,n.candidate_connection_id,n.candidate_runtime_id,n.generation,
          l.credential_id,l.key_id,l.device_id,l.endpoint_id,l.participant_id,l.membership_epoch,l.source_expires_at,o.connection_id
-         FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id AND o.state='completed'
+         FROM native_replacements n JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.state='completed'
          JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' AND s.started=1
-         JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1
+         JOIN issued_consultation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1
          JOIN native_replacement_lifetimes l ON l.operation_record_id=o.record_id AND l.attempt_runtime=n.runtime_epoch AND l.attempt_id=s.attempt_id AND l.effect_id=e.id AND l.generation=n.generation
          WHERE n.runtime_epoch=?1 AND json_extract(o.result_json,'$.activation_state')='ready'
          AND json_extract(s.observation_json,'$.projection.private_successor.consultation_record_id')=?2
@@ -277,7 +277,7 @@ pub(crate) fn resolve(
 /// verifies its original return intent and fresh physical/purpose authority.
 pub(crate) fn primary_for_return(c: &Connection, record: &str, runtime: &str) -> Result<String> {
     let (selected,primary,original_runtime):(String,String,String)=c.query_row(
-        "SELECT n.selection_json,b.primary_connection_id,n.runtime_epoch FROM native_consultation_attempts n JOIN consultation_candidate_bindings b ON b.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.started=1 AND n.applied_json IS NOT NULL",
+        "SELECT n.selection_json,b.primary_connection_id,n.runtime_epoch FROM issued_native_consultations n JOIN consultation_candidate_bindings b ON b.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.started=1 AND n.applied_json IS NOT NULL",
         [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
     ).map_err(|_|Error::storage())?;
     if original_runtime != runtime {
@@ -287,7 +287,7 @@ pub(crate) fn primary_for_return(c: &Connection, record: &str, runtime: &str) ->
 }
 
 fn established(c: &Connection, record: &str) -> Result<Option<(String, String, String)>> {
-    c.query_row("SELECT v.selection_json,b.primary_connection_id,v.runtime_epoch FROM native_private_lifetimes v JOIN consultation_candidate_bindings b ON b.operation_record_id=v.operation_record_id WHERE v.operation_record_id=?1 AND v.restored_at IS NULL", [record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_| Error::storage())
+    c.query_row("SELECT v.selection_json,b.primary_connection_id,v.runtime_epoch FROM confirmed_private_lifetimes v JOIN consultation_candidate_bindings b ON b.operation_record_id=v.operation_record_id WHERE v.operation_record_id=?1 AND v.restored_at IS NULL", [record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_| Error::storage())
 }
 // Restriction-only ancestry: absence of a valid successor capture must never
 // erase an existing private floor. UNION visits each retained physical ID once,
@@ -295,13 +295,13 @@ fn established(c: &Connection, record: &str) -> Result<Option<(String, String, S
 fn has_private_ancestor(c: &Connection, connection: &str) -> Result<bool> {
     crate::authority_facts::one(
         c,
-        "WITH /*completed replacements only*/ RECURSIVE ancestry(id) AS (SELECT ?1 UNION SELECT o.connection_id FROM ancestry a JOIN native_replacements n ON n.candidate_connection_id=a.id JOIN operations o ON o.record_id=n.operation_record_id WHERE o.connection_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestry a JOIN native_private_content_floors f ON f.connection_id=a.id)",
+        "WITH /*completed replacements only*/ RECURSIVE ancestry(id) AS (SELECT ?1 UNION SELECT o.connection_id FROM ancestry a JOIN native_replacements n ON n.candidate_connection_id=a.id JOIN private_execution_operations o ON o.record_id=n.operation_record_id WHERE o.connection_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestry a JOIN native_private_content_floors f ON f.connection_id=a.id)",
         params![connection],
         |r| r.get(0),
     )
 }
 fn context_consumed(c: &Connection, record: &str) -> Result<bool> {
-    c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL) OR EXISTS(SELECT 1 FROM native_handoffs h JOIN operations o ON o.record_id=h.operation_record_id JOIN operation_effects e ON e.id=h.effect_id AND e.state='confirmed' WHERE h.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())
+    c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL) OR EXISTS(SELECT 1 FROM issued_native_handoffs h JOIN handoff_operations o ON o.record_id=h.operation_record_id JOIN handoff_effects e ON e.id=h.effect_id AND e.operation_record_id=h.operation_record_id AND e.state='confirmed' WHERE h.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())
 }
 pub(crate) fn floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
     let mut matches = crate::authority_facts::all(
@@ -340,7 +340,7 @@ pub(crate) fn floor(c: &Connection, connection: &str) -> Result<Option<Floor>> {
     // A successor must name an existing still-private primary floor. No
     // arbitrary `connections.replaces`, signed offer field or receipt alone
     // introduces a new private audience.
-    let records = crate::authority_facts::all(c, "SELECT /*completed replacements only*/ DISTINCT json_extract(s.observation_json,'$.projection.private_successor.consultation_record_id') FROM native_replacement_steps s JOIN operations o ON o.record_id=s.operation_record_id AND o.state='completed' JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE s.phase='commit' AND s.started=1 AND n.candidate_connection_id=?1 AND json_extract(o.result_json,'$.activation_state')='ready' AND json_type(s.observation_json,'$.projection.private_successor')='object' LIMIT 2", params![connection], |r| r.get::<_, String>(0))?;
+    let records = crate::authority_facts::all(c, "SELECT /*completed replacements only*/ DISTINCT json_extract(s.observation_json,'$.projection.private_successor.consultation_record_id') FROM native_replacement_steps s JOIN private_execution_operations o ON o.record_id=s.operation_record_id AND o.state='completed' JOIN native_replacements n ON n.operation_record_id=o.record_id WHERE s.phase='commit' AND s.started=1 AND n.candidate_connection_id=?1 AND json_extract(o.result_json,'$.activation_state')='ready' AND json_type(s.observation_json,'$.projection.private_successor')='object' LIMIT 2", params![connection], |r| r.get::<_, String>(0))?;
     if records.len() > 1 {
         return Err(Error::forbidden());
     }
@@ -389,7 +389,7 @@ pub(crate) fn capture(
     held: &crate::AuthorityGuardSet,
 ) -> Result<Option<Successor>> {
     let Some(floor) = floor(c, source)? else {
-        let held_remote:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_private_lifetimes v WHERE v.runtime_epoch=?1 AND v.restored_at IS NULL AND json_extract(v.selection_json,'$.remote.connection_id')=?2)", params![store.runtime_epoch(),source], |r|r.get(0)).map_err(|_|Error::storage())?;
+        let held_remote:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM confirmed_private_lifetimes v WHERE v.runtime_epoch=?1 AND v.restored_at IS NULL AND json_extract(v.selection_json,'$.remote.connection_id')=?2)", params![store.runtime_epoch(),source], |r|r.get(0)).map_err(|_|Error::storage())?;
         if held_remote {
             return Err(Error::new(
                 "unsupported-media-profile",
@@ -444,7 +444,7 @@ pub(crate) fn capture(
     {
         return Err(Error::forbidden());
     }
-    let predecessor_record_id:String=c.query_row("SELECT operation_record_id FROM native_connection_lifetimes WHERE connection_id=?1 AND runtime_epoch=?2 AND generation=?3 AND retired=0",params![source,runtime,number(&predecessor,"generation")?],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+    let predecessor_record_id:String=c.query_row("SELECT operation_record_id FROM current_native_lifetimes WHERE connection_id=?1 AND runtime_epoch=?2 AND generation=?3 AND retired=0",params![source,runtime,number(&predecessor,"generation")?],|r|r.get(0)).map_err(|_|Error::forbidden())?;
     let predecessor_capture_sha256 = if source == primary {
         None
     } else {

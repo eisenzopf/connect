@@ -63,7 +63,10 @@ th{font-weight:600}
 
 <section class="band"><div class="wrap">
 <h2>Current work</h2>
+<p><strong>December 15 implementation batch</strong> · The <a href="connect-runtime-edit-plan.html#active-batch">28-item tracker</a> identifies which changes need implementation, review or execution. The current work includes Rust owners for native commands, SIP handoff, provider recovery, credential grants, protected connection preparation, release and assistant lifecycle. The <a href="connect-runtime-edit-plan.html#fixture-ports">77-case migration map</a> links prior Store assertions to the checks now responsible for them.</p>
+<p>Review each transaction in the <a href="connect-top-down-validation.html">master validation index</a>, <a href="session-runtime-transactions.html">transaction map</a> and <a href="connect-writer-inventory.html">writer inventory</a>. The <a href="connect-orchestration-verification-guide.md">verification guide</a> describes evidence requirements. Initial identity and principal allocation and some provider and context paths still have SQL writers. The two-write limit applies to each journal append. Complete command traces need separate verification. Earlier results below cover earlier source revisions.</p>
 <p><a href="connect-runtime-edit-plan.html#gaps">Completion tracker for the original 50 and added findings</a> · <a href="connect-runtime-edit-plan.html#changes">Evidence by change</a> · <a href="connect-top-down-validation.html">Master index</a></p>
+<h3>Earlier measurements at 22e9ac8d6</h3>
 <ul class="now" id="now"></ul>
 </div></section>
 
@@ -96,11 +99,11 @@ th{font-weight:600}
 {
 const S={
 updated:"December 15, 2026",
-commit:"Local batch after 7aea77d0c · CHANGE-33 through CHANGE-42",
+commit:"work in progress after 22e9ac8d6",
 pr:"https://github.com/eisenzopf/connect/pull/6",
-summary:"The master index covers 21 actions, 28 SDK methods and 27 transactions, with source links for all four SDKs. 25 of 53 findings have source corrections. 28 remain open, including 5 P1s. The 468 linked regression references passed. Strict qualification still reports 121 unbound cases, 27 transaction groups and 19 wire claims.",
+summary:"The master index covers 21 actions, 28 SDK methods and 27 transactions, with source links for all four SDKs. 43 of 53 findings have source corrections. 10 remain open, including 3 P1s. The server still performs SQL outside journal appends. The earlier 468 passing references apply to 22e9ac8d6.",
 
-figs:[["18", "Session tables retired"], ["2", "Peak INSERTs per measured append"], ["508", "VM steps per isolated offer"], ["953", "VM steps per isolated move"], ["373", "Session runtime checks passed"], ["232", "Durable checks passed"]],
+figs:[["18", "Session tables retired"], ["2", "Peak INSERTs per measured append"], ["508", "VM steps per isolated offer"], ["953", "VM steps per isolated move"], ["372", "Session runtime checks passed"], ["235", "Durable checks passed"]],
 now:["All 233 selected service and 61 selected server tests passed on Mac arm64. These include nine assistant and 26 Gate 6 runtime cases. Session runtime passed 373 with one ignored.", "The offer through retirement used 280 SQL statements with 223 Store reads. The switch used 96 with 43 Store reads. Each used 12 INSERTs across seven and ten appends respectively.", "The ordered writer used 508 VM steps for a device offer and 953 for a move. Both traces cover one Session without a physical network.", "Keep the current channel until successor confirmation. Exercise cancellation, late revocation and crash recovery at the managed cut.", "Retirement of 64 receipts in two batches took 212 VM steps with or without payloads. This meets the 4,889 limit. Scoped retirement took 214 steps.", "232 durable cases passed with four ignored. Seven Store integration cases and 182 isolated cases passed. The full Store test build remains blocked by old fixtures."],
 merged:[["Restart recovery", "a5e91a58, be9ee1cd, 740edc99", "Dec 12–13"], ["Connections (R1)", "5b99f7d8, e9e592d6, bd1c7ba0", "Dec 13"], ["Session gate and membership (R2)", "3f83b1c9, ef95f1a6, 7a56afd5, 07374009, 52caba3d, ce2afe85, f9997e41", "Dec 13"], ["Handoff (R3) and sweep", "96bd76d8, 32293d0d, 8079b9f1, 3a4f8cce, 0faebf09, 8813b724, 9751d78e, eb0cda6f, d218047c, 4b538493", "Dec 12–13"], ["Credential binding and capacity (R5, R5b)", "5f7fd3a4, 6e83524a, 95e82cc1, 797f7e8f, 310174f3, 0d381610, 1815cd70", "Dec 13"], ["Re-hold at restart (R4)", "cc8cb27b, 628faae9, 987c9af1, 92a0eaf8", "Dec 13"], ["Refused reservation (abort-reserve)", "5fd8f71b, 4882b027", "Dec 13"], ["Offer behaviour tests (B2)", "be2729a7, 51affbf2", "Dec 13"], ["connect-service test fixes", "8dd2becf, 1d49fce4", "Dec 12"], ["Design documents", "462d3b24, 8b1dfc93", "Dec 12"]],
 ws:[

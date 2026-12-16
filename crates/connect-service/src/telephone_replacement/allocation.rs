@@ -64,9 +64,7 @@ impl Runtime {
         let packet_observers = allocation_stage(
             "packet-observer-custody",
             store_call(move || {
-                store.retain_packet_observers_until(observer_deadline, || {
-                    observer_stop.is_cancelled()
-                })
+                store.retain_packet_observers_until(observer_deadline, observer_stop.cancelled())
             })
             .await,
         )?;
@@ -94,7 +92,7 @@ impl Runtime {
         let resolution_deadline = root
             .deadline
             .min(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
-        let resolved = retry_metadata(&self.stop, || {
+        let resolved = retry_metadata(&self.media.store, &self.stop, || {
             let runtime = self.clone();
             let prepared = root.receipt.clone();
             let route = route.clone();
@@ -252,7 +250,7 @@ impl Runtime {
             Err(error) => {
                 root.handle.cancel();
                 let capture = Arc::new(attempt.uncertain());
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
                     store_call(move || store.record_telephone_replacement_uncertain(&capture))
@@ -322,7 +320,7 @@ impl Runtime {
         Ok(allocated)
     }
     async fn record_telephone_allocation(&self, leg: &Allocated) -> Result<()> {
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let receipt = leg.receipt.clone();
             store_call(move || store.record_telephone_replacement_allocated(&receipt))
@@ -421,7 +419,7 @@ impl Runtime {
                 let capture = Arc::new(attempt.submitted(serde_json::json!({"submitted":true,"call_reference":{"kind":references[0].kind(),"value":references[0].expose_secret()}}))?);
                 *leg.submitted.lock().map_err(|_| Error::storage())? = Some(capture.clone());
                 root.observation_changed();
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let capture = capture.clone();
                     store_call(move || store.record_telephone_replacement_submitted(&capture))
@@ -444,7 +442,7 @@ impl Runtime {
     pub(crate) async fn abandon_telephone_submission(&self, leg: &Allocated) -> Result<()> {
         let submitted = { leg.submitted.lock().map_err(|_| Error::storage())?.clone() };
         if let Some(submitted) = submitted {
-            retry_metadata(&self.stop, || {
+            retry_metadata(&self.media.store, &self.stop, || {
                 let store = self.media.store.clone();
                 let submitted = submitted.clone();
                 store_call(move || store.abandon_telephone_replacement(&submitted))
@@ -462,7 +460,7 @@ impl Runtime {
         root.handle.cancel();
         let capture = Arc::new(attempt.uncertain());
         *leg.uncertain.lock().map_err(|_| Error::storage())? = Some(capture.clone());
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let capture = capture.clone();
             store_call(move || store.record_telephone_replacement_uncertain(&capture))

@@ -9,39 +9,8 @@ impl Store {
         credential: &str,
         request: connect_protocol::session_control::Request,
     ) -> Result<OperationRecord> {
-        self.execute_canonical_control_record(credential, Operation::SessionControl { request })
-    }
-    /// Keep the ordinary command's existing writer through runtime cleanup.
-    /// This does not acquire a second reader behind a queued revocation writer.
-    pub fn execute_session_control_projection(
-        &self,
-        credential: &str,
-        mut request: connect_protocol::session_control::Request,
-    ) -> Result<(
-        OperationRecord,
-        Option<crate::PeerSessionProjection>,
-        Arc<AuthorityGuardSet>,
-    )> {
-        request.normalize()?;
-        let operation = Operation::SessionControl {
-            request: request.clone(),
-        };
-        let authority = self.operation_authority(credential, &operation, None)?;
-        self.execute_runtime_authority(
-            credential,
-            &operation,
-            &crate::DiscoveryRuntime::default(),
-            Some(&authority),
-        )?;
-        let record =
-            self.canonical_control_record_guarded(credential, &request.operation_id, &authority)?;
-        let projection = if record.state == connect_protocol::transitions::OperationState::Completed
-        {
-            Some(self.session_projection_guarded(credential, &request, &authority)?)
-        } else {
-            None
-        };
-        Ok((record, projection, authority))
+        self.run_routed_receipt(credential, request, None)
+            .map(|(record, _)| record)
     }
     pub fn execute_membership_record(
         &self,
@@ -56,7 +25,7 @@ impl Store {
         credential: &str,
         request: connect_protocol::session_decisions::Request,
     ) -> Result<OperationRecord> {
-        self.execute_canonical_control_record(credential, Operation::SessionDecision { request })
+        self.execute_session_control_record(credential, Self::session_decision_request(&request)?)
     }
 
     fn execute_canonical_control_record(

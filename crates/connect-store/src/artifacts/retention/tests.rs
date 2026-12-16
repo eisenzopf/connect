@@ -6,13 +6,15 @@ use connect_protocol::{
     messages::{AttachmentRef, MessageAudience, MessageDraft},
     Artifact, Operation, Outcome,
 };
-use rusqlite::{params, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 const BYTES: [u8; 6] = [1, 0, 255, 42, 5, 2];
 
+use crate::artifacts::bind_test_writer;
+
 struct Fixture {
+    writer: Arc<connect_durable::Durable>,
     store: Store,
     cid: String,
     credential: String,
@@ -30,6 +32,7 @@ impl Fixture {
             None => Store::initialize(&path, Default::default()).unwrap(),
         };
         let identity = store.create_identity("payload-owner").unwrap();
+        let writer = bind_test_writer(&store, &[&identity.id]);
         let credential = store
             .issue(
                 &identity.id,
@@ -51,6 +54,7 @@ impl Fixture {
             panic!("expected conversation")
         };
         Self {
+            writer,
             store,
             cid: room.id,
             credential,
@@ -111,15 +115,19 @@ impl Fixture {
     }
 
     fn stored(&self, artifact: &Artifact) -> (String, i64, u64) {
-        self.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT state,state_revision,length(content) FROM artifacts WHERE id=?1",
-                [&artifact.id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .unwrap()
+        let reg = self.store.artifact_registry().unwrap();
+        let state = reg.state.lock().unwrap();
+        let u = &state.uploads[&artifact.id];
+        let bytes = if self.store.is_ephemeral() {
+            u.pieces
+                .iter()
+                .filter_map(|p| state.memory.get(&p.name))
+                .map(|b| b.len() as u64)
+                .sum()
+        } else {
+            u.metadata.received
+        };
+        (u.metadata.state.clone(), u.revision as i64, bytes)
     }
 }
 
@@ -146,8 +154,10 @@ fn ephemeral_artifact_expiry_clamps_and_durable_policy_is_unchanged() {
 #[test]
 fn ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions() {
     let f = Fixture::new(true);
-    let attachment = f.begin("attachment", None);
-    let partial = f.begin("partial", None);
+    let at = crate::now();
+    let clock = crate::test_clock::Clock::at(at);
+    let attachment = f.begin("attachment", Some(at + 30));
+    let partial = f.begin("partial", Some(at + 31));
     let current = f.begin("current", None);
     f.append("attachment", &attachment);
     f.finish("attachment", &attachment);
@@ -174,25 +184,7 @@ fn ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions() {
         panic!("expected accepted message")
     };
 
-    let proof = f
-        .store
-        .try_acquire_authority(&[
-            AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap()
-        ])
-        .unwrap();
-    {
-        let c = f.store.connection_with_authority(&proof).unwrap();
-        let now = crate::now();
-        for (id, expiry) in [(&attachment.id, now - 2), (&partial.id, now - 1)] {
-            c.execute(
-                "UPDATE artifacts SET expires_at=?2 WHERE id=?1",
-                params![id, expiry],
-            )
-            .unwrap();
-        }
-    }
-    drop(proof);
-
+    clock.set(at + 32);
     let expired = f
         .store
         .execute(
@@ -211,50 +203,17 @@ fn ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions() {
     let untouched = f.stored(&current);
     let read = AuthorityScope::conversation(&f.cid, AuthorityMode::Read).unwrap();
     let held = f.store.try_acquire_authority(&[read]).unwrap();
-    {
-        let mut c = f.store.try_connection().unwrap();
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        let (rows, permit) = f
-            .store
-            .authority_writer_boundary
-            .capture_artifact_retention(&f.store, &tx, 1)
-            .unwrap();
-        assert_eq!(rows, [attachment.id.clone()]);
-        assert!(tx
-            .execute(
-                "UPDATE artifacts SET content=X'' WHERE id=?1",
-                [&current.id]
-            )
-            .is_err());
-        assert!(tx
-            .execute(
-                "UPDATE artifacts SET content=X'',name='changed' WHERE id=?1",
-                [&attachment.id],
-            )
-            .is_err());
-        drop(permit);
-        tx.rollback().unwrap();
-    }
+    assert!(f.store.sweep_expired_artifact_payloads(0).is_err());
+    assert!(f.store.sweep_expired_artifact_payloads(1001).is_err());
     assert_eq!(f.store.sweep_expired_artifact_payloads(1).unwrap(), 1);
-    assert_eq!(f.stored(&attachment), (linked.0, linked.1 + 1, 0));
+    assert_eq!(f.stored(&attachment), (linked.0, linked.1, 0));
     assert_eq!(f.stored(&partial), uploading);
     assert_eq!(f.store.sweep_expired_artifact_payloads(1).unwrap(), 1);
-    assert_eq!(f.stored(&partial), (uploading.0, uploading.1 + 1, 0));
+    assert_eq!(f.stored(&partial), (uploading.0, uploading.1, 0));
     assert_eq!(f.store.sweep_expired_artifact_payloads(10).unwrap(), 0);
     assert_eq!(f.stored(&current), untouched);
     let c = f.store.connection().unwrap();
-    let retained = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM message_attachments a
-                            JOIN artifacts b ON (b.id,b.conversation_id)=(a.artifact_id,a.conversation_id)
-                            WHERE a.message_id=?1 AND a.artifact_id=?2)",
-            params![message_id, attachment.id],
-            |r| r.get::<_, bool>(0),
-        )
-        .unwrap();
-    assert!(retained);
+    assert!(crate::messages::has_attachment(&c, &f.cid, &message_id, &attachment).unwrap());
     assert!(!f.store.blob_directory().exists());
     drop(held);
 }
@@ -322,8 +281,8 @@ fn held_verified_upload_allows_sql_and_enforces_tenant_quota_until_publication()
         let a = f.begin("held", None);
         f.append("held", &a);
         let b = f.begin("other", None);
+        f.append("other", &b);
         let result = with_verification_held(&f, &a, || {
-            f.append("other", &b);
             let busy = f
                 .store
                 .execute(&f.credential, &finish_request(&f, &b))
@@ -395,7 +354,7 @@ fn deletion_between_verification_and_publish_refuses_original_generation() {
         assert!(read.is_err());
         assert_eq!(
             f.store.purge_orphan_artifact_blobs(4).unwrap(),
-            usize::from(!memory)
+            2 * usize::from(!memory)
         );
     }
 }
@@ -675,15 +634,138 @@ fn restart_collects_abandoned_temporary_of_unexpired_upload_and_preserves_active
         assert!(Instant::now() < until, "child never signaled its lease");
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(f.store.purge_orphan_artifact_blobs(8).unwrap(), 0);
+    assert_eq!(f.store.purge_orphan_artifact_blobs(8).unwrap(), 1);
+    assert!(!candidate.exists());
     assert_eq!(std::fs::read(&staged).unwrap(), b"partial");
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(staged.exists());
+    drop(f.writer);
     drop(f.store);
     let reopened = Store::open(&database, Default::default()).unwrap();
+    let _writer = bind_test_writer(&reopened, &[]);
     assert!(!staged.exists(), "restart retained an abandoned partial");
-    assert_eq!(std::fs::read(&candidate).unwrap(), BYTES);
+    assert!(!candidate.exists());
     let ready = reopened.execute(&f.credential, &finish).unwrap();
     assert!(matches!(ready,Outcome::Artifact(ref ar) if ar.id==a.id && ar.state=="ready"));
+}
+
+#[test]
+fn ranges_have_private_receipts_and_links_do_not_become_durable_authority() {
+    for ephemeral in [false, true] {
+        let f = Fixture::new(ephemeral);
+        let a = f.begin("bound", None);
+        let request = Operation::ArtifactUploadLink {
+            conversation_id: f.cid.clone(),
+            artifact_id: a.id.clone(),
+            expires_in: 300,
+        };
+        let Outcome::ArtifactLink(link) = f.store.execute(&f.credential, &request).unwrap() else {
+            panic!()
+        };
+        let chunk = |data: &[u8]| Operation::ArtifactAppend {
+            conversation_id: f.cid.clone(),
+            artifact_id: a.id.clone(),
+            offset: 0,
+            request_id: "same-range".into(),
+            data: STANDARD.encode(data),
+        };
+        let first = f
+            .store
+            .execute(
+                &f.credential,
+                &Operation::ArtifactLinkAppend {
+                    conversation_id: f.cid.clone(),
+                    artifact_id: a.id.clone(),
+                    link: link.path.clone(),
+                    offset: 0,
+                    request_id: "same-range".into(),
+                    data: STANDARD.encode(BYTES),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            f.store.execute(&f.credential, &chunk(&BYTES)).unwrap(),
+            first
+        );
+        assert!(f.store.execute(&f.credential, &chunk(b"alter!")).is_err());
+        let request = finish_request(&f, &a);
+        let ready = f.store.execute(&f.credential, &request).unwrap();
+        assert_eq!(f.store.execute(&f.credential, &request).unwrap(), ready);
+        let c = f.store.connection().unwrap();
+        let counts: (i64, i64, i64, i64, i64) = c
+            .query_row(
+                "SELECT count(*),count(DISTINCT f.mutation_id),count(d.seq),
+                sum(CASE WHEN f.subject_kind=24 AND d.seq IS NOT NULL THEN 1 ELSE 0 END),
+                sum(CASE WHEN instr(f.body,?1)>0 OR instr(f.body,?2)>0 THEN 1 ELSE 0 END)
+             FROM durable_journal_facts f LEFT JOIN durable_journal_deliveries d ON d.seq=f.seq
+             WHERE f.subject_kind IN (23,24)",
+                rusqlite::params![STANDARD.encode(BYTES), link.path],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(counts, (3, 3, 1, 0, 0));
+        assert_eq!(c.query_row("SELECT (SELECT count(*) FROM artifacts)+(SELECT count(*) FROM operations WHERE operation_id='same-range')",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+}
+
+#[test]
+fn backup_resumes_from_the_last_committed_range_and_rejects_substitution() {
+    let f = Fixture::new(false);
+    let a = f.begin("resume", None);
+    let chunk = |id: &str, offset: u64, bytes: &[u8]| Operation::ArtifactAppend {
+        request_id: id.into(),
+        conversation_id: f.cid.clone(),
+        artifact_id: a.id.clone(),
+        offset,
+        data: STANDARD.encode(bytes),
+    };
+    let request = chunk("prefix", 0, &BYTES[..3]);
+    let prefix = f.store.execute(&f.credential, &request).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snapshot.sqlite3");
+    f.store.backup(&path).unwrap();
+    let refs = Store::snapshot_blobs(&path, crate::now()).unwrap();
+    assert_eq!(refs.len(), 1);
+    assert_eq!(refs[0].size, 3);
+    let restored = Store::open(&path, Default::default()).unwrap();
+    let _writer = bind_test_writer(&restored, &[]);
+    assert_eq!(restored.execute(&f.credential, &request).unwrap(), prefix);
+    assert!(restored
+        .execute(&f.credential, &chunk("hole", 4, &BYTES[4..]))
+        .is_err());
+    restored
+        .execute(&f.credential, &chunk("suffix", 3, &BYTES[3..]))
+        .unwrap();
+    let ready = restored
+        .execute(&f.credential, &finish_request(&f, &a))
+        .unwrap();
+    assert!(matches!(ready,Outcome::Artifact(ref a) if a.state=="ready"));
+    assert_eq!(
+        std::fs::read(restored.blob_directory().join(format!("{}.blob", a.id))).unwrap(),
+        BYTES
+    );
+
+    let bad = dir.path().join("substitution.sqlite3");
+    f.store.backup(&bad).unwrap();
+    std::fs::write(
+        Store::blob_directory_for(&bad).join(&refs[0].name),
+        [8u8, 9, 10],
+    )
+    .unwrap();
+    let corrupt = Store::open(&bad, Default::default()).unwrap();
+    let replacement = Arc::new(
+        connect_durable::Durable::open(
+            corrupt.path(),
+            connect_durable::Config {
+                installation_id: [4; 16],
+                id_secret: [3; 32],
+                transition_journal: Some(crate::runtime_transition_journal()),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    assert!(corrupt.bind_session_writer(&replacement).is_err());
+    assert!(corrupt.artifact_registry().is_err());
 }

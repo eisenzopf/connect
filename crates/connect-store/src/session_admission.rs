@@ -6,7 +6,7 @@ use crate::{
     Actor, AuthorityGuardSet, AuthorityMode, AuthorityScope, AuthorityWait, CredentialMetadata,
     InstallationOwnership, RuntimeCredentialWitness, Store,
 };
-use connect_protocol::{membership::MemberView, Error, Result};
+use connect_protocol::{conversations::ConversationPolicy, membership::MemberView, Error, Result};
 use std::{
     collections::{HashMap, HashSet},
     ops::Deref,
@@ -43,6 +43,12 @@ pub struct RuntimeSessionProvisioning {
     /// These entries confer no invitation, presence or mutation authority.
     pub history: HashMap<String, Vec<String>>,
     pub closed: bool,
+    // Immutable opening properties belong to this directory generation.
+    // The live close owner supplies the separate terminal observation.
+    policy: ConversationPolicy,
+    idle_close_secs: Option<u64>,
+    metadata: Option<serde_json::Value>,
+    opened_at: i64,
     aliases: HashMap<String, usize>,
     scopes: Vec<AuthorityScope>,
     validity: RuntimeCredentialWitness,
@@ -224,12 +230,23 @@ impl Store {
         owner: &Arc<InstallationOwnership>,
         guard: &AuthorityGuardSet,
     ) -> Result<RuntimeSessionDirectory> {
-        let (tenant,tenant_k,conversation_k,owner_identity,revision,closed):(String,i64,i64,String,u64,bool)=
+        let (tenant, tenant_k, conversation_k, owner_identity, revision, closed, policy, idle_close_secs, metadata, opened_at) =
             crate::authority_facts::row(db,
-               "SELECT c.tenant_id,i.durable_tenant_k,c.conversation_k,c.creator_identity,c.revision,c.closed
+               "SELECT c.tenant_id,i.durable_tenant_k,c.conversation_k,c.creator_identity,c.revision,c.closed,
+                       c.policy,c.idle_close_secs,c.metadata_json,c.opened_at
                 FROM conversations c JOIN identities i ON i.id=c.creator_identity AND i.tenant_id=c.tenant_id
                 WHERE c.id=?1",rusqlite::params![cid],
-                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?.ok_or_else(Error::forbidden)?;
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?,
+                       r.get::<_, String>(3)?, r.get::<_, u64>(4)?, r.get::<_, bool>(5)?,
+                       r.get::<_, String>(6)?, r.get::<_, Option<u64>>(7)?,
+                       r.get::<_, Option<String>>(8)?, r.get::<_, i64>(9)?)))?
+                .ok_or_else(Error::forbidden)?;
+        let policy = serde_json::from_value(serde_json::Value::String(policy))
+            .map_err(|_| Error::storage())?;
+        let metadata = metadata
+            .map(|value| serde_json::from_str(&value).map_err(|_| Error::storage()))
+            .transpose()?;
+        let revision = crate::membership::journal::revision(db, cid, revision)?;
         if tenant_k <= 0 || conversation_k <= 0 {
             return Err(Error::storage());
         }
@@ -324,6 +341,10 @@ impl Store {
                 members,
                 history,
                 closed,
+                policy,
+                idle_close_secs,
+                metadata,
+                opened_at,
                 aliases,
                 scopes,
                 validity,

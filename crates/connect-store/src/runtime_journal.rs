@@ -3,6 +3,7 @@
 //! the original durable facts. Neither path mirrors entries into the
 //! ordinary Store journal. The operation marker is internal to projection.
 pub(crate) mod device;
+pub(crate) mod ends;
 pub(crate) mod offer;
 use crate::journal_append::{append_new, JournalRow};
 use connect_protocol::{Error, Result};

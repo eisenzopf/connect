@@ -1,9 +1,13 @@
 //! One bounded original-audience index per installation. Its startup read and
 //! refreshes run on the owning writer. The hot path holds no SQLite handle.
 pub(crate) mod adapters;
-mod topology;
-pub use topology::{ConfirmedHandoff, ConfirmedTopology, MovementPublication};
+pub(crate) mod topology;
+pub use topology::{
+    CancelledConsultation, ConfirmedControl, ConfirmedHandoff, ConfirmedTopology,
+    MovementPublication,
+};
 mod assistant;
+pub(crate) mod releases;
 pub use assistant::AssistantJoin;
 mod controller;
 mod controls;
@@ -62,6 +66,7 @@ struct Member {
 }
 
 struct Session {
+    closing_hosts: std::sync::atomic::AtomicBool,
     codec_policy: Option<Arc<RuntimeCodecPolicy>>,
     counterpart: String,
     id: Arc<str>,
@@ -137,6 +142,8 @@ impl Session {
 
 #[derive(Default)]
 struct Directory {
+    /// Unsettled provider effects by Conversation, Session and original delivery.
+    providers: BTreeSet<(String, String, String)>,
     records: std::collections::BTreeMap<String, Arc<terminal_records::Pending>>,
     bindings: bindings::Bindings,
     sessions: HashMap<Arc<str>, Session>,
@@ -149,7 +156,8 @@ struct Directory {
 pub(crate) struct Index(OnceLock<Installed>, routed::Routed, topology::Publication);
 
 struct Installed {
-    retention: RwLock<connect_protocol::record_retention::Policy>,
+    owner: std::sync::Weak<crate::InstallationOwnership>,
+    standalone_retention: RwLock<connect_protocol::record_retention::Policy>,
     // A later joined handle cannot raise the original installation bound.
     limits: Limits,
     directory: RwLock<Directory>,
@@ -261,12 +269,21 @@ impl Store {
         if owner.memberships.installed() {
             return Ok(());
         }
-        let retention = terminal_records::policy(&*self.connection()?)?;
+        let c = self.connection()?;
+        let retention = terminal_records::policy(&c)?;
+        let providers = assistant::restore_providers(&c, self.limits().operation_receipts)?;
         owner.memberships.0.get_or_init(|| Installed {
-            retention: RwLock::new(retention),
+            owner: Arc::downgrade(&owner),
+            standalone_retention: RwLock::new(retention),
             limits: self.limits().clone(),
-            directory: RwLock::new(Directory::default()),
+            directory: RwLock::new(Directory {
+                providers,
+                ..Default::default()
+            }),
         });
+        if let Some(bound) = owner.session_writer.get() {
+            self.restore_voice_releases(&bound.voice)?;
+        }
         Ok(())
     }
 }

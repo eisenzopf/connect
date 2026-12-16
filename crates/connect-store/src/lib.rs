@@ -200,8 +200,9 @@ mod provisioning;
 mod runtime_membership;
 pub use endpoint_directory::{EndpointDirectory, VerifiedEndpoint};
 pub use runtime_membership::{
-    AssistantJoin, ConfirmedHandoff, ConfirmedTopology, MovementPublication, RuntimeCodecPolicy,
-    RuntimeInvitation, RuntimeRoster, RuntimeRosterMember, RuntimeTelephoneRole,
+    AssistantJoin, CancelledConsultation, ConfirmedControl, ConfirmedHandoff, ConfirmedTopology,
+    MovementPublication, RuntimeCodecPolicy, RuntimeInvitation, RuntimeRoster, RuntimeRosterMember,
+    RuntimeTelephoneRole,
 };
 pub use session_control::ending::RuntimeSessionEnd;
 #[cfg(feature = "test-support")]
@@ -212,6 +213,7 @@ mod sms_eligibility;
 pub use sms_eligibility::{
     control_kind as sms_control_kind, SmsGrant, SmsGrantSnapshot, SMS_LEASE_SECONDS,
 };
+mod assistant_lifecycle;
 mod connection_control;
 pub mod records;
 mod recovery;
@@ -221,7 +223,8 @@ mod session_control;
 mod session_lifecycle;
 mod session_media;
 pub use session_media::{
-    RuntimeConversationClose, RuntimeSessionMedia, RuntimeSessionStatus, RuntimeTelephoneFlow,
+    RuntimeConversationClose, RuntimeReplacementAdmission, RuntimeSessionMedia,
+    RuntimeSessionStatus, RuntimeTelephoneFlow,
 };
 mod session_participant_lifecycle;
 mod session_reconnect;
@@ -260,7 +263,7 @@ use std::{
 pub use authority_writer_boundary::history_retention::RuntimeHistoryCursor;
 pub use authority_writer_boundary::{OperationStateChange, StoreChange, StoreChangeSignal};
 pub use connection_control::sip_consultation::SipConsultationReservation;
-pub use identity::{Actor, IssuedCredential, Scope};
+pub use identity::{Actor, IssuedCredential, RuntimeHttpCredential, Scope};
 #[cfg(feature = "test-support")]
 pub use recovery::schema_fixture::SchemaStep;
 pub use recovery::{Snapshot, SnapshotBlob};
@@ -273,7 +276,7 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 159;
+pub const SCHEMA_VERSION: u32 = 161;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's
@@ -309,6 +312,7 @@ pub struct Store {
     replacement_setup: transitions::native_replacements::setup_memory::SetupMemory,
     /// Written once when the database is created; read once per Store.
     installation_id: std::sync::OnceLock<String>,
+    authority_projection: std::sync::OnceLock<()>,
     record_context_projector:
         std::sync::OnceLock<std::sync::Arc<dyn records::RecordContextProjector>>,
     authority_writer_boundary: std::sync::Arc<authority_writer_boundary::State>,
@@ -419,6 +423,7 @@ impl Store {
         let mut connection = database.writer()?;
         Self::configure(&connection, database.is_memory())?;
         let tx = connection.transaction().map_err(|_| Error::storage())?;
+        membership::journal::parent_schema::require_empty(&tx)?;
         tx.execute_batch(include_str!("../migrations/001_identity.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/002_conversations.sql"))
@@ -462,20 +467,28 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/018_connector_observations.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/019_gate6.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/019_gate6.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/020_provisioning.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/021_membership_audiences.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/021_membership_audiences.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/022_typed_messages.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/023_attachment_audiences.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/024_recipient_receipts.sql"))
-            .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/025_transition_ledger.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/024_recipient_receipts.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/025_transition_ledger.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/026_event_recovery.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/027_event_provenance.sql"))
@@ -488,8 +501,10 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/031_provider_dispatch.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/032_control_receipts.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/032_control_receipts.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/033_conversation_control.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/034_membership_control.sql"))
@@ -498,8 +513,8 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/036_connection_offers.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/037_native_offer_operations.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/037_native_offer_operations.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!(
@@ -510,14 +525,16 @@ impl Store {
             "../migrations/039_native_connection_lifetimes.sql"
         ))
         .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/040_native_stream_operations.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/040_native_stream_operations.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/041_native_connection_end.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/042_native_data_messages.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/042_native_data_messages.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/043_native_data_writes.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/044_native_reconciliation.sql"))
@@ -546,8 +563,10 @@ impl Store {
             "../migrations/052_private_provider_contexts.sql"
         ))
         .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/053_consultation_join.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/053_consultation_join.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/054_native_handoffs.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/055_native_replacements.sql"))
@@ -590,8 +609,8 @@ impl Store {
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/065_initial_telephone.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/066_initial_telephone_answers.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/066_initial_telephone_answers.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/067_provider_session_voice.sql"))
@@ -610,16 +629,18 @@ impl Store {
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/072_incoming_contacts.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/073_incoming_contact_routing.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/073_incoming_contact_routing.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/074_incoming_voice_routing.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/075_records.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/076_session_record_intents.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/076_session_record_intents.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/077_record_view_format.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!(
@@ -664,8 +685,8 @@ impl Store {
             "../migrations/091_session_invitation_cancellations.sql"
         ))
         .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/092_native_connection_flow_facts.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/092_native_connection_flow_facts.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/093_session_started_facts.sql"))
@@ -680,8 +701,10 @@ impl Store {
             "../migrations/096_session_reconnect_grace.sql"
         ))
         .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/097_record_ready_hints.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/097_record_ready_hints.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/098_session_codec_jobs.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!(
@@ -698,16 +721,16 @@ impl Store {
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/103_received_sip_origins.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/104_sip_consultation_reservations.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/104_sip_consultation_reservations.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!(
             "../migrations/105_initial_telephone_parents.sql"
         ))
         .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/106_private_telephone_acceptance.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/106_private_telephone_acceptance.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!(
@@ -830,8 +853,10 @@ impl Store {
             "../migrations/139_journal_append_in_one_statement.sql"
         ))
         .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/140_external_effects.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/140_external_effects.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/143_journal_append_alone.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/146_identity_durable_keys.sql"))
@@ -866,6 +891,12 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/159_assistant_device_ready.sql"))
             .map_err(|_| Error::storage())?;
+        tx.execute_batch(include_str!(
+            "../migrations/160_observed_stream_revisions.sql"
+        ))
+        .map_err(|_| Error::storage())?;
+        peer_credentials::bindings::install(&tx)?;
+        membership::journal::parent_schema::install(&tx)?;
         if database.is_memory() {
             records::retention::write_policy(&tx, &Default::default(), true)?;
         }
@@ -874,7 +905,6 @@ impl Store {
         tx.commit().map_err(|_| Error::storage())?;
         let store =
             Self::from_database(path, limits, runtime_ownership, database, connection, true)?;
-        store.purge_orphan_artifact_blobs(STARTUP_BLOB_CLEANUP_LIMIT)?;
         Ok(store)
     }
     /// Open initialized state without creating a new database or resetting data.
@@ -950,10 +980,6 @@ impl Store {
             connection,
             maintenance,
         )?;
-        // A previous process may have committed deletion or crashed after an
-        // atomic blob rename but before publishing its database reference.
-        // Keep startup work bounded while ensuring those bytes are eventually
-        // erased without ever touching a referenced ready artifact.
         if maintenance {
             while store.fence_unobserved_connections(1000)? > 0 {}
         }
@@ -966,9 +992,7 @@ impl Store {
         if maintenance && recover {
             while store.recover_native_assistant_providers(1000)? > 0 {}
         }
-        if maintenance {
-            store.purge_orphan_artifact_blobs(STARTUP_BLOB_CLEANUP_LIMIT)?;
-        }
+
         Ok(store)
     }
     fn from_database(
@@ -996,6 +1020,7 @@ impl Store {
             Some(owner) => Ok(owner),
             None => InstallationOwnership::for_store(path),
         };
+        membership::journal::parent_schema::validate(&connection)?;
         authority_writer_boundary::schema::validate_or_upgrade(&connection, acquire_schema_owner)?;
         runtime_sql_indexes::ensure(&connection, acquire_schema_owner)?;
         // TEMP triggers belong to the SQLite connection. Enroll every writable Store
@@ -1003,6 +1028,17 @@ impl Store {
         authority_writer_boundary::install_session_owner_triggers(&connection)?;
         authority_writer_boundary::install_endpoint_triggers(&connection)?;
         authority_writer_boundary::install_store_change_triggers(&connection)?;
+        authority_writer_boundary::occupancy::install(&connection)?;
+        runtime_membership::topology::install(&connection)?;
+        if let Some(owner) = runtime_ownership.permit(path)? {
+            runtime_membership::topology::restore(&connection, &owner)?;
+        }
+        connection.execute_batch(
+            "CREATE TEMP TRIGGER connect_terminal_movement_guard BEFORE UPDATE ON main.operations
+             WHEN OLD.command_type IN ('session.consult','session.consult.return','session.handoff')
+                AND connect_topology_at_v1(OLD.record_id) IS NOT NULL
+             BEGIN SELECT RAISE(ABORT,'published movement is immutable'); END;"
+        ).map_err(|_| Error::storage())?;
         // The TEMP triggers above issue connection-local DDL before an SQL
         // Unit exists. Installing commit hooks earlier would report those
         // commits as an unidentified writer in every open installation.
@@ -1025,6 +1061,7 @@ impl Store {
             connectors: Default::default(),
             replacement_setup: Default::default(),
             installation_id: Default::default(),
+            authority_projection: Default::default(),
             record_context_projector: Default::default(),
             session_ready_origins: Default::default(),
             private_initial_telephone_origins: Default::default(),
@@ -1103,36 +1140,20 @@ impl Store {
     pub fn artifact_blob_names(database: &Path) -> Result<Vec<String>> {
         let connection = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|_| Error::storage())?;
-        let schema: u32 = connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(|_| Error::storage())?;
-        if schema < 7 {
-            return Ok(Vec::new());
-        }
-        let query = if schema >= 8 {
-            "SELECT blob_name FROM artifacts WHERE state='ready' AND blob_name IS NOT NULL AND (expires_at IS NULL OR expires_at>strftime('%s','now')) ORDER BY blob_name"
-        } else {
-            "SELECT blob_name FROM artifacts WHERE state='ready' AND blob_name IS NOT NULL ORDER BY blob_name"
-        };
-        let mut statement = connection.prepare(query).map_err(|_| Error::storage())?;
-        let names = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
-        if names.iter().any(|name| !artifacts::valid_blob_name(name)) {
-            return Err(Error::storage());
-        }
-        Ok(names)
+        Ok(artifacts::inventory(&connection, now())?
+            .into_iter()
+            .map(|blob| blob.name)
+            .collect())
     }
 
     /// Remove orphaned blob files without holding the writer during directory
-    /// scans or file I/O. A live uploading UUID protects its private candidate
-    /// and temporary files before the original SQL transaction publishes it.
+    /// scans or file I/O. Staging and snapshot pins protect candidates until
+    /// their receipt commits and sealed snapshots finish copying.
     pub fn purge_orphan_artifact_blobs(&self, limit: usize) -> Result<usize> {
         if limit == 0 || self.is_ephemeral() {
             return Ok(0);
         }
+        let registry = self.artifact_registry()?;
         let mut removed = 0;
         for entry in std::fs::read_dir(&self.blob_directory).map_err(|_| Error::storage())? {
             if removed == limit {
@@ -1160,11 +1181,16 @@ impl Store {
                 removed += usize::from(artifacts::verification::reclaim_temporary(&entry)?);
                 continue;
             }
-            let live: bool = self.connection()?.query_row(
-                "SELECT EXISTS(SELECT 1 FROM artifacts WHERE id=?1 AND (expires_at IS NULL OR expires_at>strftime('%s','now')) AND (state='uploading' OR (state='ready' AND blob_name=?2)))",
-                rusqlite::params![id, name], |row| row.get(0),
-            ).map_err(|_| Error::storage())?;
-            if live {
+            if registry.live(&name)?
+                || self
+                    .require_runtime_owner()?
+                    .session_writer
+                    .get()
+                    .ok_or_else(Error::storage)?
+                    .records
+                    .vault
+                    .live(&name)?
+            {
                 continue;
             }
             let file_type = match entry.file_type() {

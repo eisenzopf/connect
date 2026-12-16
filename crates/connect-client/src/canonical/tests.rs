@@ -324,8 +324,11 @@ pub(super) async fn controlled(
         #[cfg(feature = "test-support")]
         if matches!(fault, Fault::VerifiedSessionHint) {
             for (id, details) in [
-                ("registered",json!({"session_owner_update":{"session_id":"sid","revision":9}})),
-                (request.id(),json!({"reply_complete":true})),
+                (
+                    "registered",
+                    json!({"session_owner_update":{"session_id":"sid","revision":9}}),
+                ),
+                (request.id(), json!({"reply_complete":true})),
             ] {
                 let mut frame = envelope("ack", json!({"details":details}));
                 frame["cid"] = json!("conv_one");
@@ -333,7 +336,10 @@ pub(super) async fn controlled(
                 let mut raw = serde_json::to_vec(&signer.sign(&frame).unwrap()).unwrap();
                 // Whitespace is legal JSON and must contribute to the framing count.
                 raw.extend_from_slice(b"         ");
-                writer.write_all(&(raw.len() as u32).to_be_bytes()).await.unwrap();
+                writer
+                    .write_all(&(raw.len() as u32).to_be_bytes())
+                    .await
+                    .unwrap();
                 writer.write_all(&raw).await.unwrap();
             }
             connection.closed().await;
@@ -465,6 +471,7 @@ pub(super) async fn controlled(
         step_up: None,
         events: VecDeque::new(),
         event_bytes: 0,
+        offer_progress: None,
         #[cfg(feature = "test-support")]
         verified_session_update_wire_bytes: 0,
         server_key_expires_at: chrono::Utc::now() + chrono::Duration::minutes(1),

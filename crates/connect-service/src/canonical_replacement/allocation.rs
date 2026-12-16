@@ -35,7 +35,7 @@ impl Runtime {
     ) -> Result<()> {
         // Captured metadata can be recorded after cancellation/revocation.
         // Repeated recording never invokes Core or recreates a physical route.
-        retry_metadata(&self.stop, || {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let receipt = allocated.receipt.clone();
             self.owned_store_call(move || store.record_native_replacement_allocated(&receipt))

@@ -1,6 +1,9 @@
 //! Repeat only a pure planning turn, before one-shot staging or durable begin.
+use crate::canonical_consultation::MovementWait;
 use connect_protocol::{Error, Result};
-use std::{future::Future, pin::Pin, time::Duration};
+#[cfg(test)]
+use std::time::Duration;
+use std::{future::Future, pin::Pin};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -8,20 +11,23 @@ pub(super) type Planning<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send 
 
 pub(crate) async fn read<'a, T, F>(
     until: Instant,
+    events: MovementWait<'_>,
     cancellation: [&CancellationToken; 2],
     mut current: F,
 ) -> Result<T>
 where
     F: FnMut() -> Planning<'a, T>,
 {
+    let mut events = events;
     loop {
+        events.arm()?;
         if cancellation.iter().any(|cancel| cancel.is_cancelled()) || Instant::now() >= until {
             return Err(Error::forbidden());
         }
         // The producer owns every read/role alias on its lexical stack. Join
         // it, and drop the completed future, before any retry pause. No mutation
         // or one-shot Core stage may be placed inside this planning callback.
-        match current().await {
+        match events.turn(current()).await {
             Ok(value) => return Ok(value),
             Err(error) if error.code == "authority-busy" => {}
             Err(error) => return Err(error),
@@ -32,7 +38,7 @@ where
             _ = cancellation[0].cancelled() => return Err(Error::forbidden()),
             _ = cancellation[1].cancelled() => return Err(Error::forbidden()),
             _ = tokio::time::sleep_until(until) => return Err(Error::forbidden()),
-            _ = tokio::time::sleep_until(until.min(Instant::now() + Duration::from_millis(2))) => {}
+            _ = events.changed(true) => {}
         }
     }
 }
@@ -40,13 +46,14 @@ where
 /// Core plan selection has no publication or journal attempt to replay.
 pub(crate) async fn select_native_plan<T: Send>(
     until: Instant,
+    events: MovementWait<'_>,
     cancellation: [&CancellationToken; 2],
     mut select: impl FnMut() -> std::result::Result<
             T,
             rvoip_core::orchestrator::participant_control::ParticipantControlError,
         > + Send,
 ) -> Result<T> {
-    read(until, cancellation, || {
+    read(until, events, cancellation, || {
         let result = select().map_err(super::super::projection::core_plan_error);
         Box::pin(std::future::ready(result))
     })
@@ -72,6 +79,7 @@ mod plan_tests {
         let original = ("same operation", "same candidate");
         let plan = select_native_plan(
             Instant::now() + Duration::from_secs(1),
+            MovementWait::Inject(true),
             [&stop, &cancel],
             || {
                 calls.fetch_add(1, Ordering::Relaxed);
@@ -103,6 +111,7 @@ mod plan_tests {
         let mut calls = 0;
         let error = select_native_plan(
             Instant::now() + Duration::from_secs(1),
+            MovementWait::Inject(true),
             [&stop, &cancel],
             || {
                 calls += 1;
@@ -116,10 +125,15 @@ mod plan_tests {
         assert_eq!(calls, 1);
 
         let replacement = CancellationToken::new();
-        let result = select_native_plan(Instant::now(), [&stop, &replacement], || {
-            calls += 1;
-            Ok(())
-        })
+        let result = select_native_plan(
+            Instant::now(),
+            MovementWait::Inject(true),
+            [&stop, &replacement],
+            || {
+                calls += 1;
+                Ok(())
+            },
+        )
         .await;
         assert_eq!(result.unwrap_err().code, "forbidden");
         assert_eq!(calls, 1);
@@ -134,6 +148,7 @@ mod plan_tests {
         let mut calls = 0;
         let error = select_native_plan(
             Instant::now() + Duration::from_secs(1),
+            MovementWait::Inject(true),
             [&stop, &cancel],
             || {
                 calls += 1;
@@ -214,18 +229,23 @@ mod tests {
             let cancel = CancellationToken::new();
             let until = Instant::now() + Duration::from_secs(1);
             let mut holder = SqlHolder::new(store.clone()).await;
-            let mut pending = Box::pin(read(until, [&stop, &cancel], || {
-                Box::pin(async {
-                    let role = roles.lock().await;
-                    let actual_read = store.try_acquire_authority(&[scope.clone()])?;
-                    *weak_read.lock().unwrap() = Some(Arc::downgrade(&actual_read));
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    // Actual Store SQL try-lock/SELECT, not a synthetic Busy.
-                    store.try_primary_sql_read_for_test()?;
-                    successes.fetch_add(1, Ordering::SeqCst);
-                    Ok((role, actual_read, metadata.clone()))
-                })
-            }));
+            let mut pending = Box::pin(read(
+                until,
+                MovementWait::new(&store),
+                [&stop, &cancel],
+                || {
+                    Box::pin(async {
+                        let role = roles.lock().await;
+                        let actual_read = store.try_acquire_authority(&[scope.clone()])?;
+                        *weak_read.lock().unwrap() = Some(Arc::downgrade(&actual_read));
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        // Actual Store SQL try-lock/SELECT, not a synthetic Busy.
+                        store.try_primary_sql_read_for_test()?;
+                        successes.fetch_add(1, Ordering::SeqCst);
+                        Ok((role, actual_read, metadata.clone()))
+                    })
+                },
+            ));
             tokio::select! { biased;
                 result = &mut pending => panic!("SQL-held planning returned early: {}", result.is_ok()),
                 _ = async { while calls.load(Ordering::SeqCst) == 0 { tokio::task::yield_now().await; } } => {}
@@ -269,12 +289,17 @@ mod tests {
             let cancel = CancellationToken::new();
             let calls = AtomicUsize::new(0);
             let until = Instant::now() + Duration::from_millis(if expire { 30 } else { 1_000 });
-            let mut pending = Box::pin(read(until, [&stop, &cancel], || {
-                Box::pin(async {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    store.try_primary_sql_read_for_test()
-                })
-            }));
+            let mut pending = Box::pin(read(
+                until,
+                MovementWait::new(&store),
+                [&stop, &cancel],
+                || {
+                    Box::pin(async {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        store.try_primary_sql_read_for_test()
+                    })
+                },
+            ));
             tokio::select! { biased;
                 _ = &mut pending => panic!("actual SQL exclusion must defer"),
                 _ = async { while calls.load(Ordering::SeqCst) == 0 { tokio::task::yield_now().await; } } => {}
@@ -311,6 +336,7 @@ mod tests {
             let cancel = CancellationToken::new();
             let result = read::<(), _>(
                 Instant::now() + Duration::from_secs(1),
+                MovementWait::Inject(true),
                 [&stop, &cancel],
                 || {
                     Box::pin(async {

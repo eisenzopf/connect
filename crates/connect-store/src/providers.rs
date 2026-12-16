@@ -1,4 +1,5 @@
 //! Transactional connector boundary. Network effects never run inside SQLite.
+use crate::messages::journal::providers as installed;
 use crate::{conversations::authorized_conversation, identity::actor_from_connection, Store};
 use connect_protocol::{Error, ProviderDelivery, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -101,6 +102,11 @@ pub(crate) fn status(
     conversation: &str,
     limit: u32,
 ) -> Result<Vec<ProviderDelivery>> {
+    let mut current = installed::status(c, actor, conversation, limit)?;
+    let limit = limit.saturating_sub(current.len() as u32);
+    if limit == 0 {
+        return Ok(current);
+    }
     let mut st=c.prepare("SELECT j.id,j.message_id,r.connector,j.state,j.provider_id,j.sms_decision,j.sms_grant_id,j.refusal_code FROM provider_jobs j JOIN connector_routes r ON j.route_id=r.id JOIN messages m ON m.id=j.message_id WHERE r.conversation_id=?1 AND (m.sender=?3 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(m.sender,'*'))) AND (m.sender=?3 OR r.identity_id=?3) AND (r.identity_id=?3 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN(r.identity_id,'*'))) AND EXISTS(SELECT 1 FROM content_audiences a JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 WHERE a.kind='message' AND a.id=m.id AND p.identity_id=?3) ORDER BY j.sequence DESC LIMIT ?2").map_err(|_|Error::storage())?;
     let rows = st
         .query_map(
@@ -126,7 +132,8 @@ pub(crate) fn status(
         .map_err(|_| Error::storage())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|_| Error::storage())?;
-    Ok(rows)
+    current.extend(rows);
+    Ok(current)
 }
 impl Store {
     /// Local operator command, while the installation is stopped. Bindings are
@@ -235,7 +242,7 @@ impl Store {
     /// An interrupted remote mutation has unknown outcome. Never retry it by
     /// default: Telnyx SMS does not provide idempotent message submission.
     pub fn recover_provider_jobs(&self) -> Result<usize> {
-        let mut total = 0;
+        let mut total = installed::recover(self)?;
         loop {
             let changed = self.recover_provider_batch()?;
             total += changed;
@@ -254,17 +261,20 @@ impl Store {
         self.claim_provider_job_scope(Some(routes))
     }
     fn claim_provider_job_scope(&self, routes: Option<&[String]>) -> Result<Option<ProviderJob>> {
+        if let Some(result) = installed::claim(self, routes)? {
+            return Ok(result);
+        }
         let selected = routes
             .map(serde_json::to_string)
             .transpose()
             .map_err(|_| Error::storage())?;
-        const SCOPED:&str="SELECT r.conversation_id FROM provider_jobs j JOIN connector_routes r ON r.id=j.route_id WHERE j.state='pending' AND (?1 IS NULL OR j.route_id IN(SELECT value FROM json_each(?1))) AND (EXISTS(SELECT 1 FROM task_effect_links t WHERE t.kind='provider_job' AND t.resource_id=j.id) OR NOT EXISTS(SELECT 1 FROM provider_jobs running WHERE running.route_id=j.route_id AND running.state='sending' AND NOT EXISTS(SELECT 1 FROM task_effect_links t WHERE t.kind='provider_job' AND t.resource_id=running.id))) ORDER BY j.sequence LIMIT 1";
+        const SCOPED:&str="SELECT r.conversation_id FROM provider_jobs j JOIN connector_routes r ON r.id=j.route_id WHERE j.state='pending' AND (?1 IS NULL OR j.route_id IN(SELECT value FROM json_each(?1))) AND (COALESCE(connect_is_task_job(j.id),EXISTS(SELECT 1 FROM task_effect_links t WHERE t.kind='provider_job' AND t.resource_id=j.id)) OR NOT EXISTS(SELECT 1 FROM provider_jobs running WHERE running.route_id=j.route_id AND running.state='sending' AND NOT COALESCE(connect_is_task_job(running.id),EXISTS(SELECT 1 FROM task_effect_links t WHERE t.kind='provider_job' AND t.resource_id=running.id)))) ORDER BY j.sequence LIMIT 1";
         let authority = self.runtime_query_authority(SCOPED, &[&selected])?;
         let mut c = self.connection_with_authority(&authority)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let row:Option<(String,String,String,String)>=tx.query_row("SELECT j.id,j.route_id,m.body,j.credential_id FROM provider_jobs j JOIN messages m ON j.message_id=m.id WHERE j.state='pending' AND (?1 IS NULL OR j.route_id IN(SELECT value FROM json_each(?1))) AND (EXISTS(SELECT 1 FROM task_effect_links t WHERE t.kind='provider_job' AND t.resource_id=j.id) OR NOT EXISTS(SELECT 1 FROM provider_jobs running WHERE running.route_id=j.route_id AND running.state='sending' AND NOT EXISTS(SELECT 1 FROM task_effect_links t WHERE t.kind='provider_job' AND t.resource_id=running.id))) ORDER BY j.sequence LIMIT 1",[selected],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+        let row:Option<(String,String,String,String)>=tx.query_row("SELECT j.id,j.route_id,m.body,j.credential_id FROM provider_jobs j JOIN messages m ON j.message_id=m.id WHERE j.state='pending' AND (?1 IS NULL OR j.route_id IN(SELECT value FROM json_each(?1))) AND (COALESCE(connect_is_task_job(j.id),EXISTS(SELECT 1 FROM task_effect_links t WHERE t.kind='provider_job' AND t.resource_id=j.id)) OR NOT EXISTS(SELECT 1 FROM provider_jobs running WHERE running.route_id=j.route_id AND running.state='sending' AND NOT COALESCE(connect_is_task_job(running.id),EXISTS(SELECT 1 FROM task_effect_links t WHERE t.kind='provider_job' AND t.resource_id=running.id)))) ORDER BY j.sequence LIMIT 1",[selected],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
         let Some((id, rid, body, credential)) = row else {
             return Ok(None);
         };
@@ -452,6 +462,11 @@ impl Store {
             crate::authority_admission::runtime::PROVIDER_JOB,
             &[&job.id],
         )?;
+        if let Some(current) = installed::job(&tx, &job.id)? {
+            let tx = crate::artifacts::Transaction::new(self, tx);
+            installed::finish(self, &tx, &current, job, state, provider_id, reply)?;
+            return tx.commit();
+        }
         let current: String = tx
             .query_row(
                 "SELECT state FROM provider_jobs WHERE id=?1",
@@ -488,7 +503,8 @@ impl Store {
             if !r.enabled || conversation.closed {
                 return Err(Error::forbidden());
             }
-            if crate::tasks::provider_task_reply(&tx, &actor, &job.id, body, self)?.is_none() {
+            if crate::tasks::provider_task_reply(&tx, &actor, &job.id, body, self, None)?.is_none()
+            {
                 self.insert_provider_reply(&tx, &r, &job.id, body)?;
             }
         }
@@ -610,6 +626,10 @@ impl Store {
         if !["delivered", "failed"].contains(&state) {
             return Err(Error::new("invalid-request", "Invalid delivery state"));
         }
+        let current = installed::sms_job(&*self.connection()?, provider_id, routes)?;
+        if let Some(job) = current {
+            return installed::delivery(self, &job, event_id, digest, provider_id, state, pair);
+        }
         let scope = routes
             .map(serde_json::to_string)
             .transpose()
@@ -670,6 +690,19 @@ impl Store {
             }
         }
 
+        if let [id] = ids.as_slice() {
+            if crate::messages::journal::index(&tx).is_some() &&
+                !tx.query_row::<bool,_,_>("SELECT EXISTS(SELECT 1 FROM provider_jobs WHERE route_id=?1 AND provider_id=?2)",
+                    params![id,provider_id],|r|r.get(0)).map_err(|_|Error::storage())?{
+                if installed::sms_job(&tx,provider_id,routes)?.is_some(){
+                    return Err(Error::new("authority-unavailable","SMS dispatch was bound during admission"))
+                }
+                let tx=crate::artifacts::Transaction::new(self,tx);
+                let accepted=installed::early::admit(self,&tx,id,provider_id,event_id,digest,state)?;
+                tx.commit()?;
+                return Ok(accepted)
+            }
+        }
         if !admit_event(&tx, event_id, digest, self.limits.operation_receipts)? {
             return Ok(false);
         }

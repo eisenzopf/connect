@@ -5,17 +5,54 @@ use crate::{database::Database, Store};
 use connect_protocol::{Error, Result};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, RwLock,
 };
 
 /// The handoff point is sampled before any Session worker is admitted.
 /// A prior installation can have history but cannot retain physical custody.
 pub(crate) struct SessionWriter {
+    pub(crate) private_executions: Arc<crate::transitions::private_execution::Index>,
+    pub(crate) direct: crate::identity::direct::Directory,
+    pub(crate) end_receipts: Arc<crate::runtime_journal::ends::Receipts>,
+    pub(crate) recall: crate::tasks::recall::Positions,
+    pub(crate) task_grants: Arc<crate::tasks::grants::journal::Index>,
+    pub(crate) effects: Arc<crate::tasks::EffectIndex>,
+    pub(crate) records: Arc<crate::records::mutations::journal::Records>,
+    pub(crate) originals: Arc<crate::operations::application::Originals>,
+    pub(crate) messages: Arc<crate::messages::journal::Index>,
+    pub(crate) grants: Arc<crate::membership::journal::Index>,
+    pub(crate) work: Arc<crate::tasks::journal::Work>,
     pub(crate) sdp: Arc<crate::protected_sdp::Vault>,
+    pub(crate) voice: Arc<crate::transitions::provider_sessions::journal::Index>,
+    pub(crate) assistants: Arc<crate::assistant_lifecycle::Index>,
+    pub(crate) releases: crate::runtime_membership::releases::Index,
+    pub(crate) artifacts: Arc<crate::artifacts::Registry>,
     pub(crate) durable: std::sync::Weak<connect_durable::Durable>,
     pub(crate) previous: i64,
     pub(crate) signals: Arc<crate::session_signal::Index>,
     admission: std::sync::OnceLock<Box<SessionAdmission>>,
+    ready: AtomicBool,
+    recovering: RwLock<Option<std::thread::ThreadId>>,
+}
+
+// Recovery appends through the installed writer. While that work is pending
+// only this synchronous bind may use it, even across joined Store handles.
+struct Recovery<'a>(&'a SessionWriter);
+
+impl Drop for Recovery<'_> {
+    fn drop(&mut self) {
+        *self.0.recovering.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+impl SessionWriter {
+    pub(crate) fn available(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+            || self
+                .recovering
+                .try_read()
+                .is_ok_and(|thread| *thread == Some(std::thread::current().id()))
+    }
 }
 
 type SessionAdmission = dyn Fn(&str) -> Result<()> + Send + Sync;
@@ -91,7 +128,7 @@ impl Store {
     /// A worker from a different file or an older memory installation must
     /// never supply even a numerically identical dispatch receipt.
     pub fn bind_session_writer(&self, writer: &Arc<connect_durable::Durable>) -> Result<()> {
-        let owner = self.require_runtime_owner()?;
+        let owner = self.runtime_ownership.activation_owner(&self.path)?;
         if !writer.journals_to(self.transition_database()) {
             return Err(Error::forbidden());
         }
@@ -102,13 +139,11 @@ impl Store {
             .session_activation
             .lock()
             .map_err(|_| Error::storage())?;
-        if !owner.current() {
-            return Err(Error::forbidden());
-        }
+        owner.check_physical(&self.path)?;
         let bound = match owner.session_writer.get() {
             Some(bound) => bound,
             None => {
-                let c = self.connection()?;
+                let mut c = self.connection()?;
                 // Device observations are ordered on the Session journal.
                 // Only a prior incarnation's ready fact proves lost custody.
                 let previous = c
@@ -118,23 +153,124 @@ impl Store {
                         |r| r.get(0),
                     )
                     .map_err(|_| Error::storage())?;
+                let end_receipts = crate::runtime_journal::ends::Receipts::restore(
+                    &c,
+                    self.limits().operation_receipts,
+                )?;
                 let sdp = crate::protected_sdp::Vault::activate(self, writer.ids(), &c)?;
+                let originals = Arc::new(crate::operations::application::Originals::default());
+                originals.bootstrap_roles(&c)?;
+                originals.resources.bootstrap(&c)?;
+                crate::enrollment::journal::bootstrap(&c, &originals)?;
+                sdp.preparations.restore_originals(&sdp, &originals)?;
+                let assistants = crate::assistant_lifecycle::recover(&c, &sdp)?;
+                let voice = crate::transitions::provider_sessions::journal::recover(&c, &sdp)?;
+                let releases = crate::runtime_membership::releases::Index::recover(&c, &sdp)?;
+                let artifacts =
+                    crate::artifacts::Registry::activate(self, writer.ids(), &c, &originals)?;
                 let signals = crate::session_signal::Index::recover(
                     &c,
                     writer.ids(),
                     self.limits().operation_receipts,
                 )?;
+                let work = Arc::new(crate::tasks::journal::Work::activate(&c)?);
+                let task_grants = Arc::new(crate::tasks::grants::journal::Index::activate(&c)?);
+                let recall = crate::tasks::recall::Positions::activate(&c)?;
+                let effects = Arc::new(crate::tasks::EffectIndex::default());
+                let records = Arc::new(crate::records::mutations::journal::Records::new(self));
+                let private_executions =
+                    crate::transitions::private_execution::Index::restore(&c, &owner)?;
+                voice.require_disjoint(&private_executions)?;
+                let messages = crate::messages::journal::Index::recover(
+                    &c,
+                    writer,
+                    &work,
+                    &originals,
+                    &records,
+                    &effects,
+                    &task_grants,
+                )?;
+                records.vault.check_files(self)?;
+                originals
+                    .signing
+                    .validate_with(&c, Some(&originals.credentials))?;
+                crate::peer_credentials::bindings::register(
+                    &c,
+                    &Arc::downgrade(&owner),
+                    Some(Arc::downgrade(&originals)),
+                )?;
+                let _ = self.authority_projection.set(());
+                let direct =
+                    crate::enrollment::journal::during_recovery(&mut c, &originals, |c| {
+                        crate::identity::direct::Directory::activate(c, &owner, &originals)
+                    })?;
+                let grants = crate::membership::journal::Index::recover(&c, writer, &originals)?;
+                crate::membership::journal::register(&c, &Arc::downgrade(&owner))?;
                 owner.session_writer.get_or_init(|| SessionWriter {
+                    assistants,
+                    private_executions,
+                    end_receipts,
+                    grants,
+                    direct,
+                    originals,
+                    messages,
+                    work,
+                    records,
+                    effects,
+                    task_grants,
+                    recall,
                     signals,
                     sdp,
+                    voice,
+                    releases,
+                    artifacts,
                     durable: Arc::downgrade(writer),
                     previous,
                     admission: Default::default(),
+                    ready: AtomicBool::new(false),
+                    recovering: RwLock::new(None),
                 })
             }
         };
-        if !owner.current() || !bound.durable.ptr_eq(&Arc::downgrade(writer)) {
+        if !bound.durable.ptr_eq(&Arc::downgrade(writer)) {
             return Err(Error::forbidden());
+        }
+        // A failed bind retains its restored indexes and original writer.
+        // Retry the idempotent tail, including any outstanding handoffs.
+        if !bound.ready.load(Ordering::Acquire) {
+            *bound.recovering.write().map_err(|_| Error::storage())? =
+                Some(std::thread::current().id());
+            let _recovery = Recovery(bound);
+            self.restore_voice_releases(&bound.voice)?;
+            owner.check(&self.path)?;
+            self.apply_startup_record_retention(&owner)?;
+            // A caller can supply Session capacity before opening the durable
+            // writer. Reconstruct any such early count with the restored
+            // task and membership owners visible before recovering workers.
+            let book = owner.facts().session_budget();
+            if book.activated() {
+                let mut c = self.connection()?;
+                let tx = c
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|_| Error::storage())?;
+                book.invalidate_occupancy();
+                book.activate(&tx)?;
+                tx.commit().map_err(|_| Error::storage())?;
+            }
+            // The open-time fence stops at the first connection whose
+            // appearance exists only in the journal. Drain that remainder
+            // under the restored grant owner before resuming any handoff.
+            if owner.deferred_connection_fence.load(Ordering::Acquire) {
+                while self.fence_unobserved_connections(1000)? > 0 {}
+                owner
+                    .deferred_connection_fence
+                    .store(false, Ordering::Release);
+            }
+            while crate::assistant_lifecycle::reconcile(self, 1000, true)? == 1000 {}
+            crate::transitions::handoff_control::recover_batch(self, u32::MAX)?;
+            self.purge_orphan_artifact_blobs(crate::STARTUP_BLOB_CLEANUP_LIMIT)?;
+            owner.check(&self.path)?;
+            bound.ready.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -188,5 +324,71 @@ impl Store {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_writer_activation_blocks_traffic_and_retries_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::initialize(
+            &temp.path().join("state.sqlite3"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap();
+        let owner = store.require_runtime_owner().unwrap();
+        let writer = Arc::new(
+            connect_durable::Durable::open(
+                store.path(),
+                connect_durable::Config {
+                    installation_id: [1; 16],
+                    id_secret: [2; 32],
+                    transition_journal: Some(
+                        store
+                            .session_capacity(crate::runtime_transition_journal())
+                            .unwrap(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+
+        // The empty inventory restores successfully. The missing directory
+        // fails the cleanup that runs after the writer is installed.
+        let offline = temp.path().join("offline-blobs");
+        std::fs::rename(store.blob_directory(), &offline).unwrap();
+        assert!(store.bind_session_writer(&writer).is_err());
+        let installed = owner.session_writer.get().unwrap();
+        assert!(!owner.current());
+        assert!(store.connection().is_err());
+        assert!(store.bind_session_admission(&writer, |_| Ok(())).is_err());
+        assert!(store.bind_session_writer(&writer).is_err());
+
+        std::fs::rename(&offline, store.blob_directory()).unwrap();
+        let orphan = store
+            .blob_directory()
+            .join(format!("{}.blob", uuid::Uuid::new_v4()));
+        std::fs::write(&orphan, b"abandoned").unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| store.bind_session_writer(&writer))
+                .join()
+                .unwrap()
+                .unwrap();
+        });
+        assert!(!orphan.exists());
+        assert!(owner.current());
+        assert!(std::ptr::eq(installed, owner.session_writer.get().unwrap()));
+        store.bind_session_admission(&writer, |_| Ok(())).unwrap();
+
+        // A successful bind is idempotent. A later bind must leave a new
+        // uncommitted object alone.
+        std::fs::write(&orphan, b"new stage").unwrap();
+        store.bind_session_writer(&writer).unwrap();
+        assert!(orphan.exists());
     }
 }

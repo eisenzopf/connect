@@ -168,7 +168,7 @@ impl Admission {
                     durable::Accept::New(handle) => {
                         let event =
                             journal::accepted(&self, &ids.encode(handle.op()), handle.revision())?;
-                        journal.append_in(tx, &[event])?;
+                        journal.append_end_in(tx, event)?;
                         Reservation::New(begin(tx, handle)?)
                     }
                 };

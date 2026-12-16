@@ -95,7 +95,13 @@ impl Host {
             })
             .await?;
             let mut state = self.state.lock().map_err(|_| Error::storage())?;
-            if state.closed || self.stop.is_cancelled() {
+            if state.closed
+                || self.stop.is_cancelled()
+                || !runtime.media.store.session_hosts_open(
+                    &initial.source().conversation_id,
+                    &initial.source().session_id,
+                )?
+            {
                 return Err(Error::forbidden());
             }
             while let Some(result) = state.jobs.try_join_next() {
@@ -122,14 +128,17 @@ impl Host {
                 }
                 let cancel = self.stop.child_token();
                 let (sender, receiver) = watch::channel(None);
-                state.active.insert(
-                    key.clone(),
-                    (initial.source().session_id.clone(), cancel.clone()),
+                let (job, done) = HostedSessionJob::start(
+                    &initial.source().conversation_id,
+                    &initial.source().session_id,
+                    cancel.clone(),
                 );
+                state.active.insert(key.clone(), job);
                 state.private.insert(key.clone(), receiver.clone());
                 let active = Active {
                     host: Arc::downgrade(self),
                     key: key.clone(),
+                    done,
                 };
                 let runner = Runner {
                     runtime: self.runtime.clone(),
@@ -138,7 +147,6 @@ impl Host {
                 let runtime = runtime.clone();
                 let parent = origin.clone();
                 state.jobs.spawn(async move {
-                    let _active = active;
                     let result = runner
                         .run_allocated(
                             &runtime,
@@ -170,6 +178,9 @@ impl Host {
                     })
                     .await;
                     sender.send_replace(Some(Err(code)));
+                    if result.is_ok() {
+                        active.confirmed();
+                    }
                     result
                 });
                 receiver
@@ -198,7 +209,7 @@ impl Host {
             tokio::select! {biased;
                 _=self.stop.cancelled()=>return Err(Error::forbidden()),
                 _=tokio::time::sleep_until(deadline)=>{
-                    if let Some((_,cancel))=self.state.lock().map_err(|_|Error::storage())?.active.get(&key) {cancel.cancel();}
+                    if let Some(job)=self.state.lock().map_err(|_|Error::storage())?.active.get(&key) {job.cancel();}
                     return Err(Error::new("deadline-exceeded","Original private SIP admission expired"));
                 },
                 changed=receiver.changed()=>if changed.is_err(){return Err(Error::new("reconciliation-required","Original private SIP job ended without capture"));},

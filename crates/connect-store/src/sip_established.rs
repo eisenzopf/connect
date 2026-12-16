@@ -324,12 +324,7 @@ impl PhoneFacts {
             if !actor.permits_recipient("*") {
                 keys.insert(Key::new("session-audience", session, None));
             }
-            let delegation: Option<(String, String)> = crate::authority_facts::row(
-                c,
-                "SELECT issuer_credential_id,user_identity_id FROM user_delegations WHERE credential_id=?1",
-                rusqlite::params![actor.credential_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+            let delegation = crate::user_delegation::parent(c, &actor.credential_id)?;
             if let Some((issuer, identity)) = delegation {
                 keys.insert(Key::new("credential", &issuer, None));
                 keys.insert(Key::new("identity", &identity, None));

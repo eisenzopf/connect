@@ -18,11 +18,11 @@ pub struct ProviderVoiceIngressPolicy {
 }
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Binding {
-    caller: MemberView,
-    target: MemberView,
-    route_owner_id: String,
-    endpoint: Value,
+pub(super) struct Binding {
+    pub(super) caller: MemberView,
+    pub(super) target: MemberView,
+    pub(super) route_owner_id: String,
+    pub(super) endpoint: Value,
     assistant: Value,
 }
 pub struct ProviderVoiceScan {
@@ -137,7 +137,15 @@ fn validate(receipt: &InboundVoiceReceipt, p: &ProviderSessionVoicePolicy) -> Re
     }
     Ok(())
 }
-fn endpoint(c: &Connection, id: &str) -> Result<Value> {
+pub(super) fn endpoint(c: &Connection, id: &str) -> Result<Value> {
+    if let Some(e) = crate::connection_control::preparation::endpoint(c, id)? {
+        return Ok(
+            json!({"id":e.id,"identity_id":e.device.identity,"tenant_id":e.device.tenant,
+            "revision":e.revision,"device_id":e.device.spec.id,"device_kind":e.device.spec.kind,
+            "device_platform":e.device.spec.platform,"transport":e.transport.as_str(),"address":e.address,
+            "capabilities":e.capabilities,"verification":"verified","secret_ref":e.secret_ref,"route_owner_id":e.route_owner}),
+        );
+    }
     let raw:String=c.query_row("SELECT json_object('id',e.id,'identity_id',e.identity_id,'tenant_id',e.tenant_id,'revision',e.revision,'device_id',e.device_id,'device_kind',d.kind,'device_platform',d.platform,'transport',e.transport,'address',e.address,'capabilities',json(e.capabilities_json),'verification',e.verification_state,'secret_ref',e.secret_ref,'route_owner_id',e.route_owner_id) FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1",[id],|r|r.get(0)).map_err(|_|Error::forbidden())?;
     serde_json::from_str(&raw).map_err(|_| Error::storage())
 }
@@ -195,6 +203,9 @@ fn current(
 ) -> Result<()> {
     if binding(c, p)? != *b {
         return Err(Error::forbidden());
+    }
+    if journal::routes::current(c, p, b, &role.id)?.is_some() {
+        return Ok(());
     }
     let row:(String,String,String,String)=c.query_row("SELECT conversation_id,policy_json,source_json,worker_id FROM provider_voice_ingress WHERE id=?1",[&p.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
     if row.0 != p.conversation_id
@@ -256,6 +267,9 @@ impl Store {
             return Err(Error::forbidden());
         }
         let old:Option<(String,String,String)>=tx.query_row("SELECT conversation_id,policy_json,source_json FROM provider_voice_ingress WHERE id=?1",[&p.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        if old.is_none() && journal::installed(&tx).is_some() {
+            return journal::routes::configure(self, tx, role, p, b);
+        }
         if let Some(old) = old {
             if old.0 != p.conversation_id
                 || serde_json::from_str::<ProviderSessionVoicePolicy>(&old.1)
@@ -310,13 +324,17 @@ impl Store {
         let c = self.connection()?;
         let b = binding(&c, p)?;
         current(&c, role, p, &b)?;
-        let (since, scanned): (i64, i64) = c
-            .query_row(
-                "SELECT since,scanned_until FROM provider_voice_ingress WHERE id=?1",
-                [&p.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|_| Error::storage())?;
+        let (since, scanned): (i64, i64) =
+            if let Some(pair) = journal::routes::current(&c, p, &b, &role.id)? {
+                pair
+            } else {
+                c.query_row(
+                    "SELECT since,scanned_until FROM provider_voice_ingress WHERE id=?1",
+                    [&p.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .map_err(|_| Error::storage())?
+            };
         let upper = chrono::Utc::now()
             .timestamp_millis()
             .min(scanned.saturating_add(60_000))
@@ -372,16 +390,25 @@ impl Store {
         if !self.authority_covers(&held, &custody::scopes(&tx, scan, &captured.receipts)?) {
             return Err(Error::forbidden());
         }
-        let cursor: i64 = tx
-            .query_row(
+        let checkpoint =
+            journal::routes::current(&tx, &scan.ingress, &scan.binding, &scan.worker.id)?;
+        let cursor: i64 = if let Some((_, cursor)) = checkpoint {
+            cursor
+        } else {
+            tx.query_row(
                 "SELECT scanned_until FROM provider_voice_ingress WHERE id=?1",
                 [&scan.ingress.id],
                 |r| r.get(0),
             )
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if cursor != scan.scanned_until {
             return Err(conflict());
         }
+        let advance = checkpoint.and_then(|_| {
+            journal::routes::Cursor::advance(&scan.ingress.id, cursor, scan.scan_until)
+        });
+        let mut batch = journal::incoming::Batch::new(&tx, advance)?;
         let mut calls = vec![];
         let mut invitations = std::collections::BTreeSet::new();
         let mut imported = 0;
@@ -396,6 +423,15 @@ impl Store {
                 continue;
             }
             let existing:Option<(String,Option<String>,String)>=tx.query_row("SELECT id,ingress_id,direction FROM provider_session_voice WHERE provider_id=?1 AND json_extract(policy_json,'$.provider')=?2 AND json_extract(policy_json,'$.route_reference')=?3 AND json_extract(source_json,'$.route_owner_id')=?4",params![r.provider_id,scan.ingress.policy.provider,scan.ingress.policy.route_reference,scan.binding.route_owner_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+            let observed = batch.existing(
+                &scan.ingress.policy,
+                &scan.binding.route_owner_id,
+                &r.provider_id,
+            )?;
+            if existing.is_some() && observed.is_some() {
+                return Err(Error::storage());
+            }
+            let existing = existing.or(observed);
             if existing
                 .as_ref()
                 .is_some_and(|(_, _, direction)| direction != "inbound")
@@ -427,7 +463,7 @@ impl Store {
                     invitations.insert(r.provider_id.clone());
                     continue;
                 }
-                let id = observed::insert(&tx, self, scan, receipt)?;
+                let id = observed::insert(&tx, self, scan, receipt, &mut batch)?;
                 custody::delivered(&tx, self, scan, &admission, &id)?;
                 imported += 1;
                 id
@@ -436,10 +472,11 @@ impl Store {
                 .iter()
                 .any(|o: &ProviderSessionVoiceOrigin| o.id() == call_id)
             {
-                calls.push(observed::origin(&tx, self, scan, call_id)?);
+                calls.push(observed::origin(&tx, self, scan, call_id, &batch)?);
             }
         }
         if !invitations.is_empty() {
+            drop(batch);
             tx.commit().map_err(|_| Error::storage())?;
             drop(c);
             drop(held);
@@ -455,12 +492,14 @@ impl Store {
             }
             return self.project_voice_scan(captured, false);
         }
-        tx.execute(
-            "UPDATE provider_voice_ingress SET scanned_until=?2 WHERE id=?1",
-            params![scan.ingress.id, scan.scan_until],
-        )
-        .map_err(|_| Error::storage())?;
-        tx.commit().map_err(|_| Error::storage())?;
+        if checkpoint.is_none() {
+            tx.execute(
+                "UPDATE provider_voice_ingress SET scanned_until=?2 WHERE id=?1",
+                params![scan.ingress.id, scan.scan_until],
+            )
+            .map_err(|_| Error::storage())?;
+        }
+        batch.commit(self, tx, || scan.current())?;
         Ok(ProviderVoiceImport {
             calls,
             imported,

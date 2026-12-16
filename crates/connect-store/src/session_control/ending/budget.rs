@@ -1,6 +1,7 @@
 //! The connection writer reserves its offer and replacement deliveries.
 //! Session ends and appearances use the separate membership journal.
 //! Never wait for SQL with the reservation ledger locked.
+pub(crate) mod occupancy;
 mod offers;
 mod shared;
 #[cfg(test)]
@@ -11,28 +12,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
 };
-
-#[cfg(test)]
-#[derive(Clone, Copy, Default)]
-struct Units {
-    events: u64,
-    departures: u64,
-}
-
-#[cfg(test)]
-impl Units {
-    fn check_departures(self, used: u64, promised: u64, limit: u64) -> durable::Result<()> {
-        if self.departures != 0
-            && !used
-                .checked_add(promised)
-                .and_then(|n| n.checked_add(self.departures))
-                .is_some_and(|n| n <= limit)
-        {
-            return Err(durable::Error::Busy);
-        }
-        Ok(())
-    }
-}
 
 struct Replacement {
     accepted_revision: u64,
@@ -45,6 +24,7 @@ struct Totals {
     /// Immutable projections owned by the installed journal. Neither
     /// the legacy journal count nor a Store writer can account for them.
     addressed: u64,
+    application_receipts: u64,
     ordinary: shared::Allowance,
     covered: u64,
     offers: HashMap<durable::OpKey, offers::Offer>,
@@ -58,7 +38,11 @@ impl Totals {
 }
 
 #[derive(Default)]
-pub(crate) struct Book(Mutex<Totals>, std::sync::atomic::AtomicBool);
+pub(crate) struct Book(
+    Mutex<Totals>,
+    std::sync::atomic::AtomicBool,
+    Mutex<occupancy::Ledger>,
+);
 
 struct WriterToken(Arc<Book>);
 impl Drop for WriterToken {
@@ -76,14 +60,16 @@ impl Book {
     }
 }
 
-/// Only connection deliveries are charged here. The second count is the
-/// number of participant receipts reserved in this writer, which owns none.
+/// Additional journal promises, immutable addressed events and application
+/// receipts. The ordinary ledger already counts all Store-owned obligations.
 pub(crate) fn pending(c: &Connection) -> (u64, u64) {
-    let held = crate::authority_facts::active_owner(c).map_or(0, |o| {
+    crate::authority_facts::active_owner(c).map_or((0, 0), |o| {
         let book = o.facts().session_budget().totals();
-        book.charged.saturating_add(book.addressed)
-    });
-    (held, 0)
+        (
+            book.charged.saturating_add(book.addressed),
+            book.application_receipts,
+        )
+    })
 }
 
 struct Limits {
@@ -106,7 +92,24 @@ impl Store {
         &self,
         journal: durable::TransitionJournal,
     ) -> Result<durable::TransitionJournal> {
-        Ok(journal.with_capacity(Arc::new(Limits::new(self)?)))
+        let limits = Limits::new(self)?;
+        // Seed the installation once. Each other Store handle and the
+        // ordered journal writer subsequently share these same counters.
+        if limits.book.occupancy()?.is_none() {
+            let mut c = self.connection()?;
+            let tx = c
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| Error::storage())?;
+            limits.book.activate(&tx)?;
+            tx.commit().map_err(|_| Error::storage())?;
+        }
+        // The journal trigger checks the installed participant directory. Its
+        // callbacks and the append's membership lookup must see the same owner
+        // as these permits, including on the private in-memory writer.
+        let owner = limits.owner.clone();
+        Ok(journal
+            .with_writer_setup(move |c| crate::membership::journal::register(c, &owner).is_ok())
+            .with_capacity(Arc::new(limits)))
     }
 }
 
@@ -172,6 +175,7 @@ impl durable::TransitionCapacity for Limits {
     fn restore_deliveries(
         &self,
         rows: u64,
+        application_receipts: u64,
         holds: &mut dyn Iterator<Item = &durable::OperationRecord>,
     ) -> durable::Result<()> {
         let _owner = self.owner()?;
@@ -180,6 +184,7 @@ impl durable::TransitionCapacity for Limits {
         // never a new admission or an additional acceptance event.
         let mut next = Totals {
             addressed: rows,
+            application_receipts,
             ..Default::default()
         };
         for row in holds {
@@ -221,6 +226,23 @@ impl durable::TransitionCapacity for Limits {
         *self.book.lock()? = next;
         Ok(())
     }
+    fn record_ordinary(&self, rows: u64) -> durable::Result<()> {
+        let _owner = self.owner()?;
+        self.book
+            .adjust(occupancy::Delta::ordinary(rows))
+            .map_err(|_| durable::Error::Storage)
+    }
+
+    fn uncertain_ordinary(&self) {
+        self.book.invalidate_occupancy();
+    }
+
+    fn rollback_ordinary(&self, rows: u64) {
+        if self.book.adjust(-occupancy::Delta::ordinary(rows)).is_err() {
+            self.book.invalidate_occupancy();
+        }
+    }
+
     fn record_deliveries(&self, rows: u64) -> durable::Result<()> {
         let mut totals = self.book.lock()?;
         totals.addressed = totals
@@ -360,44 +382,4 @@ impl durable::TransitionCapacity for Limits {
             t.cancel_retirement(op);
         }
     }
-}
-
-#[cfg(test)]
-/// Session control goes to the full live content audience, including valid
-/// history shares. A departure can only shrink its frozen join audience.
-/// The participant facts use a separate receipt ceiling.
-fn fanout(c: &Connection, conversation: &str, session: &str) -> durable::Result<Units> {
-    let people = crate::audience::source_members(c, conversation, ContentKind::Session, session)
-        .map_err(|_| durable::Error::Storage)?;
-    if people.is_empty() {
-        return Err(durable::Error::Forbidden("missing end audience"));
-    }
-    let departures = crate::runtime_membership::adapters::roster(c, session)
-        .map_err(|_| durable::Error::Storage)?
-        .len() as u64;
-    let events = departures
-        .checked_mul(people.len() as u64)
-        .ok_or(durable::Error::Busy)?;
-    let events = events
-        .checked_add(people.len() as u64)
-        .and_then(|n| n.checked_add(1))
-        .ok_or(durable::Error::Busy)?;
-    Ok(Units { events, departures })
-}
-
-#[cfg(test)]
-pub(crate) fn delivery_cost(
-    c: &Connection,
-    conversation: &str,
-    session: &str,
-    limit: u64,
-) -> durable::Result<(u64, u64)> {
-    let units = fanout(c, conversation, session)?;
-    let facts: u64 = c
-        .query_row("SELECT COUNT(*) FROM session_participant_facts", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| durable::Error::Storage)?;
-    units.check_departures(facts, 0, limit)?;
-    Ok((units.events, units.departures))
 }

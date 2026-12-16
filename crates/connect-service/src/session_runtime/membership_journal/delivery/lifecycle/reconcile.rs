@@ -585,9 +585,14 @@ impl Writer {
             Ok::<_, Refusal>(())
         };
         let physical = async {
-            tokio::try_join!(cleanup, async {
-                join.joined().await.map_err(|_| Refusal::Unavailable)
-            })?;
+            let (ended, released, hosts) = tokio::join!(
+                cleanup,
+                join.joined(),
+                server.join_session_initializers(&view.conversation_id, &sid),
+            );
+            ended?;
+            released.map_err(|_| Refusal::Unavailable)?;
+            hosts.map_err(|_| Refusal::Unavailable)?;
             Ok::<_, Refusal>(())
         };
         tokio::time::timeout(Duration::from_secs(30), physical)

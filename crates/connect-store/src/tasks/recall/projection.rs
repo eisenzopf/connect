@@ -77,8 +77,9 @@ pub(super) fn read(
             Err(error) => return Err(error),
         }
     } else if let Some(id) = &row.message_id {
-        let exists: bool = c
-            .query_row(
+        let exists: bool = crate::messages::journal::lookup(c, &task.conversation_id, id)?
+            .is_some()
+            || c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?1 AND conversation_id=?2)",
                 params![id, task.conversation_id],
                 |r| r.get(0),
@@ -149,19 +150,12 @@ fn blob_available(
     artifact: &connect_protocol::Artifact,
     store: &Store,
 ) -> Result<bool> {
-    let (blob, length): (Option<String>, u64) = c
-        .query_row(
-            "SELECT blob_name,length(content) FROM artifacts WHERE id=?1 AND conversation_id=?2",
-            params![artifact.id, artifact.conversation_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(|_| Error::storage())?;
-    let Some(blob) = blob else { return Ok(false) };
+    let blob = format!("{}.blob", artifact.id);
     if !crate::artifacts::valid_blob_name(&blob) {
         return Ok(false);
     }
     if store.is_ephemeral() {
-        return Ok(length == artifact.size);
+        return crate::artifacts::registry(c)?.available(&artifact.id);
     }
     // Symlinks and missing/wrong-size files are explicit unavailability. Recall
     // never reads the bytes; authorized chunk retrieval owns its own checks.

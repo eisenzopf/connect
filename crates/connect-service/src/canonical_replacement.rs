@@ -173,7 +173,7 @@ impl Runtime {
         };
         work.spawn(async move {
             let _job=job;
-            let result=preflight::run(&runtime.stop,
+            let result=preflight::run(crate::canonical_consultation::MovementWait::new(&runtime.media.store),&runtime.stop,
                 || runtime.prepare_replacement(credential.clone(),command.clone(),record.clone()),
                 || {
                     let store=runtime.media.store.clone();let key=credential.clone();
@@ -182,7 +182,7 @@ impl Runtime {
                 }).await;
             if let Err(error)=result {
                 if matches!(error.code.as_str(),"unsupported-media-profile"|"invalid-request"|"forbidden"|"conflict") {
-                    let _=retry_metadata(&runtime.stop,||{let store=runtime.media.store.clone();let key=credential.clone();let command=command.clone();let code=error.code.clone();store_call(move||store.fail_native_replacement_preflight(&key,command,&code))}).await;
+                    let _=retry_metadata(&runtime.media.store, &runtime.stop,||{let store=runtime.media.store.clone();let key=credential.clone();let command=command.clone();let code=error.code.clone();store_call(move||store.fail_native_replacement_preflight(&key,command,&code))}).await;
                 }
                 tracing::debug!(target:"connect_service::canonical_replacement",code=%error.code,"Native replacement preparation deferred or refused");
             }
@@ -206,14 +206,14 @@ impl Runtime {
         if let Some(saved) = saved {
             return self.record_replacement(&saved).await;
         }
-        let origin = retry_metadata(&self.stop, || {
+        let origin = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let key = credential.clone();
             let c = command.clone();
             store_call(move || store.native_replacement_origin(&key, c))
         })
         .await?;
-        let ctx = retry_metadata(&self.stop, || {
+        let ctx = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let origin = origin.clone();
             store_call(move || store.native_replacement_context(&origin))
@@ -239,14 +239,14 @@ impl Runtime {
         };
         if ctx.candidate_connection_id.is_some() {
             let claim = Arc::new(
-                retry_metadata(&self.stop, || async {
+                retry_metadata(&self.media.store, &self.stop, || async {
                     let read = self.replacement_read(&origin)?;
                     let store = self.media.store.clone();
                     store_call(move || store.claim_native_replacement_candidate(read)).await
                 })
                 .await?,
             );
-            let attempt = retry_metadata(&self.stop, || {
+            let attempt = retry_metadata(&self.media.store, &self.stop, || {
                 let store = self.media.store.clone();
                 let claim = claim.clone();
                 store_call(move || store.begin_native_candidate_retirement(&claim))
@@ -270,7 +270,7 @@ impl Runtime {
                 let lane = match joined {
                     Ok(lane) => lane,
                     Err(error) => {
-                        let _ = retry_metadata(&self.stop, || {
+                        let _ = retry_metadata(&self.media.store, &self.stop, || {
                             let store = self.media.store.clone();
                             let attempt = attempt.clone();
                             store_call(move || {
@@ -281,7 +281,7 @@ impl Runtime {
                         return Err(error);
                     }
                 };
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let attempt = attempt.clone();
                     let claim = claim.clone();
@@ -315,7 +315,7 @@ impl Runtime {
         };
         let native_request = ReplacementPreparationRequest {
             candidate_connection_id: candidate,
-            participant_revision: retry_metadata(&self.stop, || async {
+            participant_revision: retry_metadata(&self.media.store, &self.stop, || async {
                 self.core
                     .try_participant_revision(&sid)
                     .map_err(crate::canonical_runtime::participant_observation_error)
@@ -333,7 +333,7 @@ impl Runtime {
         } else {
             native_request
         };
-        let lease = retry_metadata(&self.stop, || async {
+        let lease = retry_metadata(&self.media.store, &self.stop, || async {
             let read = self.replacement_read(&origin)?;
             let store = self.media.store.clone();
             let request = request.clone();
@@ -354,7 +354,7 @@ impl Runtime {
         let expires = lease.expires_at();
         let begin_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let begin_until = Arc::new(std::sync::atomic::AtomicI64::new(expires));
-        let begun = preflight::reserved(&self.stop, begin_deadline, || async {
+        let begun = preflight::reserved(crate::canonical_consultation::MovementWait::new(&self.media.store),&self.stop, begin_deadline, || async {
             // A coordinator wait owns no source proof. Every refused iteration
             // drops coordinator/read aliases before the helper's bounded pause.
             let roles = tokio::select! {
@@ -593,7 +593,7 @@ impl Runtime {
         ) {
             return;
         }
-        let _ = retry_metadata(&self.stop, || {
+        let _ = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let lease = lease.clone();
             let code = code.to_owned();
@@ -647,7 +647,7 @@ impl Runtime {
         if saved.recorded.load(Ordering::Acquire) {
             return Ok(());
         }
-        let record = retry_metadata(&self.stop, || {
+        let record = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let receipt = saved.receipt.clone();
             let public_video = saved.public_video.clone();
@@ -751,15 +751,19 @@ impl Runtime {
                     movement::Capture::Known(captured) => {
                         let _ = captured
                             .recording
-                            .record(&self.stop, saved.public_video.required(), || {
-                                let store = self.media.store.clone();
-                                let capture = captured.value.clone();
-                                move || store.record_native_replacement_committed(&capture)
-                            })
+                            .record(
+                                &self.stop,
+                                crate::canonical_consultation::MovementWait::new(&self.media.store),
+                                || {
+                                    let store = self.media.store.clone();
+                                    let capture = captured.value.clone();
+                                    move || store.record_native_replacement_committed(&capture)
+                                },
+                            )
                             .await;
                     }
                     movement::Capture::Unknown(captured) | movement::Capture::Refused(captured) => {
-                        let _ = retry_metadata(&self.stop, || {
+                        let _ = retry_metadata(&self.media.store, &self.stop, || {
                             let store = self.media.store.clone();
                             let capture = captured.clone();
                             store_call(move || store.native_replacement_commit_uncertain(&capture))
@@ -767,7 +771,7 @@ impl Runtime {
                         .await;
                     }
                     movement::Capture::NotSubmitted(captured) => {
-                        let _ = retry_metadata(&self.stop, || {
+                        let _ = retry_metadata(&self.media.store, &self.stop, || {
                             let store = self.media.store.clone();
                             let capture = captured.clone();
                             store_call(move || {
@@ -789,7 +793,7 @@ impl Runtime {
                         let _ = known.record(self).await;
                     }
                     crate::telephone_replacement::movement::Capture::Unknown(captured) => {
-                        let _ = retry_metadata(&self.stop, || {
+                        let _ = retry_metadata(&self.media.store, &self.stop, || {
                             let store = self.media.store.clone();
                             let capture = captured.clone();
                             store_call(move || {
@@ -1015,7 +1019,7 @@ impl Runtime {
                             let phases =
                                 started.phases.lock().map(|p| p.clone()).unwrap_or_default();
                             for capture in phases {
-                                let _ = retry_metadata(&self.stop, || {
+                                let _ = retry_metadata(&self.media.store, &self.stop, || {
                                     let store = self.media.store.clone();
                                     let capture = capture.clone();
                                     store_call(move || {
@@ -1024,7 +1028,7 @@ impl Runtime {
                                 })
                                 .await;
                             }
-                            let _ = retry_metadata(&self.stop, || {
+                            let _ = retry_metadata(&self.media.store, &self.stop, || {
                                 let store = self.media.store.clone();
                                 let receipt = started.receipt.clone();
                                 let absent = crate::canonical_native::Absent {
@@ -1040,7 +1044,7 @@ impl Runtime {
                             })
                             .await;
                         } else if let Some(uncertain) = uncertain {
-                            let _ = retry_metadata(&self.stop, || {
+                            let _ = retry_metadata(&self.media.store, &self.stop, || {
                                 let store = self.media.store.clone();
                                 let uncertain = uncertain.clone();
                                 store_call(move || {
@@ -1048,7 +1052,7 @@ impl Runtime {
                                 })
                             })
                             .await;
-                            let _ = retry_metadata(&self.stop, || {
+                            let _ = retry_metadata(&self.media.store, &self.stop, || {
                                 let store = self.media.store.clone();
                                 let uncertain = uncertain.clone();
                                 let absent = crate::canonical_native::Absent {
@@ -1064,7 +1068,7 @@ impl Runtime {
                             })
                             .await;
                         } else {
-                            let _ = retry_metadata(&self.stop, || {
+                            let _ = retry_metadata(&self.media.store, &self.stop, || {
                                 let store = self.media.store.clone();
                                 let receipt = allocated.receipt.clone();
                                 let absent = crate::canonical_native::Absent {
@@ -1092,7 +1096,7 @@ impl Runtime {
                             .await;
                         }
                     } else {
-                        let _ = retry_metadata(&self.stop, || {
+                        let _ = retry_metadata(&self.media.store, &self.stop, || {
                             let store = self.media.store.clone();
                             let receipt = saved.receipt.clone();
                             store_call(move || {

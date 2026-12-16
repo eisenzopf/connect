@@ -1,6 +1,6 @@
 //! Signed registered origins are distinct from attacker-selected headers.
 use super::super::clock::Clock;
-use super::{current, installation_id, rows, secret, TaskInvocation};
+use super::{current_with_origin, installation_id, rows, secret, TaskInvocation};
 use crate::Store;
 use connect_protocol::{
     tasks::{InvocationBinding, InvocationKind},
@@ -36,11 +36,27 @@ impl Store {
         expected: Option<&InvocationBinding>,
         clock: Clock,
     ) -> Result<TaskInvocation> {
+        self.authenticated_origin(token, expected, clock)
+            .map(|(invocation, _)| invocation)
+    }
+    pub(crate) fn authenticate_local_task_enrollment(
+        &self,
+        token: &str,
+    ) -> Result<Option<crate::EnrollmentCredentialBinding>> {
+        self.authenticated_origin(token, None, Clock::Current)
+            .map(|(_, origin)| origin)
+    }
+    fn authenticated_origin(
+        &self,
+        token: &str,
+        expected: Option<&InvocationBinding>,
+        clock: Clock,
+    ) -> Result<(TaskInvocation, Option<crate::EnrollmentCredentialBinding>)> {
         let (id, signature) = secret::split(token)?;
         let mut c = self.connection()?;
         let tx = c.transaction().map_err(|_| Error::storage())?;
         let timestamp = clock.read();
-        let row = rows::get(&tx, id)?;
+        let row = rows::for_invocation(&tx, id)?;
         secret::verify(&tx, id, &row.nonce, &row.digest, &signature)?;
         if row.verifier != crate::verifier(token) {
             return Err(Error::unauthorized());
@@ -56,12 +72,15 @@ impl Store {
             }
             &row.grant.binding
         };
-        current(&tx, &row, binding, timestamp)?;
-        Ok(TaskInvocation {
-            grant_id: id.into(),
-            task_id: row.grant.task_id.clone(),
-            binding: binding.clone(),
-            installation_id: installation_id(&tx)?,
-        })
+        let (_, _, origin) = current_with_origin(&tx, &row, binding, timestamp)?;
+        Ok((
+            TaskInvocation {
+                grant_id: id.into(),
+                task_id: row.grant.task_id.clone(),
+                binding: binding.clone(),
+                installation_id: installation_id(&tx)?,
+            },
+            origin,
+        ))
     }
 }

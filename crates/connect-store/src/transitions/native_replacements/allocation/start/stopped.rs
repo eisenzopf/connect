@@ -116,7 +116,7 @@ impl Receipt<'_> {
         for (attempt, effect, provider) in written {
             let exists: bool = c
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1 AND operation_record_id=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM current_native_effects WHERE id=?1 AND operation_record_id=?2)",
                     params![effect, p.record],
                     |r| r.get(0),
                 )
@@ -255,7 +255,7 @@ impl Store {
         // The preparation's compensation marks a settled stop.
         let cleanup = format!("nrc_{}", p.attempt);
         let already:bool=tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM operation_effects WHERE id=?1 AND operation_record_id=?2 AND compensates_effect_id=?3 AND state='confirmed')",params![cleanup,p.record,p.effect],|r|r.get(0)
+            "SELECT EXISTS(SELECT 1 FROM current_native_effects WHERE id=?1 AND operation_record_id=?2 AND compensates_effect_id=?3 AND state='confirmed')",params![cleanup,p.record,p.effect],|r|r.get(0)
         ).map_err(|_|Error::storage())?;
         if already {
             return Ok(Some(row.record));
@@ -273,7 +273,7 @@ impl Store {
             let enrolled: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM client_enrollments e
-                     JOIN operations o ON o.tenant_id=e.tenant_id
+                     JOIN current_native_operations o ON o.tenant_id=e.tenant_id
                       AND o.owner_id=e.issuer_identity_id AND o.operation_id=e.complete_operation_id
                      WHERE o.record_id=?1)",
                     [&p.record],

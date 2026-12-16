@@ -1,36 +1,16 @@
-//! The only writer of `durable_conversations`, `durable_sessions`,
-//! `durable_members` and `durable_invitations`: conversation membership and
-//! invitations, the durable records behind the runtime owner's loaded
-//! conversation.
-//!
-//! Conversations and sessions are keyed by runtime-assigned keys
-//! ([`crate::blocks`]): a new one is one INSERT of its key row, with no text
-//! column and no UNIQUE index, because the external ID is the encoded key.
-//!
-//! Every membership or invitation write names the conversation `revision`
-//! it was decided on (`base_revision`). The writer keeps no cache: each
-//! write first runs the conditional
-//! `UPDATE durable_conversations SET revision=revision+1 WHERE
-//! conversation_k=? AND revision=? AND tenant_k=?`, which is the stale and
-//! tenant check, then the record statement: two statements on every path.
-//! Only when the UPDATE changes no row does the writer read the row, to
-//! answer [`Error::NotFound`], [`Error::Forbidden`] or [`Error::Stale`] with
-//! the current revision, which the owner uses to fence itself and reload.
-//! A record statement that then fails poisons the job, so the raised
-//! revision always rolls back with it.
-//!
-//! Invitation expiry is computed from `expires_at` and never written: a
-//! pending invitation past its time is simply not loaded and cannot be
-//! accepted. Size limits (256 active members, 1024 member records, 256
-//! pending invitations) are the owner's, enforced in memory; the load refuses
-//! a conversation beyond them.
+//! One worker owns the mutable membership directory. Each decision contributes
+//! a sealed fact to its job. The same reducer validates the ordered restart
+//! stream. Provisional changes have an exact savepoint inverse.
 use crate::blocks;
-use crate::check::{self, now_ms, storage};
+use crate::check::{self, now_ms};
 use crate::codes::{InvitationState, KeyKind, Role};
 use crate::keys::{ConversationKey, InvitationKey, Keys, PrincipalKey, SessionKey, TenantKey};
+use crate::session_journal::{Entry, Fact, Phase, SUBJECT_DIRECTORY};
+use crate::worker::Undo;
 use crate::worker::{State, Tx};
 use crate::{Error, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 
 /// Most active members a loaded conversation holds.
 pub const MAX_MEMBERS: usize = 256;
@@ -75,392 +55,523 @@ pub struct Snapshot {
     pub invitations: Vec<Invitation>,
 }
 
-pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
-    let max = |sql: &str| -> Result<i64> {
-        c.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))
-            .map(|v| v.unwrap_or(0))
-            .map_err(storage)
-    };
-    keys.invitation = max("SELECT max(invite_k) FROM durable_invitations")?;
-    Ok(())
+#[derive(Default)]
+pub(crate) struct Directory {
+    rooms: HashMap<ConversationKey, Room>,
+    sessions: HashMap<SessionKey, ConversationKey>,
+    last_invite: i64,
 }
 
-fn conversation_row(c: &Connection, key: i64) -> Result<Option<(i64, u64)>> {
-    c.prepare_cached("SELECT tenant_k,revision FROM durable_conversations WHERE conversation_k=?1")
-        .map_err(storage)?
-        .query_row([key], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
-        .map_err(storage)
+struct Room {
+    tenant: TenantKey,
+    revision: u64,
+    members: BTreeMap<PrincipalKey, Member>,
+    pending: BTreeMap<InvitationKey, Invitation>,
 }
 
-impl Tx<'_> {
-    /// Rule M1: a new conversation at revision 0, under the key the runtime
-    /// took from a reserved block. One INSERT; a reused key is refused.
-    pub fn new_conversation(
-        &mut self,
-        tenant: TenantKey,
-        key: ConversationKey,
-    ) -> Result<ConversationKey> {
-        check::assigned(tenant.0, self.keys.tenant, "tenant key")?;
-        blocks::reserved(self.keys, KeyKind::Conversation, key.0, "conversation key")?;
-        let inserted = self
-            .sql
-            .prepare_cached("INSERT INTO durable_conversations(conversation_k,tenant_k,revision) VALUES(?1,?2,0)")
-            .map_err(storage)?
-            .execute(params![key.0, tenant.0]);
-        match inserted {
-            Ok(1) => {}
-            Err(error) if check::is_unique_violation(&error) => {
-                return Err(Error::Conflict("conversation key is already used"))
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy)]
+enum Change {
+    Create,
+    Bind(SessionKey),
+    Admit(PrincipalKey, Role, u64),
+    Depart(PrincipalKey),
+    Role(PrincipalKey, Role),
+    Invite(PrincipalKey, InvitationKey, Role, i64),
+    Close(PrincipalKey, InvitationKey, InvitationState),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delta {
+    conversation: ConversationKey,
+    tenant: TenantKey,
+    base: u64,
+    change: Change,
+}
+
+pub(crate) enum Prior {
+    Room(ConversationKey),
+    Session(SessionKey),
+    Member(ConversationKey, PrincipalKey, Option<Member>),
+    Issue(ConversationKey, InvitationKey),
+    Close(ConversationKey, Invitation),
+}
+
+pub(crate) fn bytes(value: &impl Serialize) -> Result<Vec<u8>> {
+    let mut object = serde_json::to_value(value).map_err(|_| Error::Storage)?;
+    object.sort_all_objects();
+    serde_json::to_vec(&object).map_err(|_| Error::Storage)
+}
+
+impl Delta {
+    fn fact(
+        &self,
+        ids: &crate::IdCodec,
+        installation: &[u8; 16],
+        seq: i64,
+        at: i64,
+    ) -> Result<Fact> {
+        let body = bytes(self)?;
+        let digest = ids.close_witness(installation, &bytes(&("directory/v1", seq, at, self))?);
+        let (session_k, revision) = match self.change {
+            Change::Create => (None, 0),
+            Change::Bind(session) => (Some(session.get()), self.base),
+            _ => (None, self.base.checked_add(1).ok_or(Error::Storage)?),
+        };
+        Ok(Fact {
+            tenant_k: self.tenant.get(),
+            conversation_k: Some(self.conversation.get()),
+            session_k,
+            subject_kind: SUBJECT_DIRECTORY,
+            subject_k: self.conversation.get(),
+            actor_k: 0, // Private installation decision, never a public principal.
+            revision: Some(check::to_i64(revision, "directory revision")?),
+            occurred_ms: at,
+            phase: Phase::Immediate {
+                mutation_id: format!("\u{3}{seq}"),
+                digest,
+            },
+            body,
+            deliveries: Vec::new(),
+        })
+    }
+}
+
+impl Directory {
+    pub(crate) fn undo(&mut self, prior: Prior) {
+        match prior {
+            Prior::Room(key) => {
+                self.rooms.remove(&key);
             }
-            _ => return Err(Error::Storage),
-        }
-        self.bytes += 24;
-        Ok(key)
-    }
-
-    /// Rule M1b: a session opened in a conversation, under the key the
-    /// runtime took from a reserved block. One INSERT.
-    pub fn new_session(
-        &mut self,
-        conversation: ConversationKey,
-        key: SessionKey,
-    ) -> Result<SessionKey> {
-        blocks::reserved(
-            self.keys,
-            KeyKind::Conversation,
-            conversation.0,
-            "conversation key",
-        )?;
-        blocks::reserved(self.keys, KeyKind::Session, key.0, "session key")?;
-        let inserted = self
-            .sql
-            .prepare_cached("INSERT INTO durable_sessions(session_k,conversation_k) VALUES(?1,?2)")
-            .map_err(storage)?
-            .execute(params![key.0, conversation.0]);
-        match inserted {
-            Ok(1) => {}
-            Err(error) if check::is_unique_violation(&error) => {
-                return Err(Error::Conflict("session key is already used"))
+            Prior::Session(key) => {
+                self.sessions.remove(&key);
             }
-            _ => return Err(Error::Storage),
+            Prior::Member(key, id, old) => {
+                if let Some(room) = self.rooms.get_mut(&key) {
+                    room.revision -= 1;
+                    if let Some(member) = old {
+                        room.members.insert(id, member);
+                    } else {
+                        room.members.remove(&id);
+                    }
+                }
+            }
+            Prior::Issue(key, id) => {
+                if let Some(room) = self.rooms.get_mut(&key) {
+                    room.revision -= 1;
+                    room.pending.remove(&id);
+                    self.last_invite -= 1;
+                }
+            }
+            Prior::Close(key, invite) => {
+                if let Some(room) = self.rooms.get_mut(&key) {
+                    room.revision -= 1;
+                    room.pending.insert(invite.key, invite);
+                }
+            }
         }
-        self.bytes += 16;
-        Ok(key)
     }
 
-    /// Rule M2, first statement of every membership write: raise the
-    /// revision only if `base_revision` is current and the principal belongs
-    /// to the conversation's tenant. Zero rows changed reads the row once to
-    /// say why. Returns the new revision.
-    fn bump(&mut self, write: &MemberWrite) -> Result<u64> {
-        blocks::reserved(
-            self.keys,
-            KeyKind::Conversation,
-            write.conversation.0,
-            "conversation key",
-        )?;
-        check::assigned(write.principal.key, self.keys.principal, "principal key")?;
-        let base = check::to_i64(write.base_revision, "revision")?;
-        let changed = self
-            .sql
-            .prepare_cached(
-                "UPDATE durable_conversations SET revision=revision+1 WHERE conversation_k=?1 AND revision=?2 AND tenant_k=?3",
-            )
-            .map_err(storage)?
-            .execute(params![write.conversation.0, base, write.principal.tenant])
-            .map_err(storage)?;
-        if changed == 1 {
-            self.bytes += 16;
-            return Ok(write.base_revision + 1);
+    pub(crate) fn restore(
+        &mut self,
+        entry: &Entry,
+        ids: &crate::IdCodec,
+        installation: &[u8; 16],
+        keys: &mut Keys,
+        originals: &crate::originals::Originals,
+    ) -> Result<()> {
+        let delta: Delta = serde_json::from_slice(&entry.fact.body).map_err(|_| Error::Storage)?;
+        if delta.fact(ids, installation, entry.seq, entry.fact.occurred_ms)? != entry.fact {
+            return Err(Error::Invalid("directory witness"));
         }
-        let (tenant, current) =
-            conversation_row(self.sql, write.conversation.0)?.ok_or(Error::NotFound)?;
-        if tenant != write.principal.tenant {
-            return Err(Error::Forbidden("principal belongs to another tenant"));
-        }
-        if current != write.base_revision {
-            return Err(Error::Stale { current });
-        }
-        Err(Error::Storage)
-    }
-
-    /// The record statement after [`Tx::bump`]: a refusal poisons the job,
-    /// so the raised revision cannot commit without its record.
-    fn recorded(&mut self, changed: usize, refusal: &'static str) -> Result<()> {
-        if changed != 1 {
-            return self.poison(Error::Conflict(refusal));
-        }
+        self.apply(delta, entry.fact.occurred_ms, keys, originals)?;
+        keys.invitation = self.last_invite;
         Ok(())
     }
 
-    /// Rule M3: admit a member (new, or a departed one returning at a newer
-    /// epoch). Two statements. Returns the new conversation revision.
-    pub fn member_admit(&mut self, write: MemberWrite, role: Role, epoch: u64) -> Result<u64> {
-        if epoch == 0 {
-            return Err(Error::Invalid("member epoch"));
-        }
-        let revision = self.bump(&write)?;
-        let changed = self
-            .sql
-            .prepare_cached("INSERT INTO durable_members(conversation_k,principal_k,role,epoch,active) VALUES(?1,?2,?3,?4,1) ON CONFLICT(conversation_k,principal_k) DO UPDATE SET role=excluded.role,epoch=excluded.epoch,active=1 WHERE durable_members.active=0 AND excluded.epoch>durable_members.epoch")
-            .map_err(storage)?
-            .execute(params![write.conversation.0, write.principal.key, role, check::to_i64(epoch, "member epoch")?])
-            .map_err(storage)?;
-        self.recorded(changed, "member is active or the epoch is not newer")?;
-        self.bytes += 40;
-        Ok(revision)
-    }
-
-    /// Rule M4: an active member departs. Two statements.
-    pub fn member_depart(&mut self, write: MemberWrite) -> Result<u64> {
-        let revision = self.bump(&write)?;
-        let changed = self
-            .sql
-            .prepare_cached("UPDATE durable_members SET active=0 WHERE conversation_k=?1 AND principal_k=?2 AND active=1")
-            .map_err(storage)?
-            .execute(params![write.conversation.0, write.principal.key])
-            .map_err(storage)?;
-        self.recorded(changed, "member is not active")?;
-        Ok(revision)
-    }
-
-    /// Rule M5: an active member's role changes. Two statements.
-    pub fn member_role(&mut self, write: MemberWrite, role: Role) -> Result<u64> {
-        let revision = self.bump(&write)?;
-        let changed = self
-            .sql
-            .prepare_cached("UPDATE durable_members SET role=?3 WHERE conversation_k=?1 AND principal_k=?2 AND active=1")
-            .map_err(storage)?
-            .execute(params![write.conversation.0, write.principal.key, role])
-            .map_err(storage)?;
-        self.recorded(changed, "member is not active")?;
-        Ok(revision)
-    }
-
-    /// Rule M6: issue an invitation, pending until `expires_at`. Two
-    /// statements. Returns its key and the new conversation revision.
-    pub fn invitation_issue(
+    fn apply(
         &mut self,
-        write: MemberWrite,
-        role: Role,
-        expires_at: i64,
-    ) -> Result<(InvitationKey, u64)> {
-        if expires_at <= now_ms() {
-            return Err(Error::Invalid("invitation expiry"));
+        delta: Delta,
+        at: i64,
+        keys: &Keys,
+        originals: &crate::originals::Originals,
+    ) -> Result<Prior> {
+        let Delta {
+            conversation,
+            tenant,
+            base,
+            change,
+        } = delta;
+        blocks::reserved(
+            keys,
+            KeyKind::Conversation,
+            conversation.get(),
+            "conversation key",
+        )?;
+        check::assigned(tenant.get(), keys.tenant, "tenant key")?;
+        let target = match change {
+            Change::Create => {
+                if base != 0 || self.rooms.contains_key(&conversation) {
+                    return Err(Error::Conflict("conversation key is already used"));
+                }
+                self.rooms.insert(
+                    conversation,
+                    Room {
+                        tenant,
+                        revision: 0,
+                        members: Default::default(),
+                        pending: Default::default(),
+                    },
+                );
+                return Ok(Prior::Room(conversation));
+            }
+            Change::Bind(key) => {
+                blocks::reserved(keys, KeyKind::Session, key.get(), "session key")?;
+                let room = self.rooms.get(&conversation).ok_or(Error::NotFound)?;
+                if room.tenant != tenant
+                    || room.revision != base
+                    || self.sessions.contains_key(&key)
+                {
+                    return Err(Error::Conflict("session key is already used"));
+                }
+                self.sessions.insert(key, conversation);
+                return Ok(Prior::Session(key));
+            }
+            Change::Admit(p, ..)
+            | Change::Role(p, ..)
+            | Change::Depart(p)
+            | Change::Invite(p, ..)
+            | Change::Close(p, ..) => p,
+        };
+        let room = self.rooms.get_mut(&conversation).ok_or(Error::NotFound)?;
+        check::assigned(target.key, keys.principal, "principal key")?;
+        if tenant != room.tenant
+            || target.tenant() != tenant
+            || originals.principals.get(&target.key) != Some(&tenant.get())
+        {
+            return Err(Error::Forbidden("principal belongs to another tenant"));
         }
-        let revision = self.bump(&write)?;
-        let key = self.keys.invitation + 1;
-        let inserted = self
-            .sql
-            .prepare_cached("INSERT INTO durable_invitations(invite_k,conversation_k,principal_k,role,expires_at,state) VALUES(?1,?2,?3,?4,?5,1)")
-            .map_err(storage)?
-            .execute(params![key, write.conversation.0, write.principal.key, role, expires_at]);
-        if inserted.is_err() {
-            return self.poison(Error::Storage);
+        if base != room.revision {
+            return Err(Error::Stale {
+                current: room.revision,
+            });
         }
-        self.keys.invitation = key;
-        self.bytes += 48;
-        Ok((InvitationKey(key), revision))
+        let revision = base.checked_add(1).ok_or(Error::Storage)?;
+        let prior = match change {
+            Change::Create | Change::Bind(_) => return Err(Error::Storage),
+            Change::Admit(_, role, epoch) => {
+                check::to_i64(epoch, "member epoch")?;
+                if epoch == 0 {
+                    return Err(Error::Invalid("member epoch"));
+                }
+                if room
+                    .members
+                    .get(&target)
+                    .is_some_and(|m| m.active || epoch <= m.epoch)
+                {
+                    return Err(Error::Conflict(
+                        "member is active or the epoch is not newer",
+                    ));
+                }
+                let old = room.members.insert(
+                    target,
+                    Member {
+                        principal: target,
+                        epoch,
+                        role,
+                        active: true,
+                    },
+                );
+                Prior::Member(conversation, target, old)
+            }
+            Change::Depart(_) | Change::Role(_, _) => {
+                let member = room
+                    .members
+                    .get_mut(&target)
+                    .filter(|m| m.active)
+                    .ok_or(Error::Conflict("member is not active"))?;
+                let old = *member;
+                if let Change::Role(_, role) = change {
+                    member.role = role;
+                } else {
+                    member.active = false;
+                }
+                Prior::Member(conversation, target, Some(old))
+            }
+            Change::Invite(_, key, role, expires_at) => {
+                if expires_at <= at || self.last_invite.checked_add(1) != Some(key.get()) {
+                    return Err(Error::Invalid("invitation expiry or key"));
+                }
+                self.last_invite = key.get();
+                room.pending.insert(
+                    key,
+                    Invitation {
+                        key,
+                        principal: target,
+                        role,
+                        expires_at,
+                    },
+                );
+                Prior::Issue(conversation, key)
+            }
+            Change::Close(_, key, state) => {
+                if state == InvitationState::Pending {
+                    return Err(Error::Invalid("an invitation closes to a final state"));
+                }
+                check::assigned(key.get(), self.last_invite, "invitation key")?;
+                let pending = *room
+                    .pending
+                    .get(&key)
+                    .filter(|i| {
+                        i.principal == target
+                            && (state != InvitationState::Accepted || i.expires_at > at)
+                    })
+                    .ok_or(Error::Conflict("invitation is not pending"))?;
+                room.pending.remove(&key);
+                Prior::Close(conversation, pending)
+            }
+        };
+        room.revision = revision;
+        Ok(prior)
     }
 
-    /// Rule M7: close a pending invitation once. Accepting an invitation
-    /// past its expiry is refused (expiry is computed, never written). Two
-    /// statements.
-    pub fn invitation_close(
-        &mut self,
-        invitation: InvitationKey,
-        write: MemberWrite,
-        state: InvitationState,
-    ) -> Result<u64> {
-        if state == InvitationState::Pending {
-            return Err(Error::Invalid("an invitation closes to a final state"));
-        }
-        check::assigned(invitation.0, self.keys.invitation, "invitation key")?;
-        let revision = self.bump(&write)?;
-        let changed = self
-            .sql
-            .prepare_cached("UPDATE durable_invitations SET state=?4 WHERE invite_k=?1 AND conversation_k=?2 AND principal_k=?3 AND state=1 AND (?4<>2 OR expires_at>?5)")
-            .map_err(storage)?
-            .execute(params![invitation.0, write.conversation.0, write.principal.key, state, now_ms()])
-            .map_err(storage)?;
-        self.recorded(changed, "invitation is not pending")?;
-        Ok(revision)
-    }
-}
-
-/// Rule M8: the load snapshot, one query per table, bounded. Nothing is
-/// kept in memory.
-pub(crate) fn load(state: &State, conversation: ConversationKey) -> Result<Snapshot> {
-    blocks::reserved(
-        &state.keys,
-        KeyKind::Conversation,
-        conversation.0,
-        "conversation key",
-    )?;
-    let c = &state.connection;
-    let (tenant, revision) = conversation_row(c, conversation.0)?.ok_or(Error::NotFound)?;
-    let records = i64::try_from(MAX_MEMBER_RECORDS + 1).map_err(|_| Error::Storage)?;
-    let members: Vec<Member> = c
-        .prepare_cached("SELECT principal_k,role,epoch,active FROM durable_members WHERE conversation_k=?1 LIMIT ?2")
-        .map_err(storage)?
-        .query_map(params![conversation.0, records], |r| {
-            Ok(Member {
-                principal: PrincipalKey {
-                    key: r.get(0)?,
-                    tenant,
-                },
-                role: r.get(1)?,
-                epoch: r.get(2)?,
-                active: r.get::<_, i64>(3)? != 0,
-            })
-        })
-        .map_err(storage)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(storage)?;
-    if members.len() > MAX_MEMBER_RECORDS
-        || members.iter().filter(|m| m.active).count() > MAX_MEMBERS
-    {
-        return Err(Error::Invalid("conversation exceeds the load bounds"));
-    }
-    let pending = i64::try_from(MAX_PENDING_INVITATIONS + 1).map_err(|_| Error::Storage)?;
-    let invitations: Vec<Invitation> = c
-        .prepare_cached("SELECT invite_k,principal_k,role,expires_at FROM durable_invitations WHERE conversation_k=?1 AND state=1 AND expires_at>?2 ORDER BY invite_k LIMIT ?3")
-        .map_err(storage)?
-        .query_map(params![conversation.0, now_ms(), pending], |r| {
-            Ok(Invitation {
-                key: InvitationKey(r.get(0)?),
-                principal: PrincipalKey {
-                    key: r.get(1)?,
-                    tenant,
-                },
-                role: r.get(2)?,
-                expires_at: r.get(3)?,
-            })
-        })
-        .map_err(storage)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(storage)?;
-    if invitations.len() > MAX_PENDING_INVITATIONS {
-        return Err(Error::Invalid("conversation exceeds the load bounds"));
-    }
-    Ok(Snapshot {
-        conversation,
-        tenant: TenantKey(tenant),
-        revision,
-        members,
-        invitations,
-    })
-}
-
-impl crate::worker::Reads<'_> {
-    /// The conversation a session belongs to.
-    pub fn session_conversation(&self, session: SessionKey) -> Result<Option<ConversationKey>> {
-        self.sql
-            .prepare_cached("SELECT conversation_k FROM durable_sessions WHERE session_k=?1")
-            .map_err(storage)?
-            .query_row([session.0], |r| r.get(0))
-            .optional()
-            .map(|k| k.map(ConversationKey))
-            .map_err(storage)
-    }
-
-    /// The tenant a conversation belongs to.
-    pub fn conversation_tenant(&self, conversation: ConversationKey) -> Result<Option<TenantKey>> {
-        conversation_row(self.sql, conversation.0).map(|row| row.map(|(t, _)| TenantKey(t)))
-    }
-}
-
-/// Used for point reads of an invitation's original issuer and target.
-pub(crate) const SESSION_MEMBERS: &str =
-    "(SELECT s.session_k,s.invitation_revision,s.invitation_terminal_op_k,
-             c.conversation_k,c.tenant_k,m.principal_k,m.epoch
-        FROM durable_sessions s JOIN durable_conversations c ON c.conversation_k=s.conversation_k
-        JOIN durable_members m ON m.conversation_k=c.conversation_k AND m.active=1)";
-
-/// Bounded membership checks for a single Session invitation mutation. These
-/// are keys, including departed members only after an explicit readmission.
-pub(crate) struct SessionRoster {
-    pub revision: u64,
-    pub session_revision: Option<u64>,
-    pub terminal: Option<i64>,
-    pub members: std::collections::BTreeMap<PrincipalKey, u64>,
-}
-
-impl crate::Reads<'_> {
-    pub(crate) fn session_roster(
+    pub(crate) fn roster(
         &self,
         tenant: TenantKey,
         conversation: ConversationKey,
         session: SessionKey,
     ) -> Result<SessionRoster> {
-        static SQL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let sql = SQL.get_or_init(|| format!(
-            "SELECT c.revision,s.invitation_revision,s.invitation_terminal_op_k,p.principal_k,m.epoch,m.active
-             FROM durable_sessions s JOIN durable_conversations c ON c.conversation_k=s.conversation_k
-             JOIN durable_members m ON m.conversation_k=c.conversation_k
-             LEFT JOIN {} p ON p.principal_k=m.principal_k AND p.tenant_k=c.tenant_k
-             WHERE s.session_k=?1 AND c.conversation_k=?2 AND c.tenant_k=?3 LIMIT ?4",
-             crate::provisioning::PROVISIONED));
-        let mut st = self.sql.prepare_cached(sql).map_err(storage)?;
-        let mut rows = st
-            .query(params![
-                session.0,
-                conversation.0,
-                tenant.0,
-                MAX_MEMBER_RECORDS + 1
-            ])
-            .map_err(storage)?;
-        let mut roster: Option<SessionRoster> = None;
-        let mut count = 0;
-        while let Some(row) = rows.next().map_err(storage)? {
-            count += 1;
-            if count > MAX_MEMBER_RECORDS {
-                return Err(Error::Invalid("Session membership record bound"));
-            }
-            if !row.get::<_, bool>(5).map_err(storage)? {
-                continue;
-            }
-            if roster.is_none() {
-                roster = Some(SessionRoster {
-                    revision: row.get(0).map_err(storage)?,
-                    session_revision: row.get(1).map_err(storage)?,
-                    terminal: row.get(2).map_err(storage)?,
-                    members: Default::default(),
-                });
-            }
-            let map = &mut roster.as_mut().ok_or(Error::Storage)?.members;
-            if map.len() >= MAX_MEMBERS {
-                return Err(Error::Invalid("Session membership bound"));
-            }
-            map.insert(
-                PrincipalKey::new(tenant, row.get(3).map_err(storage)?),
-                row.get(4).map_err(storage)?,
-            );
+        let room = self
+            .rooms
+            .get(&conversation)
+            .filter(|r| r.tenant == tenant && self.sessions.get(&session) == Some(&conversation))
+            .ok_or(Error::Forbidden("no matching Session membership"))?;
+        let members: BTreeMap<_, _> = room
+            .members
+            .iter()
+            .filter(|(_, m)| m.active)
+            .map(|(id, m)| (*id, m.epoch))
+            .collect();
+        if members.len() > MAX_MEMBERS || room.members.len() > MAX_MEMBER_RECORDS {
+            return Err(Error::Invalid("Session membership bound"));
         }
-        roster.ok_or(Error::Forbidden("no matching Session membership"))
+        Ok(SessionRoster {
+            revision: room.revision,
+            members,
+        })
+    }
+
+    pub(crate) fn active(
+        &self,
+        conversation: ConversationKey,
+        session: SessionKey,
+        id: PrincipalKey,
+        epoch: u64,
+    ) -> bool {
+        self.sessions.get(&session) == Some(&conversation)
+            && self
+                .rooms
+                .get(&conversation)
+                .and_then(|r| r.members.get(&id))
+                .is_some_and(|m| m.active && m.epoch == epoch)
     }
 }
 
 impl Tx<'_> {
-    pub(crate) fn advance_invitation(
+    fn directory_change(&mut self, delta: Delta) -> Result<u64> {
+        let seq = self.next_directory_seq()?;
+        let at = now_ms();
+        let fact = delta.fact(
+            self.live.moves.ids.as_ref().ok_or(Error::Storage)?,
+            self.installation,
+            seq,
+            at,
+        )?;
+        let revision = fact.revision.ok_or(Error::Storage)? as u64;
+        let prior =
+            match self
+                .live
+                .moves
+                .directory
+                .apply(delta, at, self.keys, &self.live.originals)
+            {
+                Ok(prior) => prior,
+                Err(error @ Error::Conflict(_)) => return self.poison(error),
+                Err(error) => return Err(error),
+            };
+        self.undo.push(Undo::Directory(prior));
+        self.keys.invitation = self.live.moves.directory.last_invite;
+        self.stage_directory_fact(fact)?;
+        Ok(revision)
+    }
+
+    /// A page boundary does not change a fact's installation sequence.
+    pub(crate) fn stage_directory_fact(&mut self, fact: Fact) -> Result<()> {
+        if !self.movement.can_fit(&fact) {
+            let page = self.movement.take_page();
+            if page.is_empty() || !self.movement.can_fit(&fact) {
+                return self.poison(Error::Invalid("Session fact budget"));
+            }
+            if let Err(error) = self.write_batch(&page) {
+                return self.poison(error);
+            }
+        }
+        self.movement.push(fact);
+        Ok(())
+    }
+
+    pub(crate) fn next_directory_seq(&mut self) -> Result<i64> {
+        if self.session_appended {
+            return self.poison(Error::Conflict("already appended"));
+        }
+        if self.movement.facts.len() == crate::session_journal::MAX_FACTS {
+            let batch = self.movement.take_page();
+            if let Err(error) = self.write_batch(&batch) {
+                return self.poison(error);
+            }
+        }
+        self.keys
+            .session_seq
+            .checked_add(1 + self.movement.facts.len() as i64)
+            .ok_or(Error::Storage)
+    }
+
+    pub fn new_conversation(
+        &mut self,
+        tenant: TenantKey,
+        key: ConversationKey,
+    ) -> Result<ConversationKey> {
+        self.directory_change(Delta {
+            conversation: key,
+            tenant,
+            base: 0,
+            change: Change::Create,
+        })?;
+        Ok(key)
+    }
+    pub fn new_session(
         &mut self,
         conversation: ConversationKey,
-        session: SessionKey,
-        base: Option<u64>,
-        revision: u64,
-        terminal: Option<i64>,
-    ) -> Result<()> {
-        let changed = self
-            .sql
-            .prepare_cached(
-                "UPDATE durable_sessions SET invitation_revision=?1,invitation_terminal_op_k=?2
-             WHERE session_k=?3 AND conversation_k=?4 AND invitation_revision IS ?5
-             AND invitation_terminal_op_k IS NULL",
-            )
-            .map_err(storage)?
-            .execute(params![revision, terminal, session.0, conversation.0, base])
-            .map_err(storage)?;
-        self.recorded(changed, "Session invitation revision changed")
+        key: SessionKey,
+    ) -> Result<SessionKey> {
+        let room = self
+            .live
+            .moves
+            .directory
+            .rooms
+            .get(&conversation)
+            .ok_or(Error::NotFound)?;
+        self.directory_change(Delta {
+            conversation,
+            tenant: room.tenant,
+            base: room.revision,
+            change: Change::Bind(key),
+        })?;
+        Ok(key)
     }
+    fn change_member(&mut self, write: MemberWrite, change: Change) -> Result<u64> {
+        self.directory_change(Delta {
+            conversation: write.conversation,
+            tenant: write.principal.tenant(),
+            base: write.base_revision,
+            change,
+        })
+    }
+    pub fn member_admit(&mut self, w: MemberWrite, role: Role, epoch: u64) -> Result<u64> {
+        self.change_member(w, Change::Admit(w.principal, role, epoch))
+    }
+    pub fn member_depart(&mut self, w: MemberWrite) -> Result<u64> {
+        self.change_member(w, Change::Depart(w.principal))
+    }
+    pub fn member_role(&mut self, w: MemberWrite, role: Role) -> Result<u64> {
+        self.change_member(w, Change::Role(w.principal, role))
+    }
+    pub fn invitation_issue(
+        &mut self,
+        w: MemberWrite,
+        role: Role,
+        expires_at: i64,
+    ) -> Result<(InvitationKey, u64)> {
+        let key = InvitationKey(self.keys.invitation.checked_add(1).ok_or(Error::Storage)?);
+        let revision = self.change_member(w, Change::Invite(w.principal, key, role, expires_at))?;
+        Ok((key, revision))
+    }
+    pub fn invitation_close(
+        &mut self,
+        key: InvitationKey,
+        w: MemberWrite,
+        state: InvitationState,
+    ) -> Result<u64> {
+        self.change_member(w, Change::Close(w.principal, key, state))
+    }
+}
+
+pub(crate) fn load(state: &State, conversation: ConversationKey) -> Result<Snapshot> {
+    if state.fenced {
+        return Err(Error::Storage);
+    }
+    blocks::reserved(
+        &state.keys,
+        KeyKind::Conversation,
+        conversation.get(),
+        "conversation key",
+    )?;
+    let room = state
+        .live
+        .moves
+        .directory
+        .rooms
+        .get(&conversation)
+        .ok_or(Error::NotFound)?;
+    let now = now_ms();
+    let invitations: Vec<_> = room
+        .pending
+        .values()
+        .filter(|i| i.expires_at > now)
+        .take(MAX_PENDING_INVITATIONS + 1)
+        .copied()
+        .collect();
+    if room.members.len() > MAX_MEMBER_RECORDS
+        || room.members.values().filter(|m| m.active).count() > MAX_MEMBERS
+    {
+        return Err(Error::Invalid("conversation exceeds the load bounds"));
+    }
+    if invitations.len() > MAX_PENDING_INVITATIONS {
+        return Err(Error::Invalid("conversation exceeds the invitation bounds"));
+    }
+    Ok(Snapshot {
+        conversation,
+        tenant: room.tenant,
+        revision: room.revision,
+        members: room.members.values().copied().collect(),
+        invitations,
+    })
+}
+
+impl crate::Reads<'_> {
+    pub fn session_conversation(&self, key: SessionKey) -> Result<Option<ConversationKey>> {
+        Ok(self
+            .moves
+            .ok_or(Error::Storage)?
+            .directory
+            .sessions
+            .get(&key)
+            .copied())
+    }
+    pub fn conversation_tenant(&self, key: ConversationKey) -> Result<Option<TenantKey>> {
+        Ok(self
+            .moves
+            .ok_or(Error::Storage)?
+            .directory
+            .rooms
+            .get(&key)
+            .map(|r| r.tenant))
+    }
+}
+
+pub(crate) struct SessionRoster {
+    pub revision: u64,
+    pub members: BTreeMap<PrincipalKey, u64>,
 }

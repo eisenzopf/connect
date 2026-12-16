@@ -11,6 +11,9 @@ use connect_protocol::{
 use rusqlite::{params, Connection, OptionalExtension};
 
 fn load(c: &Connection, task: &str, step: &str) -> Result<Option<TaskStepClaim>> {
+    if let Some(index) = super::journal::installed(c) {
+        return index.claim(task, step);
+    }
     c.query_row(
         "SELECT worker_id,revision,expires_at FROM task_claims WHERE task_id=?1 AND step_id=?2",
         params![task, step],
@@ -70,21 +73,31 @@ pub(super) fn execute(
                         && (row.worker_id == *worker_id || row.expires_at <= timestamp) => {}
                 _ => return Err(conflict()),
             }
-            let unsafe_effect:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM task_effects WHERE task_id=?1 AND step_id=?2 AND state!='prepared' AND state!='cancelled')",params![task.id,step],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let unsafe_effect: bool = if let Some(index) = super::effect_journal::installed(c) {
+                index.dispatched(&task.id, step)?
+            } else {
+                c.query_row("SELECT EXISTS(SELECT 1 FROM task_effects WHERE task_id=?1 AND step_id=?2 AND state!='prepared' AND state!='cancelled')",params![task.id,step],|r|r.get(0)).map_err(|_|Error::storage())?
+            };
             if unsafe_effect {
                 return Err(Error::new(
                     "effect-reconciliation-required",
                     "The step has a durable effect; reconcile it without reclaiming dispatch",
                 ));
             }
-            let count:u32=c.query_row("SELECT COUNT(*) FROM task_claims c JOIN tasks t ON t.id=c.task_id WHERE c.expires_at>?1 AND t.expires_at>?1 AND t.state IN ('ready','running','waiting')",[timestamp],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if count >= MAX_RUNNING_TASKS
-                && !current.as_ref().is_some_and(|r| r.expires_at > timestamp)
-            {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Concurrent step lease capacity exceeded",
-                ));
+            // Renewals retain the same slot. The installed owner imports the
+            // pre-cutover leases once, then replaces them by (task, step).
+            if !current.as_ref().is_some_and(|r| r.expires_at > timestamp) {
+                let count: u32 = if let Some(index) = super::journal::installed(c) {
+                    index.running(timestamp)?
+                } else {
+                    c.query_row("SELECT COUNT(*) FROM task_claims c JOIN tasks t ON t.id=c.task_id WHERE c.expires_at>?1 AND t.expires_at>?1 AND t.state IN ('ready','running','waiting')",[timestamp],|r|r.get(0)).map_err(|_|Error::storage())?
+                };
+                if count >= MAX_RUNNING_TASKS {
+                    return Err(Error::new(
+                        "capacity-exceeded",
+                        "Concurrent step lease capacity exceeded",
+                    ));
+                }
             }
             TaskStepClaim {
                 task_id: task.id.clone(),
@@ -117,6 +130,22 @@ pub(super) fn execute(
         }
         _ => return Err(Error::forbidden()),
     };
+    if super::journal::installed(c).is_some() {
+        let outcome = TaskOutcome::Claim(Some(claim));
+        if !super::journal::stage(
+            c,
+            actor,
+            id,
+            &intent,
+            &task.id,
+            &outcome,
+            store,
+            Some(timestamp),
+        )? {
+            return Err(Error::storage());
+        }
+        return Ok(outcome);
+    }
     c.execute("INSERT INTO task_claims(task_id,step_id,worker_id,revision,expires_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(task_id,step_id) DO UPDATE SET worker_id=excluded.worker_id,revision=excluded.revision,expires_at=excluded.expires_at",params![claim.task_id,claim.step_id,claim.worker_id,claim.revision,claim.expires_at]).map_err(|_|Error::storage())?;
     let mut record = task.clone();
     record.updated_at = timestamp;

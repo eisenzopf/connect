@@ -405,7 +405,7 @@ function sessionView(
     malformed: () => never,
 ): BrowserSessionSnapshot {
     if (
-        !object(v) ||
+        !object(v) || Object.keys(v).length !== 13 ||
         !identifier(v.id) ||
         v.conversation_id !== cid ||
         !boundedText(v.state, 64) ||

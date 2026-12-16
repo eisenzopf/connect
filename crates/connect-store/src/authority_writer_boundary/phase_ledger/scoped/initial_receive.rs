@@ -31,7 +31,7 @@ pub(in super::super) fn capture(
          AND o.command_type='connection.offer' AND o.connection_id=?7 AND o.tombstoned=0
          AND conn.observed_runtime_id=?6 AND conn.generation=1 AND conn.state IN ('active','ready')
          AND conn.participant_id=i.target_participant_id
-         AND json_extract(conn.readiness_json,'$.stream_revision')=p.before_revision",
+         AND connect_observed_stream_v1(conn.id,conn.generation,conn.observed_runtime_id,json_extract(conn.readiness_json,'$.stream_revision'))=p.before_revision",
             rusqlite::params![
                 origin.record_id(),
                 participant,

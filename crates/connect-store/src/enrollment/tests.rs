@@ -1299,3 +1299,277 @@ fn enrollment_cannot_create_a_delegating_issuer_and_revokes_only_its_original_cr
 }
 
 mod held_peer;
+
+#[test]
+fn installed_approval_and_completion_keep_originals_in_the_journal() {
+    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Webtransport);
+    let _writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[&f.admin.identity_id, &f.request.identity_id],
+    );
+    let receipts = || {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=?1",
+                [connect_durable::session_journal::SUBJECT_PROVISIONING],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let before = f.counts();
+    let start = receipts();
+    let offer = f.offer();
+    assert_eq!(receipts(), start + 2);
+    assert_eq!(f.offer().enrollment_id, offer.enrollment_id);
+    let first = f.complete(&offer);
+    assert_eq!(receipts(), start + 3);
+    let issued = f.counts();
+    assert_eq!(
+        issued, before,
+        "installed enrollment may only append journal facts"
+    );
+    let no_rows = || {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM client_enrollments", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    assert_eq!(no_rows(), 0);
+    let replay = f.complete(&offer);
+    assert_eq!(
+        replay.credential.credential_id,
+        first.credential.credential_id
+    );
+    assert_eq!(f.counts(), issued);
+    assert_eq!(receipts(), start + 3);
+    let token = &first.credential.credential;
+    let owner = f.store.require_runtime_owner().unwrap();
+    let pin = || {
+        let (metadata, _) = f.store.admit_http_credential(token).unwrap();
+        f.store
+            .resolve_peer_signing_key(
+                &metadata.actor.credential_id,
+                "tnt_default",
+                &f.request.key_id,
+                f.request.algorithm.as_str(),
+            )
+            .unwrap();
+        crate::peer_authority::credential_witness::session_http(&owner, &metadata).unwrap()
+    };
+    let directory = f.store.endpoint_directory().unwrap();
+    assert!(directory.verified(&offer.endpoint_id).is_none());
+    let old = pin();
+    f.store
+        .execute_provisioning(
+            &f.admin.credential_id,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: "verify-installed-endpoint".into(),
+                endpoint_id: offer.endpoint_id.clone(),
+                expected_revision: 0,
+                evidence_ref: "verified-enrollment".into(),
+            },
+        )
+        .unwrap();
+    assert!(!old.current_in(&f.store));
+    assert!(directory.verified(&offer.endpoint_id).is_some());
+    let fresh = pin();
+    assert!(fresh.current_in(&f.store));
+    let revoke = || {
+        f.store
+            .revoke_enrollment(
+                &f.admin.credential_id,
+                &offer.enrollment_id,
+                "installed-revoke",
+            )
+            .unwrap()
+    };
+    assert!(revoke().outcome().unwrap().revoked);
+    assert!(!fresh.current_in(&f.store));
+    assert!(revoke().outcome().unwrap().revoked);
+    assert!(f.store.authenticate(&first.credential.credential).is_err());
+    assert!(f
+        .store
+        .claim_enrollment(f.claim(&offer), offer.request.browser_origin.as_deref())
+        .is_err());
+    assert_eq!(receipts(), start + 5);
+    assert_eq!(f.counts(), before);
+    assert_eq!(no_rows(), 0);
+}
+
+#[test]
+fn installed_child_preserves_enrollment_origin_and_immediate_key_loss() {
+    for cold in [false, true] {
+        let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Webtransport);
+        let offer = f.offer();
+        let bind = || {
+            crate::artifacts::bind_test_writer(
+                &f.store,
+                &[&f.admin.identity_id, &f.request.identity_id],
+            )
+        };
+        let (_writer, value) = if cold {
+            let value = f.complete(&offer);
+            (bind(), value)
+        } else {
+            let writer = bind();
+            (writer, f.complete(&offer))
+        };
+        let token = &value.credential.credential;
+        let id = &value.credential.credential_id;
+        let live = crate::identity::direct::Directory::metadata(
+            &f.store.connection().unwrap(),
+            id,
+            crate::now(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            live.enrollment.as_ref().unwrap().enrollment_id,
+            offer.enrollment_id
+        );
+        let (metadata, ordinary) = f.store.admit_http_credential(token).unwrap();
+        assert!(ordinary.is_none());
+        assert_eq!(metadata.enrollment, live.enrollment);
+        assert!(f
+            .store
+            .check_enrollment_http_bearer(token, offer.request.browser_origin.as_deref())
+            .is_ok());
+        assert!(f
+            .store
+            .check_enrollment_http_bearer(token, Some("https://elsewhere.invalid"))
+            .is_err());
+        let owner = f.store.require_runtime_owner().unwrap();
+        let witness =
+            crate::peer_authority::credential_witness::session_http(&owner, &metadata).unwrap();
+        f.store
+            .execute_provisioning(
+                &f.admin.credential_id,
+                ProvisioningCommand::RevokeSigningKey {
+                    operation_id: "revoke-installed-key".into(),
+                    key_id: f.request.key_id.clone(),
+                    expected_revision: 0,
+                },
+            )
+            .unwrap();
+        assert!(!witness.current_in(&f.store));
+        assert!(f.store.authenticate(token).is_err());
+        assert!(f.store.admit_http_credential(token).is_err());
+        assert!(crate::identity::lookup::task_issuer(
+            &f.store.connection().unwrap(),
+            id,
+            crate::now()
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn installed_bad_claims_exhaust_one_original_without_creating_sql_parents() {
+    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
+    let _writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[&f.admin.identity_id, &f.request.identity_id],
+    );
+    let initial = f.counts();
+    let offer = f.offer();
+    let mut stolen = f.claim(&offer);
+    stolen.signature = URL_SAFE_NO_PAD.encode([0; 64]);
+    for attempt in 1..=5 {
+        assert!(f.store.claim_enrollment(stolen.clone(), None).is_err());
+        let c = f.store.connection().unwrap();
+        let row = load(&c, &offer.enrollment_id).unwrap();
+        assert_eq!(row.attempts, attempt);
+        assert_eq!(row.state, if attempt < 5 { "pending" } else { "exhausted" });
+        assert_eq!(
+            c.query_row("SELECT count(*) FROM client_enrollments", [], |r| r
+                .get::<_, u64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    assert!(f.store.claim_enrollment(f.claim(&offer), None).is_err());
+    assert_eq!(initial, f.counts());
+}
+
+#[test]
+fn installed_rotation_uses_the_exact_bootstrap_route_and_denies_after_identity_loss() {
+    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
+    let target = &f.request.identity_id;
+    let old = f
+        .store
+        .issue(target, Scope::operator(), crate::now() + 600)
+        .unwrap();
+    let withdrawn = f
+        .store
+        .issue(target, Scope::operator(), crate::now() + 600)
+        .unwrap();
+    let parent = f
+        .store
+        .execute_provisioning(
+            &f.admin.credential_id,
+            ProvisioningCommand::Endpoint {
+                operation_id: "bootstrap-route".into(),
+                identity_id: target.clone(),
+                device: f.request.device.clone(),
+                transport: EndpointTransport::Quic,
+                address: f.request.endpoint_address.clone(),
+                capabilities: f.request.capabilities.clone(),
+                secret_ref: None,
+            },
+        )
+        .unwrap();
+    let connect_protocol::provisioning::ProvisioningOutcome::Endpoint { endpoint_id, .. } = parent
+    else {
+        panic!("expected endpoint")
+    };
+    let _writer = crate::artifacts::bind_test_writer(&f.store, &[&f.admin.identity_id, target]);
+    let before = f.counts();
+    f.store.revoke(&f.admin, &withdrawn.id).unwrap();
+    f.store.revoke(&f.admin, &withdrawn.id).unwrap();
+    assert!(f.store.authenticate(&withdrawn.token).is_err());
+    let mut crossed = f.request.clone();
+    crossed.device.platform = "other".into();
+    assert!(f
+        .store
+        .approve_enrollment(&f.admin.credential_id, crossed)
+        .is_err());
+    let offer = f.offer();
+    assert_eq!(offer.endpoint_id, endpoint_id);
+    let child = f.complete(&offer);
+    assert!(f.store.authenticate(&child.credential.credential).is_ok());
+    assert!(f.store.authenticate(&old.token).is_ok());
+    let revoke = || {
+        f.store
+            .execute_provisioning(
+                &f.admin.credential_id,
+                ProvisioningCommand::RevokeIdentity {
+                    operation_id: "withdraw-bootstrap".into(),
+                    identity_id: target.clone(),
+                    expected_revision: 0,
+                },
+            )
+            .unwrap()
+    };
+    let revoked = revoke();
+    assert_eq!(revoke(), revoked);
+    assert!(f.store.authenticate(&child.credential.credential).is_err());
+    assert!(f.store.authenticate(&old.token).is_err());
+    assert!(f.store.claim_enrollment(f.claim(&offer), None).is_err());
+    assert_eq!(f.counts(), before);
+    let c = f.store.connection().unwrap();
+    let physical: (bool, bool, bool, String) = c
+        .query_row(
+            "SELECT i.revoked,c.revoked,d.revoked,e.verification_state FROM main.identities i
+         JOIN main.credentials c ON c.identity_id=i.id JOIN main.devices d ON d.identity_id=i.id
+         JOIN main.endpoints e ON e.device_id=d.id WHERE c.id=?1 AND e.id=?2",
+            params![old.id, endpoint_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(physical, (false, false, false, "unverified".into()));
+}

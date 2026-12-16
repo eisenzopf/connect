@@ -2,7 +2,6 @@
 //! current principal and its original audience must both match, even when
 //! the Session has already disappeared from the live directory.
 use super::*;
-use crate::runtime_journal::offer::Acceptance;
 use connect_protocol::session_control::{Action, Request};
 
 pub struct RuntimeEndRecord {
@@ -57,7 +56,7 @@ impl RuntimeEndRecord {
         Ok(())
     }
 
-    fn scopes(&self) -> Result<Vec<AuthorityScope>> {
+    pub(super) fn scopes(&self) -> Result<Vec<AuthorityScope>> {
         Ok(vec![
             AuthorityScope::identity(&self.owner, AuthorityMode::Read)?,
             AuthorityScope::conversation(&self.conversation, AuthorityMode::Read)?,
@@ -65,42 +64,60 @@ impl RuntimeEndRecord {
         ])
     }
 
-    fn check(&self, c: &Connection, meta: &CredentialMetadata) -> Result<()> {
+    fn check(&self, store: &Store, meta: &CredentialMetadata) -> Result<Generation> {
         if meta.actor.identity_id != self.owner
             || meta.tenant_id != self.tenant
             || meta.durable_keys != Some(self.keys)
         {
             return Err(Error::forbidden());
         }
-        let original = Acceptance {
-            command: "session.end",
-            conversation: &self.conversation,
-            session: &self.session,
-            connection: None,
-            operation: &self.operation,
-            record: &self.record,
-            participant: &self.participant,
-            epoch: self.epoch,
-            accepted_revision: self.accepted_revision,
-        };
-        if !original.permits(c, &meta.actor, None, None)? {
-            return Err(Error::forbidden());
+        let owner = store.require_runtime_owner()?;
+        owner
+            .session_writer
+            .get()
+            .filter(|b| b.available())
+            .ok_or_else(Error::forbidden)?
+            .end_receipts
+            .authorize(&meta.actor, self)?;
+        owner.memberships.signal_issuer(
+            &meta.actor,
+            &self.conversation,
+            &self.session,
+            &self.participant,
+            self.epoch,
+        )
+    }
+
+    pub(super) fn authorize(
+        &self,
+        store: &Store,
+        meta: &CredentialMetadata,
+        command: &PeerCommand,
+    ) -> Result<Generation> {
+        let generation = self.check(store, meta)?;
+        match command {
+            PeerCommand::Operation(claim) => {
+                meta.actor.require("operation.get")?;
+                self.operation(claim)?;
+            }
+            PeerCommand::SessionControl(command) => self.retry(command)?,
+            _ => return Err(Error::forbidden()),
         }
-        Ok(())
+        Ok(generation)
     }
 
     /// Bind only a denial to the authorized original. Never turn a different
     /// resource, a missing scope or an invalid command into a receipt oracle.
     pub(super) fn conflict(
         &self,
-        c: &Connection,
+        store: &Store,
         meta: &CredentialMetadata,
         request: &PeerAuthorityRequest,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
         let PeerCommand::SessionControl(command) = &request.command else {
             return Err(Error::forbidden());
         };
-        self.check(c, meta)?;
+        let generation = self.check(store, meta)?;
         meta.actor.require(command.action.required_scope())?;
         if !matches!(command.action, Action::End { .. })
             || command.operation_id != self.operation
@@ -114,25 +131,17 @@ impl RuntimeEndRecord {
         {
             return Err(Error::forbidden());
         }
-        Ok((self.scopes()?, meta.actor.expires_at, None))
+        Ok((self.scopes()?, meta.actor.expires_at, Some(generation)))
     }
 
     pub(super) fn peer(
         &self,
-        c: &Connection,
+        store: &Store,
         meta: &CredentialMetadata,
         request: &PeerAuthorityRequest,
     ) -> Result<(Vec<AuthorityScope>, i64, Option<Generation>)> {
-        self.check(c, meta)?;
-        match &request.command {
-            PeerCommand::Operation(claim) => {
-                meta.actor.require("operation.get")?;
-                self.operation(claim)?;
-            }
-            PeerCommand::SessionControl(command) => self.retry(command)?,
-            _ => return Err(Error::forbidden()),
-        }
-        Ok((self.scopes()?, meta.actor.expires_at, None))
+        let generation = self.authorize(store, meta, &request.command)?;
+        Ok((self.scopes()?, meta.actor.expires_at, Some(generation)))
     }
 }
 
@@ -169,10 +178,9 @@ impl Store {
                 kind: RecordKind::SessionEnd,
                 resources: original.scopes()?,
             },
-            |c, meta| {
+            |_, meta| {
                 meta.actor.require("operation.get")?;
-                original.check(c, meta)?;
-                Ok(None)
+                original.check(self, meta).map(Some)
             },
         )
     }
@@ -196,10 +204,10 @@ impl Store {
                 kind: RecordKind::SessionEnd,
                 resources: original.scopes()?,
             },
-            |c, meta| {
-                original.check(c, meta)?;
+            |_, meta| {
+                let generation = original.check(self, meta)?;
                 original.retry(command)?;
-                Ok(None)
+                Ok(Some(generation))
             },
         )
     }

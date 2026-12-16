@@ -80,7 +80,9 @@
       "journal_append#register",
       "runtime_journal#register_runtime_journal_writer",
       "runtime_journal#append_runtime_journal_in",
-      "runtime_journal#runtime_transition_journal"
+      "runtime_journal#runtime_transition_journal",
+      "runtime_journal/ends#append_runtime_end",
+      "S/session_runtime/durable_binding#connect_store::Store::append_end_in"
     ],
     "readers": [
       "events/admission#prepare",
@@ -90,7 +92,9 @@
       "events/mod#conversation_events_with_peer",
       "events/snapshots#render_page",
       "events/mod#conversation_snapshot",
-      "events/mod#conversation_snapshot_with_peer"
+      "events/mod#conversation_snapshot_with_peer",
+      "runtime_journal/ends#Receipts::restore",
+      "runtime_journal/ends#Receipts::authorize"
     ],
     "tables": [
       "journal",
@@ -133,7 +137,11 @@
       "D/worker_commit#run_group",
       "session_control/ending/budget#Limits::claim_writer",
       "session_control/ending/budget#Limits::record_deliveries",
-      "session_control/ending/budget#Limits::rollback_deliveries"
+      "session_control/ending/budget#Limits::rollback_deliveries",
+      "D/movement#append_store_group",
+      "D/movement#append_application_group",
+      "artifacts/command#stage_application",
+      "artifacts/command#commit"
     ],
     "readers": [
       "D/movement#Sequence::adopt",
@@ -143,7 +151,10 @@
       "events/session_inbox#project",
       "events/journal#page",
       "S/canonical_sessions#activate_session_journal",
-      "session_control/ending/budget#Limits::restore_deliveries"
+      "session_control/ending/budget#Limits::restore_deliveries",
+      "D/session_journal#application_recovery",
+      "operations/application#snapshot_ids",
+      "events/snapshots#visit_sources"
     ],
     "tables": [
       "durable_journal_facts",
@@ -203,7 +214,8 @@
       "runtime_membership/topology#stage_confirmed_topology",
       "runtime_membership/topology#PendingMovement::commit",
       "runtime_membership/load#publish_runtime_roster",
-      "runtime_membership/load#withdraw_runtime_roster"
+      "runtime_membership/load#withdraw_runtime_roster",
+      "S/session_runtime/membership_journal/end_attempt#issue"
     ],
     "readers": [
       "S/session_runtime/membership_journal/projection/read#Views::session",
@@ -307,7 +319,7 @@
     ],
     "readers": [
       "S/canonical_session_codecs/aggregate/journal#Book::restore",
-      "S/canonical_sessions#runtime_session_status"
+      "S/canonical_sessions#runtime_session_status_held"
     ],
     "tables": [],
     "subject": "SUBJECT_CODEC"
@@ -364,14 +376,17 @@
       "peer_credentials#apply",
       "enrollment/claim#claim_enrollment",
       "user_delegation#issue_user_delegation",
-      "availability#set"
+      "availability#set",
+      "peer_credentials#apply_with_binding"
     ],
     "readers": [
       "identity#authenticate",
       "peer_credentials#credential_metadata",
       "peer_authority#PeerAuthorityGuard::current",
       "availability#get",
-      "session_admission/access#RuntimeSessionAdmission::current"
+      "session_admission/access#RuntimeSessionAdmission::current",
+      "peer_credentials/bindings#Bindings::validate_with",
+      "identity/direct#Directory::activate"
     ],
     "tables": [
       "availability",
@@ -396,7 +411,7 @@
       "TX-020",
       "TX-021"
     ],
-    "responsibility": "Create and authorize the Conversation, change its member epochs and explicit history grants. Ordinary metadata and closure facts remain separate from the installed joined close.",
+    "responsibility": "Keep the conversation address and historical grants available. WR-043 owns installed appearances and explicit history decisions. WR-036 resolves participant references during the cutover.",
     "owners": [
       "conversation_control#create",
       "membership#execute_membership",
@@ -434,20 +449,20 @@
       "TX-020",
       "TX-021"
     ],
-    "responsibility": "The Store owns immutable messages, artifact progression and recipient receipt preferences. Membership, actor and original recipient visibility are rechecked on delivery.",
+    "responsibility": "Historical message and audience references remain available to Store queries. Installed message, receipt and artifact transactions use the addressed subjects in WR-038 through WR-041. Recheck current membership and the original recipient on delivery.",
     "owners": [
       "messages#write_members",
       "artifacts#begin",
-      "artifacts#append",
-      "artifacts#finish",
       "recipient_receipts#acknowledge",
-      "recipient_receipts#set_preferences"
+      "recipient_receipts#set_preferences",
+      "artifacts/command#mutate"
     ],
     "readers": [
       "artifacts#metadata",
       "recipient_receipts#page",
       "events/journal#project",
-      "events/snapshots#visible"
+      "events/snapshots#visible",
+      "artifacts/journal#Registry::metadata"
     ],
     "tables": [
       "artifact_audiences",
@@ -550,13 +565,16 @@
       "transitions/mod#admit_transition_inner",
       "transitions/effects#record_transition_evidence",
       "transitions/workers#recover_one",
-      "external_effects#settle"
+      "external_effects#settle",
+      "operations/application#Originals::install"
     ],
     "readers": [
       "transitions/rows#by_record",
       "transitions/rows#operation_notice",
       "operations/reads#read",
-      "external_effects#exists"
+      "external_effects#exists",
+      "operations/application#row",
+      "operations/application#snapshot_ids"
     ],
     "tables": [
       "external_effects",
@@ -889,8 +907,8 @@
     ]
   },
   "WR-027": {
-    "title": "Durable library membership",
-    "storage": "Durable SQL",
+    "title": "Library conversation, member and Session directory",
+    "storage": "Rust and facts",
     "transactions": [
       "TX-001",
       "TX-002",
@@ -899,24 +917,21 @@
       "TX-013",
       "TX-027"
     ],
-    "responsibility": "The library still exposes SQL membership operations. The installed Session owner is tracked separately under its own immutable subject.",
+    "responsibility": "Admit directory changes into the ordered batch and restore the Rust directory on restart. Durable migration 17 refuses populated historical membership tables before removing the obsolete schema.",
     "owners": [
       "D/membership#new_conversation",
       "D/membership#member_admit",
       "D/membership#new_session",
-      "D/session_invitees#write"
+      "D/membership#directory_change",
+      "D/membership#stage_directory_fact"
     ],
     "readers": [
-      "D/membership#session_roster",
-      "D/session_invitees#lookup"
+      "D/membership#Directory::restore",
+      "D/membership#Directory::roster",
+      "D/membership#Directory::active"
     ],
-    "tables": [
-      "durable_sessions",
-      "durable_session_invitees",
-      "durable_conversations",
-      "durable_members",
-      "durable_invitations"
-    ]
+    "tables": [],
+    "subject": "SUBJECT_DIRECTORY"
   },
   "WR-028": {
     "title": "Durable operation, call and effect records",
@@ -962,13 +977,11 @@
     ],
     "responsibility": "The library period writer owns event and delivery partitions. Rotation and retention update the period catalog and totals. The installed Session sequence has its own ordering.",
     "owners": [
-      "D/session_invitation_turn#apply_invitation",
       "D/journal#append",
       "D/journal#State::close_period",
       "D/journal#State::drop_period"
     ],
     "readers": [
-      "D/session_invitation_turn#Reads<'_>::session_invitation",
       "D/journal#journal_after",
       "D/journal#crate::Durable::periods"
     ],
@@ -1098,5 +1111,795 @@
     ],
     "tables": [],
     "subject": "SUBJECT_RECEIPT"
+  },
+  "WR-034": {
+    "title": "Confirmed topology and issuer progress",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-009",
+      "TX-010",
+      "TX-011",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Commit the confirmed movement and issuer revisions as one ordered group. Restore settlement and retirement before workers can issue effects.",
+    "owners": [
+      "runtime_membership/topology#stage_confirmed_topology_with_custody",
+      "runtime_membership/topology#PendingMovement::commit",
+      "D/movement#append_confirmed_movement_group"
+    ],
+    "readers": [
+      "runtime_membership/topology/completed#restore",
+      "runtime_membership/topology/completed#settled",
+      "events/movement_inbox#topology"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_TOPOLOGY_PROGRESS"
+  },
+  "WR-035": {
+    "title": "ICE candidate custody and outcome",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-005",
+      "TX-007",
+      "TX-018",
+      "TX-020",
+      "TX-027"
+    ],
+    "responsibility": "Bind the private candidate reference to the authenticated operation and generation. Restore its phase and cancellation evidence before resuming transport work.",
+    "owners": [
+      "protected_sdp/journal#Index::admit",
+      "protected_sdp/journal#Receipt::advance_in",
+      "protected_sdp/journal/cancel#Receipt::cancel",
+      "protected_sdp/journal#Address::append"
+    ],
+    "readers": [
+      "protected_sdp/journal/fold#recover",
+      "protected_sdp/journal/read#Receipt::authorize",
+      "protected_sdp/journal/read#ice_candidate",
+      "protected_sdp/inventory#inventory"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_ICE"
+  },
+  "WR-036": {
+    "title": "Participant and signing references in stored SQL",
+    "storage": "SQL callback",
+    "transactions": [
+      "TX-005",
+      "TX-006",
+      "TX-009",
+      "TX-010",
+      "TX-012",
+      "TX-013",
+      "TX-014",
+      "TX-015",
+      "TX-016",
+      "TX-020",
+      "TX-021",
+      "TX-023",
+      "TX-024",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Fresh schema 161 binds direct participant references to the installed membership directory and signing joins to the verified issuance bindings. Preserve exact room, identity, epoch and historical audience checks. Reject stale guards when opening a Store.",
+    "owners": [
+      "membership/journal/parent_schema#install",
+      "membership/journal/parent_schema#programs",
+      "membership/journal/projections#register_bindings",
+      "peer_credentials/bindings#install",
+      "peer_credentials/bindings#register"
+    ],
+    "readers": [
+      "membership/journal/parent_schema#validate",
+      "membership/journal/parent_schema#bind_reads",
+      "membership/journal/projections#register",
+      "peer_credentials/bindings#Bindings::list"
+    ],
+    "tables": []
+  },
+  "WR-037": {
+    "title": "Library invitation originals and answers",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Freeze the invitation original and its addressed changes in the directory batch. Resolve retries through the original identity and the current directory.",
+    "owners": [
+      "D/session_invitation_turn#invitation_turn",
+      "D/session_invitees#Turn::fact",
+      "D/session_invitees#Book::apply"
+    ],
+    "readers": [
+      "D/session_invitation_turn#Reads<'_>::session_invitation",
+      "D/session_invitees#Book::restore",
+      "D/session_invitees#Book::lookup"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_INVITATION"
+  },
+  "WR-038": {
+    "title": "Addressed message originals",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-014",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-025",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Publish the message, frozen audience and any nested job or task references together. Resolve attachment IDs and visible recipients under current authority.",
+    "owners": [
+      "messages/journal/command#commit_message",
+      "messages/journal/command#stage_send",
+      "messages/journal#Change::fact"
+    ],
+    "readers": [
+      "messages/journal#Index::recover",
+      "messages/journal/read#history",
+      "messages/journal/read#event",
+      "messages/journal/recall#recall_page"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_MESSAGE"
+  },
+  "WR-039": {
+    "title": "Recipient receipts and preferences",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-015",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Keep the original delivery identity and the recipient preference in Rust. Protect read timestamps and suppress reports that exceed the recorded audience.",
+    "owners": [
+      "messages/journal/command#commit_message",
+      "messages/journal#State::apply"
+    ],
+    "readers": [
+      "messages/journal/reports#State::check_report",
+      "messages/journal/read#preference",
+      "messages/journal/read#receipt_page"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_RECEIPT_STATE"
+  },
+  "WR-040": {
+    "title": "Artifact identities and publication",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-014",
+      "TX-016",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Stage private bytes separately and publish the authenticated artifact decision with the original audience. Retire content only after the corresponding decision succeeds.",
+    "owners": [
+      "artifacts/command#mutate",
+      "artifacts/command#commit",
+      "artifacts/retention#sweep_expired_artifact_payloads"
+    ],
+    "readers": [
+      "artifacts/journal#Registry::activate",
+      "artifacts/journal#Answer::authorized",
+      "artifacts/journal#journal_event",
+      "artifacts/journal#inventory"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_ARTIFACT"
+  },
+  "WR-041": {
+    "title": "Verified artifact ranges",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-016",
+      "TX-017",
+      "TX-020",
+      "TX-027"
+    ],
+    "responsibility": "Persist the accepted range and its verification evidence. The file owner checks bytes and keeps snapshot and cleanup reservations separate from content visibility.",
+    "owners": [
+      "artifacts/command#mutate",
+      "artifacts/verification#stage",
+      "artifacts/verification#publish"
+    ],
+    "readers": [
+      "artifacts/verification#verify_chunks",
+      "artifacts/verification#copy_snapshot",
+      "artifacts/read#prepare_artifact_window",
+      "artifacts/journal#recover"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_ARTIFACT_RANGE"
+  },
+  "WR-042": {
+    "title": "Task creation, claims and lifecycle",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-020",
+      "TX-021",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Bind task originals, grants, claims and lifecycle events to one work decision. Reconstruct the authorized task and its original outcome on replay.",
+    "owners": [
+      "tasks/journal#stage",
+      "tasks/journal#Work::install",
+      "tasks/journal#State::advance"
+    ],
+    "readers": [
+      "tasks/journal#Work::fold",
+      "tasks/journal#task",
+      "tasks/journal#prior"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_WORK"
+  },
+  "WR-043": {
+    "title": "Conversation opening, invitations and appearances",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-012",
+      "TX-013",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-023",
+      "TX-027"
+    ],
+    "responsibility": "Publish the initial roster and subsequent grants through the same immutable appearance directory. Check exact participant and epoch before a retry or delivery.",
+    "owners": [
+      "membership/journal/opening#open",
+      "membership/journal/command#stage",
+      "membership/journal#State::install",
+      "membership/journal#State::bind_participant"
+    ],
+    "readers": [
+      "membership/journal#Index::recover",
+      "membership/journal/opening#fold",
+      "membership/journal/events#event",
+      "membership/journal#Decision::saved"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_MEMBERSHIP"
+  },
+  "WR-044": {
+    "title": "Default role changes after handoff",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-003",
+      "TX-011",
+      "TX-013",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Publish both role notices with the confirmed handoff. Replay verifies their order, audience and previous membership epochs before replacing either role.",
+    "owners": [
+      "membership/journal/roles#prepare_roles",
+      "membership/journal/roles#RoleChange::events",
+      "membership/journal/roles#RoleChange::commit"
+    ],
+    "readers": [
+      "membership/journal/roles#Replay::observe",
+      "membership/journal/roles#Replay::complete",
+      "membership/journal/events#event"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_ROLE_CHANGE"
+  },
+  "WR-045": {
+    "title": "Provisioning, enrollment and signing grants",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-013",
+      "TX-018",
+      "TX-020",
+      "TX-023",
+      "TX-024",
+      "TX-027"
+    ],
+    "responsibility": "Seal the provisioning outcome and exact binding without recording bearer material. Validate owner, device and credential relationships before making the restored directory available.",
+    "owners": [
+      "provisioning/journal#commit",
+      "provisioning/journal#issue",
+      "provisioning/journal#append",
+      "enrollment/journal#commit",
+      "peer_credentials/bindings#Bindings::insert",
+      "provisioning/resources#Directory::install",
+      "enrollment/installed#complete"
+    ],
+    "readers": [
+      "provisioning/journal#fold",
+      "provisioning/journal#replay",
+      "provisioning/journal#grants",
+      "enrollment/journal#Replay::fold",
+      "peer_credentials/bindings#Bindings::validate_with",
+      "peer_credentials/signing#attach_issued",
+      "provisioning/resources/bootstrap#Directory::bootstrap",
+      "enrollment/journal#bootstrap",
+      "provisioning/resources#Directory::enrollment"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_PROVISIONING"
+  },
+  "WR-046": {
+    "title": "Record mutation decisions",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Preserve the original record mutation, authority, revision and outcome. Rebuild record visibility and enforce tombstones on replay. Recover the sealed installation policy before admission. An unchanged effective policy writes nothing.",
+    "owners": [
+      "records/mutations/journal#stage",
+      "records/mutations/journal#Records::install",
+      "records/retention/policy#Journal::configure"
+    ],
+    "readers": [
+      "records/mutations/journal#Records::fold",
+      "records/mutations/journal#original",
+      "records/mutations/journal#event",
+      "records/retention/policy#Journal::fold",
+      "records/retention/policy#Journal::current"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_RECORD"
+  },
+  "WR-047": {
+    "title": "Explicit history source grants",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-013",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Group each source notice with its original sharing decision. Validate the exact content and appearance tuple before disclosing history.",
+    "owners": [
+      "membership/journal/events#facts",
+      "membership/journal/command#stage"
+    ],
+    "readers": [
+      "membership/journal#Index::recover",
+      "membership/journal#shared",
+      "membership/journal/events#check_history_source_entry",
+      "membership/journal/events#event"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_HISTORY_SOURCE"
+  },
+  "WR-048": {
+    "title": "Delegated task decisions and events",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-014",
+      "TX-016",
+      "TX-020",
+      "TX-021",
+      "TX-025",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Commit a delegated effect and its ordered task events with the enclosing decision. Replay validates the parent, lifecycle and linked message evidence before publishing task state.",
+    "owners": [
+      "tasks/effects/journal#stage_at",
+      "tasks/effects/journal#PendingEffect::commit",
+      "tasks/effects/journal#PendingEffect::fact"
+    ],
+    "readers": [
+      "tasks/effects/journal#EffectIndex::fold",
+      "tasks/effects/journal/read#EffectIndex::page",
+      "tasks/effects/journal/read#EffectIndex::load"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_TASK_EFFECT"
+  },
+  "WR-049": {
+    "title": "Record object custody and availability",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Bind staged content to an immutable record identity. Verify the files on startup and rebuild pending work and availability from the journal.",
+    "owners": [
+      "records/objects/write#create",
+      "records/objects/write#stage",
+      "records/objects/write#Vault::apply"
+    ],
+    "readers": [
+      "records/objects/write#Vault::fold",
+      "records/objects/write#Vault::check_files",
+      "D/session_journal#record_snapshot_page"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_RECORD_OBJECT"
+  },
+  "WR-050": {
+    "title": "Physical handoff attempt progress",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-009",
+      "TX-010",
+      "TX-011",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Reserve one physical attempt and publish progress only after the corresponding append. Recover the original attempt, effective media revision and pending obligations.",
+    "owners": [
+      "runtime_membership/topology/attempts#stage",
+      "runtime_membership/topology/attempts#Pending::commit_with_issue"
+    ],
+    "readers": [
+      "runtime_membership/topology/attempts#restore",
+      "runtime_membership/topology/attempts#project",
+      "runtime_membership/topology/attempts/media#latest",
+      "events/movement_inbox#topology"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_NATIVE_ATTEMPT"
+  },
+  "WR-051": {
+    "title": "Message provider jobs and observations",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-014",
+      "TX-015",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Bind job transitions and early provider results to the original addressed message. Verify the job and current route before provider work.",
+    "owners": [
+      "messages/journal/providers#stage",
+      "messages/journal/providers/early#admit",
+      "messages/journal/providers#Routes::install"
+    ],
+    "readers": [
+      "messages/journal/providers#Routes::fold",
+      "messages/journal/providers/early#EarlyFinals::fold",
+      "messages/journal/providers#message_jobs"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_PROVIDER_JOB"
+  },
+  "WR-052": {
+    "title": "Task reply assignment and consumption",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-014",
+      "TX-020",
+      "TX-021",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Record assignment or consumption against the exact message and task. Replay preserves the original reply before exposing pending work.",
+    "owners": [
+      "messages/journal/task#assign_reply",
+      "messages/journal/task#Reply::fact",
+      "messages/journal/task#Replies::install"
+    ],
+    "readers": [
+      "messages/journal/task#Replies::fold",
+      "messages/journal/task#reply_lookup",
+      "messages/journal/task#reply_list"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_TASK_REPLY"
+  },
+  "WR-053": {
+    "title": "Task grants and revocations",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-020",
+      "TX-023",
+      "TX-026",
+      "TX-027"
+    ],
+    "responsibility": "Publish a grant or its revocation with the exact task scope. Restore the current binding before delegated work can run.",
+    "owners": [
+      "tasks/grants/journal#stage",
+      "tasks/grants/journal#Index::install"
+    ],
+    "readers": [
+      "tasks/grants/journal#Index::fold",
+      "tasks/grants/journal#Index::binding",
+      "tasks/grants/journal#Index::original"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_TASK_GRANT"
+  },
+  "WR-054": {
+    "title": "Protected native parent custody",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-005",
+      "TX-007",
+      "TX-009",
+      "TX-010",
+      "TX-018",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Record the private object reference separately from the parent commitment. Verify scope and content during recovery and backup, including replacement confirmations and uncertain setup.",
+    "owners": [
+      "protected_sdp/parent#Object::stage",
+      "protected_sdp/parent#Pending::prepare",
+      "protected_sdp/parent#commit",
+      "protected_sdp/parent#Pending::publish"
+    ],
+    "readers": [
+      "protected_sdp/parent#recover",
+      "protected_sdp/parent#Index::read",
+      "protected_sdp/inventory#Vault::copy_snapshot"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_PROTECTED_PARENT"
+  },
+  "WR-055": {
+    "title": "Private consultation and return execution",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-010",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Hold the selected plan and physical phase in Rust. Address progress only to its original issuer and merge the signed journal position with the causal history.",
+    "owners": [
+      "transitions/private_execution#stage",
+      "transitions/private_execution#commit_if",
+      "transitions/private_execution#State::publish"
+    ],
+    "readers": [
+      "transitions/private_execution#Index::restore",
+      "transitions/private_execution#project",
+      "transitions/private_execution#events",
+      "transitions/private_execution/readers#register"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_PRIVATE_CONSULTATION"
+  },
+  "WR-056": {
+    "title": "Native handoff admission and decisions",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-010",
+      "TX-011",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Reserve the logical identity, authorize the handoff and settle a decision against its recorded basis. Reconstruct original IDs and current issuer progress before reading snapshots.",
+    "owners": [
+      "runtime_membership/topology/attempts/control#admit",
+      "runtime_membership/topology/attempts/control#Pending::commit",
+      "runtime_membership/topology/attempts/control#settle"
+    ],
+    "readers": [
+      "runtime_membership/topology/attempts/control#State::replay",
+      "runtime_membership/topology/attempts/control#Original::row",
+      "runtime_membership/topology/attempts/control#snapshot_ids"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_NATIVE_CONTROL"
+  },
+  "WR-057": {
+    "title": "Native session commands and observations",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-003",
+      "TX-004",
+      "TX-005",
+      "TX-006",
+      "TX-007",
+      "TX-008",
+      "TX-009",
+      "TX-018",
+      "TX-019",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Apply the exact native command and observed stream to its original session generation. Recover committed command identities and stream deadlines.",
+    "owners": [
+      "transitions/native_command#commit"
+    ],
+    "readers": [
+      "transitions/native_command#replay_into",
+      "transitions/native_command#recover",
+      "transitions/native_command#capture",
+      "D/movement/history#History::required",
+      "D/movement/history#History::verify"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_NATIVE_COMMAND"
+  },
+  "WR-058": {
+    "title": "Provider effects and reconciliation",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-004",
+      "TX-018",
+      "TX-020",
+      "TX-022",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Seal the provider request before dispatch. Reconcile uncertain outcomes against the same resource and operation.",
+    "owners": [
+      "transitions/provider_sessions/journal#commit",
+      "transitions/provider_sessions/journal#issue"
+    ],
+    "readers": [
+      "transitions/provider_sessions/journal#recover",
+      "transitions/provider_sessions/journal#pending"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_PROVIDER_EFFECT"
+  },
+  "WR-059": {
+    "title": "Local grants, consent and claim limits",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-013",
+      "TX-018",
+      "TX-020",
+      "TX-023",
+      "TX-024",
+      "TX-027"
+    ],
+    "responsibility": "Restore sealed grant metadata, consent and bounded enrollment failures. Recheck live parent authority without journaling bearer material.",
+    "owners": [
+      "identity/grants#commit",
+      "identity/grants#local_issue",
+      "identity/grants#local_revoke",
+      "identity/grants#failed_attempt",
+      "identity/grants#revoke_bootstrap"
+    ],
+    "readers": [
+      "identity/grants#recover",
+      "identity/grants#find",
+      "identity/grants#owner",
+      "identity/grants#require_bootstrap_live",
+      "identity/grants#Credentials::withdrawn"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_CREDENTIAL_GRANT"
+  },
+  "WR-060": {
+    "title": "Connection preparation and receipt",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-005",
+      "TX-006",
+      "TX-007",
+      "TX-009",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Attach prepared sources and the replay receipt to the same group as the protected parent. Recover only validated parent references.",
+    "owners": [
+      "connection_control/preparation#stage"
+    ],
+    "readers": [
+      "connection_control/preparation#recover",
+      "connection_control/preparation#original"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_CONNECTION_PREPARATION"
+  },
+  "WR-061": {
+    "title": "Provider release and cleanup",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-004",
+      "TX-012",
+      "TX-018",
+      "TX-020",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Preserve unconfirmed release attempts through recovery. Clear custody only on the matching provider outcome.",
+    "owners": [
+      "runtime_membership/releases#commit_provider_release"
+    ],
+    "readers": [
+      "runtime_membership/releases#recover",
+      "runtime_membership/releases#merge"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_RELEASE_CUSTODY"
+  },
+  "WR-062": {
+    "title": "Assistant lifecycle and provider custody",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-003",
+      "TX-004",
+      "TX-012",
+      "TX-018",
+      "TX-020",
+      "TX-022",
+      "TX-025",
+      "TX-027"
+    ],
+    "responsibility": "Recover the current assistant reservation and provider observations. Retain unresolved work until its matching completion.",
+    "owners": [
+      "assistant_lifecycle#append",
+      "assistant_lifecycle#prepare"
+    ],
+    "readers": [
+      "assistant_lifecycle#recover",
+      "assistant_lifecycle#find",
+      "assistant_lifecycle#reserved"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_ASSISTANT_LIFECYCLE"
+  },
+  "WR-063": {
+    "title": "Per-target native data delivery",
+    "storage": "Rust and facts",
+    "transactions": [
+      "TX-006",
+      "TX-014",
+      "TX-015",
+      "TX-018",
+      "TX-020",
+      "TX-021",
+      "TX-022",
+      "TX-027"
+    ],
+    "responsibility": "Reserve each eligible target against the original message. Accept only a matching result and retain unanswered reservations for reconciliation after restart.",
+    "owners": [
+      "transitions/native_command/writes#commit",
+      "transitions/native_command/writes#observe"
+    ],
+    "readers": [
+      "transitions/native_command/writes#replay_write",
+      "transitions/native_command/writes#recover",
+      "transitions/native_command/writes#event"
+    ],
+    "tables": [],
+    "subject": "SUBJECT_NATIVE_DATA_WRITE"
   }
 }

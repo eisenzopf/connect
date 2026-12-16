@@ -10,6 +10,7 @@ mod publication;
 /// without advancing the stream revision if no port needed replacement.
 #[derive(Clone, Default)]
 pub(super) struct ControlState {
+    pub(super) ice: Option<String>,
     pub(super) capture: Option<Arc<Capture>>,
     pub(super) held: Option<Weak<OfferAudience>>,
     pub(super) selector: Option<Arc<str>>,
@@ -69,7 +70,7 @@ impl PreparedControl {
         let audience = Arc::downgrade(self.audience());
         {
             let mut control = active.control.lock().map_err(|_| Error::storage())?;
-            if control.held.is_some() {
+            if control.ice.is_some() || control.held.is_some() {
                 return Err(Error::new(
                     "conflict",
                     "An earlier control still owns this connection",

@@ -155,7 +155,7 @@ pub(crate) fn same_assurance(a: &IdentityAssurance, b: &IdentityAssurance) -> bo
     }
 }
 
-fn validated(
+pub(crate) fn validated(
     metadata: &connect_store::CredentialMetadata,
 ) -> std::result::Result<ValidatedBearer, BearerAuthError> {
     let issued_at = std::time::UNIX_EPOCH
@@ -173,9 +173,12 @@ impl StoreValidator {
         token: String,
     ) -> std::result::Result<crate::StoreCredentialBinding, BearerAuthError> {
         tokio::task::spawn_blocking(move || {
-            let metadata = store.authenticate_metadata(&token).map_err(auth_error)?;
+            let (metadata, admission) = store.admit_http_credential(&token).map_err(auth_error)?;
             let credential = validated(&metadata)?;
-            crate::StoreCredentialBinding::from_metadata(&metadata, &credential).map_err(auth_error)
+            let mut binding = crate::StoreCredentialBinding::from_metadata(&metadata, &credential)
+                .map_err(auth_error)?;
+            binding.http = admission;
+            Ok(binding)
         })
         .await
         .map_err(|_| BearerAuthError::Unavailable("storage".into()))?

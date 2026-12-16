@@ -1,0 +1,475 @@
+//! Subject 40 owns the request, subject 39 only the worker evidence. A
+//! return's initial target belongs to its admission, so neither can survive
+//! alone. Both replay and the admitting writer derive the same initial state.
+use super::*;
+use crate::runtime_membership::topology::attempts::control::{self, Parent};
+use connect_protocol::transitions::{
+    EffectState, IdempotencyMode, OperationEffect, TransitionIntent, TransitionRequest,
+};
+use std::sync::RwLockWriteGuard;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Return {
+    pub(crate) target: Target,
+    pub(crate) credential: String,
+}
+
+pub(crate) fn bind_return(
+    store: &Store,
+    c: &Connection,
+    r: &TransitionRequest,
+    actor: &crate::Actor,
+    p: &Progress,
+) -> Result<Option<Return>> {
+    let TransitionIntent::ConsultReturn {
+        consultation_record_id,
+        ..
+    } = &r.intent
+    else {
+        return Ok(None);
+    };
+    let context = crate::transitions::native_returns::target(c, store, consultation_record_id)?;
+    if context.conversation != r.conversation_id
+        || context.session != r.session_id
+        || r.connection_id.as_ref() != Some(&context.primary)
+    {
+        return Err(Error::forbidden());
+    }
+    let target = Target {
+        source: consultation_record_id.clone(),
+        context: crate::provisioning::canonical_json(&context.selection)?,
+        audience: crate::provisioning::canonical_json(&context.audience)?,
+    };
+    // The candidate is not a database row. Supply only the exact original
+    // being admitted, preserving the same media lineage checks as the
+    // historical adapter without publishing uncommitted authority.
+    let sql = concat!(
+        "WITH operations(record_id,command_type,state,digest,owner_id,connection_id,conversation_id,session_id)
+        AS (SELECT ?1,'session.consult.return','accepted',?5,?8,?9,?10,?11) ",
+        include_str!("return.sql")
+    );
+    let valid: bool = c
+        .query_row(
+            sql,
+            params![
+                p.record,
+                target.source,
+                actor.credential_id,
+                store.runtime_epoch(),
+                p.original_digest,
+                target.context,
+                target.audience,
+                p.issuer,
+                context.primary,
+                p.conversation,
+                p.session
+            ],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if !valid {
+        return Err(Error::forbidden());
+    }
+    store
+        .authority_writer_boundary
+        .stage_handoff_attempt(&p.session, &p.record, true, None)?;
+    Ok(Some(Return {
+        target,
+        credential: actor.credential_id.clone(),
+    }))
+}
+
+fn origin_for(parent: &Parent) -> Origin {
+    let (tenant, actor, room) = parent.scope;
+    let p = &parent.progress;
+    Origin {
+        tenant,
+        actor,
+        room,
+        id: p.record.clone(),
+        hash: p.original_digest.clone(),
+        restore: p.command == "session.consult.return",
+        session: p.session.clone(),
+    }
+}
+
+fn seed(parent: &Parent, returning: &Return) -> Evidence {
+    Evidence {
+        origin: origin_for(parent),
+        version: 1,
+        at: parent.created,
+        change: Change::Return {
+            target: returning.target.clone(),
+            credential: returning.credential.clone(),
+            runtime: parent.admission.runtime.clone(),
+        },
+        ordinary_anchor: 0,
+        progress: None,
+        media: Vec::new(),
+    }
+}
+
+pub(crate) struct Prepared<'a> {
+    state: RwLockWriteGuard<'a, State>,
+    next: Arc<Attempt>,
+}
+impl Prepared<'_> {
+    pub(crate) fn publish(mut self) {
+        self.state.publish(self.next);
+    }
+}
+
+pub(crate) fn prepare_parent<'a>(
+    owner: &'a InstallationOwnership,
+    parent: &Parent,
+) -> Result<Option<Prepared<'a>>> {
+    let Some(returning) = &parent.admission.returning else {
+        return Ok(None);
+    };
+    let index = owner.private_executions.get().ok_or_else(Error::storage)?;
+    let state = index.0.write().map_err(err)?;
+    let next = Arc::new(state.next(&seed(parent, returning))?);
+    Ok(Some(Prepared { state, next }))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Physical {
+    pub(crate) steps: u64,
+    pub(crate) spent: bool,
+}
+impl Attempt {
+    fn physical(&self) -> Physical {
+        Physical {
+            steps: self.events.len() as u64,
+            spent: self.started || self.uncertain,
+        }
+    }
+}
+impl Replay {
+    pub(crate) fn physical(&self, id: &str) -> Option<Physical> {
+        combine(
+            self.0.records.get(id).map(|a| a.physical()),
+            self.0.providers.get(id).map(Arc::as_ref),
+            self.0.sip.spent(id),
+        )
+    }
+    pub(crate) fn restore_parent(&mut self, c: &Connection, parent: &Parent) -> Result<()> {
+        let Some(r) = &parent.admission.returning else {
+            return Ok(());
+        };
+        let original = self
+            .0
+            .records
+            .get(&r.target.source)
+            .ok_or_else(Error::storage)?;
+        let o = &original.origin;
+        if !original.started
+            || original.applied.is_none()
+            || o.restore
+            || o.session != parent.progress.session
+            || (o.tenant, o.room) != (parent.scope.0, parent.scope.2)
+            || original.runtime != parent.admission.runtime
+            || !credential(c, &r.credential, &parent.progress.issuer)?
+            || parent.admission.members.get(&parent.progress.participant)
+                != Some(&(parent.progress.issuer.clone(), parent.progress.epoch))
+        {
+            return Err(Error::storage());
+        }
+        let next = self.0.next(&seed(parent, r))?;
+        self.0.publish(Arc::new(next));
+        Ok(())
+    }
+}
+
+pub(super) fn credential(c: &Connection, id: &str, issuer: &str) -> Result<bool> {
+    Ok(crate::identity::grants::owner(c, id)?.as_deref() == Some(issuer))
+}
+
+fn find(c: &Connection, id: &str) -> Result<Option<Arc<Attempt>>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    let Some(index) = owner.private_executions.get() else {
+        return Ok(None);
+    };
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    let s = index.0.read().map_err(err)?;
+    Ok(s.staged
+        .as_ref()
+        .filter(|(thread, a)| *thread == std::thread::current().id() && a.origin.id == id)
+        .map(|(_, a)| a)
+        .or_else(|| s.records.get(id))
+        .cloned())
+}
+pub(crate) fn physical(c: &Connection, id: &str) -> Result<Option<Physical>> {
+    Ok(combine(
+        find(c, id)?.map(|a| a.physical()),
+        provider::find(c, id)?.as_deref(),
+        sip::outstanding(c, id)?,
+    ))
+}
+fn combine(
+    attempt: Option<Physical>,
+    provider: Option<&provider::Provider>,
+    sip_spent: bool,
+) -> Option<Physical> {
+    let attempt = if sip_spent {
+        Some(Physical {
+            spent: true,
+            steps: attempt.map_or(0, |a| a.steps),
+        })
+    } else {
+        attempt
+    };
+    let Some(v) = provider else { return attempt };
+    let mut p = attempt.unwrap_or(Physical {
+        steps: 0,
+        spent: false,
+    });
+    p.steps += v.events.len() as u64;
+    p.spent |= v.spent();
+    Some(p)
+}
+
+/// Project the holder of the only legitimate submission privilege. A
+/// settled or uncertain worker cannot use the historical lease for new IO.
+pub(crate) fn hydrate(
+    c: &Connection,
+    row: &mut crate::transitions::rows::Saved,
+) -> Result<Vec<(u64, String)>> {
+    let record = &mut row.record;
+    let mut events = Vec::new();
+    if let Some(provider) = provider::find(c, &record.record_id)? {
+        row.native_provider = true;
+        events.extend(provider.events.iter().cloned());
+        record.revision = record
+            .revision
+            .checked_add(events.len() as u64)
+            .ok_or_else(Error::storage)?;
+        record.updated_at = record.updated_at.max(provider.updated);
+        if record.state == OperationState::Accepted {
+            record.state = provider.state()
+        }
+    }
+    let Some(a) = find(c, &record.record_id)? else {
+        return Ok(events);
+    };
+    if a.origin.hash != row.digest
+        || a.origin.session != record.session_id.as_deref().unwrap_or_default()
+        || a.origin.restore != (record.command_type == "session.consult.return")
+    {
+        return Err(Error::storage());
+    }
+    record.updated_at = record.updated_at.max(a.at);
+    record.revision = record
+        .revision
+        .checked_add(a.events.len() as u64)
+        .filter(|v| *v < 9_007_199_254_740_991)
+        .ok_or_else(Error::storage)?;
+    row.native_return = a.origin.restore;
+    row.native_consultation = !a.origin.restore && a.plan.is_some();
+    if let Some(p) = &a.plan {
+        if matches!(
+            record.state,
+            OperationState::Accepted | OperationState::Preparing
+        ) {
+            if a.uncertain || a.failure.is_some() {
+                record.state = OperationState::Unknown;
+                record.problem = a.failure.as_ref().map(|reason| {
+                    serde_json::json!({
+                    "code":"native-consultation-interrupted","reason":reason})
+                });
+            } else {
+                record.state = OperationState::Preparing;
+                row.worker = Some(p.attempt.clone());
+                row.lease_until = Some(p.until);
+                row.runtime = Some(p.worker.clone());
+            }
+        }
+        row.generation = 1;
+        let state = if a.applied.is_some() {
+            EffectState::Confirmed
+        } else if !a.started && (record.state.terminal() || record.state == OperationState::Unknown)
+        {
+            EffectState::Cancelled
+        } else if !a.started {
+            EffectState::Prepared
+        } else if record.state == OperationState::Unknown {
+            EffectState::Unknown
+        } else {
+            EffectState::Submitting
+        };
+        record.effects.push(OperationEffect {
+            id: p.effect.clone(),
+            provider: (if a.origin.restore {
+                "native-consultation-return"
+            } else {
+                "native-consultation"
+            })
+            .into(),
+            correlation_key: record.record_id.clone(),
+            idempotency: IdempotencyMode::None,
+            state,
+            attempt: u64::from(a.started),
+            compensates_effect_id: None,
+            submission_generation: u64::from(a.started),
+        });
+    }
+    for (revision, id) in &a.events {
+        events.push((u64::try_from(*revision).map_err(err)?, id.clone()))
+    }
+    Ok(events)
+}
+
+pub(super) fn validate(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
+    let p = &parent.progress;
+    let prior = parent.revision + previous.map_or(0, |a| a.events.len() as u64);
+    if !matches!(
+        p.command.as_str(),
+        "session.consult" | "session.consult.return"
+    ) || p.state.terminal()
+        || origin_for(parent) != e.origin
+        || !matches!(p.state, OperationState::Accepted | OperationState::Unknown)
+        || (p.state == OperationState::Unknown
+            && !matches!(
+                &e.change,
+                Change::Applied(_) | Change::Failure(_) | Change::Decoded
+            ))
+        || matches!(&e.change, Change::Return { .. })
+        || matches!(&e.change,Change::Prepare{runtime,expires,plan,..} if runtime!=&parent.admission.runtime || plan.until>*expires || plan.until>parent.admission.expires)
+        || matches!(&e.change,Change::Restore(plan) if plan.until>parent.admission.expires)
+    {
+        return Err(Error::storage());
+    }
+    dispatch(parent, e, previous)?;
+    let next = e.progress.as_ref().ok_or_else(Error::storage)?;
+    if next.state != basis(parent, previous, &e.change)?.state
+        || next.record != p.record
+        || next.command != p.command
+        || next.issuer != p.issuer
+        || next.epoch != p.epoch
+        || next.participant != p.participant
+        || next.conversation != p.conversation
+        || next.operation != p.operation
+        || next.previous != prior
+        || e.ordinary_anchor != next.revision as i64
+    {
+        return Err(Error::storage());
+    }
+    Ok(())
+}
+
+pub(super) fn basis(
+    parent: &Parent,
+    previous: Option<&Attempt>,
+    change: &Change,
+) -> Result<Progress> {
+    let mut p = parent.progress.clone();
+    p.previous = parent.revision + previous.map_or(0, |a| a.events.len() as u64);
+    p.revision = p.previous.checked_add(1).ok_or_else(Error::storage)?;
+    p.state = if matches!(change, Change::Failure(_) | Change::Uncertain)
+        || p.state == OperationState::Unknown
+        || previous.is_some_and(|a| a.uncertain || a.failure.is_some())
+    {
+        OperationState::Unknown
+    } else {
+        OperationState::Preparing
+    };
+    Ok(p)
+}
+
+pub(super) fn original(c: &Connection, id: &str) -> Result<Option<Parent>> {
+    control::parent(c, id)
+}
+pub(super) fn origin(parent: &Parent) -> Origin {
+    origin_for(parent)
+}
+
+/// Replay selects the same row from immutable evidence. No operation row,
+/// label, or uncertainty observation may grant a second publication.
+fn dispatch(parent: &Parent, e: &Evidence, previous: Option<&Attempt>) -> Result<()> {
+    use crate::transitions::handoff_control::chart::select;
+    use connect_orchestration::typed::connection_selection::{
+        Event, GuardValues, SessionConsultation as Floor,
+    };
+    let mut grant = GuardValues {
+        event_custody_matches_fact_custody: origin_for(parent) == e.origin,
+        event_now: Some(e.at.try_into().map_err(err)?),
+        ..GuardValues::default()
+    };
+    match &e.change {
+        Change::Prepare { .. } => {
+            grant.event_applied_witness = parent.revision > 0 && previous.is_none();
+            select(
+                Floor::Reserving,
+                Event::ConsultReserved,
+                grant,
+                &["adapter.preparePrivateLeg"],
+            )?;
+        }
+        Change::Begin if !e.origin.restore => {
+            let plan = previous
+                .and_then(|a| a.plan.as_ref())
+                .ok_or_else(Error::storage)?;
+            grant.fact_prepare_deadline = Some(plan.until.try_into().map_err(err)?);
+            grant.event_binding_matches_fact_binding =
+                plan.digest == hex::encode(Sha256::digest(plan.plan.as_bytes()));
+            grant.fact_private_scope = previous.is_some_and(|a| {
+                a.origin == e.origin && !a.started && a.runtime == parent.admission.runtime
+            });
+            select(
+                Floor::Preparing,
+                Event::ConsultPrepared,
+                grant,
+                &["core.publishPrivateGraph"],
+            )?;
+        }
+        Change::Uncertain => {
+            if e.origin.restore {
+                select(
+                    Floor::Restoring,
+                    Event::ReturnUnknown,
+                    grant,
+                    &["executor.reconcileOriginalCut"],
+                )?;
+            } else {
+                select(
+                    Floor::Publishing,
+                    Event::ConsultUnknown,
+                    grant,
+                    &["executor.reconcileOriginalCut"],
+                )?;
+            }
+        }
+        Change::Applied(v) => {
+            grant.event_applied_witness = previous
+                .is_some_and(|a| a.started && a.applied.is_none() && a.origin == e.origin)
+                && json(v)?.is_object();
+            if e.origin.restore {
+                select(
+                    Floor::Restoring,
+                    Event::ReturnApplied,
+                    grant,
+                    &["adapter.joinPrivateCandidate", "journal.recordReturn"],
+                )?;
+            } else {
+                let state = if previous.is_some_and(|a| a.uncertain) {
+                    Floor::Uncertain
+                } else {
+                    Floor::Publishing
+                };
+                select(
+                    state,
+                    Event::ConsultApplied,
+                    grant,
+                    &["journal.recordConsult"],
+                )?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}

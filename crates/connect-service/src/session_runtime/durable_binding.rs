@@ -67,6 +67,13 @@ pub(crate) trait JournalWriter: Send + Sync + 'static {
         tx: &mut durable::Tx<'_>,
         entries: &[RuntimeJournalEntry],
     ) -> durable::Result<()>;
+    fn append_end_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        entry: RuntimeJournalEntry,
+    ) -> durable::Result<()> {
+        self.append_in(tx, &[entry])
+    }
     /// Held from before the job is queued until its commit or rollback is
     /// reported, so the Store's in-process facts see the append.
     fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError>;
@@ -113,6 +120,13 @@ impl JournalWriter for connect_store::Store {
         entries: &[RuntimeJournalEntry],
     ) -> durable::Result<()> {
         tx.append_transition_journal(entries)
+    }
+    fn append_end_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        entry: RuntimeJournalEntry,
+    ) -> durable::Result<()> {
+        self.append_runtime_end(tx, entry)
     }
     fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
         self.runtime_journal_unit()

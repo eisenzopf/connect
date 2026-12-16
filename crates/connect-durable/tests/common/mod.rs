@@ -63,8 +63,35 @@ pub fn fixture_before_invitations(db: &rusqlite::Connection) {
     .expect("build v10 fixture");
 }
 
+pub fn fixture_before_directory(db: &rusqlite::Connection) {
+    let ddl = include_str!("../../migrations/001_durable.sql");
+    let (_, tail) = ddl.split_once("-- membership.rs.").unwrap();
+    let (tables, _) = tail.split_once("-- operations.rs:").unwrap();
+    db.execute_batch(&format!("-- membership.rs.{tables}"))
+        .unwrap();
+    db.execute_batch(include_str!("../../migrations/011_session_invitees.sql"))
+        .unwrap();
+    assert_eq!(
+        db.execute("DELETE FROM durable_schema WHERE version=17", [])
+            .unwrap(),
+        1
+    );
+}
+
+pub fn invitation_facts(path: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=20",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
 /// Restore the two historical tables using their original definitions.
 pub fn fixture_before_receipt_indexes(db: &rusqlite::Connection) {
+    fixture_before_directory(db);
     let original = include_str!("../../migrations/013_session_journal.sql");
     for index in ["journal_subject", "journal_conversation", "journal_phases"] {
         db.execute_batch(&format!("DROP INDEX {index}")).unwrap();
@@ -155,6 +182,25 @@ pub struct Fixture {
     pub conversation: ConversationKey,
     pub session: SessionKey,
     pub blocks: [KeyBlock; 3],
+}
+
+/// Capture the actual cursor before a fresh installation's first operation.
+/// Verify the complete private prefix so an unexpected extra append cannot hide
+/// behind a dynamically measured baseline.
+pub async fn fixture_tip(d: &Durable, fx: Fixture) -> i64 {
+    let page = d.read(|r| r.session_recovery(0, 3)).await.unwrap().value;
+    assert_eq!(page.len(), 2);
+    for (entry, (seq, session)) in page.iter().zip([(1, None), (2, Some(fx.session.get()))]) {
+        let fact = &entry.fact;
+        assert_eq!(entry.seq, seq);
+        assert_eq!(fact.subject_kind, session_journal::SUBJECT_DIRECTORY);
+        assert_eq!(fact.tenant_k, fx.tenant.get());
+        assert_eq!(fact.conversation_k, Some(fx.conversation.get()));
+        assert_eq!(fact.session_k, session);
+        assert_eq!(fact.actor_k, 0);
+        assert!(fact.deliveries.is_empty());
+    }
+    page[1].seq
 }
 
 static NEXT_KEY: AtomicI64 = AtomicI64::new(1);

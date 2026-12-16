@@ -79,6 +79,8 @@ async fn finish_warm_invocation<'a>(
 ) -> rvoip_core::staged_streams::ControlResult<()> {
     use rvoip_core::staged_streams::direct_subscriptions::PublicVideoWarmInvocation;
     let cancel = root.handle.cancellation();
+    let mut events = crate::canonical_consultation::MovementWait::new(&runtime.media.store);
+    events.arm().map_err(|_| StreamControlError::Authority)?;
     loop {
         match attempt? {
             PublicVideoWarmInvocation::Complete | PublicVideoWarmInvocation::AlreadySubmitted => {
@@ -100,9 +102,10 @@ async fn finish_warm_invocation<'a>(
                     _=cancel.cancelled()=>return Err(StreamControlError::Cancelled),
                     _=retry.cancellation().cancelled()=>return Err(StreamControlError::Cancelled),
                     _=tokio::time::sleep_until(deadline)=>return Err(StreamControlError::Deadline),
-                    _=tokio::time::sleep_until(deadline.min(tokio::time::Instant::now()+std::time::Duration::from_millis(2)))=>{},
+                    _=events.changed(true)=>{},
                 }
-                attempt = retry.retry().await;
+                events.arm().map_err(|_| StreamControlError::Authority)?;
+                attempt = events.turn(retry.retry()).await;
             }
         }
     }
@@ -218,6 +221,7 @@ impl Runtime {
                 p.pre_cut_bridge_plan()?.clone()
             } else {
                 let (roles, plan) = super::super::projection::read(
+                    crate::canonical_consultation::MovementWait::new(&self.media.store),
                     &root.role_projection,
                     &self.stop,
                     until,
@@ -254,6 +258,8 @@ impl Runtime {
             // then refuses the fallible current target/reservation binding.
             // Retention is metadata only: public Cut success is still below.
             p.own_original_freeze_plan(root, &plan)?;
+            let mut freeze_events =
+                crate::canonical_consultation::MovementWait::new(&self.media.store);
             let (frontier, withdrawal) = if let Some(scope) = bridge_scope {
                 let until = until.min(scope.deadline());
                 let withdrawal = loop {
@@ -262,6 +268,7 @@ impl Runtime {
                         return Err(Error::forbidden());
                     }
                     let (roles, i) = super::super::projection::read(
+                        crate::canonical_consultation::MovementWait::new(&self.media.store),
                         &root.role_projection,
                         &self.stop,
                         until,
@@ -280,9 +287,14 @@ impl Runtime {
                         error
                     })?;
                     drop(roles);
-                    let attempt = self
-                        .core
-                        .try_anchor_staged_pre_cut_public_video_bridge_with_held(&plan, scope, &i)
+                    freeze_events.arm()?;
+                    let attempt = freeze_events
+                        .turn(
+                            self.core
+                                .try_anchor_staged_pre_cut_public_video_bridge_with_held(
+                                    &plan, scope, &i,
+                                ),
+                        )
                         .await;
                     drop(i);
                     match attempt {
@@ -300,7 +312,7 @@ impl Runtime {
                             terminal(root, "bridge-freeze-cutoff", "authority-busy");
                             return Err(Error::new("authority-busy", "Original bridge withdrawal admission cutoff elapsed"));
                         },
-                        _=tokio::time::sleep(Duration::from_millis(20))=>{},
+                        _=freeze_events.changed(true)=>{},
                     }
                 };
                 (withdrawal.frontier_owner().clone(), Some(withdrawal))
@@ -311,6 +323,7 @@ impl Runtime {
                         return Err(Error::forbidden());
                     }
                     let (roles, i) = super::super::projection::read(
+                        crate::canonical_consultation::MovementWait::new(&self.media.store),
                         &root.role_projection,
                         &self.stop,
                         until,
@@ -339,10 +352,13 @@ impl Runtime {
                             return Err(error);
                         }
                     };
-                    let attempt = self
-                        .core
-                        .try_anchor_staged_public_video_with_reservation(&plan, reserved, &i)
-                        .await;
+                    freeze_events.arm()?;
+                    let attempt =
+                        freeze_events
+                            .turn(self.core.try_anchor_staged_public_video_with_reservation(
+                                &plan, reserved, &i,
+                            ))
+                            .await;
                     drop(i);
                     match attempt {
                         Ok(Some(frontier)) => break frontier,
@@ -358,7 +374,7 @@ impl Runtime {
                         _=self.stop.cancelled()=>return Err(Error::forbidden()),
                         _=cancel.cancelled()=>return Err(Error::forbidden()),
                         _=tokio::time::sleep_until(until)=>return Err(Error::new("authority-busy","Original freeze admission cutoff elapsed")),
-                        _=tokio::time::sleep(Duration::from_millis(20))=>{},
+                        _=freeze_events.changed(true)=>{},
                     }
                 };
                 (frontier, None)
@@ -397,6 +413,7 @@ impl Runtime {
                 return Err(Error::forbidden());
             }
             let (roles, ()) = super::super::projection::read(
+                crate::canonical_consultation::MovementWait::new(&self.media.store),
                 &root.role_projection,
                 &self.stop,
                 until,
@@ -450,9 +467,11 @@ impl Runtime {
                 Error::forbidden()
             })?;
             for scope in warm.scopes() {
-                crate::canonical_consultation::retry_metadata(&self.stop, || async {
-                    started.policy.enroll_private_source(scope.source())
-                })
+                crate::canonical_consultation::retry_metadata(
+                    &self.media.store,
+                    &self.stop,
+                    || async { started.policy.enroll_private_source(scope.source()) },
+                )
                 .await?;
             }
             tracing::debug!(target:"connect_service::canonical_replacement",
@@ -548,7 +567,7 @@ impl Runtime {
                 #[cfg(feature = "test-support")]
                 let seal_probe = self.start_incumbent_writer_probe(root).await?;
                 let mut first_deferral = true;
-                super::final_seal::finish(&self.stop, &cancel, root.deadline, || {
+                super::final_seal::finish(crate::canonical_consultation::MovementWait::new(&self.media.store),&self.stop, &cancel, root.deadline, || {
                     let note_first = std::mem::take(&mut first_deferral);
                     #[cfg(feature = "test-support")]
                     let seal_probe = seal_probe.as_ref();
@@ -557,7 +576,7 @@ impl Runtime {
                     async move {
                         let (roles, authority) = tokio::select! { biased;
                             _ = cancel.cancelled() => return Err(Error::forbidden()),
-                            read = super::super::projection::read(
+                            read = super::super::projection::read(crate::canonical_consultation::MovementWait::new(&self.media.store),
                                 &root.role_projection, &self.stop, root.deadline,
                                 || self.continuation_read_once(root, started, Phase::FreezeVideo(plan.clone())),
                             ) => read?,

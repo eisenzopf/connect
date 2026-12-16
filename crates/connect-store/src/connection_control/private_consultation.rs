@@ -146,11 +146,23 @@ impl Store {
                 "Native private preparation currently requires two private Participants",
             ));
         }
-        let (owner,endpoint_revision,device):(String,u64,String) = tx.query_row("SELECT e.identity_id,e.revision,e.device_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.transport IN ('quic','webtransport') AND e.verification_state='verified'",[endpoint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let (owner, endpoint_revision, device): (String, u64, String) = if let Some(e) =
+            crate::operations::application::installed(&tx)
+                .map(|o| o.resources.endpoint(endpoint))
+                .transpose()?
+                .flatten()
+        {
+            if !e.verified() || !matches!(e.transport.as_str(), "quic" | "webtransport") {
+                return Err(Error::forbidden());
+            }
+            (e.device.identity, e.revision, e.device.spec.id)
+        } else {
+            tx.query_row("SELECT e.identity_id,e.revision,e.device_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.transport IN ('quic','webtransport') AND e.verification_state='verified'",[endpoint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
+        };
         let target = crate::audience::member(&tx, &owner, &intent.conversation_id, true)?;
         let primary_pid: String = tx
             .query_row(
-                "SELECT participant_id FROM connections WHERE id=?1",
+                "SELECT participant_id FROM current_native_connections WHERE id=?1",
                 [primary],
                 |r| r.get(0),
             )
@@ -166,7 +178,7 @@ impl Store {
         }
         let mut audience = Vec::new();
         for pid in private_participants {
-            let row: (String,String,u64) = tx.query_row("SELECT identity_id,participant_id,membership_epoch FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record_id(),pid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
+            let row: (String,String,u64) = tx.query_row("SELECT identity_id,participant_id,membership_epoch FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2",params![origin.record_id(),pid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
             audience.push(row);
         }
         audience.sort();
@@ -174,7 +186,7 @@ impl Store {
             &serde_json::to_value(&intent).map_err(|_| Error::storage())?,
         )?;
         let audience = serde_json::to_string(&audience).map_err(|_| Error::storage())?;
-        let old: Option<(String,String,String,String,String,String,String,String)> = crate::authority_facts::row(&tx, "SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM native_consultation_legs WHERE connection_id=?1", rusqlite::params![&intent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
+        let old: Option<(String,String,String,String,String,String,String,String)> = crate::authority_facts::row(&tx, "SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM issued_native_consultation_legs WHERE connection_id=?1", rusqlite::params![&intent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
         let expected = (
             origin.record.clone(),
             origin.credential.clone(),
@@ -191,7 +203,7 @@ impl Store {
                 return Err(conflict());
             }
         } else {
-            let unclaimed:bool=tx.query_row("SELECT state='accepted' AND lease_owner IS NULL AND NOT EXISTS(SELECT 1 FROM operation_effects WHERE operation_record_id=?1) FROM operations WHERE record_id=?1",[origin.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let unclaimed:bool=tx.query_row("SELECT state='accepted' AND lease_owner IS NULL AND NOT EXISTS(SELECT 1 FROM issued_consultation_effects WHERE operation_record_id=?1) FROM private_execution_operations WHERE record_id=?1",[origin.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
             if !unclaimed {
                 return Err(conflict());
             }
@@ -208,13 +220,37 @@ impl Store {
             }
             let exists: bool = tx
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1) OR EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?2)",
+                    "SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1) OR EXISTS(SELECT 1 FROM consultation_candidate_bindings WHERE operation_record_id=?2)",
                     params![intent.connection_id,origin.record_id()],
                     |r| r.get(0),
                 )
                 .map_err(|_| Error::storage())?;
             if exists {
                 return Err(conflict());
+            }
+            if crate::runtime_membership::topology::attempts::control::admission(
+                &tx,
+                origin.record_id(),
+            )?
+            .is_some()
+            {
+                use crate::transitions::private_execution::links::{self, Candidate, Link};
+                let leg = Candidate {
+                    connection: intent.connection_id.clone(),
+                    tenant: None,
+                    credential: expected.1,
+                    primary: expected.7,
+                    endpoint: expected.4,
+                    revision: endpoint_revision,
+                    device,
+                    participant: target.participant_id,
+                    epoch: target.membership_epoch,
+                    audience: expected.6,
+                    offer: Some(expected.5),
+                    sip_policy: None,
+                };
+                let pending = links::stage(self, &tx, origin.record_id(), Link::Candidate(leg))?;
+                return links::commit(tx, Some(pending));
             }
             tx.execute(
                 "INSERT INTO native_consultation_legs VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
@@ -243,7 +279,7 @@ pub(crate) fn context(
     intent: &OfferIntent,
     endpoint: Option<&str>,
 ) -> Result<Option<Context>> {
-    let stored: Option<(String,String,String,String,String,String,String,String)> = crate::authority_facts::row(c, "SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM native_consultation_legs WHERE connection_id=?1", rusqlite::params![&intent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
+    let stored: Option<(String,String,String,String,String,String,String,String)> = crate::authority_facts::row(c, "SELECT operation_record_id,credential_id,original_digest,runtime_epoch,endpoint_id,offer_json,audience_json,primary_connection_id FROM issued_native_consultation_legs WHERE connection_id=?1", rusqlite::params![&intent.connection_id], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?)))?;
     let Some((record, credential, digest, runtime, saved_endpoint, offer, audience, _primary)) =
         stored
     else {
@@ -261,7 +297,15 @@ pub(crate) fn context(
     {
         return Err(Error::forbidden());
     }
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_legs n JOIN endpoints e ON e.id=n.endpoint_id AND e.revision=n.endpoint_revision AND e.device_id=n.device_id AND e.verification_state='verified' JOIN devices d ON d.id=n.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE n.connection_id=?1)",[&intent.connection_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact: bool = if let Some(e) = crate::operations::application::installed(c)
+        .map(|o| o.resources.endpoint(&saved_endpoint))
+        .transpose()?
+        .flatten()
+    {
+        e.verified() && c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs WHERE connection_id=?1 AND endpoint_revision=?2 AND device_id=?3)",params![intent.connection_id,e.revision,e.device.spec.id],|r|r.get(0)).map_err(|_|Error::storage())?
+    } else {
+        c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs n JOIN endpoints e ON e.id=n.endpoint_id AND e.revision=n.endpoint_revision AND e.device_id=n.device_id AND e.verification_state='verified' JOIN devices d ON d.id=n.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE n.connection_id=?1)",[&intent.connection_id],|r|r.get(0)).map_err(|_|Error::storage())?
+    };
     if !exact {
         return Err(Error::forbidden());
     }
@@ -328,9 +372,9 @@ pub(crate) fn registered_current(
     record: &str,
     purpose: Purpose,
 ) -> Result<Context> {
-    let handed_off:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
-    let restored:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_returns r JOIN operation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
-    let unavailable:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM private_provider_contexts p WHERE p.operation_record_id=?1 AND (p.closed_at IS NOT NULL OR ((p.uncertain=1 OR p.export_uncertain=1) AND p.delivered_at IS NULL)))",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let handed_off:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.applied_json IS NOT NULL AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let restored:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_native_returns r JOIN issued_consultation_effects e ON e.id=r.effect_id AND e.state='confirmed' WHERE r.consultation_record_id=?1 AND r.applied_json IS NOT NULL)",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let unavailable:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_private_provider_contexts p WHERE p.operation_record_id=?1 AND (p.closed_at IS NOT NULL OR ((p.uncertain=1 OR p.export_uncertain=1) AND p.delivered_at IS NULL)))",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
     if handed_off || restored || unavailable {
         return Err(Error::forbidden());
     }
@@ -341,7 +385,7 @@ pub(crate) fn registered_current(
         // Generic context lookup must retain the original native invitation's
         // Endpoint/Device binding, including before a physical floor exists.
         let (offer, endpoint): (String, String) = c.query_row(
-            "SELECT offer_json,endpoint_id FROM native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2",
+            "SELECT offer_json,endpoint_id FROM issued_native_consultation_legs WHERE connection_id=?1 AND operation_record_id=?2",
             params![candidate,record], |r|Ok((r.get(0)?,r.get(1)?)),
         ).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         let offer: OfferIntent = serde_json::from_str(&offer).map_err(|_| Error::storage())?;
@@ -375,7 +419,7 @@ pub(crate) fn registered_current(
     let mut expires_at = actor.expires_at.min(origin.request().expires_at);
     // A private signal needs actual captured application, not preparation or a
     // future route. Before sealing it still needs current original execution.
-    let selected:Option<String>=c.query_row("SELECT n.selection_json FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.started=1 AND n.applied_json IS NOT NULL",params![record,store.runtime_epoch()],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let selected:Option<String>=c.query_row("SELECT n.selection_json FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.started=1 AND n.applied_json IS NOT NULL",params![record,store.runtime_epoch()],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
     if matches!(purpose, Purpose::Signal | Purpose::CurrentMedia) && selected.is_none() {
         return Err(Error::forbidden());
     }
@@ -451,7 +495,7 @@ pub(crate) fn visible(c: &Connection, actor: &Actor, connection: &str) -> Result
         if identity != actor.identity_id {
             continue;
         }
-        let current: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE participant_id=?1 AND membership_epoch=?2 AND identity_id=?3 AND active=1)",params![pid,epoch,identity],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let current: bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connect_current_participants_v161 WHERE participant_id=?1 AND membership_epoch=?2 AND identity_id=?3 AND active=1)",params![pid,epoch,identity],|r|r.get(0)).map_err(|_|Error::storage())?;
         return Ok(current);
     }
     Ok(false)
@@ -502,7 +546,7 @@ pub(crate) fn private_partner(c: &Connection, connection: &str) -> Result<Option
 }
 
 pub(crate) fn require_connection_context(c: &Connection, session: &str) -> Result<()> {
-    let private:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings l JOIN connections v ON v.id=l.connection_id WHERE v.session_id=?1)",[session],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let private:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings l JOIN current_native_connections v ON v.id=l.connection_id WHERE v.session_id=?1)",[session],|r|r.get(0)).map_err(|_|Error::storage())?;
     if private {
         return Err(Error::new(
             "private-context-required",
@@ -526,7 +570,7 @@ impl Store {
         parent.require(self, &c)?;
         let registered: bool = c
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM native_consultation_legs
+                "SELECT EXISTS(SELECT 1 FROM issued_native_consultation_legs
              WHERE connection_id=?1 AND operation_record_id=?2 AND credential_id=?3
                AND original_digest=?4 AND runtime_epoch=?5)",
                 params![
@@ -542,7 +586,7 @@ impl Store {
         if !registered {
             return Ok(false);
         }
-        let valid:bool=crate::authority_facts::one(&c, "SELECT EXISTS(SELECT 1 FROM connections v JOIN native_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN connection_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.generation=?2 AND m.runtime_connection_id=?3 AND v.observed_runtime_id=?4)", params![candidate.connection_id(),candidate.generation(),candidate.runtime_connection_id(),self.runtime_epoch()], |r|r.get(0))?;
+        let valid:bool=crate::authority_facts::one(&c, "SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN current_native_offers m ON m.connection_id=v.id WHERE v.id=?1 AND v.generation=?2 AND m.runtime_connection_id=?3 AND v.observed_runtime_id=?4)", params![candidate.connection_id(),candidate.generation(),candidate.runtime_connection_id(),self.runtime_epoch()], |r|r.get(0))?;
         if !valid {
             return Err(Error::forbidden());
         }

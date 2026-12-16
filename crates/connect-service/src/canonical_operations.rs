@@ -100,13 +100,19 @@ impl Service {
         &self,
         credential: String,
         caller: Option<crate::session_runtime::replace_submit::Caller>,
-        http_guard: &mut Option<connect_store::RuntimeOperationGuard>,
+        http_guard: &mut crate::canonical_http::ReplyAuthority,
         claim: connect_store::PeerOperationClaim,
         authority: Option<StoreInvocationAuthority>,
     ) -> Result<OperationObservation> {
         let caller = caller.as_ref().ok_or_else(Error::forbidden)?;
         if let Some(record) = self
-            .runtime_session_status(&credential, &caller.identity, &claim, authority.as_ref())
+            .runtime_session_status_held(
+                &credential,
+                &caller.identity,
+                &claim,
+                authority.as_ref(),
+                http_guard,
+            )
             .await?
         {
             return Ok(OperationObservation {
@@ -118,7 +124,12 @@ impl Service {
             });
         }
         if let Some(response) = self
-            .runtime_operation(caller, &claim, http_guard, authority.as_ref())
+            .runtime_operation(
+                caller,
+                &claim,
+                &mut http_guard.operation,
+                authority.as_ref(),
+            )
             .await?
         {
             return Ok(response);

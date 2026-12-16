@@ -276,6 +276,7 @@ pub(crate) fn resolve(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map_err(|_| Error::storage())?;
+    let revision = crate::membership::journal::revision(c, &request.conversation_id, revision)?;
     if closed || crate::session_media::fenced(c, &request.conversation_id)? {
         return Err(Error::new("conversation-closed", "Conversation is closed"));
     }

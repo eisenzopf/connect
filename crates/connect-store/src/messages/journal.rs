@@ -1,0 +1,729 @@
+//! Installation-scoped original commands, audience ceilings and receipt ranks.
+//! Only the Store transaction can publish a new entry. Readers use the same
+//! reducer on a cold open. No notification constitutes authority or evidence.
+use super::*;
+use crate::operations::receipts::Saved;
+use connect_durable::{
+    movement_ledger::session_address,
+    session_journal::{
+        application_recovery, Delivery, Entry, Fact, Phase, SUBJECT_MESSAGE, SUBJECT_RECEIPT_STATE,
+    },
+    Durable, MovementTransaction,
+};
+use connect_protocol::{receipts::*, Operation, Outcome};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, RwLock},
+};
+
+mod command;
+pub(crate) mod native;
+pub(crate) mod providers;
+mod task;
+pub(crate) use task::{
+    assign_reply, delivered, event_name, original_identities, protected_replies, protects_reply,
+    received_answer, reply_count, reply_event, reply_list, reply_lookup, reply_receipt,
+    reply_record, reply_source, Reply,
+};
+mod read;
+mod recall;
+pub(crate) use recall::recall_page;
+mod reports;
+pub(crate) use reports::{older_page, report_allowed};
+#[cfg(test)]
+mod tests;
+pub(crate) use read::{event, history, legacy_cursor, maximum, preference, receipt_page};
+
+type Appearance = (String, u64);
+fn storage<T>(_: T) -> Error {
+    Error::storage()
+}
+fn conflict() -> Error {
+    Error::new("conflict", "Message or request identity is already in use")
+}
+fn appearance(m: &MemberView) -> Appearance {
+    (m.participant_id.clone(), m.membership_epoch)
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Address {
+    principal: i64,
+    identity: String,
+    participant: String,
+    epoch: u64,
+}
+impl Address {
+    fn matches(&self, m: &MemberView) -> bool {
+        self.identity == m.identity_id
+            && self.participant == m.participant_id
+            && self.epoch == m.membership_epoch
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Transcript {
+    root: String,
+    session: String,
+    candidate: String,
+    delivery: String,
+    audience: Vec<Address>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Change {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    native_record: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transcript: Option<Transcript>,
+    tenant: i64,
+    tenant_name: String,
+    conversation: i64,
+    actor: Address,
+    operation: Operation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<crate::artifact_links::TaskLinkContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply: Option<Reply>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    jobs: Vec<providers::Intent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settlement: Option<providers::Progress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    incoming: Option<providers::Incoming>,
+    recipients: Vec<Address>,
+    // A generated name belongs to the receipt even if absent in the input.
+    message: Option<String>,
+    /// Older and provider-originated messages have their own immutable
+    /// audience. No provider delivery outcome is copied onto a native lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    external: Option<reports::External>,
+    legacy_anchor: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ordinary_anchor: Option<i64>,
+    at: i64,
+    receipt: Option<DeliveryState>,
+    publish: bool,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    change: Change,
+    seal: [u8; 32],
+}
+
+#[derive(Default)]
+struct State {
+    high: i64,
+    replies: task::Replies,
+    routes: providers::Routes,
+    positions: recall::Positions,
+    private_positions: HashMap<String, recall::Positions>,
+    bytes: u64,
+    deliveries: u64,
+    originals: HashMap<(String, String), Arc<Change>>,
+    public: BTreeMap<i64, Arc<Change>>,
+    messages: HashMap<String, (i64, Arc<Change>)>,
+    history: HashMap<String, BTreeMap<i64, Arc<Change>>>,
+    context: HashMap<String, i64>,
+    anchors: Vec<i64>,
+    preferences: HashMap<Appearance, (bool, bool)>,
+    ranks: HashMap<(String, Appearance), RecipientReceipt>,
+    delivered: HashMap<(String, Appearance), i64>,
+}
+#[derive(Default)]
+pub(crate) struct Index(RwLock<State>);
+
+pub(crate) fn index(c: &Connection) -> Option<Arc<Index>> {
+    let owner = crate::authority_facts::active_owner(c)?;
+    let result = owner.session_writer.get()?.messages.clone();
+    crate::authority_facts::used_process_state();
+    Some(result)
+}
+fn canonical(operation: &Operation) -> Result<[u8; 32]> {
+    let mut value =
+        crate::artifact_links::canonical_intent(serde_json::to_value(operation).map_err(storage)?);
+    value
+        .as_object_mut()
+        .ok_or_else(Error::storage)?
+        .remove("request_id");
+    Ok(Sha256::digest(crate::provisioning::canonical_json(&value)?.as_bytes()).into())
+}
+impl crate::operations::application::ControlReceipt for Change {
+    fn materialize(&self) -> Result<Saved> {
+        self.saved()
+    }
+}
+impl Change {
+    fn cid(&self) -> Result<&str> {
+        self.operation.conversation_id().ok_or_else(Error::storage)
+    }
+    fn id(&self) -> Result<&str> {
+        self.operation.request_id().ok_or_else(Error::storage)
+    }
+    fn kind(&self) -> i64 {
+        if matches!(self.operation, Operation::Send { .. }) {
+            SUBJECT_MESSAGE
+        } else {
+            SUBJECT_RECEIPT_STATE
+        }
+    }
+    fn key(&self) -> Result<(String, String)> {
+        Ok((self.actor.identity.clone(), self.id()?.into()))
+    }
+    fn message(&self) -> Result<Message> {
+        let Operation::Send { message: d, .. } = &self.operation else {
+            return Err(Error::storage());
+        };
+        Ok(Message {
+            id: self.message.clone().ok_or_else(Error::storage)?,
+            conversation_id: self.cid()?.into(),
+            sender: self.actor.identity.clone(),
+            sender_participant_id: Some(self.actor.participant.clone()),
+            body: d.body.clone(),
+            content_type: d.content_type.clone(),
+            body_encoding: d.body_encoding.clone(),
+            attachments: d.attachments.clone(),
+            label: d.label.clone(),
+            in_reply_to_msg: d.in_reply_to_msg.clone(),
+            accepted_at: Some(self.at),
+            audience: self
+                .recipients
+                .iter()
+                .map(|r| MessageRecipient {
+                    participant_id: r.participant.clone(),
+                    membership_epoch: r.epoch,
+                })
+                .collect(),
+        })
+    }
+    fn acknowledgement(&self) -> Result<RecipientReceipt> {
+        let Operation::MessageReceipt { message_id, .. } = &self.operation else {
+            return Err(Error::storage());
+        };
+        Ok(RecipientReceipt {
+            conversation_id: self.cid()?.into(),
+            message_id: message_id.clone(),
+            participant_id: self.actor.participant.clone(),
+            membership_epoch: self.actor.epoch,
+            channel: "native".into(),
+            delivery_id: self.actor.participant.clone(),
+            state: self.receipt.ok_or_else(Error::storage)?,
+            provenance: "client_reported".into(),
+            observed_at: self.at,
+        })
+    }
+    fn outcome(&self) -> Result<Outcome> {
+        let cid = self.cid()?.to_owned();
+        let participant_id = self.actor.participant.clone();
+        let membership_epoch = self.actor.epoch;
+        Ok(match &self.operation {
+            Operation::Send { .. } => Outcome::Accepted {
+                receipt: Some(connect_protocol::transitions::MutationReceipt::committed(
+                    self.id()?.to_owned(),
+                    cid.clone(),
+                )),
+                message_id: self.message.clone().ok_or_else(Error::storage)?,
+                request_id: self.id()?.into(),
+                conversation_id: cid,
+            },
+            Operation::MessageReceipt { message_id, .. } => {
+                Outcome::ReceiptAcknowledged(ReceiptAcknowledgement {
+                    conversation_id: cid,
+                    participant_id,
+                    membership_epoch,
+                    message_id: message_id.clone(),
+                    recorded: self.receipt,
+                })
+            }
+            Operation::ReceiptPreferencesSet { delivery, read, .. } => {
+                Outcome::ReceiptPreferences(ReceiptPreferences {
+                    conversation_id: cid,
+                    participant_id,
+                    membership_epoch,
+                    delivery: *delivery,
+                    read: *read,
+                })
+            }
+            _ => return Err(Error::storage()),
+        })
+    }
+    fn saved(&self) -> Result<Saved> {
+        Ok(Saved {
+            digest: hex::encode(canonical(&self.operation)?),
+            operation: self.operation.clone(),
+            resources: self.recipients.iter().map(|m| m.identity.clone()).collect(),
+            result: self.outcome(),
+            task_id: self.task.as_ref().map(|v| v.task_id.clone()),
+            grant_id: self.task.as_ref().and_then(|v| v.grant_id.clone()),
+            conversation_id: Some(self.cid()?.into()),
+            participant: Some((self.actor.participant.clone(), self.actor.epoch)),
+            authority: "member".into(),
+        })
+    }
+    fn seal(&self, writer: &Durable) -> Result<[u8; 32]> {
+        let bytes = serde_json::to_vec(&("addressed-message/v1", self)).map_err(storage)?;
+        Ok(writer
+            .ids()
+            .close_witness(&writer.installation_id(), &bytes))
+    }
+    fn fact(&self, body: Vec<u8>) -> Result<Fact> {
+        let mut deliveries: Vec<_> = self
+            .recipients
+            .iter()
+            .filter(|_| self.publish)
+            .map(|r| Delivery {
+                recipient_k: r.principal,
+                membership_epoch: Some(r.epoch as i64),
+                projection: 1,
+            })
+            .collect();
+        deliveries.sort_by_key(|d| d.recipient_k);
+        Ok(Fact {
+            tenant_k: self.tenant,
+            conversation_k: Some(self.conversation),
+            session_k: None,
+            subject_kind: self.kind(),
+            subject_k: session_address(
+                self.tenant,
+                self.actor.principal,
+                self.native_record.as_deref().unwrap_or(self.id()?),
+            ),
+            revision: Some(1),
+            actor_k: self.actor.principal,
+            occurred_ms: self.at.checked_mul(1000).ok_or_else(Error::storage)?,
+            phase: Phase::Immediate {
+                mutation_id: self.id()?.into(),
+                digest: canonical(&self.operation)?,
+            },
+            body,
+            deliveries,
+        })
+    }
+}
+impl Store {
+    pub fn check_message_entry(entry: &Entry) -> Result<()> {
+        let env: Envelope = serde_json::from_slice(&entry.fact.body).map_err(storage)?;
+        if env.change.fact(entry.fact.body.clone())? != entry.fact {
+            return Err(Error::storage());
+        }
+        Ok(())
+    }
+}
+impl Index {
+    pub(crate) fn recover(
+        c: &Connection,
+        writer: &Durable,
+        work: &crate::tasks::journal::Work,
+        originals: &crate::operations::application::Originals,
+        records: &crate::records::mutations::journal::Records,
+        effects: &crate::tasks::EffectIndex,
+        grants: &crate::tasks::grants::journal::Index,
+    ) -> Result<Arc<Self>> {
+        let mut state = State::default();
+        // Historical messages share the byte ceiling with journal history.
+        state.bytes = c
+            .query_row(
+                "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(storage)?;
+        state.bootstrap_reports(c)?;
+        state.replies.restore_pending(c)?;
+        // An invoking task publishes its effect before the receiving task's
+        // reply events. Retain this order even across recovery page boundaries.
+        let mut reply: Option<(i64, Change)> = None;
+        let mut enrollment = crate::enrollment::journal::Replay::default();
+        let mut required_effect = None;
+        let mut cursor = 0;
+        loop {
+            let page = application_recovery(c, cursor).map_err(storage)?;
+            if page.is_empty() {
+                break;
+            }
+            for entry in page {
+                cursor = entry.seq;
+                if let Some(expected) = required_effect.take() {
+                    if cursor != expected
+                        || entry.fact.subject_kind != 32
+                        || !crate::tasks::effect_journal::nested(&entry)?
+                    {
+                        return Err(Error::storage());
+                    }
+                }
+                if let Some((prior, change)) = reply.take() {
+                    let nested = entry.fact.subject_kind == 32
+                        && prior.checked_add(1) == Some(cursor)
+                        && crate::tasks::effect_journal::nested(&entry)?;
+                    if nested {
+                        effects.fold(c, writer, entry.clone(), work)?;
+                    }
+                    state.install_extras(&change, effects, work)?;
+                    state.apply(prior, change, originals)?;
+                    if nested {
+                        continue;
+                    }
+                }
+                if entry.fact.subject_kind
+                    == connect_durable::session_journal::SUBJECT_CREDENTIAL_GRANT
+                {
+                    crate::identity::grants::recover(&originals, writer, &entry)?;
+                    continue;
+                }
+                if entry.fact.subject_kind == 35 {
+                    state.routes.fold(writer, &entry)?;
+                    continue;
+                }
+                if entry.fact.subject_kind == 36 {
+                    state.replies.fold(writer, &entry, effects, work)?;
+                    continue;
+                }
+                if entry.fact.subject_kind == 32 {
+                    effects.fold(c, writer, entry, work)?;
+                    continue;
+                }
+                if entry.fact.subject_kind
+                    == connect_durable::session_journal::SUBJECT_RECORD_OBJECT
+                {
+                    records.vault.fold(&entry, writer)?;
+                    continue;
+                }
+                if entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_RECORD {
+                    records.fold(&entry, writer)?;
+                    continue;
+                }
+                if entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_PROVISIONING
+                {
+                    if !enrollment.fold(writer, &entry, originals)? {
+                        crate::provisioning::journal::fold(writer, &entry, originals)?;
+                    }
+                    continue;
+                }
+                if entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_TASK_GRANT {
+                    grants.fold(writer, &entry)?;
+                    continue;
+                }
+                if entry.fact.subject_kind == connect_durable::session_journal::SUBJECT_WORK {
+                    work.fold(writer, entry, effects)?;
+                    continue;
+                }
+                if !matches!(
+                    entry.fact.subject_kind,
+                    SUBJECT_MESSAGE | SUBJECT_RECEIPT_STATE
+                ) {
+                    return Err(Error::storage());
+                }
+                let env: Envelope = serde_json::from_slice(&entry.fact.body).map_err(storage)?;
+                if env.change.seal(writer)? != env.seal
+                    || env.change.fact(entry.fact.body.clone())? != entry.fact
+                {
+                    return Err(Error::storage());
+                }
+                if let Some(source) = &env.change.external {
+                    source.verify(c)?;
+                }
+                state.check(&env.change)?;
+                if env.change.task.is_some() {
+                    required_effect = Some(cursor.checked_add(1).ok_or_else(Error::storage)?);
+                }
+                if env.change.reply.is_some() {
+                    reply = Some((cursor, env.change));
+                    continue;
+                }
+                state.install_extras(&env.change, effects, work)?;
+                state.apply(cursor, env.change, originals)?;
+            }
+        }
+        enrollment.finish()?;
+        if required_effect.is_some() {
+            return Err(Error::storage());
+        }
+        if let Some((last, change)) = reply {
+            state.install_extras(&change, effects, work)?;
+            state.apply(last, change, originals)?;
+        }
+        Ok(Arc::new(Self(RwLock::new(state))))
+    }
+}
+impl State {
+    fn flags(&self, key: &Appearance) -> (bool, bool) {
+        self.preferences.get(key).copied().unwrap_or((true, false))
+    }
+    fn decision(
+        &self,
+        id: &str,
+        key: &Appearance,
+        state: ClientReceiptState,
+    ) -> (Option<DeliveryState>, bool) {
+        let (delivery, read) = self.flags(key);
+        let receipt = match state {
+            ClientReceiptState::Read if read => Some(DeliveryState::Read),
+            _ if delivery => Some(DeliveryState::Delivered),
+            _ => None,
+        };
+        let prior = self.ranks.get(&(id.into(), key.clone())).map(|r| r.state);
+        let changed = receipt.is_some() && prior != Some(DeliveryState::Read) && prior != receipt;
+        (receipt, changed)
+    }
+    fn check(&self, v: &Change) -> Result<()> {
+        if self.originals.contains_key(&v.key()?) {
+            return Err(conflict());
+        }
+        if v.actor.epoch == 0
+            || v.actor.principal <= 0
+            || v.at <= 0
+            || v.recipients
+                .iter()
+                .any(|d| d.epoch == 0 || d.principal <= 0)
+        {
+            return Err(Error::storage());
+        }
+        if v.ordinary_anchor.is_some_and(|n| n < 0) {
+            return Err(Error::storage());
+        }
+        if let Some(record) = &v.native_record {
+            if !record.starts_with("opr_")
+                || v.id()? != format!("native_data_{record}")
+                || !matches!(&v.operation,Operation::Send { message,.. } if matches!(&message.to, MessageAudience::Participants(_))
+                    && message.msg_id.is_some() && message.attachments.is_empty() && message.in_reply_to_msg.is_none())
+                || v.transcript.is_some()
+                || v.incoming.is_some()
+                || v.task.is_some()
+                || v.reply.is_some()
+                || v.settlement.is_some()
+                || !v.jobs.is_empty()
+            {
+                return Err(Error::storage());
+            }
+        }
+        if !matches!(v.operation, Operation::Send { .. })
+            && (v.transcript.is_some()
+                || v.ordinary_anchor.is_some()
+                || v.task.is_some()
+                || v.reply.is_some()
+                || v.incoming.is_some()
+                || !v.jobs.is_empty()
+                || v.settlement.is_some())
+        {
+            return Err(Error::storage());
+        }
+        match &v.operation {
+            Operation::Send { message, .. } => {
+                if let Some(t) = &v.transcript {
+                    if t.root.is_empty()
+                        || t.session.is_empty()
+                        || t.candidate.is_empty()
+                        || t.delivery.is_empty()
+                        || t.audience.len() != 2
+                        || t.audience != v.recipients
+                        || !matches!(&message.to,MessageAudience::Participants(ids) if ids.len()==2)
+                        || message.label != "voice_transcript"
+                        || message.body.is_empty()
+                        || message.content_type != "text/plain"
+                        || !message.attachments.is_empty()
+                        || message.in_reply_to_msg.is_some()
+                        || !v.jobs.is_empty()
+                        || v.task.is_some()
+                        || v.reply.is_some()
+                        || v.incoming.is_some()
+                        || v.settlement.is_some()
+                        || !v.id()?.starts_with("private_voice_")
+                        || !v
+                            .message
+                            .as_deref()
+                            .is_some_and(|id| id.starts_with("pmsg_"))
+                    {
+                        return Err(Error::storage());
+                    }
+                }
+                self.routes.validate(v)?;
+                if let MessageAudience::Participants(ids) = &message.to {
+                    let mut expected = ids.clone();
+                    expected.push(v.actor.participant.clone());
+                    expected.sort_unstable();
+                    expected.dedup();
+                    if expected
+                        .iter()
+                        .ne(v.recipients.iter().map(|r| &r.participant))
+                    {
+                        return Err(Error::storage());
+                    }
+                }
+                if let Some(reply) = &v.reply {
+                    self.replies.validate(reply, Some(v))?;
+                }
+                let id = v.message.as_ref().ok_or_else(Error::storage)?;
+                if self.messages.contains_key(id)
+                    || message.msg_id.as_ref().is_some_and(|s| s != id)
+                    || v.legacy_anchor < self.anchors.last().copied().unwrap_or(0)
+                {
+                    return Err(conflict());
+                }
+                if v.external.is_some()
+                    || v.receipt.is_some()
+                    || !v.publish
+                    || !v.recipients.iter().any(|r| {
+                        r.identity == v.actor.identity
+                            && r.epoch == v.actor.epoch
+                            && r.principal == v.actor.principal
+                            && r.participant == v.actor.participant
+                    })
+                    || !v
+                        .recipients
+                        .windows(2)
+                        .all(|p| p[0].participant < p[1].participant)
+                {
+                    return Err(Error::storage());
+                }
+            }
+            Operation::MessageReceipt {
+                message_id, state, ..
+            } => {
+                self.check_report(v, message_id)?;
+                if self.decision(
+                    message_id,
+                    &(v.actor.participant.clone(), v.actor.epoch),
+                    *state,
+                ) != (v.receipt, v.publish)
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+            Operation::ReceiptPreferencesSet { .. }
+                if !v.publish
+                    && v.receipt.is_none()
+                    && v.recipients.is_empty()
+                    && v.external.is_none()
+                    && v.message.is_none()
+                    && v.legacy_anchor == 0 =>
+            {
+                ()
+            }
+            _ => return Err(Error::storage()),
+        }
+        Ok(())
+    }
+    fn install_extras(
+        &mut self,
+        v: &Change,
+        effects: &crate::tasks::EffectIndex,
+        work: &crate::tasks::journal::Work,
+    ) -> Result<()> {
+        if let Some(reply) = &v.reply {
+            self.replies.install(reply.clone(), effects, work)?;
+        }
+        Ok(())
+    }
+    fn apply(
+        &mut self,
+        seq: i64,
+        change: Change,
+        originals: &crate::operations::application::Originals,
+    ) -> Result<()> {
+        if seq <= self.high {
+            return Err(Error::storage());
+        }
+        let v = Arc::new(change);
+        let key = (v.actor.participant.clone(), v.actor.epoch);
+        let cid = v.cid()?.to_owned();
+        match &v.operation {
+            Operation::Send { message, .. } => {
+                self.bytes += message.body.len() as u64;
+                self.anchors.push(v.legacy_anchor);
+                let rank = v
+                    .legacy_anchor
+                    .checked_add(self.anchors.len() as i64)
+                    .ok_or_else(Error::storage)?;
+                self.routes.install(seq, &v)?;
+                self.replies.address(&v)?;
+                if let Some(t) = &v.transcript {
+                    self.private_positions
+                        .entry(t.root.clone())
+                        .or_default()
+                        .install(&cid, &v, seq);
+                } else {
+                    self.positions.install(&cid, &v, seq);
+                }
+                let position = seq
+                    .checked_add(v.ordinary_anchor.unwrap_or(0))
+                    .ok_or_else(Error::storage)?;
+                self.context
+                    .insert(v.message.clone().ok_or_else(Error::storage)?, position);
+                self.history.entry(cid).or_default().insert(rank, v.clone());
+                self.messages.insert(
+                    v.message.clone().ok_or_else(Error::storage)?,
+                    (rank, v.clone()),
+                );
+            }
+            Operation::ReceiptPreferencesSet { delivery, read, .. } => {
+                self.preferences.insert(key, (*delivery, *read));
+            }
+            Operation::MessageReceipt { message_id, .. } if v.publish => {
+                self.delivered
+                    .entry((message_id.clone(), key.clone()))
+                    .or_insert(v.at);
+                self.ranks
+                    .insert((message_id.clone(), key), v.acknowledgement()?);
+            }
+            _ => (),
+        }
+        if v.publish {
+            self.deliveries += v.recipients.len() as u64;
+            self.public.insert(seq, v.clone());
+        }
+        if v.native_record.is_none()
+            && v.transcript.is_none()
+            && v.task.is_none()
+            && v.reply.is_none()
+            && v.settlement.is_none()
+            && v.incoming.is_none()
+        {
+            originals.install(crate::operations::application::Original {
+                tenant: v.tenant_name.clone(),
+                owner: v.actor.identity.clone(),
+                id: v.id()?.into(),
+                // A receipt identifies its command. Its permission can be
+                // shared by several commands, including reads and preferences.
+                command: v.operation.name().into(),
+                digest: hex::encode(canonical(&v.operation)?),
+                conversation: Some(v.cid()?.into()),
+                at: v.at,
+                receipt: Some(v.clone()),
+                result: None,
+            })?;
+        }
+        self.high = seq;
+        if v.native_record.is_none() {
+            self.originals.insert(v.key()?, v);
+        }
+        Ok(())
+    }
+}
+pub(crate) fn lookup(c: &Connection, cid: &str, id: &str) -> Result<Option<(i64, Message)>> {
+    let Some(index) = index(c) else {
+        return Ok(None);
+    };
+    let s = index.0.read().map_err(storage)?;
+    let Some((rank, v)) = s.messages.get(id) else {
+        return Ok(None);
+    };
+    if v.cid()? != cid {
+        return Err(Error::forbidden());
+    }
+    Ok(Some((*rank, v.message()?)))
+}
+pub(crate) fn saved(c: &Connection, owner: &str, id: &str) -> Result<Option<Saved>> {
+    let Some(index) = index(c) else {
+        return Ok(None);
+    };
+    let s = index.0.read().map_err(storage)?;
+    s.originals
+        .get(&(owner.into(), id.into()))
+        .filter(|v| v.transcript.is_none())
+        .map(|v| v.saved())
+        .transpose()
+}

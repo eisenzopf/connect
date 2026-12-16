@@ -2,7 +2,7 @@
 //! Session change. This standalone fixture owns no media transports.
 use super::*;
 use close_journal::{Checkpoint, Subject};
-use connect_durable::session_journal::SUBJECT_CONVERSATION_CLOSE;
+use connect_durable::session_journal::{Entry, SUBJECT_CONVERSATION_CLOSE};
 use connect_protocol::conversations::CloseOptions;
 use connect_session_runtime::membership::close::{Action as Close, Child, Observation, Recovery};
 
@@ -711,6 +711,51 @@ async fn dropping_a_close_waiter_cannot_abandon_the_queued_admission() {
     ));
 }
 
+// Installed children cross the JRN-008 physical boundary. Require exactly
+// one private pair and verify its binding before comparing logical receipts.
+fn verified_close_entries(writer: &Writer, entries: &[Entry]) -> Vec<Entry> {
+    let admission = &entries[2].fact;
+    assert_eq!(admission.subject_kind, SUBJECT_SESSION);
+    assert!(matches!(admission.phase, Phase::Admission { .. }));
+    assert!(matches!(
+        entries[3].fact.phase,
+        Phase::Attempt { original_seq: 3 }
+    ));
+    assert!(entries[2..4].iter().all(|e| e.fact.deliveries.is_empty()));
+    if let Some(receipt) = entries.get(4) {
+        assert!(matches!(
+            receipt.fact.phase,
+            Phase::Settlement {
+                original_seq: 3,
+                attempt_seq: 4,
+                terminal: true
+            }
+        ));
+        assert!(!receipt.fact.deliveries.is_empty());
+    }
+    let mut fold = end_attempt::Fold::default();
+    let mut receipts = Vec::new();
+    for mut entry in entries.iter().cloned() {
+        let private = fold
+            .observe(
+                &mut entry,
+                writer.journal.ids(),
+                &writer.journal.installation_id(),
+            )
+            .unwrap();
+        assert_eq!(private, matches!(entry.seq, 3 | 4));
+        if !private {
+            receipts.push(entry);
+        }
+    }
+    fold.complete().unwrap();
+    assert_eq!(
+        fold.unresolved(admission.tenant_k, admission.subject_k),
+        entries.len() == 4
+    );
+    receipts
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
     use crate::{session_runtime::durable_open::TestStore, Service};
@@ -751,10 +796,10 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         close
     };
     let mut denied = close();
-    // Reserve, append admission, enter the child, fence physical release,
-    // then deny the child's actual precommit after the completed join.
+    // Reserve and admit the close, enter and reserve the child, approve
+    // its private issue and physical release, then deny receipt precommit.
     let checks = AtomicUsize::new(0);
-    denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 4);
+    denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 6);
     assert!(matches!(
         writer.close_explicit(denied).await,
         Err(Refusal::Forbidden)
@@ -768,30 +813,27 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         .runtime
         .read(slot, |s| s.awaiting_terminal_commit())
         .unwrap());
-    assert_eq!(
-        writer
-            .journal
-            .read(|r| r.session_recovery(0, 8))
-            .await
-            .unwrap()
-            .value
-            .len(),
-        2
-    );
+    let issued = writer
+        .journal
+        .read(|r| r.session_recovery(0, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(issued.len(), 4);
+    assert_eq!(verified_close_entries(writer, &issued).len(), 2);
     assert!(matches!(
         writer.close_explicit(close()).await,
-        Ok(Close::Closed { sequence: 4, .. })
+        Ok(Close::Closed { sequence: 6, .. })
     ));
-    assert_eq!(
-        writer
-            .journal
-            .read(|r| r.session_recovery(0, 8))
-            .await
-            .unwrap()
-            .value
-            .len(),
-        4
-    );
+    let settled = writer
+        .journal
+        .read(|r| r.session_recovery(0, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(settled.len(), 6);
+    assert_eq!(&settled[..4], issued.as_slice());
+    assert_eq!(verified_close_entries(writer, &settled).len(), 4);
     service.drain_canonical_runtime().await.unwrap();
 }
 
@@ -893,6 +935,9 @@ async fn unissued_child_needs_fresh_same_scope_authority_on_the_live_cut() {
         .await
         .unwrap()
         .value;
+    assert_eq!(after.len(), 6);
+    assert_eq!(&after[..2], before.as_slice());
+    let after = verified_close_entries(writer, &after);
     assert_eq!(after.len(), 4);
     assert_eq!(before[1].fact.body, after[1].fact.body);
     let body: Body = serde_json::from_slice(&after[2].fact.body).unwrap();

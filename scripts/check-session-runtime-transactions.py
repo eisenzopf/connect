@@ -46,6 +46,79 @@ def read(path):
     return json.loads((ROOT / path).read_text())
 
 
+REVIEWED = {
+    'auth.bye', 'conversation.close', 'session.invite', 'session.accept', 'session.reject',
+    'session.cancel', 'session.update', 'connection.ice-candidate', 'stream.active-speaker',
+    'message.read', 'message.history', 'dtmf.received', 'session.consult', 'session.handoff',
+    'session.observation', 'session.consult.return', 'handoff.published', 'handoff.received',
+    'handoff.presented', 'operation.updated',
+}
+
+
+def wire_fields(wire):
+    """Match the complete registry and HTTP mirror, including nested variants.
+
+    A named source test is a review link. It never grants a behavior pass.
+    """
+    schema = read('contracts/schemas/uctp-envelope-2.schema.json')
+    mirror = read('contracts/openapi-canonical-http.json')['components']['schemas']
+
+    def canonical(value):
+        if isinstance(value, list):
+            return [canonical(v) for v in value]
+        if isinstance(value, dict):
+            return {k: canonical(v) for k, v in value.items()}
+        if isinstance(value, str) and value.startswith('#/components/schemas/Wire'):
+            return '#/$defs/' + value.removeprefix('#/components/schemas/Wire')
+        return value
+
+    definitions = schema['$defs']
+    same('Canonical HTTP wire definitions',
+         (k.removeprefix('Wire') for k in mirror if k.startswith('Wire')), definitions.keys())
+    for name, definition in definitions.items():
+        check(canonical(mirror['Wire' + name]) == definition, 'Changed UCTP field or variant ' + name)
+    check(canonical(mirror['Envelope']) == {
+        k: v for k, v in schema.items() if k not in ('$id', '$schema', '$defs')
+    }, 'Canonical HTTP envelope variants differ from UCTP')
+
+    payloads = {}
+    for rule in schema['allOf']:
+        ref = rule['then'].get('properties', {}).get('payload', {}).get('$ref')
+        if not ref:  # Extra conditional constraints are covered by the envelope comparison.
+            continue
+        verb = rule['if']['properties']['type']['const']
+        check(verb not in payloads and ref.startswith('#/$defs/'), 'Ambiguous payload ' + verb)
+        payloads[verb] = ref.removeprefix('#/$defs/')
+    same('Wire payload bindings', (row['verb'] for row in wire), payloads.keys())
+    same('Profile review coverage', (row['verb'] for row in wire if row.get('profile')), REVIEWED)
+    output = {}
+    for row in wire:
+        verb = row['verb']
+        name = payloads[verb]
+        definition = definitions[name]
+        required = set(definition.get('required', []))
+        fields = definition.get('properties', {})
+        labels = [key + (' (required)' if key in required else '') for key in fields]
+        note = 'Payload · ' + name + ' ↔ Wire' + name
+        if labels:
+            note += ' · ' + ', '.join(labels)
+        proofs = []
+        profile = row.get('profile')
+        if profile:
+            selected = profile['fields']
+            check(profile['owner'] and profile['scope'] and selected
+                  and len(selected) == len(set(selected)) and set(selected) <= fields.keys(),
+                  'Missing field or disposition for ' + verb)
+            proof = profile['proof']
+            matches = [n for n, line in enumerate(source(proof['path']), 1)
+                       if proof['symbol'] in line and ('fn ' in line or 'test(' in line)]
+            check(len(matches) == 1, 'Missing or ambiguous source assertion for ' + verb)
+            proofs.append(f"{proof['path']}:{matches[0]}")
+            note += '\n' + profile['owner'] + ' · ' + profile['scope']
+        output[verb] = note, proofs
+    return output
+
+
 def verify(data):
     chart = read('orchestration/connect.yaml')
     rules = [(r['family'].removeprefix('ORCH-'), r['id'], r['on'], r['proof']) for r in chart['transitions']]
@@ -69,6 +142,8 @@ def verify(data):
     same('Family ownership', families, {r[0] for r in rules})
 
     wire = data['wire']
+    fields = wire_fields(wire)
+    runpy.run_path(str(ROOT/'scripts/check-contract-fields.py'))['sdk_fields'](data)
     kinds = read('contracts/schemas/uctp-envelope-2.schema.json')['properties']['type']['enum']
     check(len(kinds) == 70, 'Review changes to the 70-message UCTP inventory')
     same('UCTP messages', (w['verb'] for w in wire), kinds)
@@ -76,7 +151,9 @@ def verify(data):
     for item in wire:
         verb = item['verb']
         check(item['id'] == ids.get(verb) and item['flow'] in flows and item['direction'] and item['notes'], verb)
-        check((item['sdk'] and (item['service'] or item['server'])) or item['gaps'], f'Unexplained gap {verb}')
+        check((item['sdk'] and (item['service'] or item['server'])) or item['gaps']
+              or (item.get('profile', {}).get('owner') != 'Shared SDK' and fields[verb][1]),
+              f'Unexplained gap {verb}')
         same(verb, ((r['id'], r['event']) for r in item['chart']),
              ((rid, event) for _, rid, event, _ in rules if event == verb or event.startswith(verb + ':')))
         for field in ('sdk', 'service', 'server', 'browser_sdk', 'related_application', 'chart'):

@@ -222,22 +222,16 @@ fn candidate_cleanup_still_records_an_actual_participant_departure() {
         .unwrap();
 
     let departing = &m.sources[1];
+    let appearance =
+        crate::connection_control::tests::replacement_sources::appearance::Appearance::new(
+            &m.f.store, departing, true,
+        );
     {
         // Model a real last-route departure awaiting its lifecycle projection.
         let writer = m.f.controlled_conversation_writer(0);
         let mut c = m.f.store.connection_with_authority(&writer).unwrap();
         let tx = c.transaction().unwrap();
-        crate::session_participant_lifecycle::observed_join(
-            &tx,
-            &m.f.store,
-            departing.conversation_id(),
-            departing.session_id(),
-            departing.participant_id(),
-            departing.membership_epoch(),
-            departing.connection_id(),
-            crate::now() * 1000,
-        )
-        .unwrap();
+        assert!(appearance.active());
         assert_eq!(
             tx.execute(
                 "UPDATE connections SET state='retired' WHERE id=?1",
@@ -274,25 +268,17 @@ fn candidate_cleanup_still_records_an_actual_participant_departure() {
     assert!(read.current());
     drop(read);
 
+    assert!(
+        appearance.active(),
+        "a refused writer must leave the previous appearance intact"
+    );
     let settled =
         m.f.store
             .record_native_replacement_started_candidate_stopped(&m.started, &gone)
             .unwrap();
     assert_eq!(settled.state, OperationState::Failed);
-    let c = m.f.store.connection().unwrap();
-    let state: String = c
-        .query_row(
-            "SELECT state FROM session_connected_presence
-             WHERE session_id=?1 AND participant_id=?2 AND membership_epoch=?3",
-            rusqlite::params![
-                departing.session_id(),
-                departing.participant_id(),
-                departing.membership_epoch()
-            ],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "left");
+    appearance.retire(&m.f.store, departing);
+    assert!(!appearance.active());
 }
 
 #[test]

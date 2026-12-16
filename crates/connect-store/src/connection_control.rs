@@ -6,6 +6,7 @@ use connect_protocol::{connection_control::*, membership::ContentKind, Error, Ou
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 pub(crate) mod handoff_preparation;
+pub(crate) mod preparation;
 pub(crate) mod private_consultation;
 pub(crate) mod sip_consultation;
 
@@ -153,6 +154,9 @@ pub(crate) fn check_profile(
 /// Transitional public namespace shared with unswitched preparations.
 /// The caller holds the exact Connection scope through acceptance.
 pub(crate) fn ledger_name_taken(c: &Connection, id: &str) -> Result<bool> {
+    if preparation::get(c, id)?.is_some() {
+        return Ok(true);
+    }
     c.query_row_cached("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)", [id], |row| row.get(0))
         .map_err(|_| Error::storage())
 }
@@ -184,6 +188,21 @@ pub(crate) fn apply(
     r: &PrepareRequest,
     store: &Store,
 ) -> Result<Outcome> {
+    let (member, tenant, recipients, revision) = validate(c, actor, r, store)?;
+    persist_legacy(c, actor, r, member, tenant, recipients, revision)
+}
+
+fn validate(
+    c: &Connection,
+    actor: &Actor,
+    r: &PrepareRequest,
+    store: &Store,
+) -> Result<(
+    connect_protocol::membership::MemberView,
+    String,
+    Vec<String>,
+    u64,
+)> {
     let member = own(c, actor, r)?;
     handoff_preparation::current(c, actor, &r.intent)?;
     private_consultation::current(store, c, &r.intent, Some(&r.endpoint_id))?;
@@ -211,12 +230,24 @@ pub(crate) fn apply(
     )?;
     let accepted = appearance.accepted.ok_or_else(Error::forbidden)?;
     let transport = r.intent.endpoint_transport()?;
-    let endpoint:Option<(String,String)>=c.query_row_cached("SELECT e.tenant_id,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport=?3 AND e.verification_state='verified'", params![r.endpoint_id,actor.identity_id,transport.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_|Error::storage())?;
-    let (tenant, endpoint_caps) = endpoint.ok_or_else(Error::forbidden)?;
-    let endpoint_caps: Vec<String> =
-        serde_json::from_str(&endpoint_caps).map_err(|_| Error::storage())?;
+    let (tenant, endpoint_caps) = if let Some(endpoint) = preparation::endpoint(c, &r.endpoint_id)?
+    {
+        if endpoint.device.identity != actor.identity_id
+            || endpoint.transport.as_str() != transport.as_str()
+        {
+            return Err(Error::forbidden());
+        }
+        (endpoint.device.tenant, endpoint.capabilities)
+    } else {
+        let endpoint:Option<(String,String)>=c.query_row_cached("SELECT e.tenant_id,e.capabilities_json FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.tenant_id=e.tenant_id AND d.revoked=0 WHERE e.id=?1 AND e.identity_id=?2 AND e.transport=?3 AND e.verification_state='verified'", params![r.endpoint_id,actor.identity_id,transport.as_str()],|row|Ok((row.get(0)?,row.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let (tenant, endpoint_caps) = endpoint.ok_or_else(Error::forbidden)?;
+        let endpoint_caps: Vec<String> =
+            serde_json::from_str(&endpoint_caps).map_err(|_| Error::storage())?;
+
+        (tenant, endpoint_caps)
+    };
     check_profile(&r.intent, &session, &endpoint_caps, &accepted)?;
-    let count:u64=c.query_row_cached("SELECT COUNT(*) FROM connections WHERE state NOT IN ('retired','failed','interrupted')", [],|row|row.get(0)).map_err(|_|Error::storage())?;
+    let count:u64=c.query_row_cached("SELECT COUNT(*) FROM current_native_connections WHERE state NOT IN ('retired','failed','interrupted')", [],|row|row.get(0)).map_err(|_|Error::storage())?;
     if count >= store.limits.connections as u64 {
         return Err(Error::new(
             "capacity-exceeded",
@@ -238,6 +269,18 @@ pub(crate) fn apply(
         &r.intent.conversation_id,
         &r.intent.session_id,
     )?;
+    Ok((member, tenant, recipients, session.revision))
+}
+
+fn persist_legacy(
+    c: &Connection,
+    actor: &Actor,
+    r: &PrepareRequest,
+    member: connect_protocol::membership::MemberView,
+    tenant: String,
+    recipients: Vec<String>,
+    revision: u64,
+) -> Result<Outcome> {
     c.execute_cached("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state) VALUES(?1,?2,?3,?4,?5,?6,?7,1,'preparing')", params![r.intent.connection_id,r.intent.session_id,member.participant_id,member.membership_epoch,actor.identity_id,tenant,r.endpoint_id]).map_err(|_|Error::storage())?;
     c.execute_cached(
         "INSERT INTO connection_offers VALUES(?1,?2,?3,?4,?5,?6)",
@@ -269,7 +312,7 @@ pub(crate) fn apply(
     crate::events::session_journal::SessionJournal {
         conversation: &r.intent.conversation_id,
         kind: "connection_preparing",
-        revision: session.revision,
+        revision,
         data: json!({"source_kind":"session","source_id":r.intent.session_id,"session_id":r.intent.session_id,"connection_id":r.intent.connection_id,"participant_id":value.participant_id,"connection":value}),
         source: json!({"kind":"connect-connection-preparation","correlation_id":r.intent.connection_id}),
         record: None,

@@ -43,7 +43,7 @@ impl Tx<'_> {
                 {
                     return self.poison(Error::Invalid("mixed receipt batch size"));
                 }
-                let page = std::mem::take(&mut self.movement.facts);
+                let page = self.movement.take_page();
                 if let Err(e) = self.write_batch(&page) {
                     return self.poison(e);
                 }
@@ -56,7 +56,7 @@ impl Tx<'_> {
             Err(error) => return self.poison(error),
         };
         self.undo.push(Undo::Move(Box::new(prior)));
-        self.movement.facts.push(fact);
+        self.movement.push(fact);
         Ok(())
     }
 
@@ -403,7 +403,7 @@ impl Tx<'_> {
                     if self.movement.facts.len() >= crate::session_journal::MAX_FACTS
                         || bytes + bound > check::MAX_BODY
                     {
-                        let batch = std::mem::take(&mut self.movement.facts);
+                        let batch = self.movement.take_page();
                         self.write_batch(&batch)?;
                         bytes = 0;
                     }
@@ -434,7 +434,7 @@ impl Tx<'_> {
                 if self.movement.facts.len() >= crate::session_journal::MAX_FACTS
                     || bytes + bound > check::MAX_BODY
                 {
-                    let batch = std::mem::take(&mut self.movement.facts);
+                    let batch = self.movement.take_page();
                     self.write_batch(&batch)?;
                     bytes = 0;
                 }
@@ -446,7 +446,7 @@ impl Tx<'_> {
         if !self.movement.settlements.is_empty() {
             return Err(Error::Conflict("orphan movement settlement"));
         }
-        let facts = std::mem::take(&mut self.movement.facts);
+        let facts = self.movement.take_page();
         if facts.is_empty() {
             return Ok(());
         }

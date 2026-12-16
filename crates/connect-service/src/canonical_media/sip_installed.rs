@@ -538,6 +538,9 @@ impl PacketRoutes {
     }
 
     pub(crate) fn current_publish_role(&self) -> Option<String> {
+        self.current_publish_lease().map(|(role, _)| role)
+    }
+    pub(crate) fn current_publish_lease(&self) -> Option<(String, i64)> {
         self.paths
             .snapshot()
             .ok()?
@@ -549,11 +552,9 @@ impl PacketRoutes {
                     .epoch
                     .selected()
                     .then(|| {
-                        route
-                            .permit
-                            .admit()
-                            .ok()
-                            .map(|facts| facts.phone_role.clone())
+                        route.permit.admit().ok().map(|facts| {
+                            (facts.phone_role.clone(), route.lease.expires.timestamp())
+                        })
                     })
                     .flatten()
             })

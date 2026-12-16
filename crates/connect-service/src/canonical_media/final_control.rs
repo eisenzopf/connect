@@ -1,7 +1,7 @@
 //! Grant-free waiting only; callers must have dropped every final-turn alias.
 use super::*;
 
-pub(super) const MANAGED_METADATA_RETRY_DELAY: Duration = Duration::from_millis(2);
+use crate::canonical_consultation::MovementWait;
 
 impl crate::canonical_runtime::Runtime {
     /// Pure metadata hint only. It cannot authorize or reserve a final cut.
@@ -19,6 +19,7 @@ impl crate::canonical_runtime::Runtime {
         &self,
         until: tokio::time::Instant,
         cancel: &tokio_util::sync::CancellationToken,
+        events: &mut MovementWait<'_>,
     ) -> connect_protocol::Result<()> {
         if self.stop.is_cancelled() || cancel.is_cancelled() || tokio::time::Instant::now() >= until
         {
@@ -28,7 +29,7 @@ impl crate::canonical_runtime::Runtime {
             _=self.stop.cancelled()=>Err(connect_protocol::Error::forbidden()),
             _=cancel.cancelled()=>Err(connect_protocol::Error::forbidden()),
             _=tokio::time::sleep_until(until)=>Err(connect_protocol::Error::forbidden()),
-            _=tokio::time::sleep_until(until.min(tokio::time::Instant::now()+MANAGED_METADATA_RETRY_DELAY))=>Ok(()),
+            _=events.changed(true)=>events.arm(),
         }
     }
 }

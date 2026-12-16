@@ -222,8 +222,12 @@ impl Runtime {
             root.handle.cancellation()
         };
         let cancellation = [&self.stop, &physical.lifetime, &cancel, &invocation];
-        let (record, current) =
-            admission::capture(until, cancellation, "pre-cut-bridge-ready", || {
+        let (record, current) = admission::capture(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
+            until,
+            cancellation,
+            "pre-cut-bridge-ready",
+            || {
                 let attempt: admission::Attempt<'_, (_, Arc<ResourceActivationAuthority>)> =
                     Box::pin(async {
                         let current = resource
@@ -290,8 +294,9 @@ impl Runtime {
                         Ok((record, current))
                     });
                 attempt
-            })
-            .await?;
+            },
+        )
+        .await?;
         // The journal committed under actual signed/native custody. Release the
         // capture Reader BEFORE waking continuation. The reply read is separate
         // and grants no new bridge/Cut/native transition after that boundary.
@@ -305,8 +310,12 @@ impl Runtime {
             .store(true, Ordering::Release);
         root.public_video.bridge_journal.changed.notify_waiters();
         let _captured_record = record;
-        let (record, current) =
-            admission::capture(until, cancellation, "pre-cut-bridge-ready-reply", || {
+        let (record, current) = admission::capture(
+            crate::canonical_consultation::MovementWait::new(&self.media.store),
+            until,
+            cancellation,
+            "pre-cut-bridge-ready-reply",
+            || {
                 let attempt: admission::Attempt<'_, (_, Arc<ResourceActivationAuthority>)> =
                     Box::pin(async {
                         let current = resource
@@ -332,8 +341,9 @@ impl Runtime {
                         Ok((record, current))
                     });
                 attempt
-            })
-            .await?;
+            },
+        )
+        .await?;
         if !resource.resource_activation_current(&current) {
             return Err(Error::forbidden());
         }

@@ -1,0 +1,409 @@
+//! A room's first grant is a single addressed decision, including every
+//! initial appearance. No separate participant, event or receipt INSERT.
+use super::*;
+use connect_protocol::conversations::{
+    Conversation, ConversationPolicy, CreateRequest, Participant,
+};
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Opening {
+    tenant: i64,
+    room: i64,
+    principal: i64,
+    pub issuer: String,
+    pub id: String,
+    digest: String,
+    request: CreateRequest,
+    pub conversation: Conversation,
+    pub addresses: Vec<Address>,
+    task: Option<String>,
+    grant: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Signed {
+    pub opening: Opening,
+    seal: [u8; 32],
+}
+pub(super) fn is_opening(body: &[u8]) -> bool {
+    body.starts_with(b"{\"opening\":")
+}
+impl Opening {
+    fn seal(&self, w: &Durable) -> Result<[u8; 32]> {
+        let mut canonical = serde_json::to_value(("room-opening/v1", self)).map_err(storage)?;
+        canonical.sort_all_objects();
+        Ok(w.ids().close_witness(
+            &w.installation_id(),
+            &serde_json::to_vec(&canonical).map_err(storage)?,
+        ))
+    }
+    fn fact(&self, body: Vec<u8>) -> Result<Fact> {
+        let v = &self.conversation;
+        if self.room <= 0
+            || self.principal <= 0
+            || self.tenant <= 0
+            || v.closed
+            || v.revision != 0
+            || self.request.tenant_id.as_deref() != Some(v.tenant_id.as_str())
+            || v.participants.len() != self.addresses.len()
+            || self.request.initial_participants.len() != self.addresses.len()
+            || self.addresses.is_empty()
+            || !self
+                .addresses
+                .iter()
+                .any(|a| a.identity == self.issuer && a.principal == self.principal)
+            || self
+                .addresses
+                .windows(2)
+                .any(|p| p[0].principal >= p[1].principal)
+        {
+            return Err(Error::storage());
+        }
+        let mut identities = std::collections::HashSet::new();
+        let mut ids = std::collections::HashSet::new();
+        for a in &self.addresses {
+            let participant = v
+                .participants
+                .iter()
+                .find(|p| p.identity_id == a.identity && p.participant_id == a.participant)
+                .ok_or_else(Error::storage)?;
+            if a.epoch != 1
+                || a.principal <= 0
+                || !identities.insert(&a.identity)
+                || !ids.insert(&a.participant)
+                || !self
+                    .request
+                    .initial_participants
+                    .iter()
+                    .any(|p| p.identity_id == a.identity && p.role == participant.role)
+            {
+                return Err(Error::storage());
+            }
+        }
+        Ok(Fact {
+            tenant_k: self.tenant,
+            actor_k: self.principal,
+            conversation_k: Some(self.room),
+            session_k: None,
+            subject_kind: SUBJECT_MEMBERSHIP,
+            subject_k: session_address(self.tenant, self.principal, &self.id),
+            revision: Some(1),
+            occurred_ms: v.opened_at.checked_mul(1000).ok_or_else(Error::storage)?,
+            phase: Phase::Immediate {
+                mutation_id: self.id.clone(),
+                digest: hex::decode(&self.digest)
+                    .map_err(storage)?
+                    .try_into()
+                    .map_err(storage)?,
+            },
+            body,
+            deliveries: self.addresses.iter().map(Address::delivery).collect(),
+        })
+    }
+    fn saved(&self) -> Saved {
+        Saved {
+            digest: self.digest.clone(),
+            operation: Operation::Create {
+                request_id: self.id.clone(),
+                request: self.request.clone(),
+            },
+            resources: self.addresses.iter().map(|a| a.identity.clone()).collect(),
+            result: Ok(Outcome::Conversation(self.conversation.clone())),
+            task_id: self.task.clone(),
+            grant_id: self.grant.clone(),
+            conversation_id: Some(self.conversation.id.clone()),
+            participant: self
+                .addresses
+                .iter()
+                .find(|a| a.identity == self.issuer)
+                .map(|a| (a.participant.clone(), a.epoch)),
+            authority: "member".into(),
+        }
+    }
+    pub(super) fn public_id(&self, actor: &Actor) -> Option<String> {
+        (self.issuer == actor.identity_id && self.task.is_none()).then(|| self.id.clone())
+    }
+    fn install(
+        self,
+        s: &mut State,
+        originals: &crate::operations::application::Originals,
+    ) -> Result<()> {
+        let cid = &self.conversation.id;
+        let key = (self.issuer.clone(), self.id.clone());
+        if s.openings.contains_key(&key)
+            || s.originals.contains_key(&key)
+            || s.rooms.get(cid).is_some_and(|r| !r.members.is_empty())
+        {
+            return Err(Error::storage());
+        }
+        let saved = Arc::new(self.saved());
+        if self.task.is_none() {
+            originals.install(crate::operations::application::Original {
+                tenant: self.conversation.tenant_id.clone(),
+                owner: self.issuer.clone(),
+                id: self.id.clone(),
+                at: self.conversation.opened_at,
+                command: "create".into(),
+                digest: self.digest,
+                conversation: Some(cid.clone()),
+                receipt: Some(saved.clone()),
+                result: None,
+            })?;
+        }
+        for p in self.conversation.participants {
+            let m = MemberView {
+                identity_id: p.identity_id.clone(),
+                conversation_id: cid.clone(),
+                participant_id: p.participant_id,
+                membership_epoch: 1,
+                active: true,
+                kind: p.kind,
+                role: p.role,
+                removal_reason: None,
+            };
+            s.bind_participant(&m)?;
+            s.rooms.entry(cid.clone()).or_default().members.insert(
+                p.identity_id,
+                Appearance {
+                    member: m,
+                    joined: self.conversation.opened_at,
+                    removed: None,
+                },
+            );
+        }
+        s.openings.insert(key, saved);
+        Ok(())
+    }
+}
+pub(super) fn decode(e: &Entry) -> Result<Signed> {
+    let env: Signed = serde_json::from_slice(&e.fact.body).map_err(storage)?;
+    if env.opening.fact(e.fact.body.clone())? != e.fact {
+        return Err(Error::storage());
+    }
+    Ok(env)
+}
+pub(super) fn fold(
+    c: &Connection,
+    e: &Entry,
+    w: &Durable,
+    s: &mut State,
+    originals: &crate::operations::application::Originals,
+) -> Result<()> {
+    let env = decode(e)?;
+    let v = &env.opening;
+    if v.seal(w)? != env.seal {
+        return Err(Error::storage());
+    }
+    let bound: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND conversation_k=?2
+        AND tenant_id=?3 AND creator_identity=?4 AND opened_at=?5)",
+            params![
+                v.conversation.id,
+                v.room,
+                v.conversation.tenant_id,
+                v.issuer,
+                v.conversation.opened_at
+            ],
+            |r| r.get(0),
+        )
+        .map_err(storage)?;
+    if !bound {
+        return Err(Error::storage());
+    }
+    env.opening.install(s, originals)
+}
+pub(crate) fn open(
+    c: &Connection,
+    store: &Store,
+    index: Arc<Index>,
+    actor: &Actor,
+    operation: &Operation,
+    cid: &str,
+    digest: &str,
+    context: Option<&crate::artifact_links::TaskLinkContext>,
+) -> Result<OperationCommit> {
+    let Operation::Create {
+        request_id,
+        request,
+    } = operation
+    else {
+        return Err(Error::storage());
+    };
+    let owner = store.require_runtime_owner()?;
+    let bound = owner.session_writer.get().ok_or_else(Error::storage)?;
+    let writer = bound.durable.upgrade().ok_or_else(Error::storage)?;
+    let originals = bound.originals.clone();
+    let tenant_id = request.tenant_id.clone().ok_or_else(Error::storage)?;
+    let at = now();
+    let mut participants = Vec::new();
+    let mut addresses = Vec::new();
+    let mut tenant = None;
+    let mut principal = None;
+    let mut q = c
+        .prepare_cached(
+            "SELECT i.id,i.kind,i.display_name,i.durable_tenant_k,i.durable_principal_k,
+        json_extract(p.value,'$.role') FROM json_each(?1) p
+        JOIN identities i ON i.id=json_extract(p.value,'$.identity_id')
+        WHERE i.tenant_id=?2 AND i.revoked=0 ORDER BY i.durable_principal_k",
+        )
+        .map_err(storage)?;
+    let mut rows = q
+        .query(params![
+            serde_json::to_string(&request.initial_participants).map_err(storage)?,
+            tenant_id
+        ])
+        .map_err(storage)?;
+    while let Some(r) = rows.next().map_err(storage)? {
+        let identity: String = r.get(0).map_err(storage)?;
+        let key: i64 = r.get(3).map_err(storage)?;
+        let address: i64 = r.get(4).map_err(storage)?;
+        if !actor.permits_recipient(&identity)
+            || tenant.replace(key).is_some_and(|prior| prior != key)
+        {
+            return Err(Error::forbidden());
+        }
+        if identity == actor.identity_id {
+            principal = Some(address);
+        }
+        let participant = format!("part_{}", uuid::Uuid::new_v4().simple());
+        addresses.push(Address {
+            principal: address,
+            identity: identity.clone(),
+            participant: participant.clone(),
+            epoch: 1,
+        });
+        participants.push(Participant {
+            identity_id: identity,
+            participant_id: participant,
+            kind: serde_json::from_value(serde_json::Value::String(r.get(1).map_err(storage)?))
+                .map_err(storage)?,
+            display_name: r.get(2).map_err(storage)?,
+            role: r.get(5).map_err(storage)?,
+        });
+    }
+    drop(rows);
+    drop(q);
+    if participants.len() != request.initial_participants.len() {
+        return Err(Error::forbidden());
+    }
+    participants.sort_by(|a, b| a.participant_id.cmp(&b.participant_id));
+    let tenant = tenant.ok_or_else(Error::storage)?;
+    let principal = principal.ok_or_else(Error::forbidden)?;
+    // Stable address for resources that still have a parent foreign key.
+    let room:i64=c.query_row("INSERT INTO conversations(id,tenant_id,policy,idle_close_secs,metadata_json,opened_at,creator_identity)
+        VALUES(?1,?2,?3,?4,?5,?6,?7) RETURNING conversation_k",params![cid,tenant_id,request.policy.as_str(),request.idle_close_secs,
+        request.metadata.as_ref().map(crate::provisioning::canonical_json).transpose()?,at,actor.identity_id],|r|r.get(0)).map_err(storage)?;
+    if request.policy == ConversationPolicy::Ephemeral {
+        let idle = request
+            .idle_close_secs
+            .and_then(|v| i64::try_from(v).ok())
+            .ok_or_else(Error::storage)?;
+        store
+            .authority_writer_boundary
+            .schedule_idle(cid, at.saturating_add(idle))?;
+    }
+    let conversation = Conversation {
+        id: cid.into(),
+        tenant_id,
+        policy: request.policy.clone(),
+        idle_close_secs: request.idle_close_secs,
+        metadata: request.metadata.clone(),
+        participants,
+        opened_at: at,
+        revision: 0,
+        closed: false,
+        closed_at: None,
+        reason_code: None,
+        reason: None,
+        receipt: context.is_none().then(|| {
+            connect_protocol::transitions::MutationReceipt::committed(
+                request_id.clone(),
+                cid.into(),
+            )
+        }),
+    };
+    let opening = Opening {
+        tenant,
+        room,
+        principal,
+        issuer: actor.identity_id.clone(),
+        id: request_id.clone(),
+        request: request.clone(),
+        digest: digest.into(),
+        conversation: conversation.clone(),
+        addresses,
+        task: context.map(|t| t.task_id.clone()),
+        grant: context.and_then(|t| t.grant_id.clone()),
+    };
+    let env = Signed {
+        seal: opening.seal(&writer)?,
+        opening,
+    };
+    let fact = env
+        .opening
+        .fact(serde_json::to_vec(&env).map_err(storage)?)?;
+    let affected = env
+        .opening
+        .addresses
+        .iter()
+        .map(|a| a.participant.as_str())
+        .collect::<Vec<_>>();
+    store
+        .authority_writer_boundary
+        .stage_membership(cid, &affected)?;
+    store.stage_application(fact, actor.expires_at, move |_| {
+        let mut state = index.0.write().map_err(storage)?;
+        env.opening.install(&mut state, &originals)
+    })?;
+    Ok(OperationCommit {
+        outcome: Ok(Outcome::Conversation(conversation)),
+        new_receipt: true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn installed_room_uses_one_membership_entry_and_replays_the_original_appearances() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::initialize(
+            &dir.path().join("state.sqlite3"),
+            connect_protocol::Limits::default(),
+        )
+        .unwrap();
+        let alice = store.create_identity("alice").unwrap().id;
+        let bob = store.create_identity("bob").unwrap().id;
+        let key = store
+            .issue(&alice, crate::Scope::operator(), crate::now() + 600)
+            .unwrap()
+            .id;
+        let _writer = crate::artifacts::bind_test_writer(&store, &[&alice, &bob]);
+        let create = Operation::Create {
+            request_id: "new-room".into(),
+            request: CreateRequest::persistent(vec![bob.clone()]),
+        };
+        let Outcome::Conversation(v) = store.execute(&key, &create).unwrap() else {
+            panic!()
+        };
+        let Outcome::Conversation(replay) = store.execute(&key, &create).unwrap() else {
+            panic!()
+        };
+        assert_eq!(v, replay);
+        assert_eq!(v.participants.len(), 2);
+        let c = store.connection().unwrap();
+        let counts:(i64,i64,i64)=c.query_row("SELECT
+            (SELECT count(*) FROM main.participants WHERE conversation_id=?1),
+            (SELECT count(*) FROM durable_journal_facts WHERE subject_kind=26 AND mutation_id='new-room'),
+            (SELECT count(*) FROM durable_journal_deliveries d JOIN durable_journal_facts f ON d.seq=f.seq
+                WHERE f.subject_kind=26 AND f.mutation_id='new-room')",[&v.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(counts, (0, 1, 2));
+        drop(c);
+        let altered = Operation::Create {
+            request_id: "new-room".into(),
+            request: CreateRequest::persistent(vec![]),
+        };
+        assert!(store.execute(&key, &altered).is_err());
+    }
+}

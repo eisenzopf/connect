@@ -10,7 +10,19 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         grant: &ReplaceGrant,
         submit: ReplaceSubmit,
     ) -> Result<ReplaceStatus, ReplaceRefusal> {
-        let (original, request) = self.reserve_command(slot, grant, submit)?;
+        self.submit_until(slot, grant, submit, None)
+    }
+
+    /// A library request may carry a shorter absolute deadline. Preserve
+    /// both the exact durable cutoff and the remaining monotonic window.
+    pub(crate) fn submit_until(
+        &self,
+        slot: SlotRef,
+        grant: &ReplaceGrant,
+        submit: ReplaceSubmit,
+        until: Option<i64>,
+    ) -> Result<ReplaceStatus, ReplaceRefusal> {
+        let (original, request) = self.reserve_command_until(slot, grant, submit, until)?;
         let Some(request) = request else {
             return Ok(self.status(slot, &original));
         };
@@ -51,12 +63,41 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
 
     /// Reserve capacity once before the Session turn. Existing originals
     /// have no new request and must never dispatch a second intent.
+    #[cfg(test)]
     pub(super) fn reserve_command(
         &self,
         slot: SlotRef,
         grant: &ReplaceGrant,
         submit: ReplaceSubmit,
     ) -> Result<(OriginalId, Option<MoveRequest>), ReplaceRefusal> {
+        self.reserve_command_until(slot, grant, submit, None)
+    }
+
+    fn reserve_command_until(
+        &self,
+        slot: SlotRef,
+        grant: &ReplaceGrant,
+        mut submit: ReplaceSubmit,
+        until: Option<i64>,
+    ) -> Result<(OriginalId, Option<MoveRequest>), ReplaceRefusal> {
+        let explicit = if let Some(until) = until {
+            let at = until.checked_mul(1000).ok_or(ReplaceRefusal::Invalid)?;
+            let remaining = at
+                .checked_sub(chrono::Utc::now().timestamp_millis())
+                .filter(|left| {
+                    *left > 0 && *left <= connect_protocol::transitions::MAX_OPERATION_TTL * 1000
+                })
+                .ok_or(ReplaceRefusal::Invalid)?;
+            if submit.scope.request.as_ref().map(|v| v.expires_at) != Some(until) {
+                return Err(ReplaceRefusal::Invalid);
+            }
+            submit.within = submit
+                .within
+                .min(u64::try_from(remaining).map_err(|_| ReplaceRefusal::Invalid)?);
+            Some(at)
+        } else {
+            None
+        };
         if !grant.may_replace
             || grant
                 .credential_expires_at
@@ -88,7 +129,8 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         {
             let mut live = self.carriers.lock();
             if let Some(existing) = live.get_mut(&original) {
-                if existing.record.digest != submit.digest
+                if explicit.is_some() && existing.record.expires_at != explicit
+                    || existing.record.digest != submit.digest
                     || existing.record.key != submit.key
                     || existing.slot != slot
                 {
@@ -170,9 +212,11 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                             expected_revision: submit.named.expected_revision,
                             authority: submit.authority.clone(),
                             terminal_reserve: reserve,
-                            expires_at: wall_ms()
-                                .and_then(|now| now.checked_add(submit.within))
-                                .and_then(|at| i64::try_from(at).ok()),
+                            expires_at: explicit.or_else(|| {
+                                wall_ms()
+                                    .and_then(|now| now.checked_add(submit.within))
+                                    .and_then(|at| i64::try_from(at).ok())
+                            }),
                         },
                         credential: grant.credential.clone(),
                         fresh_at_switch: grant.revocable_elsewhere,

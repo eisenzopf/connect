@@ -47,6 +47,25 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         bound(&tx, &context)?;
+        if journal::get(&tx, &context.delivery)?.is_some() {
+            journal::commit(
+                self,
+                tx,
+                &context.delivery,
+                Change::Create {
+                    until: read.expires_at(),
+                },
+                || read.current(),
+            )?;
+            read.initialization_admitted = true;
+            return Ok((
+                AssistantProviderInitialization {
+                    attempt: AssistantProviderAttempt { context },
+                    json,
+                },
+                read,
+            ));
+        }
         if tx.execute("UPDATE native_assistant_providers SET creation_started=1,creation_expires_at=?2 WHERE delivery_id=?1 AND creation_started=0 AND uncertain=0 AND closed_at IS NULL",params![context.delivery,read.expires_at()]).map_err(|_|Error::storage())?!=1 {
             return Err(Error::new("reconciliation-required","Provider initialization was already attempted"));
         }
@@ -54,7 +73,16 @@ impl Store {
         if !read.current() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        self.commit_provider_release(
+            tx,
+            crate::runtime_membership::releases::Kind::Assistant,
+            &context.delivery,
+            Some((
+                context.origin.conversation_id(),
+                context.origin.session_id(),
+            )),
+            read.expires_at(),
+        )?;
         read.initialization_admitted = true;
         Ok((
             AssistantProviderInitialization {
@@ -76,7 +104,22 @@ impl Store {
         }
         let c = self.assistant_connection()?;
         bound(&c, context)?;
-        let (json,endpoint,audience,reference,expires):(String,String,String,String,i64)=c.query_row("SELECT d.selection_json,p.endpoint_json,p.audience_json,p.provider_ref,i.expires_at FROM native_assistant_providers p JOIN native_assistant_initializations i ON i.delivery_id=p.delivery_id JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND i.started=1 AND p.created_at IS NOT NULL AND p.export_started=1 AND p.delivered_at IS NULL AND p.rejected_at IS NULL AND p.uncertain=0 AND p.end_started=0 AND p.closed_at IS NULL AND d.state='pending'",[&context.delivery],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::forbidden())?;
+        let (json, endpoint, audience, reference, expires): (String, String, String, String, i64) =
+            if let Some(row) = journal::get(&c, &context.delivery)? {
+                if !row.live() || row.delivered {
+                    return Err(Error::forbidden());
+                }
+                let (json, endpoint, audience) = row.data()?;
+                (
+                    json,
+                    endpoint,
+                    audience,
+                    row.reference.clone().ok_or_else(Error::forbidden)?,
+                    row.exporting.ok_or_else(Error::forbidden)?,
+                )
+            } else {
+                c.query_row("SELECT d.selection_json,p.endpoint_json,p.audience_json,p.provider_ref,i.expires_at FROM native_assistant_providers p JOIN native_assistant_initializations i ON i.delivery_id=p.delivery_id JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND i.started=1 AND p.created_at IS NOT NULL AND p.export_started=1 AND p.delivered_at IS NULL AND p.rejected_at IS NULL AND p.uncertain=0 AND p.end_started=0 AND p.closed_at IS NULL AND d.state='pending'",[&context.delivery],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(|_|Error::forbidden())?
+            };
         drop(c);
         let saved: connect_protocol::ContextView =
             serde_json::from_str(&json).map_err(|_| Error::storage())?;

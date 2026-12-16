@@ -393,6 +393,9 @@ async fn purge_writes_its_ledger_only_when_it_removes_rows_and_never_per_admissi
     let path = db("count-ledger");
     let durable = open(&path);
     let fx = fixture(&durable).await;
+    // One directory fact for the conversation and one for the Session binding.
+    let opening = count(&path, "durable_journal_facts");
+    assert_eq!(opening, 2);
     for n in 0..20 {
         let handle = accept(&durable, fx, &format!("op-{n}")).await;
         durable
@@ -412,7 +415,7 @@ async fn purge_writes_its_ledger_only_when_it_removes_rows_and_never_per_admissi
     assert_eq!(report.batches, 3);
     assert_eq!(report.cost.data_statements(), 3);
     // Twenty admissions, twenty results and three immutable retirements.
-    assert_eq!(count(&path, "durable_journal_facts"), 43);
+    assert_eq!(count(&path, "durable_journal_facts"), opening + 43);
     assert_eq!(count(&path, "durable_journal_deliveries"), 0);
     assert_counts(&durable, &path, "purged").await;
 }
@@ -718,7 +721,8 @@ async fn rebuilding_the_counters_at_open_does_not_grow_with_the_rows() {
     // eliminates one query. The separate owner replay scans are not part
     // of this frontier cost.
     assert_eq!(costs[0].statements, costs[1].statements, "{costs:?}");
-    assert_eq!(costs[0].statements, 8, "{costs:?}");
+    // The in-memory membership directory no longer needs a SQL frontier.
+    assert_eq!(costs[0].statements, 7, "{costs:?}");
     // A scan would grow 40-fold; b-tree edge reads grow by at most a level.
     assert!(costs[1].vm_steps <= costs[0].vm_steps + 20, "{costs:?}");
 }

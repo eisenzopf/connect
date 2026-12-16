@@ -6,7 +6,9 @@
 //! Nothing here grants authority: every waiter retries its own full
 //! nonblocking attempt (and checks) after waking.
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 #[derive(Default)]
 pub(crate) struct Signal {
@@ -37,21 +39,12 @@ impl Signal {
             waiters.notify(usize::MAX);
         }
     }
-    /// Blocks until a notification after `seen`, `until`, or `stop()`.
-    /// `slice` bounds one block for a holder that cannot notify (another
-    /// process); None blocks until notified or `until`.
-    pub(crate) fn wait_past(
-        &self,
-        seen: u64,
-        until: Instant,
-        slice: Option<Duration>,
-        stop: impl Fn() -> bool,
-    ) {
+    /// Block until notified or the deadline. A change to the stop
+    /// condition must also signal the waiter.
+    pub(crate) fn wait_past(&self, seen: u64, until: Instant, stop: impl Fn() -> bool) {
         let Ok(mut epoch) = self.epoch.lock() else {
             return;
         };
-        let began = Instant::now();
-        let until = slice.map_or(until, |slice| until.min(began + slice));
         while *epoch == seen && !stop() {
             let now = Instant::now();
             if now >= until {
@@ -62,6 +55,11 @@ impl Signal {
                 Err(_) => return,
             }
         }
+    }
+}
+impl std::task::Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.notify();
     }
 }
 /// Notifies when dropped; declare it after the guard whose release it reports.
@@ -168,7 +166,7 @@ mod tests {
                     if Instant::now() >= until {
                         return None;
                     }
-                    signal.wait_past(seen, until, None, || false);
+                    signal.wait_past(seen, until, || false);
                 }
             }
         }
@@ -233,7 +231,7 @@ mod tests {
                                 timeouts.fetch_add(1, Ordering::Relaxed);
                                 break;
                             }
-                            lock.released.wait_past(seen, until, None, || false);
+                            lock.released.wait_past(seen, until, || false);
                         }
                     }
                 })

@@ -60,13 +60,27 @@ pub(crate) fn create_resources(
     if request.initial_participants.len() > store.limits.participants {
         return Err(invalid());
     }
-    let mut ids = vec![];
-    for p in request.initial_participants {
-        let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM identities WHERE id=?1 AND tenant_id=?2 AND revoked=0)",params![p.identity_id,request.tenant_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !exists || !actor.permits_recipient(&p.identity_id) {
-            return Err(Error::forbidden());
-        }
-        ids.push(p.identity_id);
+    let ids: Vec<String> = request
+        .initial_participants
+        .iter()
+        .map(|p| p.identity_id.clone())
+        .collect();
+    if ids.iter().any(|id| !actor.permits_recipient(id)) {
+        return Err(Error::forbidden());
+    }
+    let available: usize = c
+        .query_row(
+            "SELECT count(*) FROM json_each(?1) a JOIN identities i ON i.id=a.value
+        WHERE i.tenant_id=?2 AND i.revoked=0",
+            params![
+                serde_json::to_string(&ids).map_err(|_| Error::storage())?,
+                request.tenant_id
+            ],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())?;
+    if available != ids.len() {
+        return Err(Error::forbidden());
     }
     Ok(ids)
 }
@@ -91,7 +105,13 @@ pub(crate) fn create_plan(
             |r| r.get(0),
         )
         .map_err(|_| Error::storage())?;
-    let saved:Option<Option<String>>=c.query_row("SELECT conversation_id FROM operations WHERE owner_id=?1 AND tenant_id=?2 AND operation_id=?3",params![actor.identity_id,tenant,id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let saved: Option<Option<String>> = if let Some(prior) =
+        crate::membership::journal::saved(c, &actor.identity_id, id)?
+    {
+        Some(prior.conversation_id)
+    } else {
+        c.query_row("SELECT conversation_id FROM operations WHERE owner_id=?1 AND tenant_id=?2 AND operation_id=?3",params![actor.identity_id,tenant,id],|r|r.get(0)).optional().map_err(|_|Error::storage())?
+    };
     let target = saved
         .as_ref()
         .and_then(Clone::clone)
@@ -134,6 +154,7 @@ pub(crate) fn view(c: &Connection, actor: &Actor, cid: &str) -> Result<Conversat
     let row=c.query_row("SELECT tenant_id,policy,idle_close_secs,metadata_json,opened_at,revision,closed,closed_at,reason_code,reason FROM conversations WHERE id=?1",[cid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<u64>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,i64>(4)?,r.get::<_,u64>(5)?,r.get::<_,bool>(6)?,r.get::<_,Option<i64>>(7)?,r.get::<_,Option<u64>>(8)?,r.get::<_,Option<String>>(9)?))).map_err(|_|Error::storage())?;
     let (tenant, policy, idle, metadata, opened, revision, closed, closed_at, reason_code, reason) =
         row;
+    let revision = crate::membership::journal::revision(c, cid, revision)?;
     let (revision, closed, closed_at, reason_code, reason) =
         match crate::session_media::conversation_close(c, cid)? {
             Some(crate::RuntimeConversationClose::Closed {
@@ -232,7 +253,7 @@ pub(crate) fn create(
         if !resources.contains(&p.identity_id) {
             return Err(Error::forbidden());
         }
-        c.execute("INSERT INTO participants(conversation_id,identity_id,tenant_id,kind,role) SELECT ?1,id,tenant_id,kind,?3 FROM identities WHERE id=?2",params![id,p.identity_id,p.role]).map_err(|_|Error::storage())?;
+        c.execute("INSERT INTO main.participants(conversation_id,identity_id,tenant_id,kind,role) SELECT ?1,id,tenant_id,kind,?3 FROM identities WHERE id=?2",params![id,p.identity_id,p.role]).map_err(|_|Error::storage())?;
     }
     insert_events(
         c,

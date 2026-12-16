@@ -1,4 +1,6 @@
 //! Source-backed conversation recall. A cursor is a checkpoint, never a grant.
+mod durable;
+mod positions;
 mod projection;
 use super::storage;
 use crate::{conversations::page_limit, cursor, Actor, Store};
@@ -6,6 +8,7 @@ use connect_protocol::{
     tasks::{TaskOutcome, TaskPermission, TaskRecord, TaskSource, TASK_CONTEXT_BYTES},
     Error, Result,
 };
+pub(crate) use positions::Positions;
 use rusqlite::{params, Connection};
 
 // Match the established initial context selection; non-source notifications are
@@ -33,19 +36,12 @@ pub(super) fn read(
     page_limit(limit, store.limits.page_size)?;
     let resource = format!("task-recall:{}", task.id);
     let position = cursor::decode(c, &actor.identity_id, &resource, after)?;
-    let maximum: i64 = c
-        .query_row("SELECT COALESCE(MAX(sequence),0) FROM journal", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
-    if position > maximum {
-        return Err(Error::new(
-            "invalid-request",
-            "Cursor is newer than this source snapshot",
-        ));
-    }
+    let window = durable::Window::capture(c, position)?;
     let record_context =
         task.scope.operations.contains(&TaskPermission::RecordGet) && actor.permits("record_get");
+    let (mut ordered, more) =
+        window.sources(c, actor, &task.conversation_id, record_context, limit)?;
+    let rank = window.ordinary_rank();
     let filter = format!("{SOURCE_FILTER} AND {}", crate::audience::journal_scope(5));
     let total: u64 = c
         .query_row(
@@ -53,7 +49,7 @@ pub(super) fn read(
             params![
                 actor.identity_id,
                 task.conversation_id,
-                position,
+                window.ordinary_after,
                 limit,
                 serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?,
                 record_context
@@ -63,7 +59,7 @@ pub(super) fn read(
         .map_err(|_| Error::storage())?;
     let mut statement = c
         .prepare(&format!(
-            "SELECT sequence,id,kind,message_id,
+            "SELECT {rank},id,kind,message_id,
                     json_extract(session_json,'$.id'),json_extract(artifact_json,'$.id'),CASE WHEN source_kind='record' THEN source_id END
              FROM visible_journal WHERE {filter} AND sequence>?3 ORDER BY sequence LIMIT ?4"
         ))
@@ -73,7 +69,7 @@ pub(super) fn read(
             params![
                 actor.identity_id,
                 task.conversation_id,
-                position,
+                window.ordinary_after,
                 limit,
                 serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?,
                 record_context
@@ -91,11 +87,15 @@ pub(super) fn read(
             },
         )
         .map_err(|_| Error::storage())?;
+    for row in rows {
+        ordered.push(row.map_err(|_| Error::storage())?);
+    }
+    ordered.sort_unstable_by_key(|row| row.sequence);
+    let total = total.checked_add(more).ok_or_else(Error::storage)?;
     let mut sources = Vec::new();
     let mut next = after.map(str::to_owned);
     let mut record_budget = 32 * 1024 * 1024;
-    for row in rows {
-        let row = row.map_err(|_| Error::storage())?;
+    for row in ordered.into_iter().take(limit as usize) {
         let candidate_cursor = Some(cursor::encode(
             c,
             &actor.identity_id,

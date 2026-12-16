@@ -84,6 +84,7 @@ def _snapshot(value: Any, key: OperationKey) -> OperationSnapshot:
     if (not _object(value, ("key", "state", "revision", "recordId", "cancelRequested", "expiresAt", "problem"))
             or _key(value["key"]) != key or type(value["state"]) is not str or value["state"] not in _STATES
             or not _natural(value["revision"])
+            or key.command in ("session.invite", "conversation.close", "message.read") and not identifier(value["recordId"])
             or value["recordId"] is not None and not identifier(value["recordId"])
             or value["cancelRequested"] is not None and type(value["cancelRequested"]) is not bool
             or value["expiresAt"] is not None and (type(value["expiresAt"]) is not int or not -(2**63) <= value["expiresAt"] < 2**63)):

@@ -278,7 +278,7 @@ pub fn replay(entry: &Entry) -> connect_durable::Result<()> {
         .map_err(|_| connect_durable::Error::Storage)
 }
 
-fn entry(row: &rusqlite::Row<'_>) -> Result<Entry> {
+pub(crate) fn entry(row: &rusqlite::Row<'_>) -> Result<Entry> {
     let storage = |_: rusqlite::Error| Error::storage();
     if row.get::<_, bool>(17).map_err(storage)? {
         return Err(Error::storage());

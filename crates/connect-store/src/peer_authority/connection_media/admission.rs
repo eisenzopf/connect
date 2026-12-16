@@ -68,7 +68,7 @@ impl NativeMediaAdmission {
         else {
             return Err(Error::forbidden());
         };
-        let exact:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_replacement_lifetimes n JOIN native_replacements r ON r.operation_record_id=n.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN operation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN connection_offers m ON m.connection_id=r.candidate_connection_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.attempt_runtime=?4 AND r.candidate_connection_id=?5 AND m.runtime_connection_id=?6 AND n.generation=?7 AND o.state='completed' AND s.started=1 AND s.observation_json IS NOT NULL AND s.attempt_id=n.attempt_id AND s.effect_id=n.effect_id)", params![record,attempt,effect,runtime,connection,core,generation], |r|r.get(0))?;
+        let exact:bool=crate::authority_facts::one(c, "SELECT EXISTS(SELECT 1 FROM native_replacement_lifetimes n JOIN native_replacements r ON r.operation_record_id=n.operation_record_id JOIN current_native_operations o ON o.record_id=n.operation_record_id JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit' JOIN current_native_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN current_native_offers m ON m.connection_id=r.candidate_connection_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.attempt_runtime=?4 AND r.candidate_connection_id=?5 AND m.runtime_connection_id=?6 AND n.generation=?7 AND o.state='completed' AND s.started=1 AND s.observation_json IS NOT NULL AND s.attempt_id=n.attempt_id AND s.effect_id=n.effect_id)", params![record,attempt,effect,runtime,connection,core,generation], |r|r.get(0))?;
         if !exact {
             return Err(Error::forbidden());
         }
@@ -89,7 +89,7 @@ impl NativeMediaAdmission {
         else {
             unreachable!()
         };
-        let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_connection_lifetimes WHERE operation_record_id=?1 AND connection_id=?2 AND runtime_epoch=?3 AND generation=?4 AND retired=0)",params![record,connection,runtime,generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes WHERE operation_record_id=?1 AND connection_id=?2 AND runtime_epoch=?3 AND generation=?4 AND retired=0)",params![record,connection,runtime,generation],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !current {
             return Err(Error::forbidden());
         }
@@ -286,7 +286,7 @@ impl Store {
                 }
                 Err(error) => return Err(error),
             };
-            let settled:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN native_connection_lifetimes life ON life.connection_id=v.id WHERE life.operation_record_id=?1 AND life.retired=1 AND v.state='retired')",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let settled:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_lifetimes life ON life.connection_id=v.id WHERE life.operation_record_id=?1 AND life.retired=1 AND v.state='retired')",[record],|r|r.get(0)).map_err(|_|Error::storage())?;
             drop(c);
             if settled {
                 return self.replacement_retirement_read_noop(
@@ -364,7 +364,7 @@ impl Store {
         };
         let retired: bool = tx
             .query_row(
-                "SELECT state='retired' FROM connections WHERE id=?1",
+                "SELECT state='retired' FROM current_native_connections WHERE id=?1",
                 [connection],
                 |r| r.get(0),
             )
@@ -376,7 +376,7 @@ impl Store {
             // can finish cleanup under the same historical absence proof.
             // A live successor or an unexplained generation cannot be retired.
             let retiring=crate::authority_facts::row(&tx,
-                "SELECT participant_id,membership_epoch FROM connections WHERE id=?1 AND session_id=?2 AND state='retiring' AND generation=?3+1",
+                "SELECT participant_id,membership_epoch FROM current_native_connections WHERE id=?1 AND session_id=?2 AND state='retiring' AND generation=?3+1",
                 params![connection,session,generation], |r| Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?;
             let departed = match retiring {
                 Some((pid, epoch)) if !successor => crate::runtime_membership::adapters::departed(
@@ -421,17 +421,17 @@ impl Store {
                     "Replacement retirement journal capacity exhausted",
                 ));
             }
-            let value=tx.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_| Error::storage())?;
+            let value=tx.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,json_set(n.readiness_json,'$.stream_revision',connect_observed_stream_v1(n.id,n.generation,n.observed_runtime_id,json_extract(n.readiness_json,'$.stream_revision'))),n.observed_runtime_id FROM current_native_connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_| Error::storage())?;
             let identity: String = tx
                 .query_row(
-                    "SELECT identity_id FROM connections WHERE id=?1",
+                    "SELECT identity_id FROM current_native_connections WHERE id=?1",
                     [connection],
                     |r| r.get(0),
                 )
                 .map_err(|_| Error::storage())?;
             let (operation_owner, operation_id): (String, String) = tx
                 .query_row(
-                    "SELECT owner_id,operation_id FROM operations WHERE record_id=?1",
+                    "SELECT owner_id,operation_id FROM current_native_operations WHERE record_id=?1",
                     [record],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -512,13 +512,13 @@ impl NativeMediaOrigin {
         {
             return Err(Error::forbidden());
         }
-        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN native_connection_lifetimes life ON life.operation_record_id=o.record_id JOIN connections v ON v.id=life.connection_id WHERE o.record_id=?1 AND o.state='completed' AND o.cancel_requested=0 AND o.tombstoned=0 AND life.connection_id=?2 AND life.runtime_epoch=?3 AND life.generation=?4 AND ((life.retired=0 AND v.generation=life.generation AND v.observed_runtime_id=life.runtime_epoch AND v.state IN ('ready','active','held')) OR (life.retired=1 AND v.generation=life.generation+1 AND v.state='retired' AND v.observed_runtime_id IS NULL AND v.observed_at IS NULL AND v.readiness_json IS NULL)))",params![record,connection,runtime,generation],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_operations o JOIN current_native_lifetimes life ON life.operation_record_id=o.record_id JOIN current_native_connections v ON v.id=life.connection_id WHERE o.record_id=?1 AND o.state='completed' AND o.cancel_requested=0 AND o.tombstoned=0 AND life.connection_id=?2 AND life.runtime_epoch=?3 AND life.generation=?4 AND ((life.retired=0 AND v.generation=life.generation AND v.observed_runtime_id=life.runtime_epoch AND v.state IN ('ready','active','held')) OR (life.retired=1 AND v.generation=life.generation+1 AND v.state='retired' AND v.observed_runtime_id IS NULL AND v.observed_at IS NULL AND v.readiness_json IS NULL)))",params![record,connection,runtime,generation],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(Error::forbidden());
         }
         let owner_id: String = c
             .query_row(
-                "SELECT owner_id FROM operations WHERE record_id=?1",
+                "SELECT owner_id FROM current_native_operations WHERE record_id=?1",
                 [record],
                 |r| r.get(0),
             )
@@ -589,7 +589,7 @@ impl Store {
             .iter()
             .map(AuthorityScope::read_scope)
             .collect::<Vec<_>>();
-        let settled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN native_connection_lifetimes life ON life.connection_id=v.id WHERE life.operation_record_id=?1 AND life.retired=1 AND v.state='retired')",[origin.offer_record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let settled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_lifetimes life ON life.connection_id=v.id WHERE life.operation_record_id=?1 AND life.retired=1 AND v.state='retired')",[origin.offer_record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !settled || !self.authority_covers(&held, &current) {
             return Ok(false);
         }

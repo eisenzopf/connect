@@ -188,6 +188,12 @@ pub(super) fn admit(
                 ..
             } => target_operation_id,
         };
+        if let Some(record) = runtime.close_operation(identity, operation, claim)? {
+            return Ok((
+                store.admit_runtime_session_status(request, identity, &record, wait)?,
+                None,
+            ));
+        }
         let observed = match runtime.codec_book.route(identity, operation)? {
             Some(route) => Some(route.admission_record()?),
             None => runtime.session_operation(identity, operation),

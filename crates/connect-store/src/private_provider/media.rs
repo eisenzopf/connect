@@ -79,7 +79,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let encoded: String = c.query_row(
-            "SELECT d.selection_json FROM private_provider_contexts p JOIN context_deliveries d ON d.id=p.delivery_id AND d.state='delivered' AND d.provider_ref=p.provider_ref WHERE p.delivery_id=?1 AND p.attempt_id=?2 AND p.provider_ref=?3 AND p.delivered_at IS NOT NULL AND p.closed_at IS NULL AND p.uncertain=0 AND p.export_uncertain=0",
+            "SELECT d.selection_json FROM issued_private_provider_contexts p JOIN issued_private_context_deliveries d ON d.id=p.delivery_id AND d.state='delivered' AND d.provider_ref=p.provider_ref WHERE p.delivery_id=?1 AND p.attempt_id=?2 AND p.provider_ref=?3 AND p.delivered_at IS NOT NULL AND p.closed_at IS NULL AND p.uncertain=0 AND p.export_uncertain=0",
             params![receipt.delivery,receipt.attempt,receipt.provider_ref], |r|r.get(0),
         ).map_err(|_|Error::forbidden())?;
         let facts = resolve(self, c, context)?;
@@ -97,7 +97,7 @@ impl Store {
             .find(|p| p["connection_id"] == facts.candidate)
             .ok_or_else(Error::forbidden)?;
         let (sid,pid,epoch,generation):(String,String,u64,u64) = c.query_row(
-            "SELECT session_id,participant_id,membership_epoch,generation FROM connections WHERE id=?1", [&facts.candidate],
+            "SELECT session_id,participant_id,membership_epoch,generation FROM current_native_connections WHERE id=?1", [&facts.candidate],
             |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
         ).map_err(|_|Error::forbidden())?;
         if source["participant_id"] != pid

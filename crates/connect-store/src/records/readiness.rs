@@ -18,6 +18,9 @@ pub(crate) fn stored(
     sid: &str,
     uuid: &str,
 ) -> Result<(RecordAvailability, Vec<(String, String, u64)>)> {
+    if let Some(fact) = objects::stored(c, uuid, cid, sid)? {
+        return Ok(fact);
+    }
     let revision:Option<u64>=c.query_row("SELECT revision FROM record_ready_facts WHERE uuid=?1 AND conversation_id=?2 AND session_id=?3",params![uuid,cid,sid],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
     let revision = revision.ok_or_else(Error::forbidden)?;
     let mut q=c.prepare("SELECT identity_id,participant_id,membership_epoch FROM record_ready_audiences WHERE uuid=?1 ORDER BY participant_id,membership_epoch").map_err(|_|Error::storage())?;
@@ -40,9 +43,24 @@ pub(crate) fn stored(
 /// only refuse an advisory hint early, never extend its authority.
 pub(crate) fn expiry(c: &Connection, intent: &RecordFetchIntent) -> Result<Option<i64>> {
     let uuid = intent.uuid.as_deref().ok_or_else(Error::forbidden)?;
+    if let Some(d) = objects::current(c, uuid)? {
+        if d.scope.conversation_id != intent.conversation_id
+            || d.scope.session_id != intent.session_id
+        {
+            return Err(Error::forbidden());
+        }
+        return d
+            .object
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .availability
+            .remaining(crate::now());
+    }
     let raw:Option<Vec<u8>>=c.query_row("SELECT manifest FROM session_records WHERE uuid=?1 AND conversation_id=?2 AND session_id=?3 AND deleted=0",params![uuid,intent.conversation_id,intent.session_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.flatten();
-    let value: serde_json::Value =
-        serde_json::from_slice(&raw.ok_or_else(Error::forbidden)?).map_err(|_| Error::storage())?;
+    manifest_policy(&raw.ok_or_else(Error::forbidden)?)?.remaining(crate::now())
+}
+pub(super) fn manifest_policy(raw: &[u8]) -> Result<objects::Availability> {
+    let value: serde_json::Value = serde_json::from_slice(raw).map_err(|_| Error::storage())?;
     let documents = value["sources"]
         .as_array()
         .ok_or_else(Error::storage)?
@@ -54,17 +72,14 @@ pub(crate) fn expiry(c: &Connection, intent: &RecordFetchIntent) -> Result<Optio
     }
     let retention = &documents[0]["metadata_retention"];
     match retention["kind"].as_str() {
-        Some("until-deleted") => Ok(None),
+        Some("until-deleted") => Ok(objects::Availability::UntilDeleted),
         Some("until") => {
             let until = retention["until"]
                 .as_str()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .ok_or_else(Error::storage)?
                 .timestamp();
-            if until <= crate::now() {
-                return Err(Error::forbidden());
-            }
-            Ok(Some(until))
+            Ok(objects::Availability::Until(until))
         }
         _ => Err(Error::storage()),
     }
@@ -124,19 +139,28 @@ impl Store {
     /// Session lifecycle tables to discover a record notification.
     pub fn record_ready_watermark(&self) -> Result<u64> {
         self.require_runtime_owner()?;
-        self.connection()?
-            .query_row(
-                "SELECT coalesce(max(fact_k),0) FROM record_ready_facts",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())
+        let c = self.connection()?;
+        if objects::installed(&c).is_some() {
+            return objects::watermark(&c);
+        }
+        c.query_row(
+            "SELECT coalesce(max(fact_k),0) FROM record_ready_facts",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::storage())
     }
     pub fn record_ready_notices(
         &self,
         after: u64,
     ) -> Result<Vec<(u64, String, RecordAvailability, Vec<String>)>> {
         self.require_runtime_owner()?;
+        {
+            let c = self.connection()?;
+            if objects::installed(&c).is_some() {
+                return objects::page(&c, after, Self::LIFECYCLE_PAGE_SIZE as usize);
+            }
+        }
         let snapshot = self.session_readers.lifecycle()?;
         crate::authority_facts::steady(&snapshot, |c| {
             let mut q=c.prepare("SELECT fact_k,uuid,conversation_id,session_id FROM record_ready_facts WHERE fact_k>?1 ORDER BY fact_k LIMIT ?2").map_err(|_|Error::storage())?;

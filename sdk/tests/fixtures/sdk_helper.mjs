@@ -221,6 +221,7 @@ createInterface({input:process.stdin}).on('line',line=>{
  else if(a.type==='conversation_refresh')result={Ok:{id:a.conversation_id,closed:false,revision:1,participants:[]}};
  else {
    const snap={key:key(a.reference),state:config.state??'completed',revision:1,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:null};
+   if(config.mode==='anonymous-status')snap.recordId=null;
    if(a.kind==='session_codec_reconcile')snap.recordId=config.codec?.recordId??'record-aggregate';
    if(a.action.type==='wait') {
      const value=a.kind==='administrative'?{kind:'identity',identity_id:'created',created:true}:a.kind==='message_send'?{messageId:'message',operation:key(a.reference),boundary:'local-mutation'}:

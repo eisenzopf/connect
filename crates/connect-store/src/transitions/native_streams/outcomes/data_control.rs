@@ -217,6 +217,16 @@ impl NativeStreamCommitted {
             return Ok(None);
         };
         let lease = &self.lease;
+        // This optimization proves a physical descriptor row byte-for-byte.
+        // An installed audience successor needs the full guarded reducer.
+        if crate::runtime_membership::topology::attempts::media::owns(
+            c,
+            &lease.connection,
+            lease.generation,
+            lease.expected_revision,
+        )? {
+            return Ok(None);
+        }
         if row.record.state != OperationState::Preparing
             || row.record.cancel_requested
             || row.tombstoned
@@ -226,7 +236,7 @@ impl NativeStreamCommitted {
         {
             return Ok(None);
         }
-        let source:Option<(String,String,String,i64)>=c.query_row("SELECT n.credential_id,n.key_id,n.device_id,n.source_expires_at FROM native_stream_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE o.record_id=?1 AND o.state='preparing' AND o.lease_owner=?2 AND o.worker_runtime=?3 AND o.worker_generation=1 AND o.worker_cleanup=0 AND o.lease_expires_at=o.expires_at AND n.closed=0 AND n.effect_started=1 AND n.attempt_id=?2 AND n.attempt_runtime=?3 AND n.effect_id=?4 AND n.source_expires_at>?5 AND e.provider='native-stream' AND e.correlation_key=o.record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.observation_json IS NULL AND e.compensates_effect_id IS NULL",params![lease.record,lease.attempt,lease.runtime,lease.effect,crate::now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
+        let source:Option<(String,String,String,i64)>=c.query_row("SELECT n.credential_id,n.key_id,n.device_id,n.source_expires_at FROM current_native_stream_ops n JOIN current_native_operations o ON o.record_id=n.operation_record_id JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE o.record_id=?1 AND o.state='preparing' AND o.lease_owner=?2 AND o.worker_runtime=?3 AND o.worker_generation=1 AND o.worker_cleanup=0 AND o.lease_expires_at=o.expires_at AND n.closed=0 AND n.effect_started=1 AND n.attempt_id=?2 AND n.attempt_runtime=?3 AND n.effect_id=?4 AND n.source_expires_at>?5 AND e.provider='native-stream' AND e.correlation_key=o.record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.observation_json IS NULL AND e.compensates_effect_id IS NULL",params![lease.record,lease.attempt,lease.runtime,lease.effect,crate::now()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|_|Error::storage())?;
         let Some((credential, key, device, source_until)) = source else {
             return Ok(None);
         };
@@ -592,7 +602,7 @@ impl Store {
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(|_| Error::storage())?;
             let row = exact(&tx, self, &receipt.lease)?;
-            let settled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=1 AND e.state='confirmed')",[&receipt.lease.record],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let settled:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_stream_ops n JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=1 AND e.state='confirmed')",[&receipt.lease.record],|r|r.get(0)).map_err(|_|Error::storage())?;
             if row.record.state != OperationState::Completed
                 || row.record.result.as_ref() != Some(&result)
                 || !settled

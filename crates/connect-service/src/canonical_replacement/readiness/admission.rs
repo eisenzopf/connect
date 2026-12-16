@@ -26,6 +26,7 @@ pub(in crate::canonical_replacement) fn authority_error(error: DispatchError) ->
 }
 
 pub(in crate::canonical_replacement) async fn capture<T, F, Fut>(
+    mut events: crate::canonical_consultation::MovementWait<'_>,
     until: Instant,
     cancellation: [&CancellationToken; 4],
     stage: &'static str,
@@ -40,7 +41,8 @@ where
         if Instant::now() >= until || cancellation.iter().any(|t| t.is_cancelled()) {
             return Err(Error::forbidden());
         }
-        let result = attempt().await; // Join original policy/SQL owner even on cancellation.
+        events.arm()?;
+        let result = events.turn(attempt()).await; // Join original policy/SQL owner even on cancellation.
         if Instant::now() >= until || cancellation.iter().any(|t| t.is_cancelled()) {
             drop(result);
             return Err(Error::forbidden());
@@ -77,7 +79,8 @@ where
             _=cancellation[1].cancelled()=>return Err(Error::forbidden()),
             _=cancellation[2].cancelled()=>return Err(Error::forbidden()),
             _=cancellation[3].cancelled()=>return Err(Error::forbidden()),
-            _=tokio::time::sleep_until(until.min(Instant::now()+Duration::from_millis(20)))=>{},
+            _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
+            _=events.changed(true)=>{},
         }
     }
 }
@@ -178,6 +181,7 @@ mod tests {
         let original = Arc::new(());
         let original_address = Arc::as_ptr(&original);
         let proof = capture(
+            crate::canonical_consultation::MovementWait::Inject(true),
             Instant::now() + Duration::from_secs(1),
             [&t[0], &t[1], &t[2], &t[3]],
             "ready-current-read",
@@ -200,6 +204,7 @@ mod tests {
         drop(proof);
         let result_calls = AtomicUsize::new(0);
         capture(
+            crate::canonical_consultation::MovementWait::Inject(true),
             Instant::now() + Duration::from_secs(1),
             [&t[0], &t[1], &t[2], &t[3]],
             "ready-result-read",
@@ -235,6 +240,7 @@ mod tests {
             let t = tokens();
             let calls = AtomicUsize::new(0);
             let result = capture(
+                crate::canonical_consultation::MovementWait::Inject(true),
                 Instant::now() + Duration::from_secs(1),
                 [&t[0], &t[1], &t[2], &t[3]],
                 "ready-current-read",
@@ -266,6 +272,7 @@ mod tests {
             let t = tokens();
             let calls = AtomicUsize::new(0);
             let result = capture(
+                crate::canonical_consultation::MovementWait::Inject(true),
                 Instant::now() + Duration::from_secs(1),
                 [&t[0], &t[1], &t[2], &t[3]],
                 "ready-current-read",
@@ -285,6 +292,7 @@ mod tests {
         let t = tokens();
         let calls = AtomicUsize::new(0);
         let result = capture(
+            crate::canonical_consultation::MovementWait::Inject(true),
             Instant::now() + Duration::from_secs(1),
             [&t[0], &t[1], &t[2], &t[3]],
             "ready-current-read",
@@ -305,6 +313,7 @@ mod tests {
         let t = tokens();
         let held = Arc::new(AtomicUsize::new(0));
         let result = capture(
+            crate::canonical_consultation::MovementWait::Inject(true),
             Instant::now() + Duration::from_millis(5),
             [&t[0], &t[1], &t[2], &t[3]],
             "ready-current-read",

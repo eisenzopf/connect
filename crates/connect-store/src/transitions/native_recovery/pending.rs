@@ -19,19 +19,25 @@ impl Store {
     /// None means a commit or an owned job must make progress first.
     pub fn next_native_recovery_deadline(&self) -> Result<Option<i64>> {
         let owner = self.require_runtime_owner()?;
-        let deadline = self
-            .connection()?
+        let c = self.connection()?;
+        let resident =
+            crate::transitions::native_command::stream_deadline(&c, self.runtime_epoch())?;
+        let deadline: Option<i64> = c
             .query_row(DEADLINE, [self.runtime_epoch()], |row| row.get(0))
             .map_err(|_| Error::storage())?;
         if !owner.current() {
             return Err(Error::forbidden());
         }
-        Ok(deadline)
+        Ok(deadline.into_iter().chain(resident).min())
     }
 
     pub(crate) fn initial_native_media_work(&self) -> Result<bool> {
-        self.try_connection()?
-            .query_row(PENDING, [], |row| row.get(0))
+        let c = self.try_connection()?;
+        if crate::transitions::native_command::stream_deadline(&c, self.runtime_epoch())?.is_some()
+        {
+            return Ok(true);
+        }
+        c.query_row(PENDING, [], |row| row.get(0))
             .map_err(|_| Error::storage())
     }
 
@@ -40,13 +46,18 @@ impl Store {
     pub fn native_media_work_pending(&self) -> Result<bool> {
         let owner = self.require_runtime_owner()?;
         let connection = self.try_connection()?;
-        let waiting = connection
+        let waiting: bool = connection
             .query_row(PENDING, [], |row| row.get(0))
             .map_err(|_| Error::storage())?;
         if !owner.current() {
             return Err(Error::forbidden());
         }
-        Ok(waiting)
+        Ok(waiting
+            || crate::transitions::native_command::stream_deadline(
+                &connection,
+                self.runtime_epoch(),
+            )?
+            .is_some())
     }
 }
 

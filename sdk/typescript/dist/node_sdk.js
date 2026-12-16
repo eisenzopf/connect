@@ -166,6 +166,8 @@ function snapshot(value, key) {
         !states.has(value.state) ||
         !Number.isSafeInteger(value.revision) ||
         Number(value.revision) < 0 ||
+        (["session.invite", "conversation.close", "message.read"].includes(key.command) &&
+            !identifier(value.recordId)) ||
         (value.recordId !== null &&
             value.recordId !== undefined &&
             !identifier(value.recordId)) ||

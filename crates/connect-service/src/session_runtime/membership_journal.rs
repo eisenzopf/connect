@@ -22,6 +22,8 @@ use tokio::{sync::oneshot, time::Instant};
 mod catalog;
 #[path = "membership_journal/delivery.rs"]
 pub(crate) mod delivery;
+#[path = "membership_journal/end_attempt.rs"]
+mod end_attempt;
 #[path = "membership_journal/host.rs"]
 pub(crate) mod host;
 #[path = "membership_journal/projection.rs"]
@@ -229,6 +231,8 @@ pub(crate) struct Admission {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Body {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_witness: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codec: Option<crate::canonical_session_codecs::aggregate::Plan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -471,7 +475,7 @@ impl Writer {
         &self,
         admission: Admission,
         request: Request,
-        current: impl Fn() -> bool + Send + 'static,
+        current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl FnOnce(SlotRef, Decision) + Send + 'static,
     ) -> Result<Outcome, Refusal> {
         self.execute_ordered(admission, request, current, move |slot, decision, _| {
@@ -484,7 +488,7 @@ impl Writer {
         &self,
         admission: Admission,
         request: Request,
-        current: impl Fn() -> bool + Send + 'static,
+        current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl FnOnce(SlotRef, Decision, i64) + Send + 'static,
     ) -> Result<Outcome, Refusal> {
         let deadline = admission.deadline;
@@ -517,7 +521,7 @@ impl Writer {
             .await?;
         let retained = admission.clone();
         let admitted = directory.clone();
-        let mut current =
+        let current =
             move || current() && admitted.generation.load(MemoryOrder::Acquire) == generation;
         let stage = match self
             .turn()
@@ -544,7 +548,11 @@ impl Writer {
                 }
                 Ok(Outcome::Replay { revision })
             }
-            Stage::Append(slot, stamp, fact, body, intent) => {
+            Stage::Append(slot, stamp, mut fact, body, intent) => {
+                let mut retained = retained;
+                if let Some((_, at, _)) = stamp.end_issue() {
+                    retained.occurred_ms = at;
+                }
                 let (proposal, aggregate) = self
                     .views
                     .stage(&retained, &body.request, &intent)
@@ -574,7 +582,6 @@ impl Writer {
                 let delivery = self.delivery.clone();
                 let host = self.host.clone();
                 let session_k = retained.session_k;
-                let occurred_ms = retained.occurred_ms;
                 let held = grants::Grants::acquire(&directory, &address, &introduced).inspect_err(
                     |_| {
                         let _ = self.runtime.finish_membership(
@@ -584,24 +591,35 @@ impl Writer {
                         );
                     },
                 )?;
-                if host.installed() && matches!(body.request.action, Action::End { .. }) {
-                    host.join_end(
-                        slot,
-                        &stamp,
-                        &retained,
-                        &body.request,
-                        self.clock,
-                        &mut current,
-                    )
-                    .await
-                    .inspect_err(|_| {
-                        let _ = self.runtime.finish_membership(
-                            &stamp,
-                            tick(self.clock),
-                            MembershipWrite::RolledBack,
-                        );
-                    })?;
-                }
+                let mut issue_cost = Cost::default();
+                let current: Box<dyn Fn() -> bool + Send> =
+                    if host.installed() && matches!(body.request.action, Action::End { .. }) {
+                        let pin = Arc::new(current);
+                        fact.deliveries.sort_unstable_by_key(|d| d.recipient_k);
+                        issue_cost = host
+                            .join_end(
+                                slot,
+                                &stamp,
+                                &retained,
+                                &body.request,
+                                self.clock,
+                                &self.journal,
+                                &mut fact,
+                                pin.clone(),
+                            )
+                            .await
+                            .inspect_err(|_| {
+                                let _ = self.runtime.finish_membership(
+                                    &stamp,
+                                    tick(self.clock),
+                                    MembershipWrite::RolledBack,
+                                );
+                            })?;
+                        Box::new(move || pin())
+                    } else {
+                        Box::new(current)
+                    };
+                let occurred_ms = fact.occurred_ms;
                 let confirmed = stamp.clone();
                 receipt::submit(
                     self,
@@ -637,6 +655,12 @@ impl Writer {
                     },
                 )
                 .await
+                .map(|mut outcome| {
+                    if let Outcome::Applied { cost, .. } = &mut outcome {
+                        *cost = *cost + issue_cost;
+                    }
+                    outcome
+                })
             }
         }
     }
@@ -777,6 +801,7 @@ impl Turn {
                 shared.push(reader.clone());
             }
             let data = Box::new(Body {
+                end_witness: None,
                 codec: admission.codec.as_deref().cloned(),
                 shared,
                 reconnect_grace_ms: admission.initial.then_some(self.limits.reconnect_grace_ms),

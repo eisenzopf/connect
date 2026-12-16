@@ -123,10 +123,14 @@ pub(super) async fn emit(
             }
             update
         });
-        for update in broken
-            .into_iter()
-            .chain([unknown.clone(), admitted, unknown])
-        {
+        for update in broken.into_iter().chain([
+            unknown.clone(),
+            admitted.clone(),
+            unknown,
+            json!({"operation_id":id, "state":"unknown", "revision":1,
+                    "command_type":"session.invite", "record_id":admitted["record_id"]}),
+            admitted,
+        ]) {
             let query = read(reader).await.unwrap();
             assert_eq!(query.kind(), "operation.get");
             assert_eq!(query.scope(Scope::Conversation), Some("conv_one"));
@@ -197,9 +201,17 @@ async fn direct_invitation_status_pins_the_signed_record_without_changing_portab
         let restored = client
             .restore(saved, client.operation_kinds().session_invite)
             .unwrap();
+        let error = restored.status(options()).await.err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Protocol);
+        assert_eq!(error.certainty, Certainty::ReadOnly);
+        assert!(error.observation.is_none());
         let status = restored.status(options()).await.unwrap();
         assert_eq!(status.state, sdk::OperationState::Unknown);
-        assert!(status.record_id.is_none());
+        assert_eq!(
+            status.record_id,
+            restored.status(options()).await.unwrap().record_id
+        );
+        assert!(status.record_id.is_some());
         close(client, host).await;
     }
 }

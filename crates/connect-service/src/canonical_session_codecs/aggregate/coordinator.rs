@@ -291,3 +291,6 @@ fn revoked_unavailable_and_missing_codec_targets_are_not_proof_of_supersession()
     assert_eq!(target.check_version(2, 1), Err(Disposition::Superseded));
     assert_eq!(target.check_version(1, 2), Err(Disposition::Superseded));
 }
+
+#[cfg(test)]
+mod custody;

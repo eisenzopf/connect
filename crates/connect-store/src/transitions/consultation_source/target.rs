@@ -47,7 +47,7 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         let primary_pid: String = c
             .query_row(
-                "SELECT participant_id FROM connections WHERE id=?1",
+                "SELECT participant_id FROM current_native_connections WHERE id=?1",
                 [primary],
                 |r| r.get(0),
             )
@@ -56,7 +56,7 @@ impl Store {
             .iter()
             .find(|p| **p != primary_pid)
             .ok_or_else(Error::forbidden)?;
-        let (identity,epoch,kind,identity_kind):(String,u64,String,String)=c.query_row("SELECT p.identity_id,p.membership_epoch,p.kind,i.kind FROM operation_members m JOIN participants p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE m.operation_record_id=?1 AND m.participant_id=?2",params![origin.record,target],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
+        let (identity,epoch,kind,identity_kind):(String,u64,String,String)=c.query_row("SELECT p.identity_id,p.membership_epoch,p.kind,i.kind FROM handoff_members m JOIN connect_current_participants_v161 p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE m.operation_record_id=?1 AND m.participant_id=?2",params![origin.record,target],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
         let present = crate::runtime_membership::adapters::present(
             &c,
             &origin.request.session_id,

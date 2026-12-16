@@ -54,6 +54,7 @@ async fn shared_sequence_survives_movement_rollback_adoption_and_reopen_without_
     let path = db("movement-sequence");
     let d = Durable::open(&path, config()).unwrap();
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     assert_eq!(fx.owner.get(), 1);
     let mut c = Connection::open(&path).unwrap();
     c.trace(Some(|sql| {
@@ -86,13 +87,13 @@ async fn shared_sequence_survives_movement_rollback_adoption_and_reopen_without_
         assert_eq!(COUNTS.get(), (2, 2));
         tx.execute("INSERT INTO journal DEFAULT VALUES", [])
             .unwrap();
-        assert_eq!(tx.commit().unwrap(), expected);
+        assert_eq!(tx.commit().unwrap(), base + expected);
     }
     let next = d
         .write(|tx| tx.append_session_facts(&[movement("normal")]))
         .await
         .unwrap();
-    assert_eq!(next.value, vec![3]);
+    assert_eq!(next.value, vec![base + 3]);
     assert_eq!(next.cost.data_statements(), 2);
     let duplicate = d
         .write(move |tx| tx.accept(intent(fx, b"topology_first")))
@@ -104,32 +105,32 @@ async fn shared_sequence_survives_movement_rollback_adoption_and_reopen_without_
     );
     d.append_confirmed_movement(&tx, &movement("topology_third"))
         .unwrap();
-    assert_eq!(tx.commit().unwrap(), 4);
+    assert_eq!(tx.commit().unwrap(), base + 4);
     d.close();
     let reopened = Durable::open(&path, config()).unwrap();
     let after = reopened
         .write(|tx| tx.append_session_facts(&[movement("reopened")]))
         .await
         .unwrap();
-    assert_eq!(after.value, vec![5]);
+    assert_eq!(after.value, vec![base + 5]);
     // An ordinary event before and after the movement in the same
     // transaction must remain on its original side after reopening.
     let anchors = c
-        .prepare("SELECT ordinary_anchor FROM durable_journal_facts ORDER BY seq")
+        .prepare("SELECT ordinary_anchor FROM durable_journal_facts WHERE seq>?1 ORDER BY seq")
         .unwrap()
-        .query_map([], |r| r.get::<_, i64>(0))
+        .query_map([base], |r| r.get::<_, i64>(0))
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
     assert_eq!(anchors, vec![1, 3, 4, 4, 4]);
     let rows = reopened
-        .read(|r| r.session_recovery(0, 10))
+        .read(move |r| r.session_recovery(base, 10))
         .await
         .unwrap()
         .value;
     assert_eq!(
         rows.iter().map(|r| r.seq).collect::<Vec<_>>(),
-        vec![1, 2, 3, 4, 5]
+        (base + 1..=base + 5).collect::<Vec<_>>()
     );
 }
 
@@ -138,6 +139,7 @@ async fn movement_conflict_and_commit_refusal_cannot_publish_or_advance_a_second
     let path = db("movement-refused");
     let d = Durable::open(&path, config()).unwrap();
     let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
     let accepted = accept(&d, fx, "topology_collision").await;
     let op = accepted.op();
     let d = std::sync::Arc::new(d);
@@ -169,19 +171,19 @@ async fn movement_conflict_and_commit_refusal_cannot_publish_or_advance_a_second
         .unwrap();
     assert!(matches!(ended, Err(Error::Closed)));
     let d = std::sync::Arc::try_unwrap(d).ok().unwrap();
-    assert!(d.read(|r| r.session_recovery(0, 10)).await.is_err());
+    assert!(d.read(move |r| r.session_recovery(base, 10)).await.is_err());
     assert!(d.write(|_| Ok(())).await.is_err());
     d.close();
     let reopened = Durable::open(&path, config()).unwrap();
     // Only the original private admission survives. Both attempted
     // movement appends must leave the journal sequence untouched.
     let facts = reopened
-        .read(|r| r.session_recovery(0, 10))
+        .read(move |r| r.session_recovery(base, 10))
         .await
         .unwrap()
         .value;
     assert_eq!(facts.len(), 1);
-    assert_eq!(facts[0].seq, 1);
+    assert_eq!(facts[0].seq, base + 1);
     assert_eq!(
         facts[0].fact.subject_kind,
         connect_durable::session_journal::SUBJECT_RECEIPT
@@ -198,4 +200,91 @@ async fn movement_conflict_and_commit_refusal_cannot_publish_or_advance_a_second
             .op,
         op
     );
+}
+
+#[tokio::test]
+async fn one_topology_group_uses_two_inserts_and_adopts_every_original_together() {
+    use connect_durable::session_journal::SUBJECT_TOPOLOGY_PROGRESS;
+    thread_local! { static WRITES: Cell<usize> = const { Cell::new(0) }; }
+    let path = db("movement-group");
+    let d = Durable::open(&path, config()).unwrap();
+    let fx = fixture(&d).await;
+    let base = fixture_tip(&d, fx).await;
+    let mut c = Connection::open(&path).unwrap();
+    c.trace(Some(|sql| {
+        if sql.starts_with("INSERT ") || sql.starts_with("UPDATE ") || sql.starts_with("DELETE ") {
+            WRITES.set(WRITES.get() + 1);
+        }
+    }));
+    let mut group = vec![
+        movement("topology_group"),
+        movement("topology_progress_group_committing"),
+        movement("topology_progress_group_completed"),
+    ];
+    for (i, notice) in group.iter_mut().enumerate().skip(1) {
+        notice.subject_kind = SUBJECT_TOPOLOGY_PROGRESS;
+        notice.revision = Some(2 + i as i64);
+    }
+    for name in ["topology_role_outgoing", "topology_role_incoming"] {
+        let mut role = movement(name);
+        role.subject_kind = connect_durable::session_journal::SUBJECT_ROLE_CHANGE;
+        role.revision = Some(9);
+        role.deliveries.push(Delivery {
+            recipient_k: 2,
+            membership_epoch: Some(5),
+            projection: 1,
+        });
+        group.push(role);
+    }
+    for mismatch in 0..6 {
+        let tx = connect_durable::MovementTransaction::new(
+            c.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap(),
+        );
+        let mut crossed = group.clone();
+        match mismatch {
+            0 => crossed[1].deliveries[0].recipient_k = 2,
+            1 => crossed[2].session_k = Some(4),
+            2 => crossed[2].actor_k = 2,
+            3 => {
+                crossed.pop();
+            }
+            4 => crossed[4].deliveries[1].membership_epoch = Some(6),
+            _ => crossed[4].revision = Some(10),
+        }
+        assert!(d.append_confirmed_movement_group(&tx, &crossed).is_err());
+        assert_eq!(WRITES.get(), 0);
+    }
+    for commit in [false, true] {
+        let tx = connect_durable::MovementTransaction::new(
+            c.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap(),
+        );
+        WRITES.set(0);
+        d.append_confirmed_movement_group(&tx, &group).unwrap();
+        assert_eq!(WRITES.get(), 2);
+        if commit {
+            assert_eq!(tx.commit().unwrap(), base + 1);
+        }
+    }
+    let claimed = d
+        .write(move |tx| tx.accept(intent(fx, b"topology_progress_group_completed")))
+        .await;
+    assert!(matches!(claimed, Err(Error::Conflict(_))));
+    let after = d
+        .write(|tx| tx.append_session_facts(&[movement("after-group")]))
+        .await
+        .unwrap();
+    assert_eq!(after.value, vec![base + 6]);
+    d.close();
+    let reopened = Durable::open(&path, config()).unwrap();
+    let facts = reopened
+        .read(move |read| read.session_recovery(base, 10))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(facts.len(), 6);
+    for (actual, expected) in facts.iter().zip(&group) {
+        assert_eq!(&actual.fact, expected);
+    }
 }

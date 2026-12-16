@@ -50,6 +50,8 @@ pub struct AssistantProviderApplied {
 }
 macro_rules! redacted {($($t:ty),*)=>{$(impl std::fmt::Debug for $t {fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {f.write_str(concat!(stringify!($t),"(redacted)"))}})*};}
 mod initialization;
+mod installed;
+use crate::assistant_lifecycle::{self as journal, Change};
 mod observations;
 mod updates;
 pub use initialization::AssistantProviderInitialization;
@@ -195,6 +197,9 @@ impl AssistantProviderApplied {
     }
 }
 fn bound(c: &Connection, context: &AssistantProviderContext) -> Result<()> {
+    if let Some(row) = journal::get(c, &context.delivery)? {
+        return installed::check(c, context, &row);
+    }
     let same:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_providers p WHERE delivery_id=?1 AND attempt_id=?2 AND context_credential_id=?3 AND connection_id=?4 AND generation=?5 AND endpoint_id=?6 AND runtime_epoch=?7 AND EXISTS(SELECT 1 FROM native_assistant_initializations i WHERE i.delivery_id=p.delivery_id)=?8 AND p.ready_record_id IS ?9 AND (?10 IS NULL OR p.ready_sequence=?10))",params![context.delivery,context.attempt,context.credential,context.origin.connection_id(),context.origin.generation(),context.endpoint,context.runtime,context.initialization,context.ready_sequence.map(|_|context.origin.offer_record_id()),context.ready_sequence],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !same {
         return Err(Error::forbidden());
@@ -250,15 +255,18 @@ fn assistant_recording_scopes(
     context: &AssistantProviderContext,
 ) -> Result<Vec<crate::AuthorityScope>> {
     bound(c, context)?;
-    let cid: String = c
-        .query_row(
+    let cid: String = if let Some(row) = journal::get(c, &context.delivery)? {
+        row.seed.target.conversation.clone()
+    } else {
+        c.query_row(
             "SELECT conversation_id FROM context_deliveries WHERE id=?1",
             [&context.delivery],
             |row| row.get(0),
         )
         .optional()
         .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)?;
+        .ok_or_else(Error::forbidden)?
+    };
     if cid != context.origin.conversation_id() {
         return Err(Error::forbidden());
     }
@@ -293,12 +301,24 @@ impl Store {
     }
 }
 fn memory_deadline(c: &Connection, context: &AssistantProviderContext) -> Result<Option<i64>> {
-    let mut q=c.prepare("SELECT d.selection_json FROM context_deliveries d WHERE d.id=?1 UNION ALL SELECT d.selection_json FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 AND u.export_started=1").map_err(|_|Error::storage())?;
-    let rows = q
-        .query_map([&context.delivery], |r| r.get::<_, String>(0))
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
+    let rows = if let Some(row) = journal::get(c, &context.delivery)? {
+        let mut list = vec![row.seed.selection.clone()];
+        list.extend(
+            journal::updates(c, &context.delivery)?
+                .iter()
+                .filter(|u| u.exporting.is_some())
+                .map(|u| u.seed.selection.clone()),
+        );
+        list
+    } else {
+        let mut q=c.prepare("SELECT d.selection_json FROM context_deliveries d WHERE d.id=?1 UNION ALL SELECT d.selection_json FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 AND u.export_started=1").map_err(|_|Error::storage())?;
+        let values = q
+            .query_map([&context.delivery], |r| r.get::<_, String>(0))
+            .map_err(|_| Error::storage())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Error::storage())?;
+        values
+    };
     let mut deadline = None;
     for row in rows {
         if let Some(until) = crate::records::context::encoded_deadline(&row)? {
@@ -324,11 +344,17 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let (json, endpoint, audience): (String, String, String) = c.query_row(
+        let (json, endpoint, audience): (String, String, String) = if let Some(row) =
+            journal::get(c, &context.delivery)?
+        {
+            row.selection(Some(&applied.reference))?
+        } else {
+            c.query_row(
             "SELECT d.selection_json,p.endpoint_json,p.audience_json FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND p.provider_ref=?2 AND p.uncertain=0 AND p.rejected_at IS NULL AND p.end_started=0 AND p.closed_at IS NULL AND p.delivered_at IS NOT NULL AND d.state='delivered' AND d.provider_ref=p.provider_ref",
             params![context.delivery, applied.reference],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-        ).map_err(|_| Error::forbidden())?;
+        ).map_err(|_| Error::forbidden())?
+        };
         let facts = resolve(
             self,
             c,
@@ -471,6 +497,26 @@ impl Store {
                 active.ready_sequence()
             })
             .transpose()?;
+        if let Some(row) = journal::find(&tx, &facts.actor.identity_id, operation_id)? {
+            let context = AssistantProviderContext {
+                origin,
+                ready_sequence,
+                credential,
+                endpoint,
+                delivery: row.id.clone(),
+                attempt: row.seed.attempt.clone(),
+                runtime: self.runtime_epoch().into(),
+                initialization: timing == AssistantProviderTiming::Initialization,
+                routing,
+            };
+            installed::check(&tx, &context, &row).map_err(|_| {
+                Error::new(
+                    "conflict",
+                    "Logical assistant request is already bound to another destination",
+                )
+            })?;
+            return Ok(context);
+        }
         let existing = tx
             .query_row(
                 "SELECT delivery_id,attempt_id,connection_id,generation,endpoint_id,runtime_epoch,
@@ -570,6 +616,18 @@ impl Store {
             initialization,
             routing,
         };
+        if journal::installed(&tx).is_some() {
+            installed::reserve(
+                self,
+                tx,
+                &context,
+                &facts,
+                operation_id,
+                view.watermark,
+                encoded,
+            )?;
+            return Ok(context);
+        }
         tx.execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,created_at,updated_at,sequence,owner_id) VALUES(?1,?2,?3,'vapi',?4,?5,'pending',?6,?6,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?7)",params![context.delivery,context.origin.conversation_id(),context.origin.session_id(),view.watermark,encoded,crate::now(),facts.actor.identity_id]).map_err(|_|Error::storage())?;
         let origin = &context.origin;
         let inserted = if let Some(seq) = ready_sequence {
@@ -741,7 +799,13 @@ impl Store {
         original_runtime(self, context)?;
         let c = self.assistant_connection()?;
         bound(&c, context)?;
-        let (json,endpoint,audience,reference):(String,String,String,Option<String>)=c.query_row("SELECT d.selection_json,p.endpoint_json,p.audience_json,p.provider_ref FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND p.uncertain=0 AND p.rejected_at IS NULL AND p.end_started=0 AND p.closed_at IS NULL AND ((?2 IS NULL AND d.state='pending' AND p.export_started=0 AND (p.creation_started=0 OR p.created_at IS NOT NULL)) OR (?2=p.provider_ref AND p.delivered_at IS NOT NULL AND d.state='delivered'))",params![context.delivery,memory],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
+        let (json, endpoint, audience, reference): (String, String, String, Option<String>) =
+            if let Some(row) = journal::get(&c, &context.delivery)? {
+                let (json, endpoint, audience) = row.selection(memory)?;
+                (json, endpoint, audience, row.reference.clone())
+            } else {
+                c.query_row("SELECT d.selection_json,p.endpoint_json,p.audience_json,p.provider_ref FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1 AND p.uncertain=0 AND p.rejected_at IS NULL AND p.end_started=0 AND p.closed_at IS NULL AND ((?2 IS NULL AND d.state='pending' AND p.export_started=0 AND (p.creation_started=0 OR p.created_at IS NOT NULL)) OR (?2=p.provider_ref AND p.delivered_at IS NOT NULL AND d.state='delivered'))",params![context.delivery,memory],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?
+            };
         drop(c);
         let saved: connect_protocol::ContextView =
             serde_json::from_str(&json).map_err(|_| Error::storage())?;
@@ -826,11 +890,32 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         bound(&tx, &context)?;
+        if journal::get(&tx, &context.delivery)?.is_some() {
+            journal::commit(
+                self,
+                tx,
+                &context.delivery,
+                Change::Create {
+                    until: read.expires_at(),
+                },
+                || read.current(),
+            )?;
+            return Ok((AssistantProviderAttempt { context }, read));
+        }
         if tx.execute("UPDATE native_assistant_providers SET creation_started=1,creation_expires_at=?2 WHERE delivery_id=?1 AND creation_started=0 AND uncertain=0 AND closed_at IS NULL",params![context.delivery,read.expires_at()]).map_err(|_|Error::storage())?!=1 {return Err(Error::new("reconciliation-required","Provider creation was already attempted"));}
         if !read.current() {
             return Err(Error::forbidden());
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        self.commit_provider_release(
+            tx,
+            crate::runtime_membership::releases::Kind::Assistant,
+            &context.delivery,
+            Some((
+                context.origin.conversation_id(),
+                context.origin.session_id(),
+            )),
+            read.expires_at(),
+        )?;
         Ok((AssistantProviderAttempt { context }, read))
     }
     pub fn record_native_assistant_provider_created(
@@ -841,6 +926,24 @@ impl Store {
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
         let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
+        if let Some(row) = journal::get(&tx, &context.delivery)? {
+            if row.reference.is_none() {
+                crate::context::require_fresh_provider_reference(
+                    &tx,
+                    &receipt.reference,
+                    &context.delivery,
+                )?;
+            }
+            return journal::commit(
+                self,
+                tx,
+                &context.delivery,
+                Change::Created {
+                    reference: receipt.reference.clone(),
+                },
+                || true,
+            );
+        }
         let reference:Option<String>=tx.query_row("SELECT provider_ref FROM native_assistant_providers WHERE delivery_id=?1 AND creation_started=1",[&context.delivery],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if let Some(saved) = reference {
             if saved == receipt.reference {
@@ -882,6 +985,26 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         bound(&tx, &context)?;
+        if journal::get(&tx, &context.delivery)?.is_some() {
+            journal::commit(
+                self,
+                tx,
+                &context.delivery,
+                Change::Export {
+                    reference: reference.clone(),
+                    until: read.expires_at(),
+                },
+                || read.current(),
+            )?;
+            return Ok((
+                AssistantProviderExport {
+                    context,
+                    reference,
+                    json,
+                },
+                read,
+            ));
+        }
         if tx.execute("UPDATE native_assistant_providers SET export_started=1,export_expires_at=?2 WHERE delivery_id=?1 AND export_started=0 AND uncertain=0 AND provider_ref=?3 AND end_started=0 AND closed_at IS NULL",params![context.delivery,read.expires_at(),reference]).map_err(|_|Error::storage())?!=1 {return Err(Error::new("reconciliation-required","Context export was already attempted"));}
         if !read.current() {
             return Err(Error::forbidden());
@@ -904,6 +1027,17 @@ impl Store {
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
         let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
+        if journal::get(&tx, &context.delivery)?.is_some() {
+            return journal::commit(
+                self,
+                tx,
+                &context.delivery,
+                Change::Delivered {
+                    reference: receipt.reference.clone(),
+                },
+                || true,
+            );
+        }
         let delivered:Option<i64>=tx.query_row("SELECT delivered_at FROM native_assistant_providers WHERE delivery_id=?1 AND provider_ref=?2 AND export_started=1 AND rejected_at IS NULL",params![context.delivery,receipt.reference],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if delivered.is_some() {
             return Ok(());
@@ -942,6 +1076,17 @@ impl Store {
         let (_held, mut c) = self.try_assistant_recording_connection(context)?;
         let tx = self.assistant_recording_transaction(&mut c)?;
         bound(&tx, context)?;
+        if journal::get(&tx, &context.delivery)?.is_some() {
+            return journal::commit(
+                self,
+                tx,
+                &context.delivery,
+                Change::Unknown {
+                    problem: problem.into(),
+                },
+                || true,
+            );
+        }
         if tx.execute("UPDATE native_assistant_providers SET uncertain=1,problem=?2 WHERE delivery_id=?1 AND creation_started=1 AND delivered_at IS NULL",params![context.delivery,problem]).map_err(|_|Error::storage())?!=1{return Err(Error::forbidden());}
         tx.execute("UPDATE context_deliveries SET state='uncertain',updated_at=?2 WHERE id=?1 AND state='pending'",params![context.delivery,crate::now()]).map_err(|_|Error::storage())?;
         progress(&tx, &context.delivery, self)?;

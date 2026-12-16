@@ -1,79 +1,18 @@
-//! One immutable public participant binding per issuer or invited target.
-//! The only mutation is a transition from pending to one resolution.
+//! Immutable invitation originals and a reversible Rust view of open targets.
 use crate::{
-    check::{self, storage},
-    membership::SessionRoster,
-    session_invitations::{Action, Member, Origin, Original, Request, Target},
-    Error, PrincipalKey, Reads, Result, Tx, MAX_MEMBERS,
+    check,
+    membership::{bytes, Directory},
+    originals::Name,
+    session_invitations::{Action, Member, Offer, Origin, Original, Record, Request},
+    session_journal::{expiry_key, Delivery, Entry, Fact, Phase, SUBJECT_INVITATION},
+    session_receipt::Receipt,
+    Error, OpKey, OperationRecord, OperationState, PrincipalKey, Result, SessionKey, MAX_MEMBERS,
 };
-use rusqlite::{params_from_iter, ToSql};
-use std::collections::BTreeMap;
-
-pub(crate) fn retained(key: &str) -> String {
-    format!("EXISTS (SELECT 1 FROM durable_session_invitees WHERE issue_op_k={key} OR resolved_op_k={key})")
-}
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) type Slots = BTreeMap<PrincipalKey, Slot>;
-
-/// Seek the immutable invitation ID first. The two latest-appearance seeks
-/// use the partial index, even after many reinvites of the same participant.
-/// A decision is anchored at the actor's appearance *before* that decision.
-pub(crate) fn target_sql() -> &'static str {
-    static QUERY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    QUERY.get_or_init(|| {
-        format!(
-            "SELECT i.issue_op_k,i.issued_revision,i.principal_k,i.participant_id,i.epoch,
-                o.operation_id,a.outcome,m.invitation_revision,m.invitation_terminal_op_k,
-                t.resolved_op_k,d.command,d.operation_id,r.outcome,
-                actor.issue_op_k,actor.principal_k,actor.participant_id,actor.epoch
-         FROM durable_session_invitees i INDEXED BY durable_invitation_name
-         CROSS JOIN durable_session_invitees t ON t.issue_op_k=i.issue_op_k
-           AND t.principal_k=?2 AND t.participant_id=?3 AND t.epoch=?4
-           AND t.session_k=i.session_k AND t.invitation_id IS NULL
-           AND t.issued_revision=i.issued_revision
-         JOIN {issues} o ON o.op_k=i.issue_op_k AND o.owner_k=i.principal_k
-           AND o.session_k=?5 AND o.journal_conversation_k=?6 AND o.tenant_k=?7
-         JOIN {outcomes} a ON a.op_k=i.issue_op_k
-         JOIN {members} m ON m.session_k=?5 AND m.conversation_k=?6 AND m.tenant_k=?7
-           AND m.principal_k=t.principal_k AND m.epoch=t.epoch
-         JOIN {members} issuer ON issuer.session_k=?5 AND issuer.conversation_k=?6
-           AND issuer.tenant_k=?7 AND issuer.principal_k=i.principal_k AND issuer.epoch=i.epoch
-         LEFT JOIN {decisions} d ON d.op_k=t.resolved_op_k AND d.session_k=?5
-           AND d.journal_conversation_k=?6 AND d.tenant_k=?7
-         LEFT JOIN {outcomes} r ON r.op_k=d.op_k
-         LEFT JOIN durable_session_invitees actor ON actor.principal_k=d.owner_k
-           AND actor.issue_op_k=(SELECT issue_op_k FROM durable_session_invitees
-                WHERE session_k=?5 AND principal_k=d.owner_k AND issue_op_k<d.op_k
-                  AND (invitation_id IS NULL OR issued_revision=0)
-                ORDER BY issue_op_k DESC LIMIT 1)
-         WHERE i.invitation_id=?1 AND i.session_k=?5
-           AND (t.resolved_op_k IS NOT NULL OR (m.invitation_terminal_op_k IS NULL
-             AND NOT EXISTS (SELECT 1 FROM durable_session_invitees
-                  WHERE session_k=?5 AND principal_k=?2 AND issue_op_k>i.issue_op_k
-                    AND (invitation_id IS NULL OR issued_revision=0))))",
-            issues = crate::operations::SESSION_ISSUES,
-            outcomes = crate::operations::SESSION_OFFERS,
-            members = crate::membership::SESSION_MEMBERS,
-            decisions = crate::operations::SESSION_DECISIONS,
-        )
-    })
-}
-
-/// Every additional issue must preserve the Session's original negotiation
-/// even if the creator later lost their membership.
-pub(crate) fn initial_offer(reads: &Reads<'_>, session: i64) -> Result<Vec<u8>> {
-    let sql = format!(
-        "SELECT a.outcome FROM durable_session_invitees i
-        JOIN {} a ON a.op_k=i.issue_op_k WHERE i.session_k=?1
-        AND i.invitation_id IS NOT NULL AND i.issued_revision=0",
-        crate::operations::SESSION_OFFERS
-    );
-    reads
-        .sql
-        .query_row(&sql, [session], |r| r.get(0))
-        .map_err(storage)
-}
-
+#[derive(Clone)]
 pub(crate) struct Slot {
     pub member: Member,
     pub issue: i64,
@@ -82,181 +21,392 @@ pub(crate) struct Slot {
     pub resolved: Option<i64>,
 }
 impl Slot {
-    pub fn target(&self) -> Target {
-        Target {
-            member: self.member.clone(),
-            source: self.source.clone(),
-        }
-    }
     pub(crate) fn pending(&self) -> bool {
         !self.creator && self.resolved.is_none()
     }
 }
 
-fn tuples(pattern: &str, n: usize) -> String {
-    std::iter::repeat_n(pattern, n)
-        .collect::<Vec<_>>()
-        .join(",")
+#[derive(Default)]
+pub(crate) struct Book {
+    sessions: HashMap<SessionKey, LiveSession>,
+    /// Sequence of the public delivery in the library's period cursor.
+    inbox: HashMap<(i64, crate::ConversationKey), BTreeMap<i64, (OpKey, u64)>>,
+    pub(crate) last_cursor: i64,
+    pub(crate) issued: HashMap<String, OpKey>,
+    pub(crate) records: HashMap<OpKey, Record>,
+    names: HashMap<Name, OpKey>,
+    pub(crate) decisions: HashMap<(OpKey, PrincipalKey), OpKey>,
 }
-
-pub(crate) fn write(
-    tx: &mut Tx<'_>,
-    request: &Request,
-    op: i64,
+struct LiveSession {
     revision: u64,
-    slots: &Slots,
-) -> Result<()> {
-    let session = request.original.session.get();
-    let actor = &request.original.actor;
-    match &request.action {
-        Action::Issue {
-            invitation_id,
-            targets,
-            ..
-        } => {
-            let mut values: Vec<&dyn ToSql> = vec![&op, &session, &revision, invitation_id];
-            let mut sql=String::from("INSERT INTO durable_session_invitees(issue_op_k,session_k,issued_revision,invitation_id,principal_k,participant_id,epoch) VALUES (?1,?2,?3,?4,?,?,?),");
-            sql.push_str(&tuples("(?1,?2,?3,NULL,?,?,?)", targets.len()));
-            for member in std::iter::once(actor).chain(targets) {
-                values.extend([
-                    &member.principal.key as &dyn ToSql,
-                    &member.participant,
-                    &member.epoch,
-                ]);
-            }
-            let n = tx
-                .sql
-                .execute(&sql, params_from_iter(values))
-                .map_err(|e| {
-                    if check::is_unique_violation(&e) {
-                        Error::Conflict("invitation ID already issued")
-                    } else {
-                        storage(e)
-                    }
-                })?;
-            if n != targets.len() + 1 {
-                return Err(Error::Storage);
-            }
-            tx.bytes += invitation_id.len()
-                + std::iter::once(actor)
-                    .chain(targets)
-                    .map(|m| 48 + m.participant.len())
-                    .sum::<usize>();
-        }
-        Action::Cancel { .. } | Action::Decline { .. } => {
-            let all = matches!(&request.action, Action::Cancel { .. });
-            let keys: Vec<_> = slots
-                .values()
-                .filter(|s| s.pending() && (all || s.member == *actor))
-                .map(|s| (s.issue, s.member.principal.get()))
-                .collect();
-            if keys.is_empty() {
-                return Err(Error::Conflict("no pending invitation"));
-            }
-            let sql = format!(
-                "UPDATE durable_session_invitees SET resolved_op_k=?1
-                WHERE session_k=?2 AND invitation_id IS NULL AND resolved_op_k IS NULL
-                  AND (issue_op_k,principal_k) IN (VALUES {})",
-                tuples("(?,?)", keys.len())
-            );
-            let args = [op, session]
-                .into_iter()
-                .chain(keys.iter().flat_map(|(a, b)| [*a, *b]));
-            let changed = tx
-                .sql
-                .execute(&sql, params_from_iter(args))
-                .map_err(storage)?;
-            if changed != keys.len() {
-                return Err(Error::Conflict("invitation target changed"));
-            }
-            tx.bytes += 8 * changed;
-        }
-    }
-    Ok(())
+    ended: bool,
+    slots: Slots,
+    offer: Offer,
+}
+pub(crate) struct Prior {
+    session: SessionKey,
+    old: Option<LiveSession>,
+    old_cursor: i64,
+    conversation: crate::ConversationKey,
+    op: OpKey,
+    decisions: Vec<(OpKey, PrincipalKey)>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Turn {
+    pub request: Request,
+    pub owner_epoch: u64,
+    pub cursor: i64,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Payload {
+    turn: Turn,
+    witness: [u8; 32],
 }
 
-pub(crate) fn current(
-    reads: &Reads<'_>,
-    origin: &Original,
-    roster: &SessionRoster,
-) -> Result<Slots> {
-    let keys: Vec<_> = roster
-        .members
-        .iter()
-        .map(|(p, epoch)| (p.get(), *epoch as i64))
-        .collect();
-    lookup(reads, origin, &keys, true)
+pub(crate) fn name(o: &Original) -> Name {
+    Name::new(
+        o.actor.principal.tenant().get(),
+        o.actor.principal.get(),
+        &o.operation_id,
+    )
 }
-
-/// For fresh commands seek the latest issued appearance in each current
-/// membership. Historical receipts instead seek their frozen operation keys.
-pub(crate) fn lookup(
-    reads: &Reads<'_>,
-    origin: &Original,
-    keys: &[(i64, i64)],
-    latest: bool,
-) -> Result<Slots> {
-    if keys.is_empty() || keys.len() > MAX_MEMBERS {
-        return Err(Error::Storage);
+impl Turn {
+    pub fn normalize(&mut self) -> Result<()> {
+        check::key_bytes(&self.request.original.operation_id, "operation_id")?;
+        if self.owner_epoch == 0
+            || self.owner_epoch > i64::MAX as u64
+            || self.request.audience.is_empty()
+            || self.request.audience.len() > MAX_MEMBERS
+        {
+            return Err(Error::Invalid("invitation audience"));
+        }
+        self.request.audience.sort_unstable();
+        self.request.action.validate()
     }
-    let source = if latest {
-        "(SELECT newest.issue_op_k FROM durable_session_invitees newest
-           WHERE newest.session_k=:sid AND newest.principal_k=g.principal_k
-           AND (newest.invitation_id IS NULL OR newest.issued_revision=0)
-           ORDER BY newest.issue_op_k DESC LIMIT 1)"
-    } else {
-        "g.ref"
-    };
-    let epoch = if latest { "AND t.epoch=g.ref" } else { "" };
-    // The bounded grant set must be the outer loop. An ordinary JOIN can
-    // instead scan the Session's historical issues once per current grant.
-    let sql=format!("WITH wanted(principal_k,ref) AS (VALUES {})
-        SELECT t.principal_k,t.participant_id,t.epoch,t.issue_op_k,t.issued_revision,
-               t.invitation_id IS NOT NULL,t.resolved_op_k,
-               issuer.principal_k,issuer.participant_id,issuer.epoch,issuer.invitation_id,o.operation_id
-        FROM wanted g CROSS JOIN durable_session_invitees t ON t.issue_op_k={source}
-          AND t.principal_k=g.principal_k AND t.session_k=:sid {epoch}
-        JOIN {} o ON o.op_k=t.issue_op_k AND o.session_k=t.session_k AND o.tenant_k=:tenant AND o.journal_conversation_k=:cid
-        JOIN durable_session_invitees issuer ON issuer.issue_op_k=t.issue_op_k AND issuer.principal_k=o.owner_k
-         AND issuer.session_k=t.session_k AND issuer.issued_revision=t.issued_revision AND issuer.invitation_id IS NOT NULL
-        WHERE t.invitation_id IS NULL OR t.issued_revision=0",
-        tuples("(?,?)",keys.len()),crate::operations::SESSION_ISSUES);
-    let tenant = origin.actor.principal.tenant();
-    let args = keys.iter().flat_map(|(a, b)| [*a, *b]).chain([
-        origin.session.get(),
-        tenant.get(),
-        origin.conversation.get(),
-    ]);
-    let mut stmt = reads.sql.prepare(&sql).map_err(storage)?;
-    let rows = stmt
-        .query_map(params_from_iter(args), |r| {
-            let member = |i: usize| -> rusqlite::Result<Member> {
-                Ok(Member {
-                    principal: PrincipalKey::new(tenant, r.get(i)?),
-                    participant: r.get(i + 1)?,
-                    epoch: r.get(i + 2)?,
-                })
-            };
-            Ok(Slot {
-                member: member(0)?,
-                issue: r.get(3)?,
-                creator: r.get(5)?,
-                resolved: r.get(6)?,
-                source: Origin {
-                    issuer: member(7)?,
-                    invitation_id: r.get(10)?,
-                    operation_id: r.get(11)?,
-                    revision: r.get(4)?,
-                },
-            })
+
+    pub fn revision(&self) -> Result<u64> {
+        self.request.base_revision.map_or(Ok(0), |base| {
+            base.checked_add(1)
+                .filter(|r| *r <= 9_007_199_254_740_991)
+                .ok_or(Error::Invalid("Session revision"))
         })
-        .map_err(storage)?;
-    let mut result = Slots::new();
-    for row in rows {
-        let slot = row.map_err(storage)?;
-        if result.insert(slot.member.principal, slot).is_some() {
+    }
+
+    pub fn fact(
+        self,
+        ids: &crate::IdCodec,
+        installation: &[u8; 16],
+        seq: i64,
+        op: OpKey,
+        at: i64,
+    ) -> Result<Fact> {
+        let witness = ids.close_witness(
+            installation,
+            &bytes(&("invite/v1", seq, op.get(), at, &self))?,
+        );
+        let original = &self.request.original;
+        Ok(Fact {
+            tenant_k: original.actor.principal.tenant().get(),
+            conversation_k: Some(original.conversation.get()),
+            session_k: Some(original.session.get()),
+            subject_kind: SUBJECT_INVITATION,
+            subject_k: op.get(),
+            actor_k: original.actor.principal.get(),
+            revision: Some(self.revision()? as i64),
+            occurred_ms: at,
+            phase: Phase::Immediate {
+                mutation_id: expiry_key(&original.operation_id)?,
+                digest: original.digest,
+            },
+            deliveries: self
+                .request
+                .audience
+                .iter()
+                .map(|m| Delivery {
+                    recipient_k: m.principal.get(),
+                    membership_epoch: Some(m.epoch as i64),
+                    projection: 1,
+                })
+                .collect(),
+            body: bytes(&Payload {
+                turn: self,
+                witness,
+            })?,
+        })
+    }
+}
+impl Book {
+    pub(crate) fn lookup(&self, name: Name) -> Option<&OperationRecord> {
+        self.record(*self.names.get(&name)?)
+    }
+    pub(crate) fn record(&self, key: OpKey) -> Option<&OperationRecord> {
+        self.records.get(&key).map(|r| &r.operation)
+    }
+    pub(crate) fn original(&self, o: &Original, directory: &Directory) -> Result<Option<&Record>> {
+        let Some(op) = self.names.get(&name(o)) else {
+            return Ok(None);
+        };
+        let record = self.records.get(op).ok_or(Error::Storage)?;
+        if record.actor != o.actor
+            || record.operation.digest != o.digest
+            || record.operation.session != Some(o.session)
+            || record.operation.journal != Some(o.conversation.get())
+        {
+            return Err(Error::Conflict("different invitation original"));
+        }
+        if record
+            .audience
+            .iter()
+            .any(|m| !directory.active(o.conversation, o.session, m.principal, m.epoch))
+        {
+            return Err(Error::Forbidden("inactive invitation actor"));
+        }
+        Ok(Some(record))
+    }
+    pub(crate) fn restore(
+        &mut self,
+        entry: &Entry,
+        directory: &Directory,
+        ids: &crate::IdCodec,
+        installation: &[u8; 16],
+    ) -> Result<()> {
+        let Payload { mut turn, .. } =
+            serde_json::from_slice(&entry.fact.body).map_err(|_| Error::Storage)?;
+        turn.normalize()?;
+        let op = OpKey(entry.fact.subject_k);
+        let at = entry.fact.occurred_ms;
+        self.apply(&turn, directory, op, at)?;
+        if turn.fact(ids, installation, entry.seq, op, at)? != entry.fact {
             return Err(Error::Storage);
         }
+        Ok(())
     }
-    Ok(result)
+
+    pub(crate) fn apply(
+        &mut self,
+        turn: &Turn,
+        directory: &Directory,
+        op: OpKey,
+        at: i64,
+    ) -> Result<Prior> {
+        let request = &turn.request;
+        let o = &request.original;
+        let actor = &o.actor;
+        let roster = directory.roster(actor.principal.tenant(), o.conversation, o.session)?;
+        if roster.members.get(&actor.principal) != Some(&actor.epoch) {
+            return Err(Error::Forbidden("inactive invitation actor"));
+        }
+        if turn.cursor <= self.last_cursor
+            || op.get() <= 0
+            || self.records.contains_key(&op)
+            || self.names.contains_key(&name(o))
+        {
+            return Err(Error::Conflict("different invitation original"));
+        }
+        if roster.revision != request.conversation_revision {
+            return Err(Error::Stale {
+                current: roster.revision,
+            });
+        }
+        let previous = self.sessions.get(&o.session);
+        if previous.is_some_and(|s| s.ended)
+            || previous.map(|s| s.revision) != request.base_revision
+        {
+            return Err(Error::Conflict("stale or ended Session invitation"));
+        }
+        let revision = turn.revision()?;
+        let mut slots = previous.map(|s| s.slots.clone()).unwrap_or_default();
+        slots.retain(|p, s| roster.members.get(p) == Some(&s.member.epoch));
+        if let Action::Decline { source, .. } = &request.action {
+            if roster.members.get(&source.issuer.principal) != Some(&source.issuer.epoch) {
+                return Err(Error::Forbidden("stale original issuer"));
+            }
+        }
+        let ended = request.validate_targets(&mut slots, op.get(), revision)?;
+        if !slots
+            .values()
+            .map(|s| &s.member)
+            .eq(request.audience.iter())
+            || request
+                .audience
+                .iter()
+                .any(|m| roster.members.get(&m.principal) != Some(&m.epoch))
+            || request
+                .audience
+                .iter()
+                .map(|m| &m.participant)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != request.audience.len()
+        {
+            return Err(Error::Forbidden("Session invitation audience"));
+        }
+        let mut decisions = Vec::new();
+        let offer = match &request.action {
+            Action::Issue {
+                invitation_id,
+                offer,
+                ..
+            } => {
+                if self.issued.contains_key(invitation_id) {
+                    return Err(Error::Conflict("invitation ID already issued"));
+                }
+                if previous.is_some_and(|s| {
+                    s.offer.medium != offer.medium
+                        || s.offer.intent != offer.intent
+                        || s.offer.capabilities != offer.capabilities
+                }) {
+                    return Err(Error::Conflict("changed Session invitation offer"));
+                }
+                offer.clone()
+            }
+            _ => {
+                let all = matches!(&request.action, Action::Cancel { .. });
+                for s in slots
+                    .values_mut()
+                    .filter(|s| s.pending() && (all || s.member == *actor))
+                {
+                    let key = (OpKey(s.issue), s.member.principal);
+                    if self.decisions.contains_key(&key) {
+                        return Err(Error::Storage);
+                    }
+                    decisions.push(key);
+                    s.resolved = Some(op.get());
+                }
+                if decisions.is_empty() {
+                    return Err(Error::Conflict("no pending invitation"));
+                }
+                previous.ok_or(Error::Storage)?.offer.clone()
+            }
+        };
+        let operation = OperationRecord {
+            op,
+            owner: actor.principal,
+            operation_id: o.operation_id.clone(),
+            command: request.action.command(),
+            digest: o.digest,
+            session: Some(o.session),
+            state: OperationState::Succeeded,
+            code: None,
+            revision: 2,
+            owner_epoch: turn.owner_epoch,
+            terminal_reserve: None,
+            expires_at: None,
+            accepted_at: at,
+            accepted_revision: 1,
+            updated_at: at,
+            source: None,
+            finished_at: Some(at),
+            journal: Some(o.conversation.get()),
+            outcome: Some(Receipt::encode(request, revision, ended, &slots)?),
+        };
+        if let Action::Issue { invitation_id, .. } = &request.action {
+            self.issued.insert(invitation_id.clone(), op);
+        }
+        for key in &decisions {
+            self.decisions.insert(*key, op);
+        }
+        let old_cursor = std::mem::replace(&mut self.last_cursor, turn.cursor);
+        for m in &request.audience {
+            self.inbox
+                .entry((m.principal.get(), o.conversation))
+                .or_default()
+                .insert(turn.cursor, (op, m.epoch));
+        }
+        self.names.insert(name(o), op);
+        self.records.insert(
+            op,
+            Record {
+                operation,
+                actor: actor.clone(),
+                audience: request.audience.clone(),
+                conversation_revision: request.conversation_revision,
+                revision,
+                ended,
+                action: request.action.clone(),
+            },
+        );
+        let old = self.sessions.insert(
+            o.session,
+            LiveSession {
+                revision,
+                ended,
+                slots,
+                offer,
+            },
+        );
+        Ok(Prior {
+            session: o.session,
+            old,
+            op,
+            decisions,
+            old_cursor,
+            conversation: o.conversation,
+        })
+    }
+    pub(crate) fn after(
+        &self,
+        recipient: i64,
+        conversation: crate::ConversationKey,
+        cursor: i64,
+        limit: usize,
+        into: &mut Vec<crate::JournalRecord>,
+    ) -> Result<()> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let Some(entries) = self.inbox.get(&(recipient, conversation)) else {
+            return Ok(());
+        };
+        for (&seq, &(op, epoch)) in entries.range((Excluded(cursor), Unbounded)).take(limit) {
+            let o = self.records.get(&op).ok_or(Error::Storage)?;
+            into.push(crate::JournalRecord {
+                seq,
+                recipient_epoch: Some(epoch),
+                conversation,
+                kind: crate::EventKind::SessionControl,
+                op: Some(op),
+                resource_kind: crate::ResourceKind::Session,
+                resource_key: o.operation.session.ok_or(Error::Storage)?.get(),
+                resource_revision: o.revision + 1,
+                source_kind: crate::SourceKind::OperationLedger,
+                correlation: op.get().to_be_bytes().to_vec(),
+                body: None,
+                observed_at: o.operation.updated_at,
+            });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn undo(&mut self, prior: Prior) {
+        if let Some(record) = self.records.remove(&prior.op) {
+            if let Action::Issue { invitation_id, .. } = record.action {
+                self.issued.remove(&invitation_id);
+            }
+            for m in &record.audience {
+                let key = (m.principal.get(), prior.conversation);
+                if let Some(entries) = self.inbox.get_mut(&key) {
+                    entries.remove(&self.last_cursor);
+                    if entries.is_empty() {
+                        self.inbox.remove(&key);
+                    }
+                }
+            }
+            self.last_cursor = prior.old_cursor;
+            let p = record.actor.principal;
+            self.names.remove(&Name::new(
+                p.tenant().get(),
+                p.get(),
+                &record.operation.operation_id,
+            ));
+        }
+        for key in prior.decisions {
+            self.decisions.remove(&key);
+        }
+        if let Some(old) = prior.old {
+            self.sessions.insert(prior.session, old);
+        } else {
+            self.sessions.remove(&prior.session);
+        }
+    }
 }

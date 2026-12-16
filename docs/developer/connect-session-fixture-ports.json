@@ -1,0 +1,531 @@
+{
+  "baseline": "22e9ac8d6",
+  "finding": "ALIGN-034",
+  "ports": [
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/invitation_live.rs#signed_pending_metadata_and_decision_are_in_memory_until_original_settlement",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-store/src/peer_authority/tests/session_control.rs#session_control_requires_exact_current_owned_peer_proof_and_replays_one_receipt"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/invitation_projection.rs#invitation_commit_and_authorized_delivery_each_consume_one_exact_projection",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#saved_invitation_does_not_grant_delivery_to_another_owner_epoch_or_recipient"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/invitation_resolutions.rs#a_second_route_committing_after_registration_keeps_the_exact_original_receipt",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/canonical_invitations/resolution.rs#simultaneous_reply_and_withdrawal_require_the_exact_committed_decision"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_control.rs#session_projection_requires_completed_exact_intent_and_retains_current_epoch",
+      "owners": [
+        "crates/connect-store/src/peer_authority/tests/session_control.rs#identity_invitation_peer_proof_seals_original_reference_and_current_projection",
+        "crates/connect-store/src/peer_authority/tests/session_control.rs#session_control_requires_exact_current_owned_peer_proof_and_replays_one_receipt",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_control.rs#invitation_delivery_recovers_the_exact_reply_committed_during_caller_registration",
+      "owners": [
+        "crates/connect-service/src/canonical_invitations/resolution.rs#simultaneous_reply_and_withdrawal_require_the_exact_committed_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_control.rs#owned_invitation_decision_needs_exact_fresh_peer_claim_and_no_caller_operation",
+      "owners": [
+        "crates/connect-store/src/peer_authority/tests/session_control.rs#session_control_requires_exact_current_owned_peer_proof_and_replays_one_receipt",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#expired_spoofed_stale_and_withdrawn_decisions_have_no_receipt_or_audience"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_control.rs#owned_invitation_reject_is_atomic_and_storage_recovery_retains_one_original_decision",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#storage_failure_resolves_only_the_exact_committed_original"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_control.rs#owned_invitation_old_slot_and_spoofed_by_cannot_adopt_a_later_invitation",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#expired_spoofed_stale_and_withdrawn_decisions_have_no_receipt_or_audience"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_control.rs#invitation_relays_require_original_caller_receipt_current_key_scope_and_exact_read_proof",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#saved_invitation_does_not_grant_delivery_to_another_owner_epoch_or_recipient",
+        "crates/connect-store/src/peer_authority/tests/session_control.rs#session_control_requires_exact_current_owned_peer_proof_and_replays_one_receipt"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_control.rs#cancelled_invitation_observation_requires_its_exact_current_recipient_read_union",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#saved_invitation_does_not_grant_delivery_to_another_owner_epoch_or_recipient",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#cancellation_freezes_only_pending_recipients_and_survives_restart_without_resending"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_decisions.rs#session_decision_reuses_exact_peer_proof_and_replays_one_original_receipt",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-store/src/peer_authority/tests/session_control.rs#session_control_requires_exact_current_owned_peer_proof_and_replays_one_receipt",
+        "crates/connect-store/src/peer_authority/tests/session_decisions.rs#session_decision_keeps_the_exact_claim_when_routed_to_the_session_owner"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_decisions.rs#session_decision_stale_revision_rolls_back_and_spoofed_participant_has_no_receipt",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#expired_spoofed_stale_and_withdrawn_decisions_have_no_receipt_or_audience"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_decisions.rs#session_rejection_requires_invitee_and_replay_requires_current_authority",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#expired_spoofed_stale_and_withdrawn_decisions_have_no_receipt_or_audience",
+        "crates/connect-session-runtime/src/membership/lifecycle/tests/replay.rs#another_participant_or_manager_cannot_replay_the_original_answer"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/peer_authority/tests/session_decisions.rs#session_decision_expiring_behind_sql_wait_has_no_receipt_or_revision_effect",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#expired_spoofed_stale_and_withdrawn_decisions_have_no_receipt_or_audience"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests.rs#invitation_sources_capture_original_targets_and_hold_no_idle_authority",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests.rs#invitation_metadata_requires_current_target_permission_and_source_ceiling",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#saved_invitation_does_not_grant_delivery_to_another_owner_epoch_or_recipient",
+        "crates/connect-store/src/peer_authority/tests/session_control.rs#session_control_requires_exact_current_owned_peer_proof_and_replays_one_receipt"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests.rs#accepted_and_reinvited_slots_cannot_adopt_an_earlier_invitation_source",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#one_session_reinvite_writes_one_fact_and_one_audience_without_the_old_tables"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests.rs#removed_and_readmitted_targets_require_a_new_original_invitation_epoch",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#withdrawing_an_identity_fences_all_dependent_sessions_before_dispatch_and_survives_restart",
+        "crates/connect-session-runtime/src/membership/lifecycle/tests/replies.rs#a_rejoined_manager_cannot_revive_their_retired_invitation"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests.rs#invitation_sources_reconstruct_after_backup_but_old_handles_do_not_cross_runtimes",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#saved_invitation_does_not_grant_delivery_to_another_owner_epoch_or_recipient",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests.rs#invitation_capture_rolls_back_with_failed_journal_and_retries_one_original_intent",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#storage_failure_resolves_only_the_exact_committed_original"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests.rs#cancellation_freezes_only_pending_original_targets_and_replay_cannot_rewrite_the_hint",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#cancellation_freezes_only_pending_recipients_and_survives_restart_without_resending"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests.rs#cancellation_hint_storage_failure_rolls_back_the_session_and_recovers_the_same_logical_command",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#cancellation_freezes_only_pending_recipients_and_survives_restart_without_resending",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#storage_failure_resolves_only_the_exact_committed_original"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_activation.rs#two_waiters_share_the_owner_and_a_failed_refresh_cannot_activate_either",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#recovery_refuses_an_incomplete_audience_without_publishing_the_prefix"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_activation.rs#only_the_original_target_wakes_and_loss_cannot_follow_a_same_epoch_reinvite",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_activation.rs#startup_uses_one_indexed_load_even_with_repeated_earlier_invitations",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_delivery.rs#registration_and_post_registration_decisions_use_two_reads",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/canonical_invitations/resolution.rs#simultaneous_reply_and_withdrawal_require_the_exact_committed_decision"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_delivery.rs#a_saved_batch_is_neither_a_delivery_grant_nor_portable_across_installations",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#saved_invitation_does_not_grant_delivery_to_another_owner_epoch_or_recipient"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_origins.rs#failed_reinvite_and_cancel_keep_each_original_epoch_and_session_isolated",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#cancellation_freezes_only_pending_recipients_and_survives_restart_without_resending"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_origins.rs#pending_point_and_session_queries_seek_the_latest_target_without_sorting_history",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_origins.rs#reusing_a_presence_clears_only_that_targets_prior_answer_after_commit",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_owner.rs#only_pending_originals_use_the_live_owner_and_keep_the_same_metadata_and_order",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_owner.rs#partial_originals_and_recovered_sessions_never_claim_unavailable_decisions",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#recovery_refuses_an_incomplete_audience_without_publishing_the_prefix",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_plan.rs#invitation_writer_resolves_originals_without_resolving_replays",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_plan.rs#owner_live_invitation_and_three_physical_waiters_share_one_fact",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_plan.rs#invitation_receipt_keeps_exact_issuer_and_only_a_real_session_reference",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_reply.rs#pending_control_reads_only_the_original_receipt_and_fences_its_exact_epoch",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_reply.rs#additional_invitation_requires_both_owner_and_issuer_for_accept_and_reject",
+      "owners": [
+        "crates/connect-session-runtime/src/membership/lifecycle/tests/replies.rs#an_external_manager_can_issue_under_their_own_scope_only",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#saved_invitation_does_not_grant_delivery_to_another_owner_epoch_or_recipient"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_reply.rs#manager_readmission_never_revives_an_earlier_invitation",
+      "owners": [
+        "crates/connect-session-runtime/src/membership/lifecycle/tests/replies.rs#a_rejoined_manager_cannot_revive_their_retired_invitation",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#withdrawing_an_identity_fences_all_dependent_sessions_before_dispatch_and_survives_restart"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_wake.rs#session_invitations_park_without_a_reader_and_late_waiters_recover_the_exact_cancellation",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#cancellation_freezes_only_pending_recipients_and_survives_restart_without_resending"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_writes.rs#three_invitees_share_one_target_batch_and_one_presence_batch_without_slot_writes",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#one_fanout_shares_an_original_and_each_signed_target_has_its_own_decision",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#failed_invitation_issues_nothing_and_large_fanout_replays_without_replacing_waiters"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_control_tests/invitation_writes.rs#cancellation_looks_up_only_pending_targets_among_closed_epochs",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#cancellation_freezes_only_pending_recipients_and_survives_restart_without_resending",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs#signed_reply_matches_the_exact_original_after_rejection_and_reinvitation"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority.rs#empty_periodic_recovery_keeps_limit_and_runtime_owner_checks",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority.rs#empty_periodic_recovery_keeps_limit_and_runtime_owner_checks"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_policy_and_targets_commit_once_with_separate_manager_and_peer_grants",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_policy_and_targets_commit_once_with_separate_manager_and_peer_grants",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#codec_plan_commits_with_policy_and_recovers_its_separate_reference",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/tests.rs#only_the_matching_completed_physical_child_can_supply_codec_evidence"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_no_change_is_recorded_without_advancing_the_native_revision",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_no_change_is_recorded_without_advancing_the_native_revision"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_latest_policy_supersedes_only_unstarted_work_and_replay_keeps_original_receipt",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_latest_policy_supersedes_only_unstarted_work_and_replay_keeps_original_receipt",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#codec_plan_commits_with_policy_and_recovers_its_separate_reference",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#a_batch_after_idle_wakes_the_parked_reader_and_settles_only_its_original"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_storage_failure_rolls_back_policy_targets_and_native_effect_together",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#session_codec_storage_failure_rolls_back_policy_targets_and_native_effect_together"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_read_requires_current_manager_and_independent_actual_peer_not_idle_job_metadata",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_read_requires_current_manager_and_independent_actual_peer_not_idle_job_metadata",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_no_effect_capture_retries_recording_without_another_native_attempt"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_captured_success_survives_recording_failure_and_uncertainty_without_another_attempt",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_captured_success_survives_recording_failure_and_uncertainty_without_another_attempt",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/tests.rs#only_the_matching_completed_physical_child_can_supply_codec_evidence",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/tests.rs#reopen_rejects_unissued_missing_or_cross_scoped_codec_success"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_consuming_reservation_refuses_live_reader_alias_without_creating_an_attempt",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_consuming_reservation_refuses_live_reader_alias_without_creating_an_attempt",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_no_effect_capture_retries_recording_without_another_native_attempt"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_postreservation_refusal_keeps_original_no_effect_custody_after_manager_revocation",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_postreservation_refusal_keeps_original_no_effect_custody_after_manager_revocation",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_no_effect_capture_retries_recording_without_another_native_attempt"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_fresh_attempt_read_requires_exact_original_stream_and_selected_publisher_plan",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_fresh_attempt_read_requires_exact_original_stream_and_selected_publisher_plan",
+        "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs#current_control_answer_must_agree_with_exact_command_origin_revision_and_generation",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/tests.rs#only_the_matching_completed_physical_child_can_supply_codec_evidence",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/tests.rs#reordered_stream_observation_preserves_selection_but_a_changed_format_does_not"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_reservation_keeps_identity_readers_but_requires_original_conversation_drain",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#session_codec_reservation_keeps_identity_readers_but_requires_original_conversation_drain",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_no_effect_capture_retries_recording_without_another_native_attempt"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#subscription_video_withdrawal_changes_only_current_acceptance_under_exact_writer",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#subscription_video_withdrawal_changes_only_current_acceptance_under_exact_writer"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs.rs#a_full_notification_pool_cannot_hide_committed_legacy_codec_work",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#a_full_notification_pool_cannot_hide_committed_legacy_codec_work"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts.rs#participant_join_failure_is_atomic_and_original_facts_survive_role_changes_and_terminal_loss",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#participant_join_failure_is_atomic_and_original_facts_survive_role_changes_and_terminal_loss",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests.rs#final_observation_guard_refuses_a_stale_flow_or_directory_before_publishing_a_join"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts.rs#participant_departure_keeps_owner_correlation_and_original_removed_recipient_epoch",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#participant_departure_keeps_owner_correlation_and_original_removed_recipient_epoch",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests.rs#confirmed_leave_and_removal_keep_their_cause_across_both_restart_windows"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts.rs#lifecycle_hint_metadata_poll_does_not_take_the_foreground_connection_mutex",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts.rs#lifecycle_hint_metadata_poll_does_not_take_the_foreground_connection_mutex"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts.rs#warm_session_metadata_pages_see_committed_loss_and_terminal_facts",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#warm_session_metadata_pages_see_committed_loss_and_terminal_facts"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts.rs#reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_deadline"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/media_clock.rs#six_directed_media_reads_cross_clock_steps_with_current_background_reads",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/media_clock.rs#six_directed_media_reads_cross_clock_steps_with_current_background_reads"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/credential_refresh/session_codecs.rs#session_codec_child_uses_the_observed_current_credential_epoch_and_never_the_original_one",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/credential_refresh/session_codecs.rs#session_codec_child_uses_the_observed_current_credential_epoch_and_never_the_original_one",
+        "crates/connect-service/src/session_runtime/membership_journal/tests.rs#codec_plan_commits_with_policy_and_recovers_its_separate_reference"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts/end_capacity.rs#four_public_departures_keep_each_revision_and_roll_back_a_mid_batch_failure",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#four_public_departures_keep_each_revision_and_roll_back_a_mid_batch_failure"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts/activation.rs#session_activation_can_publish_observed_join_before_start_without_reviving_terminal_session",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#session_activation_can_publish_observed_join_before_start_without_reviving_terminal_session"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/recovery.rs#session_codec_cancel_stops_queued_work_and_retains_submitted_uncertainty_until_capture",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_cancel_stops_queued_work_and_retains_submitted_uncertainty_until_capture",
+        "crates/connect-service/src/canonical_session_codecs/aggregate/tests.rs#recovered_cancellation_preserves_preparing_decision_and_never_hides_unconfirmed_io"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/recovery.rs#session_codec_restart_cannot_reconstruct_old_queued_or_submitted_native_attempts",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_restart_cannot_reconstruct_old_queued_or_submitted_native_attempts",
+        "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs#restart_does_not_redeliver_end_and_reholds_the_same_unconfirmed_stream_original"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/recovery.rs#session_codec_no_effect_capture_retries_recording_without_another_native_attempt",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_no_effect_capture_retries_recording_without_another_native_attempt"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/recovery.rs#session_codec_bounded_reconciliation_prioritizes_pending_work_over_older_unknown_batches",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#session_codec_bounded_reconciliation_prioritizes_pending_work_over_older_unknown_batches"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/recovery.rs#empty_codec_reconciliation_skips_external_writer_then_settles_later_batch_once",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#empty_codec_reconciliation_skips_external_writer_then_settles_later_batch_once"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs#a_batch_after_idle_wakes_the_parked_reader_and_settles_only_its_original",
+      "owners": [
+        "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator/custody.rs#a_batch_after_idle_wakes_the_parked_reader_and_settles_only_its_original"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs#codec_recovery_wakes_once_when_the_read_guard_releases_after_admission_timeout",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/native_stream_authority/session_codecs/idle.rs#codec_recovery_wakes_once_when_the_read_guard_releases_after_admission_timeout"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs#candidate_cleanup_still_records_an_actual_participant_departure",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs#candidate_cleanup_still_records_an_actual_participant_departure",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#a_candidate_switch_during_departure_rolls_back_the_stale_appearance_and_preserves_the_successor",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#participant_departure_keeps_owner_correlation_and_original_removed_recipient_epoch"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs#allocation_only_stop_rolls_back_before_a_required_departure_writer",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs#allocation_only_stop_rolls_back_before_a_required_departure_writer",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#a_candidate_switch_during_departure_rolls_back_the_stale_appearance_and_preserves_the_successor"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut",
+      "owners": [
+        "crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/departure/tests.rs#exact_successor_preserves_the_appearance_before_the_end_wait_is_polled"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_presence_tests/projection.rs#latest_committed_fact_is_the_only_presence_across_rollback_rejoin_and_reopen",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#latest_committed_fact_is_the_only_presence_across_rollback_rejoin_and_reopen",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests.rs#crossed_label_epoch_or_role_cannot_publish_or_restore_a_join",
+        "crates/connect-store/src/session_presence_tests/projection.rs#a_fresh_store_cannot_manufacture_a_session_appearance_from_sql"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_presence_tests/projection.rs#latest_lookup_seeks_the_session_or_member_and_never_walks_history",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#latest_lookup_seeks_the_session_or_member_and_never_walks_history"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/session_presence_tests/projection.rs#lifecycle_pages_seek_all_four_sources_and_share_one_rollback_safe_order",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#lifecycle_pages_seek_all_four_sources_and_share_one_rollback_safe_order"
+      ]
+    },
+    {
+      "prior": "crates/connect-store/src/connection_control/tests/native_stream_authority/flow_facts/end_capacity.rs#teardown_reserves_every_left_delivery_and_the_departure_receipt",
+      "owners": [
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs#teardown_reserves_every_left_delivery_and_the_departure_receipt"
+      ]
+    }
+  ]
+}

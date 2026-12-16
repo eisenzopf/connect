@@ -545,6 +545,7 @@ fn record(r: &Row<'_>) -> rusqlite::Result<JournalRecord> {
 /// conversation, one index range scan joined by a point check on the
 /// delivery primary key.
 pub(crate) fn after(
+    invitations: &crate::session_invitees::Book,
     c: &Connection,
     periods: &[Period],
     recipient: i64,
@@ -575,6 +576,21 @@ pub(crate) fn after(
         if found.len() >= limit {
             break;
         }
+    }
+    let floor = periods
+        .iter()
+        .filter(|p| p.dropped)
+        .filter_map(|p| p.last_seq)
+        .max()
+        .unwrap_or(0);
+    for conversation in conversations {
+        invitations.after(
+            recipient,
+            *conversation,
+            after.max(floor),
+            limit,
+            &mut found,
+        )?;
     }
     found.sort_unstable_by_key(|r| r.seq);
     found.truncate(limit);
@@ -779,6 +795,7 @@ impl Reads<'_> {
         limit: usize,
     ) -> Result<Vec<JournalRecord>> {
         after(
+            &self.moves.ok_or(Error::Storage)?.invitations,
             self.sql,
             self.periods,
             recipient.key,

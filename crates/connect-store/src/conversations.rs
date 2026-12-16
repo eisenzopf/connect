@@ -199,6 +199,10 @@ impl Store {
         if let Some(peer) = peer {
             self.require_peer_control(&tx, peer, credential_id, operation)?;
         }
+        if self.local_message(&tx, &actor, operation)? {
+            return self.commit_message(tx, &actor, operation, peer);
+        }
+        let tx = crate::artifacts::Transaction::new(self, tx);
         let result = crate::operations::execute_prepared(
             &tx,
             &actor,
@@ -208,6 +212,26 @@ impl Store {
             _authority.as_deref(),
             creation.as_ref().map(|(id, _)| id.as_str()),
         )?;
+        if result.new_receipt {
+            if let connect_protocol::Operation::ConnectionPrepare { request } = operation {
+                if crate::operations::application::installed(&tx).is_some() {
+                    self.limit_preparation(peer.map_or(i64::MAX, |p| p.expires_at()))?;
+                } else if let Some(parent) = crate::protected_sdp::parent::offer(
+                    &tx,
+                    &actor.identity_id,
+                    &request.intent,
+                    &request.preparation_id,
+                )? {
+                    self.stage_application(
+                        parent.fact.clone(),
+                        actor
+                            .expires_at
+                            .min(peer.map_or(i64::MAX, |p| p.expires_at())),
+                        move |_| parent.publish(),
+                    )?;
+                }
+            }
+        }
         #[cfg(feature = "test-support")]
         if result.new_receipt {
             if let Some(id) = operation.request_id() {
@@ -217,7 +241,7 @@ impl Store {
         if let Some(peer) = peer {
             self.require_peer_source(&tx, peer, credential_id)?;
         }
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit()?;
         if result.new_receipt {
             if let Ok(Outcome::Membership(
                 connect_protocol::membership::MembershipOutcome::Participant {

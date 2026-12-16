@@ -12,7 +12,7 @@ fn latest(
     super::credential_refresh::require_epoch(store, c, source)?;
     source.attempt.current(c, store)?;
     let raw: Option<String> = c.query_row(
-        "SELECT json_extract(c.readiness_json,'$.advertised_capabilities') FROM connections c JOIN operations o ON o.record_id=?2 WHERE c.id=?1 AND c.generation=?3 AND c.state IN ('ready','active') AND c.observed_runtime_id=?4 AND o.connection_id=c.id AND o.conversation_id=?5 AND o.session_id=?6 AND o.command_type='capability.advertise' AND o.state='completed'",
+        "SELECT json_extract(c.readiness_json,'$.advertised_capabilities') FROM current_native_connections c JOIN current_native_operations o ON o.record_id=?2 WHERE c.id=?1 AND c.generation=?3 AND c.state IN ('ready','active') AND c.observed_runtime_id=?4 AND o.connection_id=c.id AND o.conversation_id=?5 AND o.session_id=?6 AND o.command_type='capability.advertise' AND o.state='completed'",
         params![source.connection_id(),record,source.generation(),store.runtime_epoch(),source.conversation_id(),source.session_id()],
         |row| row.get::<_,Option<String>>(0),
     ).optional().map_err(|_|Error::storage())?.flatten();

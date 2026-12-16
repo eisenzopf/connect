@@ -61,16 +61,6 @@ pub use types::{
     Status,
 };
 
-/// The source side of a Session invitation lookup. A reference to an
-/// interrupted or unrelated command cannot supply an original issuer.
-pub(crate) const SESSION_ISSUES: &str =
-    "(SELECT op_k,tenant_k,owner_k,operation_id,session_k,journal_conversation_k
-    FROM durable_operations WHERE command=5 AND state=3)";
-pub(crate) const SESSION_OFFERS: &str = "(SELECT op_k,outcome FROM durable_operation_outcomes)";
-pub(crate) const SESSION_DECISIONS: &str =
-    "(SELECT op_k,tenant_k,owner_k,operation_id,command,session_k,journal_conversation_k
-        FROM durable_operations WHERE command IN (7,8) AND state=3)";
-
 /// Preflight for the last schema without original membership epochs.
 /// Current files never scan historical operations for this check.
 pub(crate) fn has_replacements(connection: &Connection) -> Result<bool> {
@@ -844,7 +834,6 @@ fn retire_legacy(tx: &mut Tx<'_>, low: i64, high: i64, finished_before: i64) -> 
             "DELETE FROM durable_operations WHERE op_k BETWEEN ?1 AND ?2 AND state BETWEEN 3 AND 5
            AND code IS NOT 1 AND finished_at<=?3
            AND op_k NOT IN ({}) AND NOT EXISTS ({})
-           AND (command<5 OR command>8 OR command=6 OR NOT ({}))
            RETURNING tenant_k,owner_k,operation_id,digest,command,op_k,
            op_k IN (SELECT op_k FROM durable_operation_outcomes),
            CASE WHEN actor_participant_id IS NOT NULL AND command={} THEN json_object(
@@ -854,7 +843,6 @@ fn retire_legacy(tx: &mut Tx<'_>, low: i64, high: i64, finished_before: i64) -> 
              'candidate',candidate_connection_id) END",
             crate::external_effects::OPEN_OPERATIONS,
             crate::session_journal::PINNED_OPERATIONS,
-            crate::session_invitees::retained("durable_operations.op_k"),
             Command::ConnectionReplace.code()
         )
     });

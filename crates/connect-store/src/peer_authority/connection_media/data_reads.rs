@@ -59,14 +59,25 @@ fn facts(
     // Source profile, complete intent digest and frozen original addresses.
     // A message that has never begun publication is not a queued source.
     let members = super::super::native_data::recipients(c, &actor, wire, &source)?;
-    let expires: Option<i64> = c.query_row("SELECT o.expires_at FROM native_data_messages d JOIN operations o ON o.record_id=d.operation_record_id JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE o.owner_id=?1 AND o.operation_id=?2 AND o.connection_id=?3 AND o.conversation_id=?4 AND o.session_id=?5 AND n.parent_record_id=?6 AND n.generation=?7 AND n.attempt_runtime=?8 AND n.effect_started=1 AND e.state IN ('submitting','confirmed','unknown') AND o.state IN ('preparing','committing','completed','unknown') AND o.cancel_requested=0 AND o.expires_at>?9",params![actor.identity_id,wire.operation_id,wire.connection_id,wire.conversation_id,wire.session_id,publisher.attempt.record_id(),publisher.generation(),store.runtime_epoch(),crate::now()], |r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let message = connect_protocol::native_data::message(&wire.payload)?;
+    let expires: Option<i64> = if crate::operations::application::installed(c).is_some() {
+        crate::transitions::native_command::writes::publication(
+            c,
+            store,
+            &actor,
+            wire,
+            &message.message_id,
+            &source,
+        )?
+    } else {
+        c.query_row("SELECT o.expires_at FROM current_native_data_messages d JOIN current_native_operations o ON o.record_id=d.operation_record_id JOIN current_native_stream_ops n ON n.operation_record_id=o.record_id JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE o.owner_id=?1 AND o.operation_id=?2 AND o.connection_id=?3 AND o.conversation_id=?4 AND o.session_id=?5 AND n.parent_record_id=?6 AND n.generation=?7 AND n.attempt_runtime=?8 AND n.effect_started=1 AND e.state IN ('submitting','confirmed','unknown') AND o.state IN ('preparing','committing','completed','unknown') AND o.cancel_requested=0 AND o.expires_at>?9",params![actor.identity_id,wire.operation_id,wire.connection_id,wire.conversation_id,wire.session_id,publisher.attempt.record_id(),publisher.generation(),store.runtime_epoch(),crate::now()], |r|r.get(0)).optional().map_err(|_|Error::storage())?
+    };
     let expires = expires.ok_or_else(|| {
         Error::new(
             "not-recipient",
             "Original native publication is cancelled, expired or unavailable",
         )
     })?;
-    let message = connect_protocol::native_data::message(&wire.payload)?;
     crate::audience::require_original(
         c,
         &actor,

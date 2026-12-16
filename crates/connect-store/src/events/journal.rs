@@ -558,7 +558,11 @@ fn project(
         if !actor.permits("history") {
             return Ok(None);
         }
-        JournalData::Receipt(serde_json::from_value(receipt.clone()).map_err(|_| Error::storage())?)
+        let report = serde_json::from_value(receipt.clone()).map_err(|_| Error::storage())?;
+        if !crate::messages::journal::report_allowed(c, actor, &report)? {
+            return Ok(None);
+        }
+        JournalData::Receipt(report)
     } else if let Some(id) = row.message {
         if !actor.permits("history") {
             return Ok(None);

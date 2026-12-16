@@ -82,7 +82,10 @@ impl ParticipantHandoffLease for HandoffInvocation {
                 .map_err(|_| ParticipantControlError::Authority)?,
             outgoing: old.member,
             incoming: new.member,
-            incoming_may_send_audio: new.receive_media.contains(&Medium::Audio),
+            // The managed audio handoff prepares both directions. Never
+            // retire a working incumbent for a half-authorized successor.
+            incoming_may_send_audio: new.receive_media.contains(&Medium::Audio)
+                && new.send_media.contains(&Medium::Audio),
             outgoing_may_receive_audio: may_observe && old.send_media.contains(&Medium::Audio),
         })
     }

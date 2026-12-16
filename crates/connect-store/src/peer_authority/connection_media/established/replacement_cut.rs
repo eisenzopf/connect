@@ -313,7 +313,7 @@ pub(super) fn check_route(
     let candidate = activation.origin();
     let materialized: bool = crate::authority_facts::one(
         c,
-        "SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1)",
+        "SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1)",
         rusqlite::params![candidate.connection_id()],
         |row| row.get(0),
     )?;
@@ -451,7 +451,7 @@ pub(super) fn pending_candidate(
             && (step.observation.is_none()
                 || step.movement().is_some_and(|(_, moved)| moved == *generation))
             && c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id
+                "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id
                  WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.candidate_connection_id=?3
                    AND n.candidate_runtime_id=?4 AND o.state IN ('preparing','unknown','committing'))",
                 params![record, runtime, connection, core],
@@ -459,9 +459,9 @@ pub(super) fn pending_candidate(
             ).map_err(|_| Error::storage())?
     } else {
         c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN operations o ON o.record_id=n.operation_record_id
+        "SELECT EXISTS(SELECT 1 FROM native_replacements n JOIN current_native_operations o ON o.record_id=n.operation_record_id
          JOIN native_replacement_steps s ON s.operation_record_id=o.record_id AND s.phase='commit'
-         JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id
+         JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=o.record_id
          WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.candidate_connection_id=?3
            AND n.candidate_runtime_id=?4 AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1
            AND e.provider='native-replacement-commit' AND o.state IN ('preparing','unknown','committing')

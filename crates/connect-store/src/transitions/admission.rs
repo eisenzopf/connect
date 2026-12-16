@@ -60,6 +60,14 @@ pub(super) fn fresh_handoff_status(row: &rows::Saved) -> bool {
 }
 
 pub(super) fn read_only_status(c: &Connection, row: &rows::Saved, store: &Store) -> Result<bool> {
+    if row.initial_telephone && private_execution::sip::parent(c, &row.record.record_id)?.is_some()
+    {
+        return Ok(!private_execution::sip::due(
+            c,
+            store,
+            &row.record.record_id,
+        )?);
+    }
     if row.unsupported_handoff_model || fresh_handoff_status(row) {
         return Ok(true);
     }
@@ -144,6 +152,9 @@ pub(super) fn native_recovery_scopes(
     row: &rows::Saved,
     store: &Store,
 ) -> Result<Option<Vec<AuthorityScope>>> {
+    if super::handoff_control::due(c, store, row)?.is_some() {
+        return Ok(Some(mutation_row_scopes(row)?));
+    }
     if row.native_handoff {
         return if super::native_handoffs::recovery_started(c, row, store)?.is_some() {
             Ok(Some(mutation_row_scopes(row)?))
@@ -226,6 +237,7 @@ pub(crate) fn transition_admission_scopes(
             let mut result = if (replacement_row(&row)? && !immutable_replay)
                 || recover_provider
                 || recover_consultation
+                || super::handoff_control::due(c, store, &row)?.is_some()
             {
                 mutation_row_scopes(&row)?
             } else {
@@ -234,12 +246,10 @@ pub(crate) fn transition_admission_scopes(
             // Transition replies project their stored operation sources, not a
             // current Conversation snapshot. Do not widen a retained proof to
             // unrelated members after the first receipt is created.
-            for identity in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&row.record.record_id], |r| r.get::<_, String>(0))?
+            for identity in
+                crate::transitions::handoff_control::identities(c, &row.record.record_id)?
             {
-                result.push(AuthorityScope::identity(
-                    &identity,
-                    AuthorityMode::Read,
-                )?);
+                result.push(AuthorityScope::identity(&identity, AuthorityMode::Read)?);
             }
             return Ok(result);
         }
@@ -435,7 +445,10 @@ impl Store {
                     let recover_consultation = row.native_consultation
                         && super::native_consultations::recovery_disposition(&c, &row, self)?
                             .is_some();
-                    if recover_provider || recover_consultation {
+                    if recover_provider
+                        || recover_consultation
+                        || super::handoff_control::due(&c, self, &row)?.is_some()
+                    {
                         let needed = mutation_row_scopes(&row)?;
                         if held.is_some_and(|guard| !self.authority_covers(guard, &needed)) {
                             return Err(Error::new(
@@ -482,8 +495,18 @@ pub(super) enum BatchKind {
 impl BatchKind {
     fn predicate(self) -> &'static str {
         match self {
-            Self::Recover => "o.ledger_version=1 AND o.state NOT IN ('completed','cancelled','failed','unknown') AND ((o.lease_owner IS NOT NULL AND ((?3 AND o.worker_runtime IS NOT ?1) OR o.lease_expires_at IS NULL OR o.lease_expires_at<=?2)) OR o.expires_at<=?2)",
-            Self::Fence => "o.ledger_version=1 AND o.state NOT IN ('completed','cancelled','failed') AND o.lease_owner IS NOT NULL AND o.worker_runtime IS NOT 'fenced'",
+            Self::Recover => "o.ledger_version=1 AND o.state NOT IN ('completed','cancelled','failed','unknown')
+                AND ((o.lease_owner IS NOT NULL AND ((?3 AND o.worker_runtime IS NOT ?1)
+                      OR o.lease_expires_at IS NULL OR o.lease_expires_at<=?2)) OR o.expires_at<=?2
+                      OR (?3 AND o.command_type='session.consult.return' AND o.lease_owner IS NULL
+                          AND EXISTS (SELECT 1 FROM issued_native_returns r
+                              WHERE r.operation_record_id=o.record_id AND r.runtime_epoch IS NOT ?5))
+                      OR (o.command_type='session.handoff' AND o.state='accepted' AND connect_attempt_steps_v1(o.record_id)>0
+                          AND ((?3 AND connect_handoff_field_v1(o.record_id,'worker') IS NOT ?1)
+                               OR connect_handoff_field_v1(o.record_id,'until')<=?2)))",
+            Self::Fence => "o.ledger_version=1 AND o.state NOT IN ('completed','cancelled','failed')
+                AND ((o.lease_owner IS NOT NULL AND o.worker_runtime IS NOT 'fenced')
+                     OR (o.command_type='session.handoff' AND o.state='accepted' AND connect_attempt_steps_v1(o.record_id)>0))",
             // Keep this unsettled predicate equivalent to rows::unsettled: a
             // retained unresolved row must not starve later purgeable results.
             Self::Purge { .. } =>
@@ -525,14 +548,18 @@ fn select(
     };
     let compatible = match kind {
         BatchKind::Recover | BatchKind::Fence => {
-            " AND (o.command_type<>'session.handoff' OR NOT EXISTS(
+            " AND (o.command_type NOT IN ('session.consult','session.consult.return','session.handoff')
+                   OR connect_topology_at_v1(o.record_id) IS NULL)
+              AND (o.command_type<>'session.handoff' OR NOT EXISTS(
             SELECT 1 FROM operation_observations b WHERE b.source='native-session-owner-admission'
               AND b.source_event_id=o.record_id AND b.operation_record_id=o.record_id
               AND NOT connect_handoff_model_supported(b.digest,b.data_json)))"
         }
         BatchKind::Purge { .. } => "",
     };
-    let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,o.worker_generation,EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id=o.record_id) FROM operations o WHERE {}{compatible}{}", kind.predicate(), suffix);
+    let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,
+        CASE WHEN o.command_type='session.handoff' AND o.state='accepted' AND connect_attempt_steps_v1(o.record_id)>0
+             THEN 1 ELSE o.worker_generation END,EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id=o.record_id) FROM private_execution_operations o WHERE {}{compatible}{}", kind.predicate(), suffix);
     let fourth = record
         .map(|value| rusqlite::types::Value::Text(value.to_owned()))
         .unwrap_or_else(|| i64::from(limit).into());
@@ -541,14 +568,21 @@ fn select(
         _ => crate::now(),
     };
     let mut st = c.prepare(&sql).map_err(|_| Error::storage())?;
+    let runtime = store.runtime_epoch();
+    let bindings = params![
+        store.transition_runtime,
+        reference_time,
+        store.recover_foreign_runtime,
+        fourth,
+        runtime
+    ];
     let result = st
         .query_map(
-            params![
-                store.transition_runtime,
-                reference_time,
-                store.recover_foreign_runtime,
-                fourth
-            ],
+            if matches!(kind, BatchKind::Recover) {
+                bindings
+            } else {
+                &bindings[..4]
+            },
             |r| {
                 Ok(ScopeRow {
                     id: r.get(0)?,

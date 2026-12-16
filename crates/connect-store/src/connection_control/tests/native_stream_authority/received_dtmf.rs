@@ -252,12 +252,7 @@ fn received_dtmf_current_source_and_recipient_named_permissions_are_independent_
         let (f, n, p) = sip_signal::fixture();
         let b = freeze(&f, &n, &p, observed());
         let actor = if fault == "source" { 1 } else { 0 };
-        f.change_fixture()
-            .execute(
-                "UPDATE credentials SET operations=?2 WHERE id=?1",
-                params![f.keys[actor], "[\"stream.subscribe\",\"connection.offer\"]"],
-            )
-            .unwrap();
+        sip_signal::operations(&f, actor, &["stream.subscribe", "connection.offer"]);
         assert!(
             f.store.try_received_dtmf_read(&b.targets()[0]).is_err(),
             "{fault}"
@@ -272,14 +267,8 @@ fn received_dtmf_current_source_and_recipient_named_permissions_are_independent_
         );
     }
     let (f, n, p) = sip_signal::fixture();
-    for (i, names) in [(0, "[\"dtmf.receive\"]"), (1, "[\"dtmf.send\"]")] {
-        f.change_fixture()
-            .execute(
-                "UPDATE credentials SET operations=?2 WHERE id=?1",
-                params![f.keys[i], names],
-            )
-            .unwrap();
-    }
+    sip_signal::operations(&f, 0, &["dtmf.receive"]);
+    sip_signal::operations(&f, 1, &["dtmf.send"]);
     let b = freeze(&f, &n, &p, observed());
     assert!(f.store.try_received_dtmf_read(&b.targets()[0]).is_ok());
     assert!(f.store.try_native_media_read(&n, None).is_err());
@@ -332,12 +321,8 @@ fn received_dtmf_empty_or_disqualified_audience_has_no_operation_or_recovery_wor
             let mut ops = f.store.revalidate(&f.keys[0]).unwrap().scope.operations;
             assert!(ops.iter().any(|op| op == "dtmf.receive"));
             ops.retain(|op| op != "dtmf.receive");
-            f.change_fixture()
-                .execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    params![f.keys[0], serde_json::to_string(&ops).unwrap()],
-                )
-                .unwrap();
+            let names = ops.iter().map(String::as_str).collect::<Vec<_>>();
+            sip_signal::operations(&f, 0, &names);
         }
         let input = observed();
         let before = f.store.connection().unwrap().total_changes();
@@ -369,12 +354,7 @@ fn received_dtmf_empty_or_disqualified_audience_has_no_operation_or_recovery_wor
 #[test]
 fn received_dtmf_empty_audience_does_not_bypass_source_authority() {
     let (f, _native, phone) = sip_signal::fixture();
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![f.keys[1], "[\"dtmf.receive\"]"],
-        )
-        .unwrap();
+    sip_signal::operations(&f, 1, &["dtmf.receive"]);
     let before = f.store.connection().unwrap().total_changes();
     assert_eq!(
         f.store
@@ -960,14 +940,7 @@ fn ready_signal_listener_rechecks_direction_without_reviving_media_or_surviving_
     let (_, changed) = native.session_offer_lifetime().unwrap();
     let mut changed = std::pin::pin!(changed);
     let mut cx = Context::from_waker(Waker::noop());
-    let operations = |ops: &str| {
-        f.change_fixture()
-            .execute(
-                "UPDATE credentials SET operations=?2 WHERE id=?1",
-                params![f.keys[1], ops],
-            )
-            .unwrap();
-    };
+    let operations = |ops: &[&str]| sip_signal::operations(&f, 1, ops);
     let read = |receive: bool| {
         assert_eq!(native.session_offer_custody(), Some(true));
         assert_eq!(native.session_offer_live(), Some(false));
@@ -986,16 +959,22 @@ fn ready_signal_listener_rechecks_direction_without_reviving_media_or_surviving_
         assert!(f.store.native_dtmf_origin_snapshot(&c, native).is_ok());
         assert!(f.store.native_media_route_actor(&c, native).is_err());
     };
-    operations(r#"["conversation.get","conversation.subscribe","dtmf.receive"]"#);
+    operations(&["conversation.get", "conversation.subscribe", "dtmf.receive"]);
     read(true);
-    operations(r#"["conversation.get","conversation.subscribe"]"#);
+    operations(&["conversation.get", "conversation.subscribe"]);
     read(false);
-    operations(r#"["conversation.get","conversation.subscribe","dtmf.receive","dtmf.send"]"#);
+    operations(&[
+        "conversation.get",
+        "conversation.subscribe",
+        "dtmf.receive",
+        "dtmf.send",
+    ]);
     read(true);
     assert!(changed.as_mut().poll(&mut cx).is_pending());
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[1]])
+    f.store
+        .revoke(&f.store.revalidate(&f.admin).unwrap(), &f.keys[1])
         .unwrap();
+    assert!(f.store.revalidate(&f.keys[1]).is_err());
     assert!(changed.as_mut().poll(&mut cx).is_ready());
     assert_eq!(native.session_offer_custody(), Some(false));
     let c = f.store.connection().unwrap();

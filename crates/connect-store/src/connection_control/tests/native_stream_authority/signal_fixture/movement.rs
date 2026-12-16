@@ -54,6 +54,33 @@ impl Pair {
 }
 
 impl Fixture {
+    // A live Rust roster and two observed offers precede mounting the
+    // replacement command owner. Do not bind the Session writer here, since
+    // binding it already fences every standalone replacement preparation.
+    pub(in crate::connection_control::tests) fn standalone_replacement_pair(
+    ) -> (Arc<Self>, TransitionCommand, [Arc<NativeMediaOrigin>; 2]) {
+        let pair = Pair::accepted();
+        pair.publish("ready", 2, None);
+        pair.publish("active", 3, None);
+        let f = pair.room.f;
+        let command = TransitionCommand {
+            operation_id: "move-native-endpoint".into(),
+            conversation_id: f.cid.clone(),
+            session_id: pair.room.invite.session_id,
+            connection_id: Some(pair.origins[0].connection_id().into()),
+            // Only the second participant's Accept changed the topology.
+            expected_revision: 1,
+            intent: TransitionIntent::Replace {
+                endpoint_id: Some(f.replacement_endpoint()),
+                candidate_connid: None,
+                retained_connid: pair.origins[1].connection_id().into(),
+                video: None,
+            },
+            payload_extensions: Default::default(),
+        };
+        (f, command, pair.origins)
+    }
+
     fn replacement_endpoint(&self) -> String {
         let identity_id = self.store.revalidate(&self.keys[0]).unwrap().identity_id;
         let ProvisioningOutcome::Endpoint {

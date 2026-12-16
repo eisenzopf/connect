@@ -92,11 +92,23 @@ impl Runtime {
         replay: impl FnOnce(&Runtime) -> Result<(), Refusal>,
         publish: impl FnOnce(&mut dyn FnMut() -> Result<SlotRef, Refusal>) -> Result<SlotRef, Refusal>,
     ) -> Result<SlotRef, Refusal> {
+        self.restore_membership_with_end(key, replay, publish, false)
+    }
+
+    /// Install an interrupted physical end behind a fence in the very first
+    /// visible turn. No release, effect, receipt or new right is reconstructed.
+    pub fn restore_membership_with_end(
+        &self,
+        key: SessionKey,
+        replay: impl FnOnce(&Runtime) -> Result<(), Refusal>,
+        publish: impl FnOnce(&mut dyn FnMut() -> Result<SlotRef, Refusal>) -> Result<SlotRef, Refusal>,
+        unresolved: bool,
+    ) -> Result<SlotRef, Refusal> {
         let scratch = Runtime::with_model(self.model, 1, self.receipt_capacity);
         replay(&scratch)?;
         let slot = scratch.resolve(&key).map_err(|_| Refusal::Unavailable)?;
         let mut shard = scratch.lock(slot.shard).map_err(|_| Refusal::Unavailable)?;
-        let session = shard
+        let mut session = shard
             .slab
             .remove(slot.index, slot.generation)
             .ok_or(Refusal::Unavailable)?;
@@ -107,6 +119,12 @@ impl Runtime {
             || session.closing_epochs.is_some()
         {
             return Err(Refusal::Unavailable);
+        }
+        if unresolved {
+            if session.fenced_for_end() {
+                return Err(Refusal::Conflict);
+            }
+            session.hold_interrupted_end();
         }
         drop(shard);
         let mut pending = Some((key, session));

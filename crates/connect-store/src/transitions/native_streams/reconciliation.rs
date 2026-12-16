@@ -40,13 +40,13 @@ impl Store {
             return Err(conflict());
         }
         crate::operations::reject_control_id(&tx, &actor, operation)?;
-        let exact: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN native_stream_operations n ON n.operation_record_id=o.record_id JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN connections c ON c.id=o.connection_id WHERE o.record_id=?1 AND n.parent_record_id=?2 AND o.command_type IN ('stream.subscribe','stream.unsubscribe') AND o.state='completed' AND n.closed=1 AND e.state='confirmed' AND n.credential_id=?3 AND n.key_id=?4 AND n.device_id=?5 AND c.id=?6 AND c.generation=?7 AND c.observed_runtime_id=?8 AND c.state IN ('ready','active') AND json_extract(c.readiness_json,'$.stream_revision')=?9 AND NOT EXISTS(SELECT 1 FROM native_stream_operations busy WHERE busy.parent_record_id=n.parent_record_id AND busy.closed=0) AND NOT EXISTS(SELECT 1 FROM operations newer JOIN native_stream_operations next ON next.operation_record_id=newer.record_id WHERE next.parent_record_id=n.parent_record_id AND newer.command_type IN ('stream.subscribe','stream.unsubscribe') AND newer.state='completed' AND newer.rowid>o.rowid))",params![source.subscription,source.parent,source.credential,source.key,source.device,wire.connection_id,view.connection.generation,self.runtime_epoch(),source.revision],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let exact: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_operations o JOIN current_native_stream_ops n ON n.operation_record_id=o.record_id JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id JOIN current_native_connections c ON c.id=o.connection_id WHERE o.record_id=?1 AND n.parent_record_id=?2 AND o.command_type IN ('stream.subscribe','stream.unsubscribe') AND o.state='completed' AND n.closed=1 AND e.state='confirmed' AND n.credential_id=?3 AND n.key_id=?4 AND n.device_id=?5 AND c.id=?6 AND c.generation=?7 AND c.observed_runtime_id=?8 AND c.state IN ('ready','active') AND connect_observed_stream_v1(c.id,c.generation,c.observed_runtime_id,json_extract(c.readiness_json,'$.stream_revision'))=?9 AND NOT EXISTS(SELECT 1 FROM current_native_stream_ops busy WHERE busy.parent_record_id=n.parent_record_id AND busy.closed=0) AND NOT EXISTS(SELECT 1 FROM current_native_operations newer JOIN current_native_stream_ops next ON next.operation_record_id=newer.record_id WHERE next.parent_record_id=n.parent_record_id AND newer.command_type IN ('stream.subscribe','stream.unsubscribe') AND newer.state='completed' AND newer.rowid>o.rowid))",params![source.subscription,source.parent,source.credential,source.key,source.device,wire.connection_id,view.connection.generation,self.runtime_epoch(),source.revision],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !exact {
             return Err(conflict());
         }
         let resources: String = tx
             .query_row(
-                "SELECT resources_json FROM native_admission_sources WHERE operation_record_id=?1",
+                "SELECT resources_json FROM current_native_sources WHERE operation_record_id=?1",
                 [&source.parent],
                 |r| r.get(0),
             )
@@ -63,28 +63,78 @@ impl Store {
             ));
         }
         let record = format!("opr_{}", uuid::Uuid::new_v4());
-        crate::operations::namespace::insert!(
+        let effect = format!("seffect_{}", uuid::Uuid::new_v4().simple());
+        let attempt = format!("sattempt_{}", uuid::Uuid::new_v4().simple());
+        let resident = native_command::installed(&tx);
+        if resident {
+            let admission = native_command::Admission {
+                tenant,
+                issuer: actor.identity_id.clone(),
+                operation: operation.to_owned(),
+                command: "stream.reconcile".into(),
+                session: wire.session_id.clone(),
+                conversation: wire.conversation_id.clone(),
+                connection: wire.connection_id.clone(),
+                participant: view.connection.participant_id.clone(),
+                epoch: view.connection.membership_epoch,
+                generation: view.connection.generation,
+                expected: wire.expected_revision,
+                digest: hash,
+                intent: json,
+                credential: source.credential.clone(),
+                key: source.key.clone(),
+                device: source.device.clone(),
+                runtime: self.runtime_epoch().into(),
+                source_expires: source.expires_at,
+                expires,
+                resources: serde_json::from_str(&resources).map_err(|_| Error::storage())?,
+                source: native_command::Source::Stream {
+                    data: None,
+                    parent: source.parent.clone(),
+                    core: view.runtime_connection_id.clone(),
+                },
+            };
+            let dispatch = native_command::Dispatch {
+                attempt: attempt.clone(),
+                effect: effect.clone(),
+                runtime: self.runtime_epoch().into(),
+            };
+            native_command::commit(
+                self,
+                tx,
+                &record,
+                native_command::Change::Admit {
+                    admission: Box::new(admission),
+                    dispatch: Some(dispatch),
+                    problem: None,
+                },
+                None,
+                None,
+                || source.require(self),
+            )?;
+        } else {
+            crate::operations::namespace::insert!(
             tx,
             "digest,command_type,conversation_id,session_id,connection_id,expected_revision,intent_json,state,created_at,updated_at,expires_at",
             "?5,'stream.reconcile',?6,?7,?8,?9,?10,'accepted',?11,?11,?12",
             params![record,tenant,actor.identity_id,operation,hash,wire.conversation_id,wire.session_id,wire.connection_id,source.revision,json,crate::now(),expires],
         )?;
-        tx.execute("INSERT INTO native_stream_operations(operation_record_id,parent_record_id,credential_id,key_id,device_id,participant_id,membership_epoch,generation,resources_json,source_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record,source.parent,source.credential,source.key,source.device,view.connection.participant_id,view.connection.membership_epoch,view.connection.generation,resources,source.expires_at]).map_err(|_|Error::storage())?;
-        tx.execute("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)",params![record,view.connection.participant_id,actor.identity_id,view.connection.membership_epoch]).map_err(|_|Error::storage())?;
-        rows::event(&tx, &record, "operation_accepted", self)?;
-        let effect = format!("seffect_{}", uuid::Uuid::new_v4().simple());
-        let attempt = format!("sattempt_{}", uuid::Uuid::new_v4().simple());
-        tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES(?1,?2,'native-stream',?2,'none','submitting',1,1)",params![effect,record]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE native_stream_operations SET effect_started=1,effect_id=?2,attempt_id=?3,attempt_runtime=?4 WHERE operation_record_id=?1",params![record,effect,attempt,self.runtime_epoch()]).map_err(|_|Error::storage())?;
-        tx.execute("UPDATE operations SET worker_generation=worker_generation+1,lease_owner=?2,lease_expires_at=?3,worker_runtime=?4 WHERE record_id=?1",params![record,attempt,expires,self.runtime_epoch()]).map_err(|_|Error::storage())?;
-        rows::change(
-            &tx,
-            &rows::by_record(&tx, &record)?,
-            OperationState::Preparing,
-            None,
-            self,
-        )?;
-        source.require(self)?;
+            tx.execute("INSERT INTO native_stream_operations(operation_record_id,parent_record_id,credential_id,key_id,device_id,participant_id,membership_epoch,generation,resources_json,source_expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![record,source.parent,source.credential,source.key,source.device,view.connection.participant_id,view.connection.membership_epoch,view.connection.generation,resources,source.expires_at]).map_err(|_|Error::storage())?;
+            tx.execute("INSERT INTO operation_members(operation_record_id,participant_id,identity_id,membership_epoch) VALUES(?1,?2,?3,?4)",params![record,view.connection.participant_id,actor.identity_id,view.connection.membership_epoch]).map_err(|_|Error::storage())?;
+            rows::event(&tx, &record, "operation_accepted", self)?;
+            tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES(?1,?2,'native-stream',?2,'none','submitting',1,1)",params![effect,record]).map_err(|_|Error::storage())?;
+            tx.execute("UPDATE native_stream_operations SET effect_started=1,effect_id=?2,attempt_id=?3,attempt_runtime=?4 WHERE operation_record_id=?1",params![record,effect,attempt,self.runtime_epoch()]).map_err(|_|Error::storage())?;
+            tx.execute("UPDATE operations SET worker_generation=worker_generation+1,lease_owner=?2,lease_expires_at=?3,worker_runtime=?4 WHERE record_id=?1",params![record,attempt,expires,self.runtime_epoch()]).map_err(|_|Error::storage())?;
+            rows::change(
+                &tx,
+                &rows::by_record(&tx, &record)?,
+                OperationState::Preparing,
+                None,
+                self,
+            )?;
+            source.require(self)?;
+            tx.commit().map_err(|_| Error::storage())?;
+        }
         let lease = NativeStreamLease {
             record,
             attempt,
@@ -104,7 +154,6 @@ impl Store {
             capability_payload: None,
             ice_restart: None,
         };
-        tx.commit().map_err(|_| Error::storage())?;
         Ok(lease)
     }
     /// Fresh check before a possible native call. Never reconstruct an attempt

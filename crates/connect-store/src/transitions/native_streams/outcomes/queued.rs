@@ -22,7 +22,7 @@ fn positive(c: &Connection, row: &rows::Saved) -> Result<bool> {
     {
         return Ok(false);
     }
-    c.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=0 AND n.effect_started=1 AND e.provider='native-stream' AND e.correlation_key=n.operation_record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.observation_json IS NULL AND e.compensates_effect_id IS NULL)", [&row.record.record_id], |r| r.get(0)).map_err(|_| Error::storage())
+    c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_stream_ops n JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=0 AND n.effect_started=1 AND e.provider='native-stream' AND e.correlation_key=n.operation_record_id AND e.idempotency_mode='none' AND e.state='submitting' AND e.attempt=1 AND e.submission_generation=1 AND e.provider_ref IS NULL AND e.observation_json IS NULL AND e.compensates_effect_id IS NULL)", [&row.record.record_id], |r| r.get(0)).map_err(|_| Error::storage())
 }
 
 fn observe<T>(record: &str, stage: &'static str, run: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -64,6 +64,11 @@ impl Store {
             // budget covers SQL admission as well as the file Reads.
             let c = observe(&lease.record, "initial-primary-sql", sql)?;
             let row = exact(&c, self, lease)?;
+            // The caller settles an owned command via the common journal
+            // outcome reducer. The legacy phase ledger has no effect to claim.
+            if native_command::get(&c, &lease.record)?.is_some() {
+                return Ok(None);
+            }
             let completed = row.record.state == OperationState::Completed;
             if !completed && !positive(&c, &row)? {
                 return Ok(None);
@@ -95,7 +100,7 @@ impl Store {
             return Ok(None);
         }
         if completed {
-            let settled: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM native_stream_operations n JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id JOIN native_data_messages d ON d.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=1 AND e.provider='native-stream' AND e.correlation_key=n.operation_record_id AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND d.message_id=?2)", params![lease.record,message_id], |r| r.get(0)).map_err(|_|Error::storage())?;
+            let settled: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_stream_ops n JOIN current_native_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id JOIN current_native_data_messages d ON d.operation_record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.closed=1 AND e.provider='native-stream' AND e.correlation_key=n.operation_record_id AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND d.message_id=?2)", params![lease.record,message_id], |r| r.get(0)).map_err(|_|Error::storage())?;
             if row.record.state != OperationState::Completed
                 || row.record.result.as_ref() != Some(&result)
                 || !settled

@@ -194,7 +194,7 @@ impl NativeConsultationSelection {
             )
             .chain(self.outside.iter().map(Arc::as_ref))
         {
-            let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[source.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let revision:u64=c.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",[source.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
             if plan["expected_receiver_revisions"][source.runtime_connection_id()].as_u64()
                 != Some(revision)
             {
@@ -271,11 +271,17 @@ impl NativeConsultationRead {
     }
 
     pub(super) fn private_native_origins(&self) -> impl Iterator<Item = &NativeMediaOrigin> {
-        self.selection.private.iter().filter_map(ConsultationMediaOrigin::native)
+        self.selection
+            .private
+            .iter()
+            .filter_map(ConsultationMediaOrigin::native)
     }
 
     pub fn private_selection_is_native(&self) -> bool {
-        self.selection.private.iter().all(|member| member.native().is_some())
+        self.selection
+            .private
+            .iter()
+            .all(|member| member.native().is_some())
     }
 
     pub fn is_private_sip(&self, id: &str) -> bool {
@@ -433,7 +439,7 @@ fn selected_views(
     } else {
         None
     };
-    let original_remote: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)", params![origin.record,remote.participant_id(),remote.membership_epoch()], |r| r.get(0)).map_err(|_|Error::storage())?;
+    let original_remote: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)", params![origin.record,remote.participant_id(),remote.membership_epoch()], |r| r.get(0)).map_err(|_|Error::storage())?;
     if !original_remote {
         return Err(Error::forbidden());
     }
@@ -492,7 +498,7 @@ fn selected_views(
         {
             return Err(Error::forbidden());
         }
-        let original:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",params![origin.record,target.participant_id(),target.membership_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let original:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",params![origin.record,target.participant_id(),target.membership_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !original
             && !outside
                 .iter()
@@ -554,7 +560,7 @@ fn selected_views(
     {
         return Err(Error::forbidden());
     }
-    let mut roster=c.prepare("SELECT m.runtime_connection_id FROM connections n JOIN connection_offers m ON m.connection_id=n.id JOIN native_connection_lifetimes l ON l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=n.observed_runtime_id WHERE n.session_id=?1 AND n.state IN ('ready','active') AND n.observed_runtime_id=?2 AND l.retired=0").map_err(|_|Error::storage())?;
+    let mut roster=c.prepare("SELECT m.runtime_connection_id FROM current_native_connections n JOIN current_native_offers m ON m.connection_id=n.id JOIN current_native_lifetimes l ON l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=n.observed_runtime_id WHERE n.session_id=?1 AND n.state IN ('ready','active') AND n.observed_runtime_id=?2 AND l.retired=0").map_err(|_|Error::storage())?;
     let actual = roster
         .query_map(params![request.session_id, store.runtime_epoch()], |r| {
             r.get::<_, String>(0)

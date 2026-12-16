@@ -26,7 +26,7 @@ pub trait ServerKey: Copy {
 macro_rules! server_key {
     ($(#[$meta:meta])* $name:ident, $prefix:literal, $tweak:literal) => {
         $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
         pub struct $name(pub(crate) i64);
 
         impl $name {
@@ -62,13 +62,13 @@ macro_rules! runtime_key {
 }
 
 server_key!(
-    /// A conversation (`durable_conversations`), runtime-assigned.
+    /// A conversation in the directory, runtime-assigned.
     ConversationKey,
     "cv_",
     1
 );
 server_key!(
-    /// A session (`durable_sessions`), runtime-assigned.
+    /// A session in the directory, runtime-assigned.
     SessionKey,
     "se_",
     2
@@ -80,7 +80,7 @@ server_key!(
     3
 );
 server_key!(
-    /// An invitation (`durable_invitations`).
+    /// An invitation in the directory.
     InvitationKey,
     "iv_",
     4
@@ -114,7 +114,9 @@ impl EventKey {
 }
 
 /// A provisioned tenant. The runtime holds it in the credential binding.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct TenantKey(pub(crate) i64);
 
 impl TenantKey {
@@ -129,7 +131,9 @@ impl TenantKey {
 
 /// A provisioned principal (owner, participant or client identity) with its
 /// tenant, as the credential binding carries both.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct PrincipalKey {
     pub(crate) key: i64,
     pub(crate) tenant: i64,

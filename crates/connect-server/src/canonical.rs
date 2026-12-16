@@ -401,7 +401,7 @@ impl RunningCanonicalServer {
                     (installation, store, None)
                 };
                 store.integrity_check()?;
-                store.configure_record_retention(&record_retention)?;
+                store.stage_record_retention_for_activation(&record_retention)?;
                 store.configure_session_reconnect_grace(reconnect_grace)?;
                 store.reconcile_interrupted_video_connections()?;
                 Ok((installation, Arc::new(store), bootstrap))

@@ -1,4 +1,5 @@
 //! Exact signed native data publication with one owned attempt and queue receipt.
+use crate::canonical_consultation::MovementWait;
 use crate::canonical_native_streams::CapturedStreamOutcome;
 use crate::{
     canonical_runtime::{Physical, Runtime},
@@ -18,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 /// Original invocation/physical lifetimes and the original attempt deadline
 /// remain mandatory; a failed read lends no grant to the next attempt.
 async fn data_metadata<T: Send>(
+    mut events: MovementWait<'_>,
     until: tokio::time::Instant,
     stop: &CancellationToken,
     invocation: &CancellationToken,
@@ -45,7 +47,8 @@ async fn data_metadata<T: Send>(
                 "Native data metadata deadline elapsed",
             ));
         }
-        match read() {
+        events.arm()?;
+        match events.turn_sync(&mut read) {
             Err(error) if error.code == "authority-busy" => {
                 last_busy = Some(error.message);
                 busy_reads += 1;
@@ -53,7 +56,8 @@ async fn data_metadata<T: Send>(
                     _=stop.cancelled()=>return Err(Error::forbidden()),
                     _=invocation.cancelled()=>return Err(Error::forbidden()),
                     _=physical.cancelled()=>return Err(Error::forbidden()),
-                    _=tokio::time::sleep_until(until.min(tokio::time::Instant::now()+Duration::from_millis(1)))=>{}
+                    _=tokio::time::sleep_until(until)=>{},
+                    _=events.changed(true)=>{}
                 }
             }
             result => return result,
@@ -195,6 +199,7 @@ impl Runtime {
         let invocation_cancelled = a.invocation_cancellation();
         let operation = a.envelope().scope(Scope::Operation);
         match data_metadata(
+            MovementWait::new(store),
             metadata_deadline,
             &self.stop,
             &invocation_cancelled,
@@ -218,6 +223,7 @@ impl Runtime {
         // Before a new durable Message becomes visible, check the actual
         // physical source and active format. Failure never mutates a replay.
         let id = match data_metadata(
+            MovementWait::new(store),
             metadata_deadline,
             &self.stop,
             &invocation_cancelled,
@@ -268,6 +274,7 @@ impl Runtime {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         let captured = 'captured: {
             let invocation = match data_metadata(
+                MovementWait::new(store),
                 deadline.min(tokio::time::Instant::now() + Duration::from_millis(200)),
                 &self.stop,
                 &invocation_cancelled,
@@ -338,7 +345,12 @@ async fn settle_original_data_receipt(
     store: &Arc<connect_store::Store>,
     stop: &tokio_util::sync::CancellationToken,
 ) {
+    let mut events = MovementWait::new(store);
     while !stop.is_cancelled() {
+        if let Err(e) = events.arm() {
+            failure("receipt-progress", &e);
+            return;
+        }
         let wait = connect_store::AuthorityWait::new(Duration::from_millis(10));
         let blocking_wait = wait.clone();
         let store = store.clone();
@@ -374,7 +386,7 @@ async fn settle_original_data_receipt(
         }
         tokio::select! {
             _ = stop.cancelled() => return,
-            _ = tokio::time::sleep(Duration::from_millis(15)) => {},
+            _ = events.changed(true) => {},
         }
     }
 }
@@ -387,6 +399,7 @@ mod tests {
         let stop = CancellationToken::new();
         let mut calls = 0;
         let value = data_metadata(
+            MovementWait::Inject(true),
             tokio::time::Instant::now() + Duration::from_secs(1),
             &stop,
             &stop,
@@ -407,6 +420,7 @@ mod tests {
         assert_eq!(calls, 2);
         let mut calls = 0;
         let error = data_metadata(
+            MovementWait::Inject(true),
             tokio::time::Instant::now() + Duration::from_secs(1),
             &stop,
             &stop,
@@ -428,6 +442,7 @@ mod tests {
         let invocation = CancellationToken::new();
         let mut calls = 0;
         let error = data_metadata(
+            MovementWait::Inject(true),
             tokio::time::Instant::now() + Duration::from_secs(1),
             &stop,
             &invocation,
@@ -445,6 +460,7 @@ mod tests {
         assert_eq!(calls, 1);
         let mut calls = 0;
         let error = data_metadata(
+            MovementWait::Inject(true),
             tokio::time::Instant::now(),
             &stop,
             &stop,

@@ -98,6 +98,11 @@ class TypedPythonMovements(PythonSdkFixture):
                 'command':command, 'schema':contract['saved_reference']['schema'],
                 'operation_id':'original', 'scope':cases['scopes'][allowed[0]],
             })
+            for key in contract['saved_reference']['fields']:
+                reject({k:v for k,v in original.items() if k != key}, kind)
+                reject({**original, key:False}, kind)
+            for key in contract['saved_reference']['scope_fields']:
+                reject({**original, 'scope':{**original['scope'], key:False}}, kind)
             for name, scope in cases['scopes'].items():
                 value = {**original, 'scope':scope}
                 if name not in allowed:

@@ -295,6 +295,11 @@ fn foreign(store: &Store) -> rusqlite::Connection {
     let c = rusqlite::Connection::open(store.path()).unwrap();
     c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
     assert!(register_runtime_journal_writer(&c));
+    crate::membership::journal::register(
+        &c,
+        &std::sync::Arc::downgrade(&store.require_runtime_owner().unwrap()),
+    )
+    .unwrap();
     c
 }
 

@@ -2,7 +2,7 @@
 mod managed_final;
 use crate::{
     authentication::canonical_principal,
-    canonical_consultation::{descriptor, retry_metadata, store_call},
+    canonical_consultation::{descriptor, retry_metadata, store_call, MovementWait},
     canonical_media::handoff::HandoffInvocation,
     canonical_runtime::Runtime,
 };
@@ -161,6 +161,7 @@ async fn supervise_preflight<T, Run, Attempt, Probe, Observation>(
     record: &str,
     until: tokio::time::Instant,
     stop: &tokio_util::sync::CancellationToken,
+    mut events: MovementWait<'_>,
     mut run: Run,
     mut still_accepted: Probe,
 ) -> Result<T>
@@ -178,6 +179,7 @@ where
         if tokio::time::Instant::now() >= until {
             return Err(preflight_timeout());
         }
+        events.arm()?;
         let failure = if verify_prepare {
             match still_accepted().await {
                 Ok(true) => {
@@ -217,11 +219,10 @@ where
         let (stage, error) = failure;
         tracing::debug!(target: "connect_service::canonical_handoff", record, ?stage,
             code = %error.code, detail = %error.message, "Retrying original native preflight");
-        let delay = if error.code == "not-ready" { 100 } else { 20 };
         tokio::select! { biased;
             _ = stop.cancelled() => return Err(Error::new("cancelled", "Native handoff worker stopped")),
             _ = tokio::time::sleep_until(until) => return Err(preflight_timeout()),
-            _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
+            _ = events.changed(error.code != "not-ready") => {}
         }
     }
 }
@@ -273,7 +274,7 @@ impl Runtime {
         work.spawn(async move {
             let _job = job;
             let until = tokio::time::Instant::now() + Duration::from_secs(30);
-            let outcome = supervise_preflight(&record, until, &runtime.stop, || async {
+            let outcome = supervise_preflight(&record, until, &runtime.stop, MovementWait::new(&runtime.media.store), || async {
                 let mut stage = HandoffStage::Recovery;
                 runtime.apply_handoff(credential.clone(), command.clone(), record.clone(), until, &mut stage)
                     .await.map_err(|error| (stage, error))
@@ -299,7 +300,7 @@ impl Runtime {
                         | "forbidden"
                         | "conflict"
                 ) {
-                    let recorded = retry_metadata(&runtime.stop, || {
+                    let recorded = retry_metadata(&runtime.media.store, &runtime.stop, || {
                         let store = runtime.media.store.clone();
                         let credential = credential.clone();
                         let command = command.clone();
@@ -541,35 +542,36 @@ impl Runtime {
             until.saturating_duration_since(tokio::time::Instant::now()),
         );
         let _cancel_planning = wait.cancel_on_drop();
-        let (origin, context, session_owner) = retry_metadata(&self.stop, || {
-            let store = self.media.store.clone();
-            let key = credential.clone();
-            let wait = wait.clone();
-            let c = command.clone();
-            let record = record.clone();
-            handoff_store_call("origin_context", move || {
-                if let Some(owner) =
-                    store.native_session_owner_for_command_with_wait(&key, &c, &wait)?
-                {
-                    let origin =
-                        store.owned_native_handoff_origin_for_owner(&key, c, &owner, &wait)?;
-                    let context = owner.context(&origin)?;
-                    return Ok((origin, context, Some(owner)));
-                }
-                let origin = preflight_read(
-                    &record,
-                    "original-identity",
-                    store.native_handoff_origin_with_wait(&key, c, &wait),
-                )?;
-                let context = preflight_read(
-                    &record,
-                    "original-context",
-                    store.native_handoff_context_with_wait(&origin, &wait),
-                )?;
-                Ok((origin, context, None))
+        let (origin, context, session_owner) =
+            retry_metadata(&self.media.store, &self.stop, || {
+                let store = self.media.store.clone();
+                let key = credential.clone();
+                let wait = wait.clone();
+                let c = command.clone();
+                let record = record.clone();
+                handoff_store_call("origin_context", move || {
+                    if let Some(owner) =
+                        store.native_session_owner_for_command_with_wait(&key, &c, &wait)?
+                    {
+                        let origin =
+                            store.owned_native_handoff_origin_for_owner(&key, c, &owner, &wait)?;
+                        let context = owner.context(&origin)?;
+                        return Ok((origin, context, Some(owner)));
+                    }
+                    let origin = preflight_read(
+                        &record,
+                        "original-identity",
+                        store.native_handoff_origin_with_wait(&key, c, &wait),
+                    )?;
+                    let context = preflight_read(
+                        &record,
+                        "original-context",
+                        store.native_handoff_context_with_wait(&origin, &wait),
+                    )?;
+                    Ok((origin, context, None))
+                })
             })
-        })
-        .await?;
+            .await?;
         let previous = if let Some(parent) = context.consultation_record_id.as_ref() {
             let audiences = self
                 .consultation_audiences
@@ -614,7 +616,7 @@ impl Runtime {
             )
         })?;
         *stage = HandoffStage::ColdPlan;
-        let (read, plan, principal) = retry_metadata(&self.stop, || async {
+        let (read, plan, principal) = retry_metadata(&self.media.store, &self.stop, || async {
             let runtime = self.clone();
             let wait = wait.clone();
             let pin = permit.worker_pin();
@@ -668,21 +670,24 @@ impl Runtime {
             .private_connections
             .clone();
         let request = plan.media().request();
-        let followed_pair = (request.old.as_str().to_owned(), request.admitted.as_str().to_owned());
+        let followed_pair = (
+            request.old.as_str().to_owned(),
+            request.admitted.as_str().to_owned(),
+        );
         // Connections are projected under their principal's tenant.
         let followed_tenant = principal.tenant.clone();
         // Retain the selected physical candidate's completion notice even if
         // its custodian removes it from the registry before settlement.
-        let candidate = session_owner.as_ref()
-            .map(|_| self.media.entry(&request.admitted).map_err(denied))
-            .transpose()?;
+        let candidate = self.media.entry(&request.admitted).map_err(denied)?;
         intent["handoff"] = serde_json::json!({"outgoing":request.old.as_str(),"incoming":request.admitted.as_str(),"retained":request.retained.as_str(),"participant_revision":plan.expected_participant_revision(),"incoming_role":role(plan.incoming_role()),"disposition":if request.old_disposition==OldHandoffDisposition::Observer{"observe"}else{"leave"}});
         let store = self.media.store.clone();
         *stage = HandoffStage::Prepare;
         if self.stop.is_cancelled() {
             return Err(Error::new("cancelled", "Native handoff worker stopped"));
         }
-        if tokio::time::Instant::now() >= until { return Err(preflight_timeout()); }
+        if tokio::time::Instant::now() >= until {
+            return Err(preflight_timeout());
+        }
         let pin = permit.worker_pin();
         #[cfg(feature = "test-support")]
         let historical_control = historical_sql_handoff_control(&command);
@@ -703,13 +708,15 @@ impl Runtime {
                 return store.prepare_native_handoff_unoptimized_for_test(read, intent);
             }
             store.prepare_native_handoff(read, intent)
-        }).await?
+        })
+        .await?
         else {
             return Ok(());
         };
         // RT-7: the Session owner follows the reserved handoff and decides
         // before the durable Begin.
-        let owner_shadow = self.follow_handoff_in_owner(followed_tenant.as_deref(), &command, &followed_pair);
+        let owner_shadow =
+            self.follow_handoff_in_owner(followed_tenant.as_deref(), &command, &followed_pair);
         *stage = HandoffStage::Publication;
         let until = self.managed_publication_cutoff(
             &record,
@@ -717,19 +724,34 @@ impl Runtime {
         )?;
         let pin = permit.worker_pin();
         let lease = Arc::new(lease);
-        let candidate_lifetime = candidate.as_ref().map(|entry| entry.physical_retirement.clone());
-        let execution = permit.run(lease.clone(), until, |lease, until| {
-            self.commit_prepared_handoff(&sid, principal, plan, lease, until, pin, candidate_lifetime, owner_shadow.clone())
-        }).await;
+        let candidate_lifetime = Some(candidate.physical_retirement.clone());
+        let execution = permit
+            .run(lease.clone(), until, |lease, until| {
+                self.commit_prepared_handoff(
+                    &sid,
+                    principal,
+                    plan,
+                    lease,
+                    until,
+                    pin,
+                    candidate_lifetime,
+                    owner_shadow.clone(),
+                )
+            })
+            .await;
         let (physical, result_capacity) = match execution {
             Err(error) => {
-                if let Some(candidate) = candidate {
-                    let id = ConnectionId::from_string(candidate.origin.runtime_connection_id().to_owned());
+                if lease.session_owner_reservation().is_some() {
+                    let id = ConnectionId::from_string(
+                        candidate.origin.runtime_connection_id().to_owned(),
+                    );
                     if !self.stop.is_cancelled()
                         && error.code != "reconciliation-required"
-                        && (candidate.physical_retirement.peer_ended() || !self.native_connection_live(&id))
+                        && (candidate.physical_retirement.peer_ended()
+                            || !self.native_connection_live(&id))
                     {
-                        self.settle_lost_handoff_candidate(lease, &candidate).await?;
+                        self.settle_lost_handoff_candidate(lease, &candidate)
+                            .await?;
                     }
                 }
                 return Err(error);
@@ -745,7 +767,9 @@ impl Runtime {
                 let attempt = Arc::new(attempt);
                 result_capacity.remember_unknown(attempt.clone())?;
                 tracing::debug!(target:"connect_service::canonical_handoff",code=%error.code,"Same started Handoff attempt remains uncertain; no planning retry");
-                return self.settle_uncertain_handoff(result_capacity, attempt).await;
+                return self
+                    .settle_uncertain_handoff(result_capacity, attempt)
+                    .await;
             }
             managed_final::Outcome::Published {
                 attempt,
@@ -799,12 +823,14 @@ impl Runtime {
         );
         observed_custody.recorded();
         #[cfg(feature = "test-support")]
-        self.media.await_replacement_projection_for_test(
-            &format!("handoff:{}", command.operation_id),
-            false,
-            tokio::time::Instant::now() + Duration::from_secs(25),
-            &self.stop,
-        ).await?;
+        self.media
+            .await_replacement_projection_for_test(
+                &format!("handoff:{}", command.operation_id),
+                false,
+                tokio::time::Instant::now() + Duration::from_secs(25),
+                &self.stop,
+            )
+            .await?;
         self.settle_handoff(receipt, result_capacity).await?;
         if carry_failed {
             return Err(Error::new(
@@ -826,7 +852,11 @@ impl Runtime {
         use connect_protocol::transitions::{RoleScope, TransitionIntent};
         use connect_session_runtime::{Disposition, RoleScope as OwnerScope};
         let owner = self.session_owner.get()?;
-        let TransitionIntent::Handoff { role_scope, outgoing: disposition, .. } = &command.intent
+        let TransitionIntent::Handoff {
+            role_scope,
+            outgoing: disposition,
+            ..
+        } = &command.intent
         else {
             return None;
         };
@@ -836,7 +866,9 @@ impl Runtime {
         };
         let scope = match role_scope {
             RoleScope::Session => OwnerScope::Session,
-            RoleScope::Conversation => OwnerScope::Conversation { default_revision: 0 },
+            RoleScope::Conversation => OwnerScope::Conversation {
+                default_revision: 0,
+            },
         };
         crate::session_runtime::shadow_replace::ShadowReplace::follow_transfer(
             owner,
@@ -858,18 +890,23 @@ impl Runtime {
         // only after the candidate's retirement commits. An early signal is
         // retained. No authority reader, physical permit or SQL unit is held.
         let completion = candidate.physical_retirement.notice();
-        let settle = || retry_metadata(&self.stop, || {
-            let store = self.media.store.clone();
-            let lease = lease.clone();
-            handoff_store_call("settle_retired_candidate", move || {
-                store.refuse_retired_native_handoff_candidate(&lease)
+        let settle = || {
+            retry_metadata(&self.media.store, &self.stop, || {
+                let store = self.media.store.clone();
+                let lease = lease.clone();
+                handoff_store_call("settle_retired_candidate", move || {
+                    store.refuse_retired_native_handoff_candidate(&lease)
+                })
             })
-        });
+        };
         if settle().await? {
             return Ok(());
         }
         if let Some(completion) = completion {
-            let remaining = lease.expires_at().saturating_sub(chrono::Utc::now().timestamp()).max(0) as u64;
+            let remaining = lease
+                .expires_at()
+                .saturating_sub(chrono::Utc::now().timestamp())
+                .max(0) as u64;
             tracing::debug!(target: "connect_service::canonical_handoff",
                 record = lease.record_id(), phase = "awaiting-candidate-retirement",
                 "Awaiting the physically lost candidate's durable disposition");
@@ -891,7 +928,7 @@ impl Runtime {
         capacity
             .settle(
                 attempt.attempt_binding(),
-                retry_metadata(&self.stop, || {
+                retry_metadata(&self.media.store, &self.stop, || {
                     let store = self.media.store.clone();
                     let attempt = attempt.clone();
                     handoff_store_call("settle_uncertain", move || {
@@ -911,11 +948,19 @@ impl Runtime {
         receipt: Arc<connect_store::NativeHandoffApplied>,
         result_capacity: crate::orchestration_owner::effects::HandoffReceipt,
     ) -> Result<()> {
-        result_capacity.settle(receipt.attempt_binding(), self.settle_original_handoff(&receipt)).await
+        result_capacity
+            .settle(
+                receipt.attempt_binding(),
+                self.settle_original_handoff(&receipt),
+            )
+            .await
     }
 
-    async fn settle_original_handoff(&self, receipt: &Arc<connect_store::NativeHandoffApplied>) -> Result<()> {
-        retry_metadata(&self.stop, || {
+    async fn settle_original_handoff(
+        &self,
+        receipt: &Arc<connect_store::NativeHandoffApplied>,
+    ) -> Result<()> {
+        retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let r = receipt.clone();
             handoff_store_call("settle_applied", move || {
@@ -929,7 +974,7 @@ impl Runtime {
             phase = "applied-recorded-pending-completion",
             "Recorded the native switch before projecting its roles"
         );
-        let complete = retry_metadata(&self.stop, || {
+        let complete = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let r = receipt.clone();
             handoff_store_call("settle_completed", move || {
@@ -946,12 +991,17 @@ impl Runtime {
         pilot_mark("durable_receipt");
         #[cfg(feature = "test-support")]
         if let (Some(pilot), Some(members), Some(record)) = (
-            self.session_update_pilot.get(), receipt.published_handoff_members(), &complete,
+            self.session_update_pilot.get(),
+            receipt.published_handoff_members(),
+            &complete,
         ) {
             if let (Some(cid), Some(sid), Some(revision)) = (
                 record.conversation_id.as_deref(),
                 record.session_id.as_deref(),
-                record.result.as_ref().and_then(|r| r["session_revision"].as_u64()),
+                record
+                    .result
+                    .as_ref()
+                    .and_then(|r| r["session_revision"].as_u64()),
             ) {
                 pilot.committed(cid, sid, revision, members);
             }
@@ -985,6 +1035,7 @@ mod tests {
             "original",
             tokio::time::Instant::now() + Duration::from_secs(3),
             &tokio_util::sync::CancellationToken::new(),
+            MovementWait::Inject(true),
             || {
                 let turn = calls.get();
                 calls.set(turn + 1);
@@ -1023,6 +1074,7 @@ mod tests {
                 "same-record",
                 tokio::time::Instant::now() + Duration::from_secs(2),
                 &tokio_util::sync::CancellationToken::new(),
+                MovementWait::Inject(true),
                 || {
                     calls.set(calls.get() + 1);
                     ready(Err::<(), _>((stage, Error::storage())))
@@ -1058,6 +1110,7 @@ mod tests {
                 "original",
                 tokio::time::Instant::now() + Duration::from_millis(75),
                 &stop,
+                MovementWait::Inject(false),
                 || {
                     calls.set(calls.get() + 1);
                     ready(Err::<(), _>((

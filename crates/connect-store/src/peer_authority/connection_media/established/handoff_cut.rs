@@ -30,10 +30,10 @@ impl HandoffSeal {
             .query_row(
                 "SELECT n.attempt_id,n.effect_id,n.plan_digest,n.plan_json,n.selection_json,
                         o.operation_id,o.intent_json
-                 FROM native_handoffs n JOIN operations o ON o.record_id=n.operation_record_id
-                 JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+                 FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id
+                 JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
                  WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.started=1
-                   AND n.applied_json IS NOT NULL AND o.state='completed' AND o.result_json IS NOT NULL
+                   AND n.applied_json IS NOT NULL AND connect_topology_at_v1(o.record_id) IS NOT NULL
                    AND e.provider='native-handoff' AND e.state='confirmed'
                    AND e.correlation_key=o.record_id AND e.idempotency_mode='none'
                    AND e.attempt=1 AND e.submission_generation=1",
@@ -155,13 +155,13 @@ impl HandoffSeal {
     fn settled_for_original(&self, store: &Store, c: &Connection) -> Result<bool> {
         let settled: Option<bool> = c
             .query_row(
-                "SELECT o.result_json IS NOT NULL FROM native_handoffs n
-             JOIN operations o ON o.record_id=n.operation_record_id
-             JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
+                "SELECT connect_topology_at_v1(o.record_id) IS NOT NULL FROM issued_native_handoffs n
+             JOIN handoff_operations o ON o.record_id=n.operation_record_id
+             JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
              WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3
                AND n.plan_digest=?4 AND n.plan_json=?5 AND n.selection_json=?6
                AND n.runtime_epoch=?7 AND n.started=1
-               AND o.state IN ('preparing','unknown','completed')
+               AND n.operation_state IN ('preparing','unknown','completed')
                AND e.provider='native-handoff' AND e.correlation_key=n.operation_record_id
                AND e.idempotency_mode='none' AND e.attempt=1 AND e.submission_generation=1
                AND e.state IN ('submitting','unknown','confirmed')",
@@ -292,10 +292,15 @@ impl Store {
         read: &crate::NativeHandoffRead,
         requests: Vec<NativeEstablishedRouteRequest>,
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
-        let project = attempt.has_prepared_writer_scopes() && requests.iter().all(|request| {
-            request.footprint.target.iter().chain(request.footprint.source.iter().flatten())
-                .all(|format| format.medium == "audio")
-        });
+        let project = attempt.has_prepared_writer_scopes()
+            && requests.iter().all(|request| {
+                request
+                    .footprint
+                    .target
+                    .iter()
+                    .chain(request.footprint.source.iter().flatten())
+                    .all(|format| format.medium == "audio")
+            });
         self.stage_handoff_routes(attempt, read, requests, project)
     }
 
@@ -357,8 +362,9 @@ impl Store {
         } else {
             None
         };
-        let permits = self.install_handoff_routes(read, requests, &handoff, |target, source, held| {
-            match &projection {
+        let permits =
+            self.install_handoff_routes(read, requests, &handoff, |target, source, held| {
+                match &projection {
                     Some(projection) => {
                         let decide = || projection.checked_route(target, source, &held.owner);
                         #[cfg(feature = "test-support")]
@@ -372,18 +378,28 @@ impl Store {
                     }
                     None => handoff.checked_route(self, &c, target, source, &held.owner),
                 }
-        })?;
+            })?;
         c.commit().map_err(|_| Error::storage())?;
-        let lane = if use_projection { "sqlite_projected_routes" } else { "sqlite_legacy_routes" };
+        let lane = if use_projection {
+            "sqlite_projected_routes"
+        } else {
+            "sqlite_legacy_routes"
+        };
         tracing::debug!(target: "connect_store::native_handoff_planner", record=attempt.record_id(), lane,
             routes=permits.len() as u64, "SQLite handoff route selection completed");
         Ok(permits)
     }
 
     fn install_handoff_routes(
-        &self, read: &crate::NativeHandoffRead, requests: Vec<NativeEstablishedRouteRequest>,
+        &self,
+        read: &crate::NativeHandoffRead,
+        requests: Vec<NativeEstablishedRouteRequest>,
         handoff: &Arc<HandoffSeal>,
-        mut route_facts: impl FnMut(&NativeMediaOrigin, Option<&NativeMediaOrigin>, &NativeMediaRead) -> Result<CheckedFacts>,
+        mut route_facts: impl FnMut(
+            &NativeMediaOrigin,
+            Option<&NativeMediaOrigin>,
+            &NativeMediaRead,
+        ) -> Result<CheckedFacts>,
     ) -> Result<Vec<NativeEstablishedReplacementPermit>> {
         let mut seen = BTreeSet::new();
         let permits = requests

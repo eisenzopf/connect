@@ -43,19 +43,23 @@ impl Store {
                 "Snapshot blob inventory requires the current schema",
             ));
         }
-        let mut statement = connection.prepare("SELECT blob_name, expected_size, expected_sha256 FROM artifacts WHERE state='ready' AND (expires_at IS NULL OR expires_at>?1) ORDER BY blob_name")
+        // A fresh standalone Store can be backed up before the first writer
+        // binds. Only an entirely absent journal has an empty inventory.
+        // Partial schemas and orphaned durable keys must still fail closed.
+        let has_directory: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name GLOB 'durable_*')",
+                [],
+                |r| r.get(0),
+            )
             .map_err(|_| Error::storage())?;
-        let blobs = statement
-            .query_map([captured_at], |row| {
-                Ok(SnapshotBlob {
-                    name: row.get(0)?,
-                    size: row.get(1)?,
-                    sha256: row.get(2)?,
-                })
-            })
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|_| Error::storage())?;
+        if !has_directory {
+            durable::verify_bindings(&connection)?;
+            return Ok(Vec::new());
+        }
+        let mut blobs = crate::artifacts::inventory(&connection, captured_at)?;
+        blobs.extend(crate::records::objects::inventory(&connection)?);
+        blobs.sort_by(|a, b| a.name.cmp(&b.name));
         let mut names = std::collections::BTreeSet::new();
         for blob in &blobs {
             if !crate::artifacts::valid_blob_name(&blob.name)
@@ -414,6 +418,7 @@ impl Store {
                 "Ephemeral runtime state cannot be backed up",
             ));
         }
+        let _pin = crate::artifacts::verification::pin_snapshot(self.path())?;
         let source = self.connection()?;
         let snapshot = backup_connection(&source, destination)?;
         if let Some(writer) = self
@@ -426,6 +431,8 @@ impl Store {
         } else {
             Store::protected_sdp_snapshot(destination, None, None)?;
         }
+        drop(source);
+        crate::artifacts::verification::copy_snapshot(self, destination)?;
         Ok(snapshot)
     }
 

@@ -15,6 +15,22 @@ async function fixture(config,run){
  const base=join(root,'.local/gate-6/node-session-unit');await mkdir(base,{recursive:true,mode:0o700});const dir=await mkdtemp(join(base,'unit-')),path=join(dir,'config.json');await writeFile(path,JSON.stringify(config),{mode:0o600});
  const client=new NodeClient({config:path,executable});try{await run(client,dir);}finally{await client.close(opts);const pid=Number(await readFile(join(dir,'pid'),'utf8').catch(()=>'0'));if(pid)assert.throws(()=>process.kill(pid,0),e=>e.code==='ESRCH');await rm(dir,{recursive:true,force:true});}
 }
+test('restored invitation, close and read require an identified original even for unknown',async()=>{
+ for(const [command,kind] of [['session.invite','session_invite'],['conversation.close','conversation_close'],['message.read','message_read']]){
+  const saved=command==='session.invite'?reference():reference(command,{conversation_id:'room'});
+  await fixture({state:'unknown',mode:'anonymous-status'},async(client,dir)=>{
+   const op=client.operations.restore(saved,client.operationKinds[kind]);
+   await assert.rejects(op.status(opts),error('protocol','read-only'));
+   assert.deepEqual((await calls(dir)).map(c=>c.request.action.action.type),['status']);
+  });
+  await fixture({state:'unknown'},async client=>{
+   const op=client.operations.restore(saved,client.operationKinds[kind]);
+   const status=await op.status(opts);
+   assert.equal(status.state,'unknown');
+   assert.equal(status.recordId,'record-original');
+  });
+ }
+});
 test('typed Session controls preserve scoped original operations, topology assertions and decision result types',async()=>{
  await fixture({},async(client,dir)=>{
   const room=client.conversations.byId('room'),source=invite(),submitted=room.sessions.invite(source,mutation);source.intent='changed';
@@ -134,7 +150,7 @@ test('Node rejects crossed codec references and changed aggregate evidence',asyn
  const {saved,result}=codec;
  await fixture({},async(client,dir)=>{
   const kind=client.operationKinds.session_codec_reconcile;
-  for(const continuation of [null,{},...['record_id','policy_revision','kind'].map(k=>({...saved.continuation,[k]:null})),
+  for(const continuation of [null,{},...Object.keys(saved.continuation).map(k=>({...saved.continuation,[k]:null})),
    {...saved.continuation,policy_operation_id:'aggregate'},{...saved.continuation,extra:true}])
    assert.throws(()=>client.operations.restore({...saved,continuation},kind),{kind:'validation'});
   assert.throws(()=>client.operations.restore(saved,client.operationKinds.session_update),{kind:'validation'});
@@ -158,4 +174,18 @@ test('Node rejects aggregate handles from a different policy, scope or command',
    const policy=await session.update({action:'codec-renegotiate',codecPreferences:{first:'opus',rest:[]}},revision,{...opts,operationId:'policy'});
    await assert.rejects(policy.wait(opts),{kind:'protocol'});
   });
+});
+
+test('every Session snapshot field has a type counterexample in the managed decoder',async()=>{
+ const {sessionSnapshot}=await import('../typescript/dist/node_sessions.js');
+ const original={id:'session',conversationId:'room',state:'active',media:['audio'],intent:null,
+  capabilitiesOffer:null,codecPreferences:[],isMain:true,revision:2,topologyRevision:3,createdAt:1,updatedAt:2,endedReason:null};
+ const parse=v=>sessionSnapshot(v,'room','session');
+ assert.deepEqual(parse(structuredClone(original)),original);
+ for(const key of Object.keys(original)){
+  const missing={...original};delete missing[key];
+  assert.throws(()=>parse(missing),key);
+  assert.throws(()=>parse({...original,[key]:key==='isMain'?1:false}),key);
+ }
+ assert.throws(()=>parse({...original,participants:[]}));
 });

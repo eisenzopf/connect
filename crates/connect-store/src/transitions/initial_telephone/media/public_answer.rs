@@ -75,11 +75,20 @@ impl Store {
             return Err(Error::forbidden());
         }
         let prior:Option<bool>=crate::authority_facts::row(&tx,
-            "SELECT accepted FROM initial_telephone_answers WHERE operation_record_id=?1 AND observation_json=?2 AND observed_topology=?3 AND retired_at IS NULL",
+            "SELECT accepted FROM issued_initial_telephone_answers WHERE operation_record_id=?1 AND observation_json=?2 AND observed_topology=?3 AND retired_at IS NULL",
             params![origin.record,capture.observation,revision],|r|r.get(0))?;
         let committed = prior.ok_or_else(Error::forbidden)?;
         if !committed {
             if let Err(error) = accepted {
+                if let Some(root) = sip::parent(&tx, &origin.record)? {
+                    if row.record.state == OperationState::Preparing {
+                        sip::commit(self, tx, &root, PrivateAction::Reject)?;
+                    }
+                    return Ok(InitialTelephoneAnswerRecorded {
+                        media: None,
+                        problem: Some(error.code),
+                    });
+                }
                 if !row.record.state.terminal() && row.record.state != OperationState::Unknown {
                     rows::change(&tx, &row, OperationState::Unknown, None, self)?;
                 }
@@ -107,6 +116,13 @@ impl Store {
             )?;
             if current.identity != s.target.identity_id {
                 return Err(Error::forbidden());
+            }
+            if let Some(root) = sip::parent(&tx, &origin.record)? {
+                sip::commit(self, tx, &root, PrivateAction::Accept(operation_id))?;
+                return Ok(InitialTelephoneAnswerRecorded {
+                    media: Some(media),
+                    problem: None,
+                });
             }
             tx.execute("UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=?2,acceptance_kind='public-session' WHERE operation_record_id=?1",
                 params![origin.record,operation_id]).map_err(|_|Error::storage())?;

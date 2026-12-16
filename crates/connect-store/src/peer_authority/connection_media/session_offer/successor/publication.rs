@@ -121,6 +121,15 @@ impl NativeMediaOrigin {
                 .topology_floor
                 .set(receipt.session_revision)
                 .map_err(|_| Error::forbidden())?;
+            if let NativeActivationAudience::Public { streams } =
+                &receipt.native_activation.audience
+            {
+                let observed: Vec<String> = streams.iter().map(|s| s.stream_id.clone()).collect();
+                active
+                    .ready_streams
+                    .set(observed.into())
+                    .map_err(|_| Error::forbidden())?;
+            }
             active
                 .stream_revision
                 .compare_exchange(

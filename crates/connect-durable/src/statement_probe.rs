@@ -346,6 +346,30 @@ mod tests {
 
     #[test]
     fn an_actual_trigger_counts_only_the_statements_that_execute() {
+        // Probe aggregates writer activity across threads. Concurrent worker
+        // tests would otherwise add their appends to this trigger measurement.
+        const ISOLATED: &str = "CONNECT_DURABLE_ISOLATED_TRIGGER_PROBE";
+        if std::env::var_os(ISOLATED).is_none() {
+            let test = concat!(
+                module_path!(),
+                "::an_actual_trigger_counts_only_the_statements_that_execute"
+            )
+            .split_once("::")
+            .unwrap()
+            .1;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", test, "--test-threads=1"])
+                .env(ISOLATED, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
         let probe = Probe::start();
         let mut db = rusqlite::Connection::open_in_memory().unwrap();
         attach(&mut db);

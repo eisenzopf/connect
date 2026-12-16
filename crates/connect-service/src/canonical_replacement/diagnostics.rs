@@ -39,6 +39,7 @@ fn micros(start: Instant) -> u64 {
 /// immutable metadata for the next Store call. It must never reserve an
 /// attempt or submit a Core effect.
 pub(super) async fn metadata<T, F, G>(
+    store: &connect_store::Store,
     stop: &tokio_util::sync::CancellationToken,
     capture: &Arc<NativeReplacementCommitted>,
     phase: Phase,
@@ -78,17 +79,23 @@ where
         }
     };
     let result = if let Some(recording) = recording {
-        recording.record(stop, video_cutover, &mut tracked).await
+        recording
+            .record(
+                stop,
+                crate::canonical_consultation::MovementWait::new(store),
+                &mut tracked,
+            )
+            .await
     } else if video_cutover {
         super::capture_recording::retry_captured_metadata(
             stop,
             tokio::time::Instant::now() + Duration::from_secs(5),
-            true,
+            crate::canonical_consultation::MovementWait::new(store),
             || store_call(tracked()),
         )
         .await
     } else {
-        retry_metadata(stop, || {
+        retry_metadata(store, stop, || {
             let call = tracked();
             async move { store_call(call).await }
         })

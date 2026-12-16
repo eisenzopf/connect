@@ -1,0 +1,186 @@
+//! Physical termination consumes the original exactly once across both appends.
+use super::*;
+use connect_durable::session_journal::Entry;
+
+async fn prepared(w: &Writer, d: &Arc<Directory>) -> (MembershipStamp, Fact) {
+    first(w, d).await;
+    w.execute(
+        admission(d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let command = req(
+        "finish",
+        Some(1),
+        Action::End {
+            reason_code: 0,
+            reason: "room closed".into(),
+        },
+    );
+    let mut grant = admission(d, 1, false);
+    grant.record_retention = Some(Default::default());
+    let Stage::Append(_, stamp, mut fact, _, _) =
+        w.turn().stage(&w.runtime, grant, command, Some(w)).unwrap()
+    else {
+        panic!("expected a newly staged command")
+    };
+    fact.deliveries.sort_unstable_by_key(|d| d.recipient_k);
+    (stamp, fact)
+}
+
+#[tokio::test]
+async fn withdrawal_before_issue_leaves_no_attempt_or_permission_to_settle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("revoked.sqlite"));
+    let (stamp, mut fact) = prepared(&w, &room()).await;
+    assert!(
+        end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || false)
+            .await
+            .is_err()
+    );
+    assert!(stamp.end_issue().is_none());
+    assert!(end_attempt::settle(&w.journal, &mut fact, &stamp).is_err());
+    assert!(w
+        .journal
+        .read(|r| r.session_result(9, 1, "finish"))
+        .await
+        .unwrap()
+        .value
+        .is_none());
+}
+
+#[tokio::test]
+async fn issued_end_without_a_join_stays_fenced_across_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("interrupted.sqlite");
+    let w = writer(&path);
+    let (stamp, fact) = prepared(&w, &room()).await;
+    let issue = end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || true)
+        .await
+        .unwrap();
+    assert_eq!(issue.data_statements(), 1);
+    let tail = w
+        .journal
+        .read(|r| r.session_recovery(2, 8))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(tail.len(), 2);
+    assert!(matches!(tail[0].fact.phase, Phase::Admission { .. }));
+    assert!(matches!(
+        tail[1].fact.phase,
+        Phase::Attempt { original_seq: 3 }
+    ));
+    assert!(tail.iter().all(|r| r.fact.deliveries.is_empty()));
+    drop(w);
+    let mut restored = writer(&path);
+    restored.catalog = Arc::new(Catalog::load(&restored.journal).await.unwrap());
+    assert!(restored.end_unresolved(9, 101));
+    assert!(!restored.end_unresolved(9, 102));
+    let d = room();
+    let slot = restored
+        .recover(d.clone(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert!(restored
+        .runtime
+        .read(slot, |s| s.fenced_for_end()
+            && !s.can_release()
+            && !s.awaiting_terminal_commit())
+        .unwrap());
+    let body: Body = serde_json::from_slice(&fact.body).unwrap();
+    assert!(matches!(
+        restored
+            .execute(
+                admission(&d, 1, false),
+                body.request,
+                || true,
+                |_, _| panic!("reissued")
+            )
+            .await,
+        Err(Refusal::Unavailable)
+    ));
+    assert!(restored
+        .journal
+        .read(|r| r.session_recovery(4, 8))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+}
+
+#[tokio::test]
+async fn exact_end_proof_rejects_crossed_attempt_swapped_audience_and_duplicate_settlement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("joined.sqlite");
+    let w = writer(&path);
+    let (stamp, mut fact) = prepared(&w, &room()).await;
+    end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || true)
+        .await
+        .unwrap();
+    let raw = fact.clone();
+    let entries = w
+        .journal
+        .read(|r| r.session_recovery(2, 2))
+        .await
+        .unwrap()
+        .value;
+    let mut fold = end_attempt::Fold::default();
+    let installation = w.journal.installation_id();
+    let observe = |fold: &mut end_attempt::Fold, entry: &mut Entry| {
+        fold.observe(entry, w.journal.ids(), &installation)
+    };
+    assert!(observe(&mut fold, &mut entries[0].clone()).unwrap());
+    assert!(fold.complete().is_err());
+    assert!(fold
+        .clone()
+        .observe(&mut entries[1].clone(), w.journal.ids(), &[0; 16])
+        .is_err());
+    assert!(observe(&mut fold, &mut entries[1].clone()).unwrap());
+    end_attempt::settle(&w.journal, &mut fact, &stamp).unwrap();
+    let entry = Entry {
+        seq: 5,
+        fact: fact.clone(),
+    };
+    let mut crossed = entry.clone();
+    crossed.fact.phase = Phase::Settlement {
+        original_seq: 3,
+        attempt_seq: 5,
+        terminal: true,
+    };
+    assert!(observe(&mut fold, &mut crossed).is_err());
+    let mut changed = entry.clone();
+    changed.fact.deliveries[0].membership_epoch = Some(42);
+    assert!(observe(&mut fold, &mut changed).is_err());
+    let mut unsigned = entry.clone();
+    unsigned.fact.body.clone_from(&raw.body);
+    assert!(observe(&mut fold, &mut unsigned).is_err());
+    let mut wide = entry.clone();
+    wide.fact.deliveries[0].recipient_k = (1_i64 << 53) + 1;
+    assert!(observe(&mut fold, &mut wide).is_err());
+    let mut verified = entry.clone();
+    assert!(!observe(&mut fold, &mut verified).unwrap());
+    assert_eq!(verified.fact, raw);
+    assert!(observe(&mut fold, &mut entry.clone()).is_err());
+    let done = w
+        .journal
+        .write(move |tx| tx.append_session_facts(&[fact]))
+        .await
+        .unwrap();
+    assert_eq!(done.cost.data_statements(), 2);
+    assert!(!Catalog::load(&w.journal)
+        .await
+        .unwrap()
+        .ends
+        .unresolved(9, 101));
+    drop(w);
+    let restored = writer(&path);
+    restored
+        .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert_eq!(restored.views.session("call").unwrap().state, "ended");
+}

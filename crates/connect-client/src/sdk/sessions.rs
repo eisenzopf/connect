@@ -498,6 +498,36 @@ mod snapshot_contract {
     use serde_json::json;
 
     #[test]
+    fn every_session_snapshot_field_has_a_type_counterexample() {
+        let contract: Value =
+            serde_json::from_str(include_str!("../../../../contracts/sdk-gate-6-api.json"))
+                .unwrap();
+        let original = json!({
+            "id":"session", "conversation_id":"room", "state":"active", "media":["audio"],
+            "intent":null, "capabilities_offer":null, "codec_preferences":[], "is_main":true,
+            "revision":2, "topology_revision":3, "created_at":1, "updated_at":2, "ended_reason":null,
+        });
+        let accepted = |v| {
+            serde_json::from_value::<SessionView>(v)
+                .is_ok_and(|s| SessionSnapshot::try_from(s).is_ok())
+        };
+        assert!(accepted(original.clone()));
+        for field in contract["session_snapshot"]["fields"].as_array().unwrap() {
+            let key = field.as_str().unwrap();
+            let mut wrong = original.clone();
+            wrong[key] = if key == "is_main" {
+                json!(1)
+            } else {
+                json!(false)
+            };
+            assert!(!accepted(wrong), "{key}");
+        }
+        let mut extra = original;
+        extra["participants"] = json!([]);
+        assert!(!accepted(extra));
+    }
+
+    #[test]
     fn capabilities_are_nullable_objects() {
         for (offer, valid) in [
             (Value::Null, true),

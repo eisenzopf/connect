@@ -4,11 +4,33 @@
 
 The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L172), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 7](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
 
-**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 249 chart rows include 230 current selectors and 19 historical rules. 25 of 53 findings have source corrections. 28 remain open, including 5 P1s. Read the [current results](#dec15-batch) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
+**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 249 chart rows include 230 current selectors and 19 historical rules. 43 of 53 findings have source corrections. 10 remain open, including 3 P1s. Read the [current results](connect-runtime-edit-plan.html#batch-results) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
 
-**Storage decision.** Rust owns live state, grants, capacity, indexes, receipts and in-flight work. SQLite persists one immutable fact batch and, only for addressed events, one batch of recipient rows. No additional writes to domain, operation, outcome, effect, quota or lookup tables. Recovery and history may read the journal. Protected bytes and secrets have their own custody and IO costs. A direct reply alone does not require a delivery row.
+**Storage target.** Rust owns live state, grants, capacity, indexes, receipts and in-flight work. SQLite persists one immutable fact batch and, only for addressed events, one batch of recipient rows. No additional writes to domain, operation, outcome, effect, quota or lookup tables. Recovery and history may read the journal. Protected bytes and secrets have their own custody and IO costs. A direct reply alone does not require a delivery row.
 
 **Review order.** Work from the public promise to the contract, YAML v3, server and SDK. Each finding below appears at its earliest review point. Resolve that decision before accepting changes downstream. A reference is evidence of scope. Qualification requires the selected rule, actual handler, durable facts, reconstructed state and observed client behavior on the same case.
+
+## Current implementation and evidence after 22e9ac8d6
+
+All 28 items have code available for review. The [combined results](connect-runtime-edit-plan.html#combined-review) cover the current worktree. Ten findings still need verification, including P1 items ALIGN-011, ALIGN-012 and ALIGN-051. The [remaining writers](connect-runtime-edit-plan.html#remaining-sql) prevent a journal-only sign-off. Review [the original cases and their replacement fixtures](connect-runtime-edit-plan.html#fixture-ports) before accepting the migrated tests.
+
+The [master index](connect-top-down-validation.html) links the [transaction map](session-runtime-transactions.html), protocol, YAML and implementation. The [verification guide](connect-orchestration-verification-guide.md) describes evidence requirements.
+
+The [active batch](connect-runtime-edit-plan.html#active-batch) lists all 28 changes and links each regression to its result. [Writer ownership](connect-writer-inventory.html) identifies the SQL that remains. Source review and product qualification have separate status.
+
+The full Store library test target compiled. The focused Mac run passed 251 library cases and 11 integration cases, including every failure in the earlier 238/10 run. The selection omitted 2,208 other library cases. Durable passed 236 with four ignored and Session runtime passed 372 with one ignored. Node passed 417 and Python passed 94. The [linked test receipts](connect-runtime-edit-plan.html#changes) count only named checks with an exact runner match. Qualification of live transports and the full Gate 6 matrix remains open.
+
+| Finding | Paths to review | Required evidence |
+| --- | --- | --- |
+| [ALIGN-011](connect-runtime-edit-plan.html#batch-ALIGN-011) | Native command facts, stream observation, telephone replacement and release | Trace every phase from admission through retirement. Include failure, retry and recovery. |
+| [ALIGN-012 and ALIGN-019](connect-runtime-edit-plan.html#batch-ALIGN-012) | Private consultation, return, SIP and handoff | Hold the incumbent until duplex confirmation. Replay each branch with a stale caller and a lost answer. |
+| [ALIGN-051](connect-runtime-edit-plan.html#batch-ALIGN-051) | Protected parent, prepared connection and owner dispatch | Interrupt issue, capture, cut and adoption. A stale standalone reservation must never issue after activation. |
+| [ALIGN-020 and ALIGN-027](connect-runtime-edit-plan.html#batch-ALIGN-027) | Session-end audience, enrollment, consent and credential withdrawal | Check exact historical visibility and current authority. Exercise bootstrap rotation, a stale handle, withdrawal and restart. |
+| [ALIGN-029](connect-runtime-edit-plan.html#batch-ALIGN-029) | Provider and assistant restoration | Verify the same audience and cursor on two restarts. Unknown effects must stay unresolved until confirmed. |
+| [ALIGN-034](connect-runtime-edit-plan.html#fixture-ports) | 77 invitation, decision, native and codec cases | Compare each port with the former assertion and exercise the real SDK routes. The earlier isolated run excluded these fixtures. |
+| [ALIGN-037 and ALIGN-041](connect-runtime-edit-plan.html#batch-ALIGN-037) | Field ownership, YAML v3 rules, preparation producers and SDK decoders | Check positive and crossed examples in each transport. |
+
+Identity creation and principal allocation still use installation tables. Incoming contact and generic context writers need their own accounting. Each complete request trace must include those writes where reachable, even if every individual journal append is within budget.
 
 <a id="dec15-batch"></a>
 ## December 15 batch after 7aea77d0c

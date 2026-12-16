@@ -141,8 +141,10 @@ struct Original {
 
 #[derive(Default)]
 pub(crate) struct Ledger {
+    pub(crate) directory: crate::membership::Directory,
+    pub(crate) invitations: crate::session_invitees::Book,
     pub(crate) devices: Arc<device::Names>,
-    ids: Option<crate::IdCodec>,
+    pub(crate) ids: Option<crate::IdCodec>,
     names: HashMap<Name, OpKey>,
     by_key: std::collections::BTreeMap<OpKey, Original>,
     pub(crate) retention: retention::Retention,
@@ -207,10 +209,15 @@ impl Ledger {
         self.by_key.get(&key)
     }
     pub(crate) fn record(&self, key: OpKey) -> Option<&OperationRecord> {
-        self.original(key).map(|r| &r.row)
+        self.original(key)
+            .map(|r| &r.row)
+            .or_else(|| self.invitations.record(key))
     }
     pub(crate) fn lookup(&self, name: Name) -> Option<&OperationRecord> {
-        self.record(*self.names.get(&name)?)
+        self.names
+            .get(&name)
+            .and_then(|op| self.record(*op))
+            .or_else(|| self.invitations.lookup(name))
     }
     pub(crate) fn effect(&self, key: EffectKey) -> Option<&EffectRecord> {
         self.attempts.get(&key).map(|(_, e)| e)
@@ -234,13 +241,33 @@ fn name(row: &OperationRecord) -> Name {
 #[derive(Default)]
 pub(crate) struct Batch {
     private_bytes: usize,
+    page_bytes: usize,
+    page_deliveries: usize,
     device: device::Staging,
-    facts: Vec<Fact>,
+    pub(crate) facts: Vec<Fact>,
     completed: std::collections::BTreeMap<OpKey, (OperationRecord, Option<Projection>)>,
     settlements: HashMap<EffectKey, EffectState>,
 }
 
 impl Batch {
+    pub(crate) fn can_fit(&self, fact: &Fact) -> bool {
+        self.facts.len() < crate::session_journal::MAX_FACTS
+            && self.page_bytes.saturating_add(fact.append_bytes())
+                <= crate::session_journal::MAX_BATCH_BYTES
+            && self.page_deliveries.saturating_add(fact.deliveries.len())
+                <= crate::session_journal::MAX_DELIVERIES
+    }
+    pub(crate) fn push(&mut self, fact: Fact) {
+        self.page_bytes += fact.append_bytes();
+        self.page_deliveries += fact.deliveries.len();
+        self.facts.push(fact);
+    }
+    pub(crate) fn take_page(&mut self) -> Vec<Fact> {
+        self.page_bytes = 0;
+        self.page_deliveries = 0;
+        self.private_bytes = 0;
+        std::mem::take(&mut self.facts)
+    }
     pub(crate) fn finishing(&self) -> bool {
         !self.completed.is_empty() || self.device.pending()
     }

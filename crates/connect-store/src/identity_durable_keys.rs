@@ -53,20 +53,24 @@ impl Store {
         if tenant_k <= 0 || principal_k <= 0 {
             return Err(Error::new("invalid-request", "durable keys are positive"));
         }
-        // The identity's write authority, as credential issuance takes it.
-        let authority = self.write_identity_authority(identity_id)?;
+        // An existing consenting identity can already have delegated children
+        // when its principal is recorded during activation.
+        let authority = self.stable_authority(
+            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+            || crate::user_delegation::write_scopes(&*self.connection()?, identity_id),
+        )?;
         let c = self.connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
         let changed = c
             .execute(
-                "UPDATE identities SET durable_tenant_k=?2,durable_principal_k=?3 WHERE id=?1 AND (durable_principal_k IS NULL OR (durable_tenant_k=?2 AND durable_principal_k=?3))",
+                "UPDATE main.identities SET durable_tenant_k=?2,durable_principal_k=?3 WHERE id=?1 AND (durable_principal_k IS NULL OR (durable_tenant_k=?2 AND durable_principal_k=?3))",
                 params![identity_id, tenant_k, principal_k],
             )
             .map_err(|_| Error::storage())?;
         if changed != 1 {
             return Err(Error::new("conflict", "identity has other durable keys"));
         }
-        Ok(())
+        crate::identity::direct::Directory::refresh_subject(&c, identity_id)
     }
 }
 

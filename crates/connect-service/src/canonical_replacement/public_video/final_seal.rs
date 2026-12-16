@@ -1,5 +1,8 @@
+use crate::canonical_consultation::MovementWait;
 use connect_protocol::{Error, Result};
-use std::{future::Future, time::Duration};
+use std::future::Future;
+#[cfg(test)]
+use std::time::Duration;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -7,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 /// restored and unpublished. Each attempt holds and drops its own fresh grants.
 /// Every other error, including an uncertain or invalid final picture, is terminal.
 pub(super) async fn finish<F, Fut>(
+    mut events: MovementWait<'_>,
     stop: &CancellationToken,
     cancel: &CancellationToken,
     deadline: Instant,
@@ -17,6 +21,7 @@ where
     Fut: Future<Output = Result<Option<()>>>,
 {
     loop {
+        events.arm()?;
         if stop.is_cancelled() || cancel.is_cancelled() {
             return Err(Error::forbidden());
         }
@@ -26,13 +31,14 @@ where
                 "Original final video seal deadline elapsed",
             ));
         }
-        if attempt().await?.is_some() {
+        if events.turn(attempt()).await?.is_some() {
             return Ok(());
         }
         tokio::select! { biased;
             _ = stop.cancelled() => return Err(Error::forbidden()),
             _ = cancel.cancelled() => return Err(Error::forbidden()),
-            _ = tokio::time::sleep_until(deadline.min(Instant::now() + Duration::from_millis(2))) => {},
+            _ = tokio::time::sleep_until(deadline) => {},
+            _ = events.changed(true) => {},
         }
     }
 }
@@ -48,6 +54,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let calls = Cell::new(0);
         finish(
+            MovementWait::Inject(true),
             &stop,
             &cancel,
             Instant::now() + Duration::from_secs(1),
@@ -61,6 +68,7 @@ mod tests {
         assert_eq!(calls.get(), 2);
         calls.set(0);
         let failed = finish(
+            MovementWait::Inject(true),
             &stop,
             &cancel,
             Instant::now() + Duration::from_secs(1),
@@ -84,6 +92,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let calls = Cell::new(0);
         assert!(finish(
+            MovementWait::Inject(true),
             &stop,
             &cancel,
             Instant::now() + Duration::from_secs(1),
@@ -97,9 +106,13 @@ mod tests {
         .is_err());
         assert_eq!(calls.get(), 1);
         let cancel = CancellationToken::new();
-        let expired = finish(&stop, &cancel, Instant::now(), || async {
-            panic!("expired root must acquire no fresh grant")
-        })
+        let expired = finish(
+            MovementWait::Inject(true),
+            &stop,
+            &cancel,
+            Instant::now(),
+            || async { panic!("expired root must acquire no fresh grant") },
+        )
         .await
         .unwrap_err();
         assert_eq!(expired.code, "expired");

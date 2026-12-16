@@ -157,6 +157,138 @@ async fn startup_requires_history_even_when_the_children_are_still_active() {
 }
 
 #[tokio::test]
+async fn only_the_unissued_child_resumes_after_a_partial_close() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("resume-partial.sqlite");
+    let (w, d, ticket, children) = reserve(&path).await;
+    // The prior process ended the second child. Its slot is no longer
+    // needed to complete, nor may replay select it for another end.
+    let mut proof = admission(&d, 1, false);
+    proof.session_k = SECOND;
+    proof.closing = Some(ticket);
+    proof.record_retention = Some(Default::default());
+    let mut request = end();
+    request.session_id = "second".into();
+    request.operation_id = children[1].operation.as_str().into();
+    assert!(matches!(
+        w.execute(proof, request, || true, |_, _| {}).await,
+        Ok(Outcome::Applied { seq: 7, .. })
+    ));
+    drop(w);
+    let (cold, index) = reopen(&path).await;
+    let restored = index.restore(historical, AT).await.unwrap().pop().unwrap();
+    let dir = cold.delivery.directory("call").unwrap();
+    cold.host
+        .closes
+        .write()
+        .unwrap()
+        .insert("room".into(), restored.record().unwrap());
+    let retry = || {
+        let mut retry = command(&dir);
+        retry.operation = "close-two".into();
+        retry
+    };
+    assert!(matches!(
+        cold.close_explicit(retry()).await,
+        Ok(Close::Pending)
+    ));
+    let mut stale = retry();
+    stale.epoch += 1;
+    assert!(matches!(
+        cold.resume_standalone(stale).await,
+        Err(Refusal::Forbidden)
+    ));
+    let mut revoked = retry();
+    let calls = AtomicUsize::new(0);
+    revoked.current = Arc::new(move || calls.fetch_add(1, Ordering::SeqCst) == 0);
+    assert!(matches!(
+        cold.resume_standalone(revoked).await,
+        Err(Refusal::Forbidden)
+    ));
+    assert!(cold
+        .journal
+        .read(|r| r.session_recovery(7, 1))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+    assert!(matches!(
+        cold.resume_standalone(retry()).await,
+        Ok(Close::Closed {
+            sequence: 9,
+            revision: 1
+        })
+    ));
+    let rows = cold
+        .journal
+        .read(|r| r.session_recovery(7, 3))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].fact.session_k, Some(101));
+    let body: serde_json::Value = serde_json::from_slice(&rows[1].fact.body).unwrap();
+    assert_eq!(body["joined"], json!([7, 8]));
+    drop(cold);
+    let (_cold, index) = reopen(&path).await;
+    let closed = index.restore(historical, AT).await.unwrap().pop().unwrap();
+    assert!(matches!(
+        closed.recovery,
+        Recovery::Closed {
+            sequence: 9,
+            revision: 1
+        }
+    ));
+}
+
+#[tokio::test]
+async fn a_private_end_attempt_is_never_treated_as_an_unissued_child() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("attempt-pending.sqlite");
+    let (w, d, ticket, children) = reserve(&path).await;
+    let mut proof = admission(&d, 1, false);
+    proof.closing = Some(ticket);
+    proof.record_retention = Some(Default::default());
+    let mut request = end();
+    request.operation_id = children[0].operation.as_str().into();
+    let Stage::Append(_, stamp, fact, _, _) = w
+        .turn()
+        .stage(&w.runtime, proof, request, Some(&w))
+        .unwrap()
+    else {
+        panic!("missing staged end")
+    };
+    end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || true)
+        .await
+        .unwrap();
+    drop(w);
+    for _ in 0..2 {
+        let (cold, index) = reopen(&path).await;
+        let restored = index.restore(historical, AT).await.unwrap().pop().unwrap();
+        assert!(matches!(restored.recovery, Recovery::Reconcile(_)));
+        let dir = cold.delivery.directory("call").unwrap();
+        cold.host
+            .closes
+            .write()
+            .unwrap()
+            .insert("room".into(), restored.record().unwrap());
+        let mut retry = command(&dir);
+        retry.operation = "close-two".into();
+        assert!(matches!(
+            cold.resume_standalone(retry).await,
+            Err(Refusal::Unavailable)
+        ));
+        assert!(cold
+            .journal
+            .read(|r| r.session_recovery(8, 1))
+            .await
+            .unwrap()
+            .value
+            .is_empty());
+    }
+}
+
+#[tokio::test]
 async fn ordered_close_requires_two_verified_ends_and_the_original_directory() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("mixed.sqlite");
@@ -488,8 +620,21 @@ async fn native_movement_requires_prior_matching_live_session_and_allows_late_se
                 conversation: "room".into(),
                 issuer: "id1".into(),
                 record: "transfer".into(),
+                control: Some(connect_store::ConfirmedControl {
+                    cancellation: None,
+                    action: "session.handoff".into(),
+                    operation: "handoff-op".into(),
+                    participant: "pid1".into(),
+                    epoch: 1,
+                    previous: 2,
+                    original_digest: "a".repeat(64),
+                    result: serde_json::json!({"session_revision":2}),
+                    preparing: true,
+                }),
                 base: 1,
                 handoff: Some(connect_store::ConfirmedHandoff {
+                    retirements: Vec::new(),
+                    conversation_revision: None,
                     incoming: "pid1".into(),
                     epoch: 1,
                     role: "participant".into(),
@@ -501,7 +646,15 @@ async fn native_movement_requires_prior_matching_live_session_and_allows_late_se
         )
         .unwrap();
     staged.precommit.take().unwrap()().unwrap();
-    let seq = append(&transfer, staged.fact.clone()).await;
+    let movement: topology::Movement = serde_json::from_slice(&staged.fact.body).unwrap();
+    let mut group = vec![staged.fact.clone()];
+    group.extend(movement.effect.progress(&staged.fact).unwrap());
+    let seq = transfer
+        .journal
+        .write(move |tx| tx.append_session_facts(&group))
+        .await
+        .unwrap()
+        .value[0];
     staged.finish.take().unwrap()(Ok(Some(seq))).unwrap();
     let (transferred, departure) = Catalog::load_registered(&transfer.journal, 3)
         .await

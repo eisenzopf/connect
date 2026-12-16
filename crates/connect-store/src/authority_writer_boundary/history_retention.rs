@@ -124,19 +124,32 @@ impl State {
         }
         // Task origins and replies have live foreign-key dependents. Skip
         // protected events before LIMIT so one old task cannot stall the sweep.
-        let rows = c
+        let protected = crate::tasks::journal::origin_count(c)?;
+        let mut statement = c
             .prepare_cached(
-                "SELECT j.sequence FROM journal j
+                "SELECT j.sequence,j.id FROM journal j
                    WHERE j.observed_at<=?1
                      AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.initiating_event_id=j.id)
                      AND NOT EXISTS(SELECT 1 FROM task_replies r WHERE r.event_id=j.id)
                    ORDER BY j.observed_at,j.sequence LIMIT ?2",
             )
-            .map_err(sql_error)?
-            .query_map(params![cutoff, limit], |r| r.get(0))
-            .map_err(sql_error)?
-            .collect::<rusqlite::Result<Vec<i64>>>()
             .map_err(sql_error)?;
+        let candidates = statement
+            .query_map(
+                params![cutoff, u64::from(limit).saturating_add(protected)],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .map_err(sql_error)?;
+        let mut rows = Vec::new();
+        for candidate in candidates {
+            let (seq, id) = candidate.map_err(sql_error)?;
+            if !crate::tasks::journal::protects(c, &id)? {
+                rows.push(seq);
+            }
+            if rows.len() == limit as usize {
+                break;
+            }
+        }
         let permit =
             self.install_history_batch(c, Rows::Journal(rows.iter().copied().collect()))?;
         Ok((rows, permit))

@@ -29,7 +29,7 @@ pub(crate) fn stop_presence(c: &Connection, member: &MemberView) -> Result<()> {
     c.execute("UPDATE membership_invitations SET state='cancelled' WHERE conversation_id=?1 AND inviter_id=?2 AND state='pending'",params![member.conversation_id,member.identity_id]).map_err(|_|Error::storage())?;
     Ok(())
 }
-fn shared_sources(
+pub(super) fn shared_sources(
     c: &Connection,
     cid: &str,
     resources: &[connect_protocol::membership::ContentRef],
@@ -37,11 +37,16 @@ fn shared_sources(
     let mut expanded = resources.to_vec();
     for source in resources.iter().filter(|s| s.kind == ContentKind::Session) {
         let mut q=c.prepare("SELECT uuid FROM session_record_intents WHERE conversation_id=?1 AND session_id=?2 AND state='ready' ORDER BY uuid LIMIT 65").map_err(|_|Error::storage())?;
-        let records = q
+        let mut records = q
             .query_map(params![cid, source.id], |r| r.get::<_, String>(0))
             .map_err(|_| Error::storage())?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(|_| Error::storage())?;
+        if let Some(id) = crate::records::objects::for_session(c, cid, &source.id)? {
+            if crate::records::objects::current(c, &id)?.is_some_and(|d| d.epochs.is_some()) {
+                records.push(id)
+            }
+        }
         if records.len() > 64 || expanded.len() + records.len() > 1024 {
             return Err(Error::new(
                 "capacity-exceeded",

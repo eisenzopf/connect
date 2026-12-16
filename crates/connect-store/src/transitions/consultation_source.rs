@@ -91,8 +91,7 @@ impl NativeConsultationOrigin {
                 crate::AuthorityMode::Read,
             )?,
         ];
-        for identity in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id", rusqlite::params![&self.record], |r| r.get::<_, String>(0))?
-        {
+        for identity in crate::transitions::handoff_control::identities(c, &self.record)? {
             scopes.push(crate::AuthorityScope::identity(
                 &identity,
                 crate::AuthorityMode::Read,
@@ -171,6 +170,19 @@ impl Store {
         } else {
             (OperationState::Failed, code)
         };
+        if super::native_control::admission(&tx, &origin.record)?.is_some() {
+            let pending = super::native_control::settle(
+                self,
+                &tx,
+                &row,
+                Some(
+                    serde_json::json!({"code":code,"source":"native-consultation-initialization"}),
+                ),
+                None,
+            )?;
+            pending.commit(self, tx, || Ok(()))?;
+            return Ok(true);
+        }
         rows::change(&tx, &row, state, None, self)?;
         tx.execute(
             "UPDATE operations SET problem_json=?2 WHERE record_id=?1",
@@ -194,7 +206,7 @@ impl Store {
     ) -> Result<bool> {
         let origin = self.native_consultation_origin(credential, command)?;
         let held = self.transition_admission_authority(credential, origin.request(), None)?;
-        let mut c = self.connection()?;
+        let mut c = self.connection_with_authority(&held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
@@ -206,6 +218,22 @@ impl Store {
             || rows::unsettled(&tx, origin.record_id())?
         {
             return Ok(false);
+        }
+        if super::native_control::admission(&tx, &origin.record)?.is_some() {
+            let actor = actor_from_connection(&tx, credential)?;
+            let pending = super::native_control::settle(
+                self,
+                &tx,
+                &row,
+                Some(
+                    serde_json::json!({"code":"unsupported-media-profile","source":"native-consultation"}),
+                ),
+                None,
+            )?;
+            pending.commit(self, tx, || {
+                super::handoff_control::current(actor.expires_at, None, None)
+            })?;
+            return Ok(true);
         }
         rows::change(&tx, &row, OperationState::Failed, None, self)?;
         tx.execute("UPDATE operations SET problem_json=?2 WHERE record_id=?1",params![origin.record_id(),serde_json::json!({"code":"unsupported-media-profile","source":"native-consultation"}).to_string()]).map_err(|_|Error::storage())?;
@@ -225,18 +253,18 @@ impl Store {
         authority::read(&c, &actor, &row)?;
         c.query_row(
             "SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings b
-             JOIN connections v ON v.id=b.connection_id
+             JOIN current_native_connections v ON v.id=b.connection_id
              WHERE b.operation_record_id=?1 AND b.runtime_epoch=?2
              AND v.observed_runtime_id=?2 AND v.state IN ('ready','active')
              AND ((b.candidate_kind='native' AND EXISTS(
-               SELECT 1 FROM native_connection_lifetimes n WHERE n.connection_id=v.id
+               SELECT 1 FROM current_native_lifetimes n WHERE n.connection_id=v.id
                AND n.generation=v.generation AND n.runtime_epoch=?2 AND n.retired=0))
              OR (b.candidate_kind='sip' AND v.generation=1 AND EXISTS(
-               SELECT 1 FROM initial_telephone_operations n
-               JOIN operations child ON child.record_id=n.operation_record_id AND child.connection_id=v.id AND child.state='completed' AND child.cancel_requested=0
-               JOIN external_effects observed ON observed.id=n.effect_id AND observed.state='confirmed'
-               JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
-               JOIN initial_telephone_private_acceptances own ON own.operation_record_id=n.operation_record_id
+               SELECT 1 FROM issued_initial_telephone_operations n
+               JOIN private_execution_operations child ON child.record_id=n.operation_record_id AND child.connection_id=v.id AND child.state='completed' AND child.cancel_requested=0
+               JOIN issued_private_external_effects observed ON observed.id=n.effect_id AND observed.state='confirmed'
+               JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
+               JOIN issued_initial_telephone_private_acceptances own ON own.operation_record_id=n.operation_record_id
                WHERE n.parent_kind='consultation' AND n.parent_record_id=b.operation_record_id
                AND n.attempt_runtime=?2 AND n.signaling_started=1
                AND a.accepted=1 AND a.acceptance_kind='private-connection' AND a.acceptance_record_id=n.operation_record_id

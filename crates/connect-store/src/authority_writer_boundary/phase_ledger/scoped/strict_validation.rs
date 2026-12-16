@@ -121,7 +121,7 @@ impl FinalWitness {
                 .map(|observation| (observation, start.expected.clone()))
         } else {
             c.query_row(
-            "SELECT s.observation_json,se.observation_json FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id JOIN native_replacement_steps start ON start.operation_record_id=s.operation_record_id AND start.phase='start' JOIN operation_effects se ON se.id=start.effect_id AND se.operation_record_id=start.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json IS NOT NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?4 AND e.provider_ref IS NULL AND e.compensates_effect_id IS NULL AND start.started=1 AND start.observation_json IS NOT NULL AND se.provider='native-replacement-start' AND se.correlation_key=se.id AND se.idempotency_mode='none' AND se.state='confirmed' AND se.attempt=1 AND se.submission_generation=1 AND se.provider_ref IS NULL AND se.compensates_effect_id IS NULL",
+            "SELECT s.observation_json,coalesce(connect_protected_start_v1(s.operation_record_id),se.observation_json) FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id LEFT JOIN native_replacement_steps start ON start.operation_record_id=s.operation_record_id AND start.phase='start' LEFT JOIN operation_effects se ON se.id=start.effect_id AND se.operation_record_id=start.operation_record_id WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.attempt_id=?2 AND s.effect_id=?3 AND s.started=1 AND s.observation_json IS NOT NULL AND e.provider='native-replacement-commit' AND e.correlation_key=e.id AND e.idempotency_mode='none' AND e.state='confirmed' AND e.attempt=1 AND e.submission_generation=1 AND e.observation_json=?4 AND e.provider_ref IS NULL AND e.compensates_effect_id IS NULL AND (connect_protected_start_v1(s.operation_record_id) IS NOT NULL OR (start.started=1 AND start.observation_json IS NOT NULL AND se.provider='native-replacement-start' AND se.correlation_key=se.id AND se.idempotency_mode='none' AND se.state='confirmed' AND se.attempt=1 AND se.submission_generation=1 AND se.provider_ref IS NULL AND se.compensates_effect_id IS NULL))",
             rusqlite::params![p.key.record,p.key.attempt,p.key.effect,p.key.expected],|r|Ok((r.get(0)?,r.get(1)?)))
             .optional().map_err(|_|Error::storage())?
         };
@@ -580,8 +580,8 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
             let audience = usize::from(f.audience.is_some());
             let retained_expected = f.audience.as_ref().map_or(0, |a| a.connections.len());
             count(Table::Operations) == 1
-                && count(Table::Effects) == f.setup.len()
-                && count(Table::ReplacementSteps) == f.setup.len()
+                && count(Table::Effects) == (f.setup.len() - f.protected_setup.len())
+                && count(Table::ReplacementSteps) == (f.setup.len() - f.protected_setup.len())
                 && count(Table::Audiences) == audience
                 && retained == retained_expected
                 && count(Table::Connections) == 1 + source_update + retained
@@ -589,7 +589,11 @@ pub(super) fn validate(store: &Store, c: &Connection, p: &Plan<'_>, f: &Facts) -
                 && count(Table::NativeReplacementLifetimes) == 1
                 && count(Table::NativeConnectionLifetimes) == 1 + life_keys.len()
                 && p.transitions.len()
-                    == 5 + source_update + life_keys.len() + 2 * f.setup.len() + audience + retained
+                    == 5 + source_update
+                        + life_keys.len()
+                        + 2 * (f.setup.len() - f.protected_setup.len())
+                        + audience
+                        + retained
                 && seen_lives.len() == life_keys.len()
         }
         Purpose::OriginalRetire => {

@@ -53,8 +53,8 @@ impl Host {
         )
     }
 
-    /// Fence and join before the append. Hold no shard, Core or SQL lock
-    /// across a wait. A failed or uncertain teardown stays fenced.
+    /// Reserve the selected v3 end, commit its private attempt, then fence
+    /// and join. No physical effect is emitted on an uncommitted issue.
     pub(super) async fn join_end(
         &self,
         slot: SlotRef,
@@ -62,8 +62,10 @@ impl Host {
         admission: &Admission,
         request: &Request,
         clock: Instant,
-        current: &mut (impl Fn() -> bool + Send),
-    ) -> Result<(), Refusal> {
+        journal: &Durable,
+        fact: &mut Fact,
+        current: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Cost, Refusal> {
         use rvoip_core::{adapter::EndReason, ids::SessionId as CoreId, SessionState};
         let runtime = self
             .server
@@ -91,7 +93,8 @@ impl Host {
             .read(slot, |s| s.staged_end_confirmed(stamp))
             .map_err(|_| Refusal::Unavailable)?
         {
-            return Ok(());
+            end_attempt::settle(journal, fact, stamp)?;
+            return Ok(Cost::default());
         }
         let sid = CoreId::from_string(request.session_id.clone());
         let core = runtime.core.session(&sid);
@@ -104,7 +107,7 @@ impl Host {
                 return Err(Refusal::WrongScope);
             }
         }
-        let (turn, release) = owner
+        let turn = owner
             .turn(slot, |s| {
                 // This physical use can outlive the admission guards. Check the
                 // original in-memory pins inside the turn that issues the fence.
@@ -115,12 +118,31 @@ impl Host {
                 if !current() {
                     return (Err(Refusal::Forbidden), Vec::new());
                 }
-                match s.fence_staged_end(stamp, &admission.actor, request.expected_revision) {
-                    Ok((turn, effects)) => (Ok((turn, owner.joins.fence(slot))), effects),
-                    Err(error) => (Err(error), Vec::new()),
-                }
+                (
+                    s.reserve_staged_end(stamp, &admission.actor, request.expected_revision),
+                    Vec::new(),
+                )
             })
             .map_err(|_| Refusal::Unavailable)??;
+        let at_commit = current.clone();
+        let issue_cost =
+            end_attempt::issue(journal, fact, stamp, clock, move || at_commit()).await?;
+        // Keep the incarnation fenced even if withdrawal wins immediately
+        // after COMMIT. A fresh authorization cannot issue this attempt again.
+        let release = owner
+            .turn(slot, |s| match s.fence_staged_end(stamp) {
+                Ok(effects) => (Ok(owner.joins.fence(slot)), effects),
+                Err(error) => (Err(error), Vec::new()),
+            })
+            .map_err(|_| Refusal::Unavailable)??;
+        if !current() || runtime.stop.is_cancelled() || tick(clock) >= stamp.deadline() {
+            return Err(Refusal::Forbidden);
+        }
+        match (&core, runtime.core.session(&sid)) {
+            (None, None) => {}
+            (Some(prior), Some(now)) if Arc::ptr_eq(prior, &now) => {}
+            _ => return Err(Refusal::WrongScope),
+        }
         let end = async {
             if core.is_some() {
                 runtime
@@ -131,9 +153,15 @@ impl Host {
             }
             Ok::<(), Refusal>(())
         };
-        let (ended, released) = tokio::join!(biased;end,release.joined());
+        let (ended, released, initialized) = tokio::join!(
+            biased;
+            end,
+            release.joined(),
+            runtime.join_session_initializers(&request.conversation_id, &request.session_id),
+        );
         ended?;
         released.map_err(|_| Refusal::Unavailable)?;
+        initialized.map_err(|_| Refusal::Unavailable)?;
         // The effect has already completed. Contention and withdrawal must
         // not erase its witness or require a second call to end_session.
         let same = loop {
@@ -168,7 +196,9 @@ impl Host {
                     Vec::new(),
                 )
             })
-            .map_err(|_| Refusal::Unavailable)?
+            .map_err(|_| Refusal::Unavailable)??;
+        end_attempt::settle(journal, fact, stamp)?;
+        Ok(issue_cost)
     }
 
     pub(super) fn withdrawal_policy(

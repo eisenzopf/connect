@@ -30,6 +30,11 @@ pub(crate) fn member(
     conversation: &str,
     active: bool,
 ) -> Result<MemberView> {
+    if let Some(member) =
+        crate::membership::journal::changed_member(c, conversation, identity, active)?
+    {
+        return Ok(member);
+    }
     let row: Option<(String, String, String, u64, bool, Option<String>)> =
         c.prepare_cached("SELECT p.participant_id,p.kind,p.role,p.membership_epoch,p.active,p.removal_reason FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_id WHERE p.identity_id=?1 AND p.conversation_id=?2 AND i.revoked=0 AND (?3=0 OR p.active=1)").and_then(|mut statement| statement.query_row(params![identity,conversation,active], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))).optional().map_err(|_|Error::storage())?;
     let (id, kind, role, epoch, active, removal_reason) = row.ok_or_else(Error::forbidden)?;
@@ -82,6 +87,25 @@ pub(crate) fn source_owner(
     kind: ContentKind,
     id: &str,
 ) -> Result<Option<String>> {
+    if kind == ContentKind::Record {
+        if let Some(d) = crate::records::objects::current(c, id)? {
+            return Ok(
+                (d.epochs.is_some() && d.scope.conversation_id == conversation).then_some(d.owner),
+            );
+        }
+    }
+    if kind == ContentKind::Message {
+        if let Some((_, m)) = crate::messages::journal::lookup(c, conversation, id)? {
+            return Ok(Some(m.sender));
+        }
+    }
+    if kind == ContentKind::Artifact {
+        return match crate::artifacts::metadata(c, conversation, id) {
+            Ok(a) => Ok(Some(a.owner_id)),
+            Err(e) if e.code == "forbidden" => Ok(None),
+            Err(e) => Err(e),
+        };
+    }
     if kind == ContentKind::Session {
         return Ok(session_runtime(c)?
             .memberships
@@ -117,6 +141,73 @@ fn identity_audience(
     id: &str,
     history: bool,
 ) -> Result<bool> {
+    if history && crate::membership::journal::index(c).is_some() {
+        let current = match member(c, identity, conversation, true) {
+            Ok(m) => m,
+            Err(e) if e.code == "forbidden" => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if crate::membership::journal::shared(c, &current, kind, id)? {
+            return Ok(true);
+        }
+    }
+    if kind == ContentKind::Record {
+        if let Some(d) = crate::records::objects::current(c, id)? {
+            if d.scope.conversation_id != conversation {
+                return Ok(false);
+            }
+            let m = match member(c, identity, conversation, true) {
+                Ok(m) => m,
+                Err(e) if e.code == "forbidden" => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            if d.groups(&m.participant_id, m.membership_epoch)
+                .contains("session")
+            {
+                return Ok(true);
+            }
+            if !history {
+                return Ok(false);
+            }
+        }
+    }
+    if kind == ContentKind::Message {
+        if let Some((_, m)) = crate::messages::journal::lookup(c, conversation, id)? {
+            let current = match member(c, identity, conversation, true) {
+                Ok(m) => m,
+                Err(e) if e.code == "forbidden" => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            if m.audience.iter().any(|r| {
+                r.participant_id == current.participant_id
+                    && r.membership_epoch == current.membership_epoch
+            }) {
+                return Ok(true);
+            }
+            if !history {
+                return Ok(false);
+            }
+        }
+    }
+    if kind == ContentKind::Artifact {
+        let m = match member(c, identity, conversation, true) {
+            Ok(m) => m,
+            Err(e) if e.code == "forbidden" => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let original = crate::artifacts::registry(c)?
+            .audience(conversation, id)?
+            .into_iter()
+            .any(|(who, pid, epoch)| {
+                who == identity && pid == m.participant_id && epoch == m.membership_epoch
+            });
+        if original || !history {
+            return Ok(original);
+        }
+        return c.query_row("SELECT EXISTS(SELECT 1 FROM history_share_items x JOIN history_shares s ON s.id=x.sharing_id AND s.active=1
+            WHERE x.kind='artifact' AND x.conversation_id=?1 AND x.source_id=?2 AND x.participant_id=?3 AND x.membership_epoch=?4)",
+            params![conversation,id,m.participant_id,m.membership_epoch],|r|r.get(0)).map_err(|_|Error::storage());
+    }
     if kind == ContentKind::Session {
         let Some((_, original)) =
             session_runtime(c)?
@@ -253,6 +344,58 @@ pub(crate) fn source_members(
     kind: ContentKind,
     id: &str,
 ) -> Result<Vec<String>> {
+    if matches!(kind, ContentKind::Message | ContentKind::Artifact) {
+        let original = if kind == ContentKind::Artifact {
+            Some(
+                crate::artifacts::registry(c)?
+                    .audience(conversation, id)?
+                    .into_iter()
+                    .map(|(_, participant, epoch)| (participant, epoch))
+                    .collect::<std::collections::BTreeSet<_>>(),
+            )
+        } else {
+            crate::messages::journal::lookup(c, conversation, id)?.map(|(_, m)| {
+                m.audience
+                    .into_iter()
+                    .map(|a| (a.participant_id, a.membership_epoch))
+                    .collect()
+            })
+        };
+        if let (Some(ceiling), Some(current)) = (
+            original,
+            crate::membership::journal::active(c, conversation)?,
+        ) {
+            let mut allowed = std::collections::BTreeSet::new();
+            for (m, _) in current {
+                if ceiling.contains(&(m.participant_id.clone(), m.membership_epoch))
+                    || crate::membership::journal::shared(c, &m, kind, id)?
+                {
+                    allowed.insert(m.identity_id);
+                }
+            }
+            return Ok(allowed.into_iter().collect());
+        }
+    }
+    if kind == ContentKind::Artifact {
+        let mut identities = std::collections::BTreeSet::new();
+        for (who, pid, epoch) in crate::artifacts::registry(c)?.audience(conversation, id)? {
+            match member(c, &who, conversation, true) {
+                Ok(m) if m.participant_id == pid && m.membership_epoch == epoch => {
+                    identities.insert(who);
+                }
+                Err(e) if e.code != "forbidden" => return Err(e),
+                _ => (),
+            }
+        }
+        identities.extend(crate::authority_facts::all(c,"SELECT p.identity_id FROM history_share_items x
+            JOIN history_shares s ON s.id=x.sharing_id AND s.active=1
+            JOIN participants p ON p.conversation_id=x.conversation_id AND p.participant_id=x.participant_id
+                AND p.membership_epoch=x.membership_epoch AND p.active=1
+            JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0
+            WHERE x.kind='artifact' AND x.conversation_id=?1 AND x.source_id=?2",
+            params![conversation,id],|r|r.get::<_,String>(0))?);
+        return Ok(identities.into_iter().collect());
+    }
     if kind == ContentKind::Session {
         let Some(mut identities) = session_runtime(c)?
             .memberships
@@ -431,6 +574,26 @@ pub(crate) fn select_members(
 ) -> Result<Vec<MemberView>> {
     let mut to = to.clone();
     to.normalize()?;
+    if let Some(rows) = crate::membership::journal::active(c, cid)? {
+        let mut all = rows.into_iter().map(|(m, _)| m).collect::<Vec<_>>();
+        if !all.iter().any(|m| m.identity_id == actor.identity_id) {
+            return Err(Error::forbidden());
+        }
+        if let connect_protocol::messages::MessageAudience::Participants(ids) = &to {
+            if ids
+                .iter()
+                .any(|id| !all.iter().any(|m| m.participant_id == *id))
+            {
+                return Err(Error::forbidden());
+            }
+            all.retain(|m| m.identity_id == actor.identity_id || ids.contains(&m.participant_id));
+        }
+        if all.iter().any(|m| !actor.permits_recipient(&m.identity_id)) {
+            return Err(Error::forbidden());
+        }
+        all.sort_by(|a, b| a.participant_id.cmp(&b.participant_id));
+        return Ok(all);
+    }
     let conversation = crate::conversations::authorized_conversation(c, actor, cid)?;
     let mut members=match &to {
         connect_protocol::messages::MessageAudience::All(_)=>conversation.participants.iter().map(|id|member(c,id,cid,true)).collect::<Result<Vec<_>>>()?,

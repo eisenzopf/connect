@@ -2,6 +2,8 @@
 //! retries use the original cutoff, exact expected handle and source decision.
 use super::*;
 use connect_protocol::record_mutations::Mode;
+use connect_protocol::record_retention::Policy;
+pub(crate) mod policy;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,7 +24,7 @@ impl Decision {
             Self::Redact { .. } => RecordMutationKind::Redact,
         }
     }
-    fn validate(&self) -> Result<()> {
+    pub(super) fn validate(&self) -> Result<()> {
         if let Self::Redact { sources } = self {
             let unique: std::collections::BTreeSet<_> =
                 sources.iter().map(|s| &s.source_id).collect();
@@ -38,7 +40,7 @@ impl Decision {
     }
 }
 // Index exact persisted deadlines; never extend them from worker/restart time.
-pub(super) fn index(c: &Connection, uuid: &str, bytes: Option<&RecordBytes>) -> Result<()> {
+pub(super) fn deadlines(bytes: Option<&RecordBytes>) -> Result<(Option<i64>, Option<i64>)> {
     let mut due = None;
     let mut document = None;
     if let Some(bytes) = bytes {
@@ -70,14 +72,12 @@ pub(super) fn index(c: &Connection, uuid: &str, bytes: Option<&RecordBytes>) -> 
             }
         }
     }
-    c.execute(
-        "UPDATE session_records SET retention_due=?2,document_expires_at=?3 WHERE uuid=?1",
-        params![uuid, due, document],
-    )
-    .map_err(|_| Error::storage())?;
-    Ok(())
+    Ok((due, document))
 }
 fn owner(c: &Connection, uuid: &str) -> Result<RecordScope> {
+    if let Some(d) = objects::current(c, uuid)? {
+        return Ok(d.scope);
+    }
     c.query_row(
         "SELECT tenant_id,conversation_id,session_id FROM session_records WHERE uuid=?1",
         [uuid],
@@ -91,11 +91,7 @@ fn owner(c: &Connection, uuid: &str) -> Result<RecordScope> {
     )
     .map_err(|_| Error::storage())
 }
-pub(crate) fn write_policy(
-    c: &Connection,
-    policy: &connect_protocol::record_retention::Policy,
-    ephemeral: bool,
-) -> Result<()> {
+fn effective_policy(policy: &Policy, ephemeral: bool) -> Result<Policy> {
     use connect_protocol::record_retention::Lifetime;
 
     policy.validate()?;
@@ -118,6 +114,13 @@ pub(crate) fn write_policy(
             effective.name = "connect-ephemeral-bounded-v1".into();
         }
     }
+    Ok(effective)
+}
+
+// Bootstrap fixtures and unbound maintenance still use their own settings.
+// The installed writer commits policy through the Record journal.
+pub(crate) fn write_policy(c: &Connection, policy: &Policy, ephemeral: bool) -> Result<()> {
+    let effective = effective_policy(policy, ephemeral)?;
     c.execute(
         "UPDATE record_retention_settings SET policy_json=?1 WHERE singleton=1",
         [serde_json::to_string(&effective).map_err(|_| Error::storage())?],
@@ -128,7 +131,7 @@ pub(crate) fn write_policy(
 // The two inputs are independently ordered and capped before the merge.
 // At most one pending job exists per UUID. Removing pending duplicates
 // from the first N due rows leaves enough rows to fill every unused slot.
-pub(crate) const PENDING_SELECTION: &str = "SELECT uuid FROM (
+pub(crate) const PENDING_SELECTION: &str = "SELECT uuid,priority,due FROM (
     SELECT uuid,0 AS priority,cutoff AS due FROM (
         SELECT uuid,cutoff FROM record_retention_jobs WHERE state='pending'
         ORDER BY cutoff,uuid LIMIT ?2
@@ -142,6 +145,34 @@ pub(crate) const PENDING_SELECTION: &str = "SELECT uuid FROM (
     )
 ) ORDER BY priority,due,uuid LIMIT ?2";
 
+fn merge_selection(
+    mut managed: Vec<(u8, i64, String)>,
+    legacy: Vec<(u8, i64, String)>,
+    limit: usize,
+) -> Vec<String> {
+    managed.extend(legacy);
+    managed.sort_unstable();
+    managed
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, id)| id)
+        .collect()
+}
+#[cfg(test)]
+#[test]
+fn earlier_pending_job_obeys_priority_across_both_record_owners() {
+    let current = vec![(0, 40, "selected".into()), (1, 5, "new".into())];
+    let old = vec![(0, 30, "pending".into()), (1, 2, "due".into())];
+    assert_eq!(
+        merge_selection(current.clone(), old.clone(), 1),
+        vec!["pending"]
+    );
+    assert_eq!(
+        merge_selection(current, old, 3),
+        vec!["pending", "selected", "due"]
+    );
+}
+
 impl Store {
     /// Trusted protected installation configuration, never a client capability.
     /// This only selects policy for future terminal transactions.
@@ -149,7 +180,16 @@ impl Store {
         &self,
         policy: &connect_protocol::record_retention::Policy,
     ) -> Result<()> {
-        let c = self.connection_for_local_mutation()?;
+        let mut c = self.connection_for_local_mutation()?;
+        if let Some(owner) = crate::authority_facts::active_owner(&c) {
+            if let Some(binding) = owner.session_writer.get() {
+                let writer = binding.durable.upgrade().ok_or_else(Error::storage)?;
+                return binding
+                    .records
+                    .policy
+                    .configure(&mut c, &owner, &writer, policy);
+            }
+        }
         write_policy(&c, policy, self.is_ephemeral())?;
         self.refresh_runtime_record_retention(&c)
     }
@@ -162,15 +202,18 @@ impl Store {
             ));
         }
         let c = self.connection()?;
+        let managed = objects::due(&c, cutoff, limit)?;
         let mut q = c
             .prepare_cached(PENDING_SELECTION)
             .map_err(|_| Error::storage())?;
-        let rows = q
-            .query_map(params![cutoff, limit], |r| r.get(0))
+        let legacy = q
+            .query_map(params![cutoff, limit], |r| {
+                Ok((r.get(1)?, r.get(2)?, r.get(0)?))
+            })
             .map_err(|_| Error::storage())?
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::storage());
-        rows
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Error::storage())?;
+        Ok(merge_selection(managed, legacy, limit))
     }
     /// Callback is bounded CPU-only canonical selection. No protected read is
     /// returned, so acquiring the later writer cannot deadlock on our own read.
@@ -188,30 +231,43 @@ impl Store {
         }
         let held = self.record_reservation(uuid, AuthorityMode::Write)?;
         let mut c = self.connection_with_authority(&held)?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
-        let pending: Option<String> = tx
-            .query_row(
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
+        let managed = objects::current(&tx, uuid)?;
+        if let Some(job) = objects::job(&tx, uuid)? {
+            return Ok(Some(job.operation));
+        }
+        let pending: Option<String> = if managed.is_some() {
+            None
+        } else {
+            tx.query_row(
                 "SELECT operation_id FROM record_retention_jobs WHERE uuid=?1 AND state='pending'",
                 [uuid],
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         if pending.is_some() {
             return Ok(pending);
         }
         let scope = owner(&tx, uuid)?;
         let prior = row(&tx, &scope, uuid)?.ok_or_else(Error::storage)?;
         verify(&prior)?;
-        let due: Option<i64> = tx
-            .query_row(
+        let due: Option<i64> = if let Some(d) = &managed {
+            d.object.as_ref().and_then(|o| o.due)
+        } else {
+            tx.query_row(
                 "SELECT retention_due FROM session_records WHERE uuid=?1 AND deleted=0",
                 [uuid],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|_| Error::storage())?
-            .flatten();
+            .flatten()
+        };
         if due.is_none_or(|at| at > cutoff) {
             return Ok(None);
         }
@@ -224,6 +280,22 @@ impl Store {
         )?
         .ok_or_else(Error::storage)?;
         decision.validate()?;
+        if managed.is_some() {
+            objects::select_job(
+                self,
+                &tx,
+                &scope,
+                uuid,
+                objects::Job {
+                    operation: operation.clone(),
+                    expected: prior.handle,
+                    cutoff,
+                    decision,
+                },
+            )?;
+            tx.commit()?;
+            return Ok(Some(operation));
+        }
         tx.execute(
             "INSERT INTO record_retention_jobs VALUES(?1,?2,?3,?4,?5,?6,'pending')",
             params![
@@ -236,7 +308,7 @@ impl Store {
             ],
         )
         .map_err(|_| Error::storage())?;
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit()?;
         Ok(Some(operation))
     }
     /// Only the durable decision is applied. A competing public mutation marks
@@ -253,13 +325,16 @@ impl Store {
     ) -> Result<bool> {
         let (uuid, scope) = {
             let c = self.connection()?;
-            let uuid: String = c
-                .query_row(
+            let uuid: String = if let Some(uuid) = objects::selected(&c, operation)? {
+                uuid
+            } else {
+                c.query_row(
                     "SELECT uuid FROM record_retention_jobs WHERE operation_id=?1",
                     [operation],
                     |r| r.get(0),
                 )
-                .map_err(|_| Error::storage())?;
+                .map_err(|_| Error::storage())?
+            };
             let scope = owner(&c, &uuid)?;
             (uuid, scope)
         };
@@ -283,9 +358,51 @@ impl Store {
             .acquire(&scopes, &AuthorityWait::new(Duration::from_secs(2)))?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &_source)?;
-        let tx = c.transaction().map_err(|_| Error::storage())?;
+        let tx = c
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let tx = crate::artifacts::Transaction::new(self, tx);
         if !self.authority_covers(&_source, &scopes_for(&tx)?) {
             return Err(conflict());
+        }
+        if objects::current(&tx, &uuid)?.is_some() {
+            let Some(job) = objects::job(&tx, &uuid)? else {
+                return Ok(false);
+            };
+            if job.operation != operation {
+                return Ok(false);
+            }
+            let fingerprint = hash(
+                &serde_json::to_vec(&("connect-retention-v1", job.cutoff, &job.decision))
+                    .map_err(|_| Error::storage())?,
+            );
+            let kind = job.decision.kind();
+            let mut next = None;
+            let fact = mutate_with_receipt(
+                &tx,
+                &scope,
+                operation,
+                kind,
+                &fingerprint,
+                &job.expected,
+                true,
+                Some(&mut next),
+                |bytes| transform(bytes, &job.expected, operation, &job.decision),
+            )?
+            .ok_or_else(Error::storage)?;
+            mutations::journal::private(
+                self,
+                &tx,
+                &scope,
+                &uuid,
+                job.expected,
+                kind,
+                fact,
+                next,
+                true,
+            )?;
+            tx.commit()?;
+            return Ok(true);
         }
         let (expected,cutoff,decision,state):(String,i64,String,String)=tx.query_row("SELECT expected_json,cutoff,decision_json,state FROM record_retention_jobs WHERE operation_id=?1",[operation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::storage())?;
         if state != "pending" {
@@ -303,7 +420,7 @@ impl Store {
                 [operation],
             )
             .map_err(|_| Error::storage())?;
-            tx.commit().map_err(|_| Error::storage())?;
+            tx.commit()?;
             return Ok(false);
         }
         let fingerprint = hash(
@@ -326,7 +443,7 @@ impl Store {
             [operation],
         )
         .map_err(|_| Error::storage())?;
-        tx.commit().map_err(|_| Error::storage())?;
+        tx.commit()?;
         Ok(true)
     }
 }

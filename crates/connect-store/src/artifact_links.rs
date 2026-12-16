@@ -7,7 +7,7 @@ use connect_protocol::{
     Artifact, Error, Operation, Result,
 };
 use hmac::{Hmac, Mac};
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 const DOMAIN: &[u8] = b"connect-attachment-link/1\0";
@@ -94,7 +94,7 @@ fn resource(
             }
             let message = message.ok_or_else(denied)?;
             audience::require(c, actor, cid, ContentKind::Message, message)?;
-            let bound:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM message_attachments WHERE message_id=?1 AND artifact_id=?2 AND conversation_id=?3 AND content_type=?4 AND size_bytes=?5)",params![message,id,cid,artifact.media_type,artifact.size],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let bound = crate::messages::has_attachment(c, cid, message, &artifact)?;
             if !bound {
                 return Err(denied());
             }
@@ -268,4 +268,20 @@ pub(crate) fn canonical_intent(mut value: serde_json::Value) -> serde_json::Valu
         }
     }
     value
+}
+
+pub(crate) fn upload_expiry(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    id: &str,
+    link: &str,
+    context: Option<&TaskLinkContext>,
+    store: &Store,
+) -> Result<i64> {
+    let proof = claims(c, actor, cid, id, link, context, store)?;
+    if proof.purpose != LinkPurpose::Upload {
+        return Err(denied());
+    }
+    Ok(proof.expires_at)
 }

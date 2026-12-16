@@ -160,6 +160,168 @@ impl State {
         owner_required(accepted)
     }
 
+    pub(crate) fn stage_native_epoch(&self, parent: &str, epoch: u64) -> Result<()> {
+        self.record_established_change(
+            established::Key::new("credential-epoch", parent, Some(&epoch.to_string())),
+            false,
+        )
+        .map_err(|_| Error::storage())?;
+        Ok(())
+    }
+    pub(crate) fn stage_native_retirement(&self, id: &str) -> Result<()> {
+        self.record_established_change(established::Key::new("connection", id, None), false)
+            .map_err(|_| Error::storage())?;
+        Ok(())
+    }
+
+    /// A first verification can make previously unique native selection
+    /// ambiguous even though the endpoint has no prior verified entry.
+    pub(crate) fn stage_native_profile(
+        &self,
+        profile: &str,
+        endpoint: &str,
+        device: &str,
+    ) -> Result<()> {
+        if matches!(profile, "quic" | "webtransport" | "webrtc") {
+            self.record_established_change(
+                established::Key::new(
+                    &format!("native-endpoint:{profile}"),
+                    endpoint,
+                    Some(device),
+                ),
+                false,
+            )
+            .map_err(|_| Error::storage())?;
+        }
+        Ok(())
+    }
+    pub(crate) fn stage_provisioning(&self, relation: &str, id: &str) -> Result<()> {
+        if !matches!(relation, "identity" | "device" | "endpoint" | "signing-key") {
+            return Err(Error::storage());
+        }
+        self.record_established_change(established::Key::new(relation, id, None), false)
+            .map_err(|_| Error::storage())?;
+        Ok(())
+    }
+
+    // Match the exact operation-only trigger. A fresh command always needs
+    // updated grants, while physical listener custody has narrower loss rules.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn stage_credential_operations(
+        &self,
+        id: &str,
+        old: &[String],
+        new: &[String],
+    ) -> Result<()> {
+        if old == new {
+            return Ok(());
+        }
+        let reason = credential::changed_operations(old, new);
+        self.record_established_change(established::Key::new("credential", id, reason), false)
+            .map_err(|_| Error::storage())?;
+        self.record_established_change(established::Key::new("signed-credential", id, None), false)
+            .map_err(|_| Error::storage())?;
+        Ok(())
+    }
+
+    /// Journal revocations use the same suspension and rollback boundary
+    /// as physical credentials. Invalidate both media and signed invocations.
+    pub(crate) fn stage_credential_revoke(&self, id: &str) -> Result<()> {
+        for relation in ["credential", "signed-credential"] {
+            self.record_established_change(established::Key::new(relation, id, None), false)
+                .map_err(|_| Error::storage())?;
+        }
+        Ok(())
+    }
+
+    /// The installed grant reducer has no participant UPDATE to trigger these
+    /// invalidations. Use the same precommit suspension and rollback settlement.
+    pub(crate) fn stage_membership(&self, cid: &str, affected: &[&str]) -> Result<()> {
+        self.record_established_change(
+            established::Key::new("conversation-view", cid, None),
+            false,
+        )
+        .map_err(|_| Error::storage())?;
+        for id in affected {
+            self.record_established_change(established::Key::new("participant", id, None), false)
+                .map_err(|_| Error::storage())?;
+        }
+        self.slot
+            .lock()
+            .map_err(|_| Error::storage())?
+            .pending_changes
+            .session_authority = true;
+        Ok(())
+    }
+
+    /// The attempt fact replaces the former binding INSERT and the applied
+    /// observation UPDATE. Reproduce their exact precommit route suspension.
+    /// Only one movement may be staged by a writer. The rollback hook removes
+    /// the pending owner key on any failed append.
+    pub(crate) fn stage_handoff_attempt(
+        &self,
+        session: &str,
+        record: &str,
+        reserve: bool,
+        consultation: Option<&str>,
+    ) -> Result<()> {
+        let key = if reserve {
+            established::Key::new("owner-move", session, Some(record))
+        } else if let Some(id) = consultation {
+            established::Key::new("private-consultation", id, None)
+        } else {
+            return Ok(());
+        };
+        self.record_established_change(key.clone(), false)
+            .map_err(|_| Error::storage())?;
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        slot.journal_owner_changes.insert(key);
+        Ok(())
+    }
+
+    /// Expiry, refusal and cancellation invalidate exactly the original,
+    /// including an admitted handoff that never reached reservation.
+    pub(crate) fn stage_handoff_control(&self, record: &str) -> Result<()> {
+        let key = established::Key::new("owner-operation", record, None);
+        self.record_established_change(key.clone(), false)
+            .map_err(|_| Error::storage())?;
+        self.slot
+            .lock()
+            .map_err(|_| Error::storage())?
+            .journal_owner_changes
+            .insert(key);
+        Ok(())
+    }
+
+    /// A journal-owned revision carries the former readiness UPDATE's
+    /// dependency key through the same suspension and rollback boundary.
+    pub(crate) fn stage_observed_stream(&self, id: &str) -> Result<()> {
+        let key = established::Key::new("owner-connection", id, None);
+        self.record_established_change(key.clone(), false)
+            .map_err(|_| Error::storage())?;
+        self.slot
+            .lock()
+            .map_err(|_| Error::storage())?
+            .journal_owner_changes
+            .insert(key);
+        Ok(())
+    }
+
+    /// The Core cut already confirmed these exact retiring attachments.
+    /// Suspend established routes before making the journal visible.
+    pub(crate) fn stage_departure(&self, sid: &str, retired: &[(String, u64)]) -> Result<()> {
+        let session = established::Key::new("owner-session", sid, None);
+        self.record_established_change(session.clone(), false)
+            .map_err(|_| Error::storage())?;
+        for (id, _) in retired {
+            self.record_established_change(established::Key::new("connection", id, None), false)
+                .map_err(|_| Error::storage())?;
+        }
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        slot.journal_owner_changes.insert(session);
+        Ok(())
+    }
+
     pub(crate) fn before_commit(&self) -> bool {
         let Ok(mut slot) = self.slot.lock() else {
             return true;
@@ -181,6 +343,7 @@ impl State {
             // Before the new state can be seen, not after.
             slot.state_change = Some(crate::authority_facts::Change::begin(slot.owner.clone()));
         }
+        slot.propose_debit();
         slot.pending_changes.commit(&mut slot.committed_changes);
         let mut changes = std::mem::take(&mut slot.established_changes);
         if changes.is_empty() {

@@ -28,7 +28,7 @@ pub(super) fn insert_identity(
     // never replace it. Decide the conflict inside this INSERT.
     let inserted = c
         .execute(
-            "INSERT INTO identities(id,alias,capabilities,tenant_id,kind,display_name)
+            "INSERT INTO main.identities(id,alias,capabilities,tenant_id,kind,display_name)
          SELECT ?1,?2,'[\"messaging\"]',?3,?4,?5
          WHERE NOT EXISTS(SELECT 1 FROM identities WHERE alias=?2)",
             params![id, alias, tenant, kind.as_str(), display_name],

@@ -1,5 +1,6 @@
 //! Signed transition commands enter the durable ledger, never stock core state.
 use crate::{Service, StoreInvocationAuthority};
+pub(crate) mod library;
 mod replacement;
 use connect_protocol::transitions::OperationState;
 use connect_protocol::{transitions::*, Error, Result};
@@ -217,38 +218,82 @@ impl Service {
         authority: Option<&StoreInvocationAuthority>,
         http_guard: &mut Option<connect_store::RuntimeOperationGuard>,
     ) -> Result<OperationRecord> {
-        use crate::session_runtime::replace_submit as submit;
         let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
-        let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
-        let peer = replacement::signed(authority, caller, command)?;
-        if let Some(record) =
-            replacement::replay(runtime, &replacer, peer, caller, command, http_guard).await?
-        {
-            return Ok(record);
-        }
-        let mut admission = submit::admission(replacer.owner(), caller, command)?;
-        let guard = replacement::capture(runtime, peer, caller, command, &mut admission).await?;
-        let original = admission
-            .submit
-            .key
-            .replacement_id()
-            .ok_or_else(|| Error::new("invalid-request", "Invalid operation ID"))?;
-        let slot = admission.slot;
-        let digest = admission.submit.digest.clone();
-        replacer
-            .submit(slot, &admission.grant, admission.submit)
-            .map_err(submit::refusal)?;
-        let accepted = replacer.accepted_status(slot, &original, &digest).await;
-        // A withdrawal that vetoed admission must still report forbidden.
-        // Preserve the worker's own error for a caller who remains current.
-        guard.check(peer)?;
-        let (view, status) = accepted.map_err(submit::refusal)?;
-        self.notify_changed();
-        Ok(submit::live_record(
-            &command.operation_id,
-            &submit::Named::of(command),
-            &view,
-            &status,
-        ))
+        submit_owner(
+            runtime,
+            caller,
+            command,
+            authority,
+            http_guard,
+            library::Direct::default(),
+        )
+        .await
     }
+}
+
+async fn submit_owner(
+    runtime: &std::sync::Arc<crate::canonical_runtime::Runtime>,
+    caller: &crate::session_runtime::replace_submit::Caller,
+    command: &TransitionCommand,
+    authority: Option<&StoreInvocationAuthority>,
+    http_guard: &mut Option<connect_store::RuntimeOperationGuard>,
+    direct: library::Direct<'_>,
+) -> Result<OperationRecord> {
+    use crate::session_runtime::replace_submit as submit;
+    if runtime.stop.is_cancelled() {
+        return Err(Error::forbidden());
+    }
+    direct.check()?;
+    let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
+    let peer = replacement::signed(authority, caller, command)?;
+    if let Some(proof) = direct.proof {
+        if let Some(permitted) = proof.controller_record(&caller.credential, command)? {
+            let key = caller.key(&command.operation_id)?;
+            let original = replacer
+                .command_replay(&key, command)?
+                .ok_or_else(Error::forbidden)?;
+            direct.check()?;
+            return direct.replay(replacer.replay_record(&original, &key, command, permitted)?);
+        }
+        if proof.replacement_pair().is_none() {
+            return Err(Error::forbidden());
+        }
+    } else if let Some(record) =
+        replacement::replay(runtime, &replacer, peer, caller, command, http_guard).await?
+    {
+        return direct.replay(record);
+    }
+    let mut admission = submit::admission(replacer.owner(), caller, command)?;
+    direct.bound(&mut admission.submit)?;
+    let guard =
+        replacement::capture(runtime, peer, direct.proof, caller, command, &mut admission).await?;
+    direct.check()?;
+    direct.bound(&mut admission.submit)?;
+    let original = admission
+        .submit
+        .key
+        .replacement_id()
+        .ok_or_else(|| Error::new("invalid-request", "Invalid operation ID"))?;
+    let slot = admission.slot;
+    let digest = admission.submit.digest.clone();
+    match direct.expires_at {
+        Some(until) => replacer.submit_until(slot, &admission.grant, admission.submit, Some(until)),
+        None => replacer.submit(slot, &admission.grant, admission.submit),
+    }
+    .map_err(submit::refusal)?;
+    let accepted = replacer.accepted_status(slot, &original, &digest).await;
+    // A withdrawal that vetoed admission must still report forbidden.
+    // Preserve the worker's own error for a caller who remains current.
+    guard.check(peer)?;
+    direct.check()?;
+    let (view, status) = accepted.map_err(submit::refusal)?;
+    if let Some(changed) = runtime.journal_changes.get() {
+        changed.notify_waiters();
+    }
+    Ok(submit::live_record(
+        &command.operation_id,
+        &submit::Named::of(command),
+        &view,
+        &status,
+    ))
 }

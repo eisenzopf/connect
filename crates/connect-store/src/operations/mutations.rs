@@ -121,56 +121,6 @@ pub(super) fn apply(
             ..
         } => crate::availability::set(c, actor, state, preferred_route.as_deref(), *expires_at)
             .map(Outcome::Availability),
-        Operation::ArtifactBegin {
-            conversation_id,
-            name,
-            media_type,
-            size,
-            sha256,
-            expires_at,
-            ..
-        } => crate::artifacts::begin(
-            c,
-            actor,
-            crate::artifacts::BeginRequest {
-                conversation_id,
-                name,
-                media_type,
-                size: *size,
-                sha256,
-                expires_at: *expires_at,
-                recipients: resources,
-            },
-            store,
-        )
-        .map(Outcome::Artifact),
-        Operation::ArtifactAppend {
-            conversation_id,
-            artifact_id,
-            offset,
-            data,
-            ..
-        }
-        | Operation::ArtifactLinkAppend {
-            conversation_id,
-            artifact_id,
-            offset,
-            data,
-            ..
-        } => crate::artifacts::append(c, actor, conversation_id, artifact_id, *offset, data, store)
-            .map(Outcome::Artifact),
-        Operation::ArtifactFinish {
-            conversation_id,
-            artifact_id,
-            ..
-        } => crate::artifacts::finish(c, actor, conversation_id, artifact_id, resources, store)
-            .map(Outcome::Artifact),
-        Operation::ArtifactDelete {
-            conversation_id,
-            artifact_id,
-            ..
-        } => crate::artifacts::delete(c, actor, conversation_id, artifact_id, resources, store)
-            .map(Outcome::Artifact),
         Operation::Create { request, .. } => crate::conversation_control::create(
             c,
             actor,

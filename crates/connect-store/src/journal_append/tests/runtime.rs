@@ -197,6 +197,11 @@ fn complete_runtime_batches_keep_exact_facts_and_use_fewer_vm_steps() {
     let (f, members) = large_room();
     let mut c = Connection::open(f.store.path()).unwrap();
     assert!(register_runtime_journal_writer(&c));
+    crate::membership::journal::register(
+        &c,
+        &std::sync::Arc::downgrade(&f.store.require_runtime_owner().unwrap()),
+    )
+    .unwrap();
     c.trace(Some(count_inserts));
     let address = |i: usize| &members[i.saturating_sub(1)];
     let before = crate::now();

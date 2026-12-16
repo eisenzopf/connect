@@ -67,7 +67,7 @@ impl Store {
         let saved: Option<(Option<String>, String)> = tx.query_row(
             "SELECT s.observation_json,e.state FROM native_replacements n
              JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit'
-             JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id
+             JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id
              WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4
              AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND e.observation_json=?7
              AND e.provider='native-replacement-commit' AND e.correlation_key=e.id
@@ -124,7 +124,7 @@ pub(in super::super) fn permits_candidate_cleanup(
     c.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM native_replacement_steps s
          WHERE s.operation_record_id=?1 AND s.phase='commit' AND s.started=1
-         AND NOT EXISTS(SELECT 1 FROM operation_effects e WHERE e.id=s.effect_id
+         AND NOT EXISTS(SELECT 1 FROM current_native_effects e WHERE e.id=s.effect_id
           AND e.operation_record_id=s.operation_record_id AND e.provider='native-replacement-commit'
           AND e.correlation_key=e.id AND e.attempt=1 AND e.submission_generation=1
           AND e.state='failed' AND s.observation_json=?2))",
@@ -153,9 +153,9 @@ impl NativeReplacementCommitNotSubmitted {
         local_owner(store, &p.owner, &p.runtime)?;
         let exact: bool = c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_replacements n
-             JOIN operations o ON o.record_id=n.operation_record_id
+             JOIN current_native_operations o ON o.record_id=n.operation_record_id
              JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit'
-             JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id
+             JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id
              WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4
              AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json IS NULL
              AND e.observation_json=?7 AND e.provider='native-replacement-commit' AND e.correlation_key=e.id
@@ -320,12 +320,12 @@ impl NativeReplacementNotSubmittedLineage {
         let exact:bool=c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_replacements n
              JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit'
-             JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id
+             JOIN current_native_effects e ON e.id=s.effect_id AND e.operation_record_id=s.operation_record_id
              WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.reservation_id=?3 AND n.plan_digest=?4
              AND s.attempt_id=?5 AND s.effect_id=?6 AND s.started=1 AND s.observation_json=?7
              AND e.state='failed' AND e.observation_json=?8 AND e.provider='native-replacement-commit'
              AND e.correlation_key=e.id AND e.attempt=1 AND e.submission_generation=1
-             AND NOT EXISTS(SELECT 1 FROM operation_effects other WHERE other.operation_record_id=n.operation_record_id
+             AND NOT EXISTS(SELECT 1 FROM current_native_effects other WHERE other.operation_record_id=n.operation_record_id
                  AND other.provider='native-replacement-commit' AND other.id!=e.id))",
             params![p.record,p.runtime,p.reservation,p.hash,self.attempt,self.effect,NOT_SUBMITTED,self.expected],
             |row|row.get(0),

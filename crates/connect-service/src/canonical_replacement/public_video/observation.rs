@@ -234,7 +234,9 @@ impl Runtime {
         let began = tokio::time::Instant::now();
         let mut attempts = 0_u64;
         let mut last_busy = None;
+        let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
         let (result, exit) = loop {
+            events.arm()?;
             if self.stop.is_cancelled()
                 || cancel.is_cancelled()
                 || tokio::time::Instant::now() >= until
@@ -266,13 +268,16 @@ impl Runtime {
                 _=self.stop.cancelled()=>break (Err(Error::forbidden()), "runtime-stopped"),
                 _=cancel.cancelled()=>break (Err(Error::forbidden()), "operation-cancelled"),
                 _=tokio::time::sleep_until(until)=>break (Err(Error::forbidden()), "phase-cutoff"),
-                _=tokio::time::sleep(Duration::from_millis(20))=>{},
+                _=events.changed(true)=>{},
             }
         };
         if stage == Stage::DecodedReady {
             if let Some(error) = &last_busy {
                 crate::peer_authority::observe_unavailable(
-                    "public-video-phase", "connection.offer", "decoded-ready-journal", error,
+                    "public-video-phase",
+                    "connection.offer",
+                    "decoded-ready-journal",
+                    error,
                 );
             }
             tracing::debug!(target:"connect_service::canonical_replacement",

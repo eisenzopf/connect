@@ -1,5 +1,6 @@
 //! Real answer facts, own-identity acceptance and fresh guarded media facts.
 use super::*;
+use crate::transitions::private_execution::sip::{self, Action as PrivateAction};
 mod private_admission;
 mod private_answer;
 mod private_facts;
@@ -234,7 +235,7 @@ fn historical_lifetime(
 ) -> Result<()> {
     let origin = signal.origin();
     origin.lifetime(store)?;
-    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM initial_telephone_operations n WHERE n.operation_record_id=?1 AND n.signaling_started=1 AND n.attempt_runtime=?2 AND n.runtime_connection_id=?3 AND n.sip_call_id=?4)",params![origin.record,origin.runtime,signal.runtime_connection_id(),signal.sip_call_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n WHERE n.operation_record_id=?1 AND n.signaling_started=1 AND n.attempt_runtime=?2 AND n.runtime_connection_id=?3 AND n.sip_call_id=?4)",params![origin.record,origin.runtime,signal.runtime_connection_id(),signal.sip_call_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !exact {
         return Err(Error::forbidden());
     }
@@ -251,11 +252,11 @@ impl Store {
         let p = self.initial_telephone_projection(c, origin, i64::MAX, ProjectionPurpose::Media)?;
         let s = origin.source();
         let exact: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM initial_telephone_answers a
-             JOIN initial_telephone_operations i ON i.operation_record_id=a.operation_record_id
-             JOIN operations o ON o.record_id=i.operation_record_id
-             JOIN connections n ON n.id=o.connection_id
-             JOIN external_effects e ON e.id=i.effect_id AND e.operation_record_id=o.record_id
+            "SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_answers a
+             JOIN issued_initial_telephone_operations i ON i.operation_record_id=a.operation_record_id
+             JOIN private_execution_operations o ON o.record_id=i.operation_record_id
+             JOIN current_native_connections n ON n.id=o.connection_id
+             JOIN issued_private_external_effects e ON e.id=i.effect_id AND e.operation_record_id=o.record_id
              WHERE a.operation_record_id=?1 AND n.id=?2 AND n.generation=1 AND n.observed_runtime_id=?3
                AND n.state IN ('ready','active') AND n.readiness_json IS NOT NULL
                AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL
@@ -342,7 +343,7 @@ impl Store {
         if !self.authority_covers(&held, &current_scopes(&tx, origin, true)?) {
             return Err(Error::forbidden());
         }
-        let old:Option<(String,bool,Option<u64>)>=tx.query_row("SELECT observation_json,accepted,observed_topology FROM initial_telephone_answers WHERE operation_record_id=?1",[&origin.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
+        let old:Option<(String,bool,Option<u64>)>=tx.query_row("SELECT observation_json,accepted,observed_topology FROM issued_initial_telephone_answers WHERE operation_record_id=?1",[&origin.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?;
         let media = Arc::new(InitialTelephoneMediaOrigin {
             signal: signal.clone(),
             codec: capture.codec.clone(),
@@ -385,6 +386,31 @@ impl Store {
                 }),
             });
         }
+        if origin.source.is_private_candidate()
+            && sip::installed(&tx, origin.source.parent.record_id())?
+        {
+            let problem = if private {
+                private_answer::current(self, &tx, capture, &held)
+                    .err()
+                    .map(|e| e.code)
+            } else {
+                Some("private-context-required".into())
+            };
+            sip::commit(
+                self,
+                tx,
+                origin.source.parent.record_id(),
+                PrivateAction::Answer {
+                    codec: capture.codec.clone(),
+                    observation: capture.observation.clone(),
+                    accepted: problem.is_none(),
+                },
+            )?;
+            return Ok(InitialTelephoneAnswerRecorded {
+                media: problem.is_none().then_some(media),
+                problem,
+            });
+        }
         let topology = if origin.source.is_private_candidate() {
             None
         } else {
@@ -393,10 +419,31 @@ impl Store {
                 .filter(|v| v.session.conversation_id == origin.source.conversation_id)
                 .map(|v| v.session.topology_revision)
         };
+        if let Some(root) = sip::parent(&tx, &origin.record)? {
+            sip::commit(
+                self,
+                tx,
+                &root,
+                PrivateAction::Observe {
+                    observation: capture.observation.clone(),
+                    codec: capture.codec.clone(),
+                    topology,
+                },
+            )?;
+            drop(c);
+            drop(held);
+            return match topology {
+                Some(revision) => self.public_answer(capture, media, revision),
+                None => Ok(InitialTelephoneAnswerRecorded {
+                    media: None,
+                    problem: Some("authority-unavailable".into()),
+                }),
+            };
+        }
         tx.execute("INSERT INTO initial_telephone_answers(operation_record_id,observation_json,codec,observed_at,observed_topology) VALUES(?1,?2,?3,?4,?5)",params![origin.record,capture.observation,capture.codec,crate::now(),topology]).map_err(|_|Error::storage())?;
         let effect: Option<String> = tx
             .query_row(
-                "SELECT effect_id FROM initial_telephone_operations WHERE operation_record_id=?1",
+                "SELECT effect_id FROM issued_initial_telephone_operations WHERE operation_record_id=?1",
                 [&origin.record],
                 |r| r.get(0),
             )
@@ -550,7 +597,7 @@ impl Store {
                 ProjectionPurpose::Signal
             },
         )?;
-        let current: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 AND generation=1 AND observed_runtime_id=?2 AND state IN ('ready','active') AND readiness_json IS NOT NULL)",params![origin.connection_id(),self.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let current: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND generation=1 AND observed_runtime_id=?2 AND state IN ('ready','active') AND readiness_json IS NOT NULL)",params![origin.connection_id(),self.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
         if !p.connected || !current {
             return Err(Error::forbidden());
         }
@@ -593,7 +640,7 @@ impl Store {
             .as_str()
             .ok_or_else(Error::storage)?;
         let call = binding["sip_call_id"].as_str().ok_or_else(Error::storage)?;
-        let changed=c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?5) WHERE id=?1 AND generation=1 AND observed_runtime_id=?2 AND state IN ('ready','active') AND json_extract(readiness_json,'$.stream_revision')=?6 AND EXISTS(SELECT 1 FROM initial_telephone_operations p JOIN operations o ON o.record_id=p.operation_record_id JOIN initial_telephone_answers a ON a.operation_record_id=p.operation_record_id WHERE p.operation_record_id=?3 AND o.connection_id=connections.id AND p.attempt_runtime=?2 AND p.runtime_connection_id=?4 AND p.sip_call_id=?7 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL)", params![id,runtime,parent,core_id,revision,previous,call]).map_err(|_|Error::storage())?;
+        let changed=c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?5) WHERE id=?1 AND generation=1 AND observed_runtime_id=?2 AND state IN ('ready','active') AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?6 AND EXISTS(SELECT 1 FROM issued_initial_telephone_operations p JOIN private_execution_operations o ON o.record_id=p.operation_record_id JOIN issued_initial_telephone_answers a ON a.operation_record_id=p.operation_record_id WHERE p.operation_record_id=?3 AND o.connection_id=connections.id AND p.attempt_runtime=?2 AND p.runtime_connection_id=?4 AND p.sip_call_id=?7 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL)", params![id,runtime,parent,core_id,revision,previous,call]).map_err(|_|Error::storage())?;
         Ok(changed == 1)
     }
     pub(crate) fn initial_telephone_media_in(
@@ -683,14 +730,14 @@ impl Store {
         }
         let (state, cancel_requested): (String, bool) = c
             .query_row(
-                "SELECT state,cancel_requested FROM operations WHERE record_id=?1",
+                "SELECT state,cancel_requested FROM private_execution_operations WHERE record_id=?1",
                 [&original.record],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|_| Error::storage())?
             .ok_or_else(Error::forbidden)?;
-        let (saved,accepted,connected,retired):(String,bool,bool,bool)=c.query_row("SELECT observation_json,accepted,connected_at IS NOT NULL,retired_at IS NOT NULL FROM initial_telephone_answers WHERE operation_record_id=?1",[&original.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
+        let (saved,accepted,connected,retired):(String,bool,bool,bool)=c.query_row("SELECT observation_json,accepted,connected_at IS NOT NULL,retired_at IS NOT NULL FROM issued_initial_telephone_answers WHERE operation_record_id=?1",[&original.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|Error::forbidden())?;
         if saved != origin.observation
             || !accepted
             || retired
@@ -709,7 +756,18 @@ impl Store {
         if endpoint.identity_id != s.target.identity_id || route.identity_id != s.route_owner_id {
             return Err(Error::forbidden());
         }
-        let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections n JOIN endpoints e ON e.id=n.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE n.id=?1 AND n.endpoint_id=?2 AND n.generation=1 AND n.state IN ('preparing','ready','active') AND e.revision=?3 AND e.verification_state='verified' AND e.secret_ref=?4 AND e.route_owner_id=?5 AND d.identity_id=e.identity_id)",params![original.connection,s.endpoint_id,s.endpoint_revision,original.policy.route_reference,s.route_owner_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let valid: bool = if let Some(e) = crate::operations::application::installed(c)
+            .map(|o| o.resources.endpoint(&s.endpoint_id))
+            .transpose()?
+            .flatten()
+        {
+            e.verified() && e.revision==s.endpoint_revision && e.device.spec.id==s.device_id && e.device.identity==s.target.identity_id
+                && e.secret_ref.as_deref()==Some(original.policy.route_reference.as_str()) && e.route_owner==s.route_owner_id
+                && c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND endpoint_id=?2 AND generation=1
+                    AND state IN ('preparing','ready','active'))",params![original.connection,s.endpoint_id],|r|r.get(0)).map_err(|_|Error::storage())?
+        } else {
+            c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections n JOIN endpoints e ON e.id=n.endpoint_id JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE n.id=?1 AND n.endpoint_id=?2 AND n.generation=1 AND n.state IN ('preparing','ready','active') AND e.revision=?3 AND e.verification_state='verified' AND e.secret_ref=?4 AND e.route_owner_id=?5 AND d.identity_id=e.identity_id)",params![original.connection,s.endpoint_id,s.endpoint_revision,original.policy.route_reference,s.route_owner_id],|r|r.get(0)).map_err(|_|Error::storage())?
+        };
         if !valid {
             return Err(Error::forbidden());
         }
@@ -805,7 +863,7 @@ impl Store {
         if !p.connected {
             return Err(Error::forbidden());
         }
-        let observed:i64=c.query_row("SELECT a.connected_at FROM initial_telephone_answers a JOIN operations o ON o.record_id=a.operation_record_id JOIN connections n ON n.id=o.connection_id WHERE a.operation_record_id=?1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL AND n.id=?2 AND n.generation=1 AND n.state IN ('ready','active') AND n.observed_runtime_id=?3 AND n.readiness_json IS NOT NULL",params![origin.record_id(),origin.connection_id(),self.runtime_epoch()],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let observed:i64=c.query_row("SELECT a.connected_at FROM issued_initial_telephone_answers a JOIN private_execution_operations o ON o.record_id=a.operation_record_id JOIN current_native_connections n ON n.id=o.connection_id WHERE a.operation_record_id=?1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL AND n.id=?2 AND n.generation=1 AND n.state IN ('ready','active') AND n.observed_runtime_id=?3 AND n.readiness_json IS NOT NULL",params![origin.record_id(),origin.connection_id(),self.runtime_epoch()],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         Ok(crate::session_lifecycle::ReadyConnection {
             connection: connect_protocol::events::SessionActiveConnection {
                 connid: origin.connection_id().into(),
@@ -929,7 +987,7 @@ impl Store {
         }
         let encoded = crate::provisioning::canonical_json(&details)?;
         if row.record.state == OperationState::Completed {
-            let old:String=tx.query_row("SELECT connected_json FROM initial_telephone_answers WHERE operation_record_id=?1",[origin.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let old:String=tx.query_row("SELECT connected_json FROM issued_initial_telephone_answers WHERE operation_record_id=?1",[origin.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
             if old != encoded {
                 return Err(conflict());
             }
@@ -937,6 +995,27 @@ impl Store {
         }
         if !read.current() || row.record.state != OperationState::Preparing {
             return Err(Error::forbidden());
+        }
+        if let Some(root) = sip::parent(&tx, &original.record)? {
+            sip::commit_if(self, tx, &root, PrivateAction::Ready(encoded), || {
+                if observe()? != value || !read.current() {
+                    return Err(Error::forbidden());
+                }
+                Ok(())
+            })?;
+            if !private {
+                let ready = self.initial_telephone_session_readiness(&c, &origin)?;
+                let flow = crate::RuntimeTelephoneFlow::from_ready(
+                    origin.runtime_connection_id(),
+                    1,
+                    ready,
+                );
+                self.remember_session_ready(
+                    crate::session_lifecycle::ReadyOrigin::InitialTelephone(origin.clone()),
+                )?;
+                self.session_media()?.connected(&s.session_id, flow)?;
+            }
+            return Ok(rows::by_record(&c, origin.record_id())?.record);
         }
         tx.execute("UPDATE connections SET state='ready',observed_runtime_id=?2,observed_at=?3,readiness_json=?4,revision=revision+1 WHERE id=?1 AND generation=1 AND state='preparing'",params![original.connection,original.runtime,crate::now(),encoded]).map_err(|_|Error::storage())?;
         tx.execute("UPDATE initial_telephone_answers SET connected_json=?2,connected_at=?3 WHERE operation_record_id=?1 AND connected_json IS NULL AND accepted=1",params![origin.record_id(),encoded,crate::now()]).map_err(|_|Error::storage())?;
@@ -992,7 +1071,7 @@ fn emit_connection(
 ) -> Result<()> {
     let original = origin.signal.origin();
     let s = origin.source();
-    let value=c.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,n.readiness_json,n.observed_runtime_id FROM connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[&original.connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
+    let value=c.query_row("SELECT n.id,n.session_id,n.participant_id,n.membership_epoch,n.endpoint_id,e.device_id,n.generation,n.revision,n.state,n.replaces,json_set(n.readiness_json,'$.stream_revision',connect_observed_stream_v1(n.id,n.generation,n.observed_runtime_id,json_extract(n.readiness_json,'$.stream_revision'))),n.observed_runtime_id FROM current_native_connections n JOIN endpoints e ON e.id=n.endpoint_id WHERE n.id=?1",[&original.connection],|r|Ok(connect_protocol::events::ConnectionState{connection_id:r.get(0)?,session_id:r.get(1)?,participant_id:r.get(2)?,membership_epoch:r.get(3)?,endpoint_id:r.get(4)?,device_id:r.get(5)?,generation:r.get(6)?,revision:r.get(7)?,state:r.get(8)?,replaces:r.get(9)?,stream_revision:crate::events::stream_revision(r.get(8)?,r.get(10)?,r.get(11)?)?})).map_err(|_|Error::storage())?;
     let recipients = if s.is_private_candidate() {
         s.audience.iter().map(|m| m.identity_id.clone()).collect()
     } else {
@@ -1172,7 +1251,7 @@ impl Store {
         if !self.authority_covers(&held, &current_scopes(&tx, origin, true)?) {
             return Err(Error::forbidden());
         }
-        let started:bool=tx.query_row("SELECT signaling_started FROM initial_telephone_operations WHERE operation_record_id=?1 AND caller_credential_id=?2",params![origin.record,origin.credential],|r|r.get(0)).map_err(|_|Error::forbidden())?;
+        let started:bool=tx.query_row("SELECT signaling_started FROM issued_initial_telephone_operations WHERE operation_record_id=?1 AND caller_credential_id=?2",params![origin.record,origin.credential],|r|r.get(0)).map_err(|_|Error::forbidden())?;
         if started {
             return Err(Error::new(
                 "reconciliation-required",
@@ -1180,6 +1259,12 @@ impl Store {
             ));
         }
         let row = rows::by_record(&tx, &origin.record)?;
+        if let Some(root) = sip::parent(&tx, &origin.record)? {
+            if row.record.state.terminal() {
+                return Ok(());
+            }
+            return sip::commit(self, tx, &root, PrivateAction::Abandon);
+        }
         if !row.record.state.terminal() {
             rows::change(&tx, &row, OperationState::Failed, None, self)?;
         }
@@ -1213,9 +1298,36 @@ impl Store {
             return Err(Error::forbidden());
         }
         let details = json!({"kind":"owned-runtime-absent","runtime_connection_id":signal.runtime_connection_id(),"call_id":signal.sip_call_id(),"generation":1});
+        if let Some(root) = sip::parent(&tx, &original.record)? {
+            if sip::outstanding(&tx, &root)? {
+                sip::commit_if(
+                    self,
+                    tx,
+                    &root,
+                    PrivateAction::Retire(details.to_string()),
+                    || absent.observe_absent(signal.runtime_connection_id(), 1),
+                )?;
+            } else {
+                drop(tx);
+            }
+            if original.source.is_private_candidate() {
+                self.private_initial_telephone_origins
+                    .lock()
+                    .map_err(|_| Error::storage())?
+                    .remove(&original.connection);
+            } else {
+                self.forget_session_ready(&original.connection, signal.runtime_connection_id(), 1);
+                self.session_media()?.retired(
+                    &original.source.session_id,
+                    signal.runtime_connection_id(),
+                    1,
+                );
+            }
+            return Ok(());
+        }
         let effect: String = tx
             .query_row(
-                "SELECT effect_id FROM initial_telephone_operations WHERE operation_record_id=?1",
+                "SELECT effect_id FROM issued_initial_telephone_operations WHERE operation_record_id=?1",
                 [&original.record],
                 |r| r.get(0),
             )
@@ -1251,7 +1363,7 @@ impl Store {
             };
             rows::change(&tx, &row, next, None, self)?;
         }
-        let observed:Option<(String,String)>=tx.query_row("SELECT codec,observation_json FROM initial_telephone_answers WHERE operation_record_id=?1",[&original.record],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+        let observed:Option<(String,String)>=tx.query_row("SELECT codec,observation_json FROM issued_initial_telephone_answers WHERE operation_record_id=?1",[&original.record],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
         if let Some((codec, observation)) = observed.filter(|_| retired == 1) {
             let origin = InitialTelephoneMediaOrigin {
                 signal: signal.clone(),
@@ -1272,7 +1384,18 @@ impl Store {
             &original.source.session_id,
             None,
         )?;
-        tx.commit().map_err(|_| Error::storage())?;
+        self.commit_provider_release(
+            tx,
+            crate::runtime_membership::releases::Kind::Initial,
+            &original.record,
+            None,
+            i64::MAX,
+        )?;
+        self.retire_provider_release(
+            &original.source.conversation_id,
+            &original.source.session_id,
+            format!("sip:{}", original.record),
+        )?;
         if !original.source.is_private_candidate() {
             self.forget_session_ready(&original.connection, signal.runtime_connection_id(), 1);
             self.session_media()?.retired(

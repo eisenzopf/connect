@@ -5,13 +5,14 @@ mod authority;
 mod bindings;
 mod execution;
 mod issuance;
+pub(crate) mod journal;
 mod native;
 mod native_resources;
 mod provider;
-mod rows;
+pub(crate) mod rows;
 mod secret;
 use super::{authority as tasks, storage};
-use crate::{identity::actor_from_connection_at, Actor, Store};
+use crate::{Actor, Store};
 use connect_protocol::{
     tasks::{InvocationBinding, InvocationGrant, TaskRecord, TaskRequest},
     Error, Result,
@@ -59,10 +60,12 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         let timestamp = crate::now();
-        let actor = actor_from_connection_at(&tx, credential_id, timestamp)?;
+        let actor = authority::admitted(&tx, credential_id, timestamp)?.0;
         actor.require("task_grant")?;
         let task = tasks::task(&tx, &actor, task_id)?;
         tasks::continuation(&tx, &task, timestamp, false)?;
+        let needs_binding =
+            journal::index(&tx).is_some() && bindings::lookup(&tx, binding)?.is_none();
         bindings::register(
             &tx,
             &actor,
@@ -71,6 +74,18 @@ impl Store {
             timestamp,
             self.limits.operation_receipts,
         )?;
+        if needs_binding {
+            let tx = crate::artifacts::Transaction::new(self, tx);
+            journal::stage(
+                self,
+                &tx,
+                &actor,
+                &task.record,
+                timestamp,
+                journal::Change::Bind(binding.clone()),
+            )?;
+            return tx.commit();
+        }
         tx.commit().map_err(|_| Error::storage())
     }
     /// Current non-secret ceiling for tool discovery. A previously authenticated
@@ -87,7 +102,7 @@ impl Store {
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
             || {
                 let c = self.connection()?;
-                let actor = actor_from_connection_at(&c, credential_id, crate::now())?;
+                let actor = authority::admitted(&c, credential_id, crate::now())?.0;
                 actor.require("task_grant")?;
                 let row = rows::get(&c, grant_id)?;
                 let task = tasks::task(&c, &actor, &row.grant.task_id)?;
@@ -102,10 +117,25 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
-        let actor = actor_from_connection_at(&tx, credential_id, crate::now())?;
+        let actor = authority::admitted(&tx, credential_id, crate::now())?.0;
         actor.require("task_grant")?;
         let row = rows::get(&tx, grant_id)?;
-        tasks::task(&tx, &actor, &row.grant.task_id)?;
+        let task = tasks::task(&tx, &actor, &row.grant.task_id)?;
+        if row.grant.revoked {
+            return Ok(());
+        }
+        if journal::index(&tx).is_some() {
+            let tx = crate::artifacts::Transaction::new(self, tx);
+            journal::stage(
+                self,
+                &tx,
+                &actor,
+                &task.record,
+                crate::now(),
+                journal::Change::Revoke(grant_id.into()),
+            )?;
+            return tx.commit();
+        }
         tx.execute("UPDATE task_grants SET revoked=1 WHERE id=?1", [grant_id])
             .map_err(|_| Error::storage())?;
         tx.commit().map_err(|_| Error::storage())
@@ -127,7 +157,7 @@ fn revalidate(
     if installation_id(c)? != invocation.installation_id {
         return Err(Error::forbidden());
     }
-    let row = rows::get(c, &invocation.grant_id)?;
+    let row = rows::for_invocation(c, &invocation.grant_id)?;
     if row.grant.task_id != invocation.task_id {
         return Err(Error::forbidden());
     }
@@ -140,25 +170,39 @@ fn current(
     binding: &InvocationBinding,
     timestamp: i64,
 ) -> Result<(Actor, TaskRecord)> {
+    let (actor, task, _) = current_with_origin(c, row, binding, timestamp)?;
+    Ok((actor, task))
+}
+fn current_with_origin(
+    c: &Connection,
+    row: &rows::GrantRow,
+    binding: &InvocationBinding,
+    timestamp: i64,
+) -> Result<(
+    Actor,
+    TaskRecord,
+    Option<crate::EnrollmentCredentialBinding>,
+)> {
     if row.grant.revoked || row.grant.expires_at <= timestamp || &row.grant.binding != binding {
         return Err(Error::forbidden());
     }
     let task = storage::load(c, &row.grant.task_id)?;
+    tasks::owner_epoch(c, &task)?;
     tasks::continuation(c, &task, timestamp, false)?;
-    bindings::check(c, &task.record, binding, timestamp)?;
-    let mut actor = authority::subset(
+    let (mut actor, enrollment) = authority::subset(
         c,
         &row.credential_id,
         &task.record,
         &row.grant.operations,
         timestamp,
     )?;
+    bindings::check_with_issuer(c, &task.record, binding, timestamp, Some(&actor))?;
     actor.expires_at = actor.expires_at.min(row.grant.expires_at);
     crate::conversations::authorized_conversation(c, &actor, &task.record.conversation_id)?;
     if authority::intent(&row.definition(), &row.credential_id, &task.record)? != row.digest {
         return Err(Error::forbidden());
     }
-    Ok((actor, task.record))
+    Ok((actor, task.record, enrollment))
 }
 /// Reconstruct authority only from the committed effect's protected grant row.
 pub(super) fn effect_deadline(
@@ -167,7 +211,7 @@ pub(super) fn effect_deadline(
     request: &TaskRequest,
     timestamp: i64,
 ) -> Result<i64> {
-    let row = rows::get(c, grant_id)?;
+    let row = rows::for_invocation(c, grant_id)?;
     let invocation = TaskInvocation {
         grant_id: grant_id.into(),
         task_id: row.grant.task_id.clone(),
@@ -185,7 +229,7 @@ pub(super) fn effect_context_authority(
     grant_id: &str,
     timestamp: i64,
 ) -> Result<(Actor, TaskRecord)> {
-    let row = rows::get(c, grant_id)?;
+    let row = rows::for_invocation(c, grant_id)?;
     let (actor, mut task) = current(c, &row, &row.grant.binding, timestamp)?;
     task.scope
         .operations

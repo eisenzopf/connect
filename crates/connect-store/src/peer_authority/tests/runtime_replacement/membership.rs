@@ -584,6 +584,181 @@ fn connection_end_survives_its_own_grace_deadline_and_still_fences_changed_autho
 }
 
 #[test]
+fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql() {
+    use connect_protocol::transitions::{OperationRecord, OperationState};
+    use std::cell::Cell;
+    thread_local! { static SQL: Cell<usize> = const { Cell::new(0) }; }
+    let (f, original) = unloaded();
+    let cid = &original.conversation;
+    let earlier_expiry = crate::now() + 180;
+    let earlier = f
+        .store
+        .issue(
+            &f.identity,
+            Scope {
+                operations: vec!["close".into(), "operation.get".into()],
+                recipients: vec!["*".into()],
+            },
+            earlier_expiry,
+        )
+        .unwrap();
+    f.identity_fixture_writer(&f.identity)
+        .execute(
+            "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
+            [&earlier.id],
+        )
+        .unwrap();
+    // This fixture reserves principal two for the caller.
+    let first = f.store.create_identity("initial").unwrap().id;
+    let _writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[&first, &f.identity, &original.retained_owner],
+    );
+    f.store.load_runtime_memberships().unwrap();
+    f.store
+        .publish_runtime_roster(roster(&f, &original, 1))
+        .unwrap();
+    let issue = |scope| {
+        f.store
+            .issue(&f.identity, scope, crate::now() + 600)
+            .unwrap()
+    };
+    let reader = issue(Scope::operator());
+    let limited = issue(Scope::collaboration(vec![]));
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    let directory = f.store.runtime_session_directory(cid).unwrap();
+    let at = crate::now();
+    let closed = crate::RuntimeConversationClose::Closed {
+        sequence: 4,
+        revision: directory.revision + 1,
+        event: connect_protocol::events::ConversationClosed {
+            conversation_id: cid.clone(),
+            reason_code: 200,
+            reason: "released".into(),
+            closed_at: at,
+        },
+    };
+    let media: Arc<dyn crate::RuntimeSessionMedia> =
+        Arc::new(Observed(ended_roster(&f, &original).session, Some(closed)));
+    f.store
+        .install_runtime_media(Arc::downgrade(&media))
+        .unwrap();
+    let expected =
+        crate::conversation_control::view(&f.store.connection().unwrap(), &admin, cid).unwrap();
+    assert!(expected.closed);
+    assert_eq!(expected.participants.len(), 2);
+    let record = OperationRecord {
+        operation_id: "close-status".into(),
+        record_id: "original-close".into(),
+        command_type: "close".into(),
+        conversation_id: Some(cid.clone()),
+        session_id: None,
+        connection_id: None,
+        expected_revision: None,
+        subscription_record_id: None,
+        state: OperationState::Completed,
+        revision: 0,
+        expires_at: None,
+        created_at: at,
+        updated_at: at,
+        cancel_requested: false,
+        result: None,
+        problem: None,
+        effects: Vec::new(),
+        causal_event_ids: Vec::new(),
+        events_omitted: 0,
+    };
+    let claim = PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: record.operation_id.clone(),
+        },
+        conversation_id: Some(cid.clone()),
+        session_id: None,
+        connection_id: None,
+    };
+    let mut request = f.request.clone();
+    request.command = PeerCommand::Operation(claim.clone());
+    // Keep the primary connection occupied throughout both admissions and
+    // projections. A resident request must never queue behind its writer.
+    let mut occupied = f.store.connection().unwrap();
+    occupied.trace(Some(|_| SQL.set(SQL.get() + 1)));
+    SQL.set(0);
+    let (_, token) = f.store.admit_http_credential(&reader.token).unwrap();
+    let (_, limited_token) = f.store.admit_http_credential(&limited.token).unwrap();
+    let token = token.unwrap();
+    let limited_token = limited_token.unwrap();
+    let signed = f
+        .store
+        .admit_runtime_session_status(&request, &f.identity, &record, &wait())
+        .unwrap();
+    let get = |id: &str,
+               peer: Option<&crate::PeerAuthorityGuard>,
+               bearer: Option<&crate::RuntimeHttpCredential>| {
+        f.store
+            .runtime_close_status(id, &claim, &record.operation_id, cid, peer, bearer)
+    };
+    {
+        for _ in 0..2 {
+            for (proof, view) in [
+                get(&f.user, Some(&signed), None).unwrap(),
+                get(&reader.id, None, Some(&token)).unwrap(),
+            ] {
+                assert_eq!(proof.generation, directory.generation);
+                assert_eq!(proof.member.membership_epoch, original.epoch);
+                assert_eq!(view, expected);
+            }
+        }
+        assert!(get(&limited.id, None, Some(&limited_token)).is_err());
+        assert!(get(&reader.id, Some(&signed), Some(&token)).is_err());
+        assert!(f
+            .store
+            .runtime_close_status(&reader.id, &claim, "other", cid, None, Some(&token))
+            .is_err());
+    }
+    let mut refresh = request.clone();
+    refresh.credentials.insert(0, earlier.id.clone());
+    {
+        let renewed = f
+            .store
+            .admit_runtime_session_status(&refresh, &f.identity, &record, &wait())
+            .unwrap();
+        let (held, view) = get(&f.user, Some(&renewed), None).unwrap();
+        assert_eq!(view, expected);
+        assert_eq!(renewed.expires_at(), earlier_expiry);
+        assert!(!held.actor.permits("connection.replace"));
+        assert!(signed.metadata.actor.permits("connection.replace"));
+    }
+    let mut crossed = request.clone();
+    crossed.device.platform = "crossed".into();
+    assert!(f
+        .store
+        .admit_runtime_session_status(&crossed, &f.identity, &record, &wait())
+        .is_err());
+    assert_eq!(SQL.get(), 0);
+    drop(signed);
+    occupied.trace(None);
+    drop(occupied);
+    f.store.revoke(&admin, &earlier.id).unwrap();
+    assert!(f
+        .store
+        .admit_runtime_session_status(&refresh, &f.identity, &record, &wait())
+        .is_err());
+    assert!(f
+        .store
+        .admit_runtime_session_status(&request, &f.identity, &record, &wait())
+        .is_ok());
+    f.store.revoke(&admin, &reader.id).unwrap();
+    f.store
+        .connection()
+        .unwrap()
+        .trace(Some(|_| SQL.set(SQL.get() + 1)));
+    SQL.set(0);
+    assert!(get(&reader.id, None, Some(&token)).is_err());
+    assert_eq!(SQL.get(), 0);
+    f.store.connection().unwrap().trace(None);
+}
+
+#[test]
 fn signed_close_releases_the_only_writer_before_join_and_honors_revocation() {
     let (f, original) = setup();
     f.store

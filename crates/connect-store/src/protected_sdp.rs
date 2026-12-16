@@ -1,5 +1,5 @@
-//! Immutable private descriptions. The SQLite reference is a keyed digest of
-//! the exact scoped bytes. Detached ciphertext or its name never grants IO.
+//! Immutable private descriptions. Legacy parent fields are commitments.
+//! Their private journal proofs bind each one to an exact scoped object.
 use crate::Store;
 use connect_durable::IdCodec;
 use connect_protocol::{
@@ -19,8 +19,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(crate) mod capture;
 pub(crate) mod ice;
 mod inventory;
+pub(crate) mod journal;
+pub(crate) mod parent;
+pub(crate) mod policy;
 pub(crate) mod replacement;
 #[cfg(test)]
 mod tests;
@@ -36,6 +40,9 @@ enum Storage {
 }
 
 pub(crate) struct Vault {
+    pub(crate) ice: journal::Index,
+    pub(crate) preparations: crate::connection_control::preparation::Index,
+    parents: parent::Index,
     storage: Storage,
     refs: hmac::Key,
     cipher: aead::LessSafeKey,
@@ -174,12 +181,53 @@ impl Vault {
         let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &ids.sdp_material(b"cipher"))
             .map_err(io)?;
         Ok(Self {
+            ice: journal::Index::default(),
+            preparations: Default::default(),
+            parents: parent::Index::default(),
             storage,
             refs,
             cipher: aead::LessSafeKey::new(key),
         })
     }
 
+    pub(crate) fn custody_tag(&self, bytes: &[u8]) -> Result<[u8; 32]> {
+        hmac::sign(&self.refs, bytes)
+            .as_ref()
+            .try_into()
+            .map_err(io)
+    }
+    pub(crate) fn parents(&self) -> &parent::Index {
+        &self.parents
+    }
+    /// Provider control references are private even when the authenticated
+    /// journal decision also carries addressed public projections.
+    pub(crate) fn seal_provider(&self, mut body: Vec<u8>) -> Result<Vec<u8>> {
+        let mut nonce = [0; NONCE];
+        SystemRandom::new().fill(&mut nonce).map_err(io)?;
+        self.cipher
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(b"provider-effect/v1"),
+                &mut body,
+            )
+            .map_err(io)?;
+        body.extend_from_slice(&nonce);
+        Ok(body)
+    }
+    pub(crate) fn open_provider<'a>(&self, bytes: &'a mut [u8]) -> Result<&'a [u8]> {
+        if bytes.len() <= NONCE + TAG {
+            return Err(Error::storage());
+        }
+        let (body, nonce) = bytes.split_at_mut(bytes.len() - NONCE);
+        self.cipher
+            .open_in_place(
+                aead::Nonce::try_assume_unique_for_key(nonce).map_err(io)?,
+                aead::Aad::from(b"provider-effect/v1"),
+                body,
+            )
+            .map(|plain| &*plain)
+            .map_err(io)
+    }
     fn reference(&self, scope: &Value, bytes: &[u8]) -> Result<String> {
         let mut mac = hmac::Context::with_key(&self.refs);
         mac.update(&serde_jcs::to_vec(scope).map_err(io)?);
@@ -262,7 +310,11 @@ pub(crate) fn stored_offer(c: &Connection, owner: &str, offer: &OfferIntent) -> 
             &offer.session_id,
             &offer.connection_id,
         );
-        *slot = Value::String(vault(c)?.stage(&scope, slot.as_str().ok_or_else(Error::storage)?)?);
+        let objects = vault(c)?;
+        *slot = Value::String(
+            parent::Object::stage(&objects, &scope, slot.as_str().ok_or_else(Error::storage)?)?
+                .commitment,
+        );
     }
     Ok(payload)
 }
@@ -276,7 +328,13 @@ pub(crate) fn restore_offer(c: &Connection, owner: &str, offer: &mut OfferIntent
             &offer.session_id,
             &offer.connection_id,
         );
-        *slot = Value::String(vault(c)?.read(&scope, slot.as_str().ok_or_else(Error::storage)?)?);
+        let objects = vault(c)?;
+        *slot = Value::String(
+            objects
+                .parents
+                .read(&objects, &scope, slot.as_str().ok_or_else(Error::storage)?)?
+                .0,
+        );
     }
     Ok(())
 }

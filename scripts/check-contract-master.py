@@ -152,9 +152,9 @@ def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:76','OwnedReads::receipts'),
            (SERVICE+'lib.rs:1187','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
-           (STORE+'recipient_receipts.rs:138','recipient_receipts::page')]),
+           (STORE+'recipient_receipts.rs:153','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
-           (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:177','execute_provisioning_with_authority')]),
+           (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:190','execute_provisioning_with_authority')]),
        'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:694','request')]),
        'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:319','InvitationStream::next')]),
        'InvitationStream.next':('notice',[(SDK+'invitations.rs:262','receive')]),
@@ -175,8 +175,8 @@ AGGREGATE_BINDINGS={
     'sdk/typescript/src/node_sessions.ts:194':'codecReconciliation(',
     'sdk/typescript/src/browser_sdk.ts:3229':'codecReconciliation(',
     SDK+'operation.rs:182':'session_codec_reconcile:',
-    'sdk/python/connect_sdk/client.py:357':'session_codec_reconcile:',
-    'sdk/typescript/src/node_sdk.ts:837':'session_codec_reconcile:',
+    'sdk/python/connect_sdk/client.py:358':'session_codec_reconcile:',
+    'sdk/typescript/src/node_sdk.ts:839':'session_codec_reconcile:',
     'sdk/typescript/src/browser_sdk.ts:846':'session_codec_reconcile:',
     SERVICE+'canonical_session_codecs/aggregate.rs:369':'fn record(',
     SERVICE+'canonical_session_codecs/aggregate/journal.rs:402':'fn cancel(',
@@ -202,6 +202,13 @@ def contract_paths():
     return frozenset(subprocess.check_output(['git','ls-files','contracts'],cwd=ROOT,text=True).splitlines())
 
 
+@lru_cache(None)
+def contract_fields():
+    data=json.loads(re.search(r'<script type="application/json" id="map">(.*?)</script>',
+                              (DOC/'session-runtime-transactions.html').read_text(),re.S)[1])
+    return runpy.run_path(str(ROOT/'scripts/check-contract-fields.py'))['fields'](data)
+
+
 def graph():
     audit=read(DOC/'connect-runtime-contract-audit.json')
     routes=read(DOC/'connect-sdk-routes.json')
@@ -210,7 +217,9 @@ def graph():
     ledger=read(DOC/'connect-orchestration-state-machine-plan.json')
     mapping=json.loads(re.search(r'<script type="application/json" id="map">(.*?)</script>',
                         (DOC/'session-runtime-transactions.html').read_text(),re.S)[1])
-    runpy.run_path(str(ROOT/'scripts/check-session-runtime-transactions.py'))['verify'](mapping)
+    transactions=runpy.run_path(str(ROOT/'scripts/check-session-runtime-transactions.py'))
+    transactions['verify'](mapping)
+    wire_fields=transactions['wire_fields'](mapping['wire'])
     chart=read('orchestration/connect.yaml')
     tx=audit['transactions']
     methods={m['id']:m for m in master['methods']}
@@ -290,11 +299,11 @@ def graph():
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref']])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:952','sdk/typescript/src/sdk_helper.ts:110']),
-        ('Python managed',['sdk/python/connect_sdk/client.py:636','sdk/python/connect_sdk/_sdk_helper.py:143']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:954','sdk/typescript/src/sdk_helper.ts:110']),
+        ('Python managed',['sdk/python/connect_sdk/client.py:637','sdk/python/connect_sdk/_sdk_helper.py:143']),
         ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:137',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:311',SDK+'helper.rs:260']),
         ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2214','sdk/typescript/src/browser_sdk.ts:2239','sdk/typescript/src/browser_sdk.ts:1235']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:673','sdk/typescript/src/browser_sdk.ts:3833']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:674','sdk/typescript/src/browser_sdk.ts:3833']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -313,9 +322,10 @@ def graph():
         bound,flows=wire_links(verb)
         flows+= [family[k['id'].split('/')[0].removeprefix('ORCH-')] for k in w['chart'] if k['id'] not in retired]
         refs=evidence([i for group in ('sdk','browser_sdk','service','server') for i in w.get(group,[])])
+        fields, assertions=wire_fields[verb]
         add('UCTP/'+verb,'Wire',verb,'contracts/schemas/uctp-envelope-2.schema.json#/properties/type/enum',
             bound,flows,'Open' if w['gaps'] else ('Source' if bound else 'Boundary'),
-            w['direction']+'. '+w['notes']+' '+' '.join(w['gaps']),refs)
+            w['direction']+'. '+(w['notes']+' '+' '.join(w['gaps'])).rstrip()+'\n'+fields,refs+assertions)
     for row,number in zip(chart['transitions'],mapping['ruleLines'],strict=True):
         flow=family[row['family'].removeprefix('ORCH-')]
         match=[key for verb,key in by_wire.items() if row['on']==verb or row['on'].startswith(verb+':')]
@@ -355,9 +365,9 @@ def graph():
     aux=supplemental()
     aux.update({
         'Stream.send_data':('message',[(SDK+'data.rs:170','Client::request'),
-            (STORE+'transitions/native_streams/data.rs:7','data::accept')]),
+            (STORE+'transitions/native_streams/data.rs:69','data::accept')]),
         'Stream.receive_data':('notice',[(SDK+'worker/data.rs:357','receive_data')]),
-        'Client.connect':('transport',[(CLIENT+'canonical.rs:184','CanonicalClient::open')]),
+        'Client.connect':('transport',[(CLIENT+'canonical.rs:185','CanonicalClient::open')]),
         'Client.connect_configured':('transport',[(SDK[:-1]+'.rs:152','Client::connect')]),
         'Client.restore':('read',[(SDK+'operation.rs:249','OperationReference::parse')])
     })
@@ -447,7 +457,7 @@ def graph():
             bound,flows,state=[],[],'Local'
         elif name=='__aenter__':
             note='Python context-manager entry has no independent wire command.'
-            refs=['sdk/python/connect_sdk/client.py:691']
+            refs=['sdk/python/connect_sdk/client.py:692']
             bound,flows,state=[],[],'Local'
         else:
             note='No verified counterpart in the Rust handle index.'
@@ -459,7 +469,7 @@ def graph():
         add('ICE/'+name,'SDK variant',name+'.restartIce',FROZEN+'#/webrtc_ice_restart',[],['repair'],'Boundary',
             'Browser adapter signals a restart. Historical result decoding in other bindings does not grant restart capability.',
             ['sdk/typescript/src/'+ref,'sdk/typescript/src/browser_webrtc_signaling.ts:252',
-             STORE+'transitions/native_streams/ice.rs:53',STORE+'transitions/native_streams/ice.rs:285'])
+             STORE+'transitions/native_streams/ice.rs:43',STORE+'transitions/native_streams/ice.rs:592'])
     # Two public inputs share the same operation kind and wire command.
     variants=routes['session.invite']['variants']
     require(set(variants)=={'open','extend'} and master['methods'][6]['id']=='session.invite'
@@ -469,6 +479,44 @@ def graph():
     for name,item in variants.items():
         add('Invite/'+name,'SDK variant',item['title'],FROZEN+'#'+item['source'],
             ['session.invite'],['invite'],'Source',item['description'])
+    # Target preparation is an adapter exchange, never another frozen SDK method.
+    # Bind every supported profile to the actual producer and the selected phase.
+    prep_path='docs/developer/connect-preparation-bindings.json'
+    profiles=read(prep_path)
+    names=['private-audio','handoff-preparation','replacement-preparation','replacement-media',
+           'replacement-ready','replacement-public-video-ready','replacement-public-video-bridge-ready']
+    require([v['profile'] for v in profiles]==['connect-'+v+'-v1' for v in names],
+            'Review the exact preparation variants in contract order')
+    def bind(pair):
+        path, symbol=pair
+        found=[n for n,line in enumerate(lines(path),1) if symbol in line]
+        require(len(found)==1 and symbol, 'Review preparation binding '+path+' '+symbol)
+        return path+':'+str(found[0])
+    rules={r['id'] for r in chart['transitions']}-retired_rules()
+    ordinary=''.join(lines(SDK+'connections.rs'))
+    for field in ('private_consultation','handoff_preparation','replacement_preparation'):
+        require('"'+field+'"' in ordinary, 'Typed offer must refuse '+field)
+    for n,profile in enumerate(profiles):
+        name=profile['profile']
+        refs=[bind(entry) for entry in profile['entries']]
+        server=bind(profile['server'])
+        checks=[bind(check) for check in profile['checks']]
+        expected=['session.consult','session.handoff']+['connection.replace']*5
+        phases=['ORCH-CONSULT/consult.prepared','ORCH-CONNECTION-PREPARE/target-owned-preparation']
+        phases+=['ORCH-REPLACE/prepare']*2+['ORCH-REPLACE/request-publish']*3
+        require(profile['owner']==expected[n] and profile['selector']==phases[n] and phases[n] in rules
+                and len(set(refs))==[1,3,3,3,4,1,1][n] and checks, 'Crossed preparation phase '+name)
+        require(all(ref.startswith(('crates/connect-client/','sdk/typescript/src/browser_')) for ref in refs)
+                and server.startswith(('crates/connect-service/','crates/connect-store/')), 'Preparation must name a client and a receiver')
+        require(('crates/connect-client/' in ' '.join(refs))==(n<5)
+                and ('sdk/typescript/' in ' '.join(refs))==(n>0), 'Wrong preparation transport '+name)
+        producer=profile['entries'][0][0]
+        if n==1: producer=CLIENT+'canonical/private_audio.rs'
+        require(name in '\\n'.join(lines(producer)), 'Missing preparation producer '+name)
+        add('Prepare/'+name,'SDK variant',name,prep_path+'#/'+str(n),
+            [profile['owner'],'connection.offer'],[wires[profile['owner']]['flow'],'offer'],
+            'Boundary',profile['description']+' Ordinary offer extensions cannot select this profile. '+profile['selector'],
+            [*refs,server,*checks])
     # Frozen SDK specification properties. Link the review scope without
     # claiming that a referenced function enforces every field in an object.
     topics={'conversation_close':['conversation.close'],'message_history':['message.history'],
@@ -512,7 +560,7 @@ def graph():
                 refs=['sdk/typescript/src/browser_sdk.ts:3858']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
-                refs=[SDK+'operation.rs:249',SDK+'operation.rs:562',SDK+'decisions.rs:56']
+                refs=[SDK+'operation.rs:249',SDK+'operation.rs:547',SDK+'decisions.rs:56']
             elif group=='rules':
                 dest=rows.get('Rust/'+policy.get(k,''))
                 if dest:
@@ -677,13 +725,13 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:777',['invite','reply','change','handoff','consult','decision']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:833',['invite','reply','change','handoff','consult']),
-        ('durable_operations',DURABLE+'operations.rs:659',['offer','control','select','replace']),
-        ('durable_operation_outcomes',DURABLE+'operations.rs:321',['offer','control','select','replace']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:933',['invite','reply','change','handoff','consult','decision']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:991',['invite','reply','change','handoff','consult']),
+        ('durable_operations',DURABLE+'operations.rs:649',['offer','control','select','replace']),
+        ('durable_operation_outcomes',DURABLE+'operations.rs:311',['offer','control','select','replace']),
         ('durable_external_effects',DURABLE+'external_effects.rs:231',['offer','control','select','replace']),
         ('journal',STORE+'journal_append.rs:73',['member','room','message','handoff','consult','offer','control','select','replace']),
-        ('journal',STORE+'transitions/rows.rs:591',['decision'])]:
+        ('journal',STORE+'transitions/rows.rs:711',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else
                                      ['connection.end'] if t=='journal' and 'append.rs' in ref else []))
@@ -695,9 +743,14 @@ def graph():
         add('SQL/'+name,'SQL table',name,source,bound,flows,'Scope' if bound else 'Boundary',
             label+' · '+(', '.join(sorted(verbs[name])) or 'No literal in the indexed evidence')+
             '. Candidate SQL sites only. A branch or shared helper can mention unrelated tables. Absence cannot prove disuse.',sorted(sites))
+    for key, field in contract_fields().items():
+        add(key,field['kind'],field['title'],field['source'],field['methods'],field['flows'],
+            field['status'],field['note'],field['refs'])
+    pinned.update(['sdk/tests/codec_reconciliation.json','sdk/tests/saved_continuations.json',
+                   'sdk/tests/reference_cases.json','contracts/application-http-dispatch.json'])
     findings=DOC/'connect-contract-gaps.json'
     gaps=read(findings)
-    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-002','ALIGN-003','ALIGN-005','ALIGN-006','ALIGN-007','ALIGN-009','ALIGN-010','ALIGN-014','ALIGN-016','ALIGN-017','ALIGN-031','ALIGN-032','ALIGN-033','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-042','ALIGN-043','ALIGN-044','ALIGN-045','ALIGN-046','ALIGN-047','ALIGN-048','ALIGN-053'},
+    require({g['id'] for g in gaps if g.get('source_corrected')}=={'ALIGN-001','ALIGN-002','ALIGN-003','ALIGN-004','ALIGN-005','ALIGN-006','ALIGN-007','ALIGN-008','ALIGN-009','ALIGN-010','ALIGN-013','ALIGN-014','ALIGN-015','ALIGN-016','ALIGN-017','ALIGN-018','ALIGN-021','ALIGN-022','ALIGN-023','ALIGN-024','ALIGN-025','ALIGN-026','ALIGN-028','ALIGN-030','ALIGN-031','ALIGN-032','ALIGN-033','ALIGN-035','ALIGN-036','ALIGN-038','ALIGN-039','ALIGN-040','ALIGN-042','ALIGN-043','ALIGN-044','ALIGN-045','ALIGN-046','ALIGN-047','ALIGN-048','ALIGN-049','ALIGN-050','ALIGN-052','ALIGN-053'},
             'Review finding dispositions and their evidence')
     for n,g in enumerate(gaps):
         require(g['id']==f'ALIGN-{n+1:03d}', 'Keep finding IDs stable')
@@ -712,7 +765,30 @@ def graph():
     return audit,rows,pinned,mapping
 
 
+def verify_webrtc_offers(rows):
+    # Both phases share a class, source file and YAML selector. The method
+    # which emits the marker distinguishes allocation from the media offer.
+    path='sdk/typescript/src/browser_webrtc_replacement.ts'
+    source=lines(path)
+    for phase in ('preparation','media'):
+        name='connect-replacement-'+phase+'-v1'
+        refs=rows['Prepare/'+name]['refs']
+        sites=[int(ref.rsplit(':',1)[1]) for ref in refs if ref.startswith(path+':')]
+        require(len(sites)==1, 'Missing WebRTC producer '+name)
+        start=sites[0]-1
+        end=next((n for n in range(start+1,len(source)) if source[n]=='    }'),None)
+        require(end is not None and re.match(r'^    (?:async )?\w+\(',source[start])
+                and any('profile: "'+name+'"' in line for line in source[start+1:end]),
+                'Crossed WebRTC producer '+name)
+
+
 def verify(rows):
+    verify_webrtc_offers(rows)
+    expected=contract_fields()
+    actual={key:value for key,value in rows.items() if value['kind']=='Contract field' or key.startswith('Field/')}
+    require(actual.keys()==expected.keys(),'Incomplete contract field or variant inventory')
+    for key, field in expected.items():
+        require(actual[key]==field,'Changed pointer, shape, consumer or counterexample '+key)
     sdk={row['id'][4:] for row in rows.values() if row['kind']=='SDK method'}
     flow={row['id'][3:] for row in rows.values() if row['kind']=='Transaction'}
     index=defaultdict(set)
@@ -813,7 +889,13 @@ def negative_checks(rows):
                        ('Decl/typescript/OperationKinds.message_send',{'methods':['message.read']}),
                        ('Decl/python/Session.codec_reconciliation',{'methods':['session.update']}),
                        ('Spec/session_codec_reconciliation/command',{'methods':['operation.reconcile']}),
-                       ('UCTP/session.end',None),('SDK/message.private',None)]:
+                       ('UCTP/session.end',None),('SDK/message.private',None),
+                       ('Prepare/connect-replacement-media-v1',{'refs':rows['Prepare/connect-replacement-preparation-v1']['refs']}),
+                       ('Field/SDK/session_codec_reconciliation/record_id',{'refs':[]}),
+                       ('Field/SDK/session_snapshot/intent',{'refs':[]}),
+                       ('Field/SDK/saved_reference/scope',{'methods':['session.accept']}),
+                       ('Field/openapi-application-http/components/schemas/Request_session_observations/properties/session_id',None),
+                       ('Field/openapi-application-http/components/schemas/ApplicationOutcome/oneOf/0',{'note':'wrong shape'})]:
         altered=rows.copy()
         if change is None:
             del altered[key]
@@ -824,7 +906,7 @@ def negative_checks(rows):
         except (ValueError,FileNotFoundError,KeyError):
             continue
         raise ValueError('Adversarial check accepted '+key)
-    print('Fifteen induced errors detected, including crossed operation descriptors and false aggregate coverage.')
+    print('Twenty-one induced errors detected, including crossed offer producers, lost codec fields and missing counterexamples.')
 
 
 def csv_table(rows):
@@ -1349,6 +1431,7 @@ def main():
     requirements=verify_actions(expected,rows,mapping,journal,paths)
     review['journal']=journal_costs(journal,audit,paths)
     if args.self_test:
+        runpy.run_path(str(ROOT/'scripts/check-contract-fields.py'))['counterchecks']()
         action_controls(expected,rows,mapping,journal)
         journal_controls(journal,audit)
         negative_checks(rows)

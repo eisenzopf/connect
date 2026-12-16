@@ -22,6 +22,8 @@ use std::{sync::Arc, time::Duration};
 mod callers;
 pub(crate) use callers::{Caller, Callers};
 mod delivery;
+#[cfg(test)]
+pub(crate) use delivery::invitation_frame;
 mod resolution;
 use resolution::Reply;
 

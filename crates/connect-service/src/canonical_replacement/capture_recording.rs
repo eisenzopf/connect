@@ -56,31 +56,18 @@ fn busy() -> Error {
     )
 }
 
-fn retry_delay(code: &str, video_cutover: bool, elapsed: Duration) -> Option<Duration> {
-    let millis = match code {
-        "authority-busy" if video_cutover && elapsed < Duration::from_millis(60) => 2,
-        "authority-busy" if video_cutover && elapsed < Duration::from_millis(250) => 8,
-        "authority-busy" | "storage-unavailable" => 20,
-        _ => return None,
-    };
-    Some(Duration::from_millis(millis))
-}
-
-/// The old video is already paused during public cutover. Retry transient
-/// admission promptly at first, then back off under sustained contention.
-/// Only immutable metadata belongs here. Every Store call has returned and
-/// released its guards before the next wait.
+/// Repeat only the captured receipt, after dropping every authority guard.
+/// The recorder retains ownership while awaiting an actual release or expiry.
 pub(super) async fn retry_captured_metadata<T, F, Fut>(
     stop: &CancellationToken,
     until: Instant,
-    video_cutover: bool,
+    mut events: crate::canonical_consultation::MovementWait<'_>,
     mut call: F,
 ) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T>>,
 {
-    let began = Instant::now();
     loop {
         if stop.is_cancelled() {
             return Err(Error::forbidden());
@@ -91,17 +78,21 @@ where
                 "Original replacement metadata cutoff elapsed",
             ));
         }
-        let error = match call().await {
+        events.arm()?;
+        let error = match events.turn(call()).await {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        let Some(delay) = retry_delay(&error.code, video_cutover, began.elapsed()) else {
+        if !matches!(
+            error.code.as_str(),
+            "authority-busy" | "storage-unavailable"
+        ) {
             return Err(error);
         };
         tokio::select! { biased;
             _ = stop.cancelled() => return Err(Error::forbidden()),
             _ = tokio::time::sleep_until(until) => return Err(error),
-            _ = tokio::time::sleep(delay) => {},
+            _ = events.changed(true) => {},
         }
     }
 }
@@ -170,7 +161,7 @@ impl Recorder {
     pub(super) async fn record<T, F, G>(
         self: &Arc<Self>,
         stop: &CancellationToken,
-        video_cutover: bool,
+        events: crate::canonical_consultation::MovementWait<'_>,
         body: F,
     ) -> Result<T>
     where
@@ -181,7 +172,7 @@ impl Recorder {
         self.record_until(
             stop,
             tokio::time::Instant::now() + Duration::from_secs(5),
-            video_cutover,
+            events,
             body,
         )
         .await
@@ -191,7 +182,7 @@ impl Recorder {
         self: &Arc<Self>,
         stop: &CancellationToken,
         until: tokio::time::Instant,
-        video_cutover: bool,
+        events: crate::canonical_consultation::MovementWait<'_>,
         mut body: F,
     ) -> Result<T>
     where
@@ -199,10 +190,10 @@ impl Recorder {
         F: FnMut() -> G,
         G: FnOnce() -> Result<T> + Send + 'static,
     {
-        // Waiting and retry sleep consume the same original five seconds.
+        // Acquisition and release waits consume the same original five seconds.
         // No SQL/file reader or successful permission is stored in this owner.
         let owner = self.acquire(stop, until).await?;
-        let result = retry_captured_metadata(stop, until, video_cutover, || {
+        let result = retry_captured_metadata(stop, until, events, || {
             store_call(owner.clone().call(body()))
         })
         .await;

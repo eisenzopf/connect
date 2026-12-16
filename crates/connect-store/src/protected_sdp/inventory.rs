@@ -9,25 +9,27 @@ pub(super) fn root(database: &Path) -> PathBuf {
     name.into()
 }
 
-fn inventory(c: &Connection, vault: Option<&Vault>) -> Result<BTreeSet<String>> {
+fn inventory(c: &Connection, vault: Option<&Vault>, install: bool) -> Result<BTreeSet<String>> {
     let mut refs = BTreeSet::new();
+    let (parents, publications) = parent::recover(c, vault)?;
+    parents.retained(&mut refs)?;
+    crate::connection_control::preparation::recover(c, vault, &parents, &mut refs, install)?;
     let mut offers = c
         .prepare(
-            "SELECT n.identity_id,m.operation_id,p.conversation_id,n.session_id,n.id,
-                json_extract(m.offer_json,'$.substrate_setup.sdp')
-         FROM connection_offers m
-         LEFT JOIN connections n ON n.id=m.connection_id
-         LEFT JOIN participants p ON p.participant_id=n.participant_id
-         WHERE json_type(m.offer_json,'$.substrate_setup.sdp') IS NOT NULL",
+            "SELECT connection_id, json_extract(offer_json,'$.substrate_setup.sdp')
+         FROM main.connection_offers WHERE json_type(offer_json,'$.substrate_setup.sdp') IS NOT NULL",
         )
         .map_err(io)?;
     let mut rows = offers.query([]).map_err(io)?;
     while let Some(row) = rows.next().map_err(io)? {
-        let field = |i: usize| row.get::<_, String>(i).map_err(io);
-        let scope = offer_scope(&field(0)?, &field(1)?, &field(2)?, &field(3)?, &field(4)?);
-        let reference = field(5)?;
-        vault.ok_or_else(Error::storage)?.read(&scope, &reference)?;
-        refs.insert(reference);
+        let connection: String = row.get(0).map_err(io)?;
+        let commitment: String = row.get(1).map_err(io)?;
+        let scope = publications
+            .replacement_scope(c, &parents, &connection, &commitment)?
+            .map(Ok)
+            .unwrap_or_else(|| publications.scope(c, &connection, &commitment))?;
+        let (_, name) = parents.read(vault.ok_or_else(Error::storage)?, &scope, &commitment)?;
+        refs.insert(name);
     }
 
     // Include refused preparations and wire rejections, even when the
@@ -70,49 +72,34 @@ fn inventory(c: &Connection, vault: Option<&Vault>) -> Result<BTreeSet<String>> 
             .pointer_mut("/offer/substrate_setup/sdp")
             .ok_or_else(Error::storage)?;
         let reference = slot.as_str().ok_or_else(Error::storage)?.to_owned();
-        *slot = Value::String(vault.ok_or_else(Error::storage)?.read(&scope, &reference)?);
+        let (plain, name) = parents.read(vault.ok_or_else(Error::storage)?, &scope, &reference)?;
+        *slot = Value::String(plain);
         if crate::transitions::digest(&value)?.0 != field(2)? {
             return Err(Error::storage());
         }
-        refs.insert(reference);
+        refs.insert(name);
     }
 
-    super::replacement::inventory(c, vault, &mut refs)?;
-    let mut ice = c.prepare(
-        "SELECT o.record_id,i.previous_local_answer,i.answer_sdp FROM operations o
-         LEFT JOIN native_webrtc_ice_operations i ON i.operation_record_id=o.record_id
-         WHERE o.command_type='connection.update' AND json_extract(o.intent_json,'$.payload.action')='ice-restart'",
-    ).map_err(io)?;
-    let mut rows = ice.query([]).map_err(io)?;
-    while let Some(row) = rows.next().map_err(io)? {
-        let record: String = row.get(0).map_err(io)?;
-        let e = super::ice::evidence(c, vault.ok_or_else(Error::storage)?, &record)?;
-        refs.insert(e.proposed_ref);
-        refs.insert(e.previous_ref);
-        for i in [1, 2] {
-            if let Some(reference) = row.get::<_, Option<String>>(i).map_err(io)? {
-                refs.insert(reference);
-            }
-        }
+    super::replacement::inventory(c, vault, &parents, &mut refs)?;
+    super::policy::inventory(c, vault, &parents, &mut refs)?;
+    if let Some(v) = vault {
+        parents.finish(v, &refs, install)?;
     }
-    let invalid:bool = c.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_webrtc_ice_state s
-         WHERE (s.ice_generation=0 AND NOT EXISTS(
-           SELECT 1 FROM native_admission_sources a JOIN connection_offers m
-           ON a.connection_id=m.connection_id AND a.operation_id=m.operation_id
-           WHERE a.operation_record_id=s.parent_record_id AND a.connection_id=s.connection_id
-           AND json_extract(m.offer_json,'$.substrate_setup.sdp')=s.remote_offer))
-         OR (s.ice_generation>0 AND NOT EXISTS(
-           SELECT 1 FROM native_webrtc_ice_operations i WHERE i.operation_record_id=s.last_record_id
-           AND i.parent_record_id=s.parent_record_id AND i.committed=1
-           AND i.expected_ice_generation+1=s.ice_generation AND i.proposed_remote_offer=s.remote_offer))
-         OR s.ice_generation!=(SELECT count(*) FROM native_webrtc_ice_operations i
-           WHERE i.parent_record_id=s.parent_record_id AND i.committed=1))
-         OR EXISTS(SELECT 1 FROM native_webrtc_ice_operations i JOIN operations o ON o.record_id=i.operation_record_id
-           WHERE o.command_type!='connection.update' OR json_extract(o.intent_json,'$.payload.action') IS NOT 'ice-restart'
-           OR (i.committed=1 AND o.state!='completed'))",[],|r|r.get(0)).map_err(io)?;
-    if invalid {
-        return Err(Error::storage());
+    super::journal::recover(c, vault, &mut refs, install)?;
+    // The active host folds these once during writer binding. Offline copies
+    // have no writer, so verify the encrypted provider streams here before
+    // publishing any object or accepting the restored installation.
+    if !install && c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='durable_journal_facts')",
+        [],|row|row.get::<_,bool>(0)).map_err(io)? {
+        use connect_durable::session_journal::{SUBJECT_PROVIDER_EFFECT,SUBJECT_RELEASE_CUSTODY};
+        let needed:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE subject_kind IN (?1,?2,?3))",
+           rusqlite::params![SUBJECT_PROVIDER_EFFECT,SUBJECT_RELEASE_CUSTODY,connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE],|row|row.get(0)).map_err(io)?;
+        if needed {
+            let v=vault.ok_or_else(Error::storage)?;
+            crate::transitions::provider_sessions::journal::recover(c,v)?;
+            crate::runtime_membership::releases::Index::recover(c,v)?;
+            crate::assistant_lifecycle::recover(c,v)?;
+        }
     }
     Ok(refs)
 }
@@ -125,7 +112,7 @@ impl Vault {
             Storage::Disk(root(store.path()))
         };
         let vault = Self::new(ids, storage)?;
-        let retained = inventory(c, Some(&vault))?;
+        let retained = inventory(c, Some(&vault), true)?;
         // Only at exclusive startup, after authenticating the complete set.
         // A staged object left by rollback or death is never a receipt.
         if let Storage::Disk(path) = &vault.storage {
@@ -159,7 +146,7 @@ impl Vault {
         let c = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(io)?;
         let destination = Storage::Disk(root(database));
-        for reference in inventory(&c, Some(self))? {
+        for reference in inventory(&c, Some(self), false)? {
             let bytes = self.storage.read(&reference)?;
             self.decrypt(&reference, &mut bytes.clone())?;
             destination.publish(&reference, bytes.clone())?;
@@ -191,7 +178,7 @@ impl Store {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(io)?;
-        let retained = inventory(&c, vault.as_ref())?;
+        let retained = inventory(&c, vault.as_ref(), false)?;
         let path = root(destination.unwrap_or(database));
         match fs::symlink_metadata(&path) {
             Ok(meta) => {

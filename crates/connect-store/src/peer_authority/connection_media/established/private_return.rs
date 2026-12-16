@@ -18,9 +18,9 @@ impl PrivateReturn {
             return Err(Error::forbidden());
         }
         c.query_row(
-            "SELECT n.applied_json IS NOT NULL FROM native_consultation_returns n
-             JOIN operations o ON o.record_id=n.operation_record_id
-             JOIN operation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id
+            "SELECT n.applied_json IS NOT NULL FROM issued_native_returns n
+             JOIN private_execution_operations o ON o.record_id=n.operation_record_id
+             JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id
              WHERE n.operation_record_id=?1 AND n.consultation_record_id=?2 AND n.runtime_epoch=?3
                AND n.attempt_id=?4 AND n.effect_id=?5 AND n.plan_digest=?6 AND n.started=1
                AND o.connection_id=?7 AND e.provider='native-consultation-return'
@@ -142,7 +142,7 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         let (attempt, effect, plan): (String, String, String) = c
             .query_row(
-                "SELECT attempt_id,effect_id,plan_digest FROM native_consultation_returns
+                "SELECT attempt_id,effect_id,plan_digest FROM issued_native_returns
              WHERE operation_record_id=?1 AND consultation_record_id=?2 AND runtime_epoch=?3
                AND original_digest=?4 AND started=1 AND applied_json IS NULL",
                 params![

@@ -101,6 +101,30 @@ fn translate(op: &Operation, identity: &str) -> Result<Request> {
 }
 
 impl Store {
+    pub(crate) fn session_decision_request(
+        r: &connect_protocol::session_decisions::Request,
+    ) -> Result<Request> {
+        r.validate()?;
+        let (reason_code, reason) = (r.reason_code, r.reason.clone());
+        let action = match r.decision {
+            Decision::Reject => Action::Reject {
+                reason_code,
+                reason,
+            },
+            Decision::Cancel => Action::Cancel {
+                reason_code,
+                reason,
+            },
+        };
+        Ok(Request {
+            operation_id: r.operation_id.clone(),
+            conversation_id: r.conversation_id.clone(),
+            session_id: r.session_id.clone(),
+            expected_revision: r.expected_revision,
+            by_participant: r.by_participant.clone(),
+            action,
+        })
+    }
     pub(crate) fn runtime_session_operation(
         &self,
         credential: &str,
@@ -108,33 +132,10 @@ impl Store {
     ) -> Option<Result<Outcome>> {
         let (request, implicit_issuer) = match op {
             Operation::SessionControl { request } => (request.clone(), None),
-            Operation::SessionDecision { request: r } => {
-                if let Err(e) = r.validate() {
-                    return Some(Err(e));
-                }
-                let (reason_code, reason) = (r.reason_code, r.reason.clone());
-                let action = match r.decision {
-                    Decision::Reject => Action::Reject {
-                        reason_code,
-                        reason,
-                    },
-                    Decision::Cancel => Action::Cancel {
-                        reason_code,
-                        reason,
-                    },
-                };
-                (
-                    Request {
-                        operation_id: r.operation_id.clone(),
-                        conversation_id: r.conversation_id.clone(),
-                        session_id: r.session_id.clone(),
-                        expected_revision: r.expected_revision,
-                        by_participant: r.by_participant.clone(),
-                        action,
-                    },
-                    None,
-                )
-            }
+            Operation::SessionDecision { request: r } => match Self::session_decision_request(r) {
+                Ok(request) => (request, None),
+                Err(e) => return Some(Err(e)),
+            },
             Operation::SessionInvite { .. }
             | Operation::SessionAccept { .. }
             | Operation::SessionReject { .. }

@@ -124,15 +124,19 @@ fn selected_initial_sip_pair_keeps_its_packet_epoch_when_its_receive_revision_is
     }
 }
 
-fn operations(f: &Fixture, actor: usize, names: &[&str]) {
-    let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
-    let writer = f.store.write_identity_authority(&identity).unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.execute(
-        "UPDATE credentials SET operations=?2 WHERE id=?1",
-        params![f.keys[actor], serde_json::to_string(names).unwrap()],
-    )
-    .unwrap();
+pub(super) fn operations(f: &Fixture, actor: usize, names: &[&str]) {
+    let id = &f.keys[actor];
+    let prior = f.store.revalidate(id).unwrap();
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    let operations: Vec<String> = names.iter().map(|s| (*s).into()).collect();
+    f.store
+        .set_credential_operations_for_test(&admin, &prior.identity_id, id, &operations)
+        .unwrap();
+    let current = f.store.revalidate(id).unwrap();
+    assert_eq!(current.identity_id, prior.identity_id);
+    assert_eq!(current.scope.operations, operations);
+    assert_eq!(current.scope.recipients, prior.scope.recipients);
+    assert_eq!(current.expires_at, prior.expires_at);
 }
 
 #[test]

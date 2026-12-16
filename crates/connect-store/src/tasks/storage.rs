@@ -23,6 +23,17 @@ pub(super) fn state_name(state: TaskState) -> Result<String> {
         .map_err(|_| Error::storage())
 }
 pub(super) fn load(c: &Connection, id: &str) -> Result<StoredTask> {
+    if let Some((record, credential_id, _)) = super::journal::task(c, id)? {
+        return Ok(StoredTask {
+            record,
+            credential_id,
+        });
+    }
+    let mut task = load_base(c, id)?;
+    crate::messages::journal::reply_record(c, &mut task.record)?;
+    Ok(task)
+}
+fn load_base(c: &Connection, id: &str) -> Result<StoredTask> {
     c.query_row(
         "SELECT id, owner_id, credential_id, conversation_id, scope_json, state,
                 revision, expires_at, initiating_event_id, created_at, updated_at, reason
@@ -116,6 +127,12 @@ pub(super) fn saved(
     id: &str,
     intent: &str,
 ) -> Result<Option<(String, TaskOutcome)>> {
+    if let Some(prior) = crate::messages::journal::reply_receipt(c, actor, id, intent)? {
+        return Ok(Some(prior));
+    }
+    if let Some(prior) = super::journal::prior(c, actor, id, Some(intent))? {
+        return Ok(Some(prior));
+    }
     let row: Option<(String, String, String)> = c
         .query_row(
             "SELECT task_id,digest,result_json FROM task_requests WHERE actor_id=?1 AND id=?2",
@@ -161,14 +178,25 @@ pub(super) fn save_outcome(
     outcome: &TaskOutcome,
     store: &Store,
 ) -> Result<()> {
-    let count: u64 = c
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if !super::budget::receipts(c, store.limits.operation_receipts, count, 1)? {
+    // Provider-originated replies still belong to the dispatch transaction.
+    if !matches!(outcome, TaskOutcome::ReplyAccepted { .. })
+        && super::journal::stage(
+            c,
+            actor,
+            id,
+            intent,
+            task_id,
+            outcome,
+            store,
+            match outcome {
+                TaskOutcome::Record(record) => Some(record.updated_at),
+                _ => None,
+            },
+        )?
+    {
+        return Ok(());
+    }
+    if !super::budget::receipts(c, store.limits.operation_receipts, 1)? {
         return Err(Error::new(
             "capacity-exceeded",
             "Task receipt capacity exceeded; no acceptance recorded",
