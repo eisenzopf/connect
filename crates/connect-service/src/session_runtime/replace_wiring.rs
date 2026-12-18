@@ -154,17 +154,14 @@ pub(crate) fn start_owner(
         journal: limits.journal_events,
         receipts: limits.operation_receipts,
     });
-    let sink = Arc::new(DurableBinding::new(
-        durable,
-        store.clone(),
-        tokio::runtime::Handle::current(),
-    ));
+    let runtime = tokio::runtime::Handle::current();
+    let sink = Arc::new(DurableBinding::new(durable, store.clone(), runtime.clone()));
     // Late effects (MediaReports) come back to the carriers once C1–C4
     // hand the reporter to their paths.
     let reports = Arc::new(LateReports::default());
     let media = Arc::new(UnwiredMedia);
     let fresh = Arc::new(StoreFreshAuthority(store));
-    let replace = ReplaceCarriers::new(sink, media, fresh, budgets);
+    let replace = ReplaceCarriers::new(sink, media, fresh, budgets, runtime);
     let _ = reports.0.set(Arc::downgrade(&replace));
     if let Err(error) = replace.rehold(rehold) {
         // Capacity that cannot be held again stays owed to its deadline;

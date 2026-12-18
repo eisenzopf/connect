@@ -282,6 +282,11 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     /// blocking pool, never on the media, notice or event call that
     /// returned them (host.rs: storage never blocks media).
     lane: OnceLock<tokio::sync::mpsc::UnboundedSender<(SlotRef, MediaEffect)>>,
+    /// The service runtime the durable lane, the cut send and finish
+    /// retries run on. Held from construction, so a media or rvoip thread
+    /// outside tokio still hands its effects to the lane: no durable write
+    /// ever runs on the thread that returned the effect.
+    runtime: tokio::runtime::Handle,
 }
 
 impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
@@ -290,6 +295,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         media: Arc<M>,
         fresh: Arc<dyn FreshAuthority>,
         budgets: Arc<dyn CapacityBudgets>,
+        runtime: tokio::runtime::Handle,
     ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
@@ -302,6 +308,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             budgets,
             leases: Mutex::new(LiveGenerations::default()),
             lane: OnceLock::new(),
+            runtime,
         })
     }
 
@@ -515,19 +522,14 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         }
     }
 
-    /// Hand durable effects to the durable lane, in order. Without a tokio
-    /// runtime (synchronous callers) they are written inline.
+    /// Hand durable effects to the durable lane, in order. Always the lane,
+    /// on the service runtime held since construction, whichever thread
+    /// calls (a media or rvoip thread outside tokio included): there is no
+    /// inline write.
     fn to_durable_lane(&self, slot: SlotRef, durable: Vec<MediaEffect>) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            for effect in durable {
-                let recorded = self.record_durable(&effect).is_ok();
-                self.recorded(slot, &effect, recorded);
-            }
-            return;
-        };
         let lane = self.lane.get_or_init(|| {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            handle.spawn(durable_lane(self.me.clone(), rx));
+            self.runtime.spawn(durable_lane(self.me.clone(), rx));
             tx
         });
         for effect in durable {
@@ -742,13 +744,10 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         }
     }
 
-    /// Start the retry of an owed finish. False when no runtime can run it.
+    /// Start the retry of an owed finish on the service runtime.
     fn retry_later(&self, original: OriginalId) -> bool {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return false;
-        };
         let me = self.me.clone();
-        handle.spawn(async move {
+        self.runtime.spawn(async move {
             let mut delay = FINISH_RETRY_FIRST;
             loop {
                 tokio::time::sleep(delay).await;
@@ -868,12 +867,9 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
                 }
             }
         };
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle) => {
-                handle.spawn_blocking(send);
-            }
-            Err(_) => send(),
-        }
+        // Off the calling thread always: the send re-checks authority and
+        // may write.
+        self.runtime.spawn_blocking(send);
     }
 
     fn durable(&self, _slot: SlotRef, effect: &Effect) -> DurableOutcome {
