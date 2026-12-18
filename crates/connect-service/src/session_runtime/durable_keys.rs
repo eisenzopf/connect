@@ -127,16 +127,22 @@ impl crate::Service {
 
 /// Provisioning at identity creation with no service running (installation
 /// set-up): opens connect-durable on the Store's file for this one write.
-/// Must not run while a server holds the installation.
+///
+/// A running server holds the installation's exclusive runtime ownership
+/// (and with it the one durable writer). This holds the ownership `store`
+/// opened itself, taken first and kept until the durable handle is closed,
+/// so it refuses with `installation-busy` while a server, in this process
+/// or another, holds the installation, and no server can start in between.
 pub fn provision_identity_durable_keys_offline(
     store: &Store,
     identity_id: &str,
 ) -> connect_protocol::Result<()> {
+    let held = store.hold_installation_offline()?;
     let durable = super::durable_open::open(store.path(), false)
         .map_err(|_| connect_protocol::Error::storage())?;
     // Callers may be inside a tokio runtime; the write runs on its own
     // thread with a current-thread runtime.
-    std::thread::scope(|scope| {
+    let provisioned = std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 let runtime = tokio::runtime::Builder::new_current_thread()
@@ -150,5 +156,52 @@ pub fn provision_identity_durable_keys_offline(
             })
             .join()
             .map_err(|_| connect_protocol::Error::storage())?
-    })
+    });
+    // The writer stops before the ownership is released.
+    durable.close();
+    drop(held);
+    provisioned
+}
+
+#[cfg(test)]
+mod offline_tests {
+    /// Validator 03 finding 3: offline provisioning opens a second durable
+    /// writer, so it must refuse while a server holds the installation, and
+    /// hold the installation itself while it writes.
+    #[test]
+    fn offline_provisioning_refuses_while_a_server_holds_the_installation() {
+        use connect_protocol::Limits;
+        use connect_store::{InstallationOwnership, Store};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.sqlite3");
+        let alice = {
+            let store = Store::initialize(&path, Limits::default()).unwrap();
+            store.create_identity("alice").unwrap().id
+        };
+        // A server holds the installation (what connect-server's
+        // installation binding acquires at start): a Store borrowing its
+        // ownership, and one that joined it in this process, are refused.
+        let server = InstallationOwnership::acquire(&path).unwrap();
+        let borrowed = Store::open_with_ownership(&path, Limits::default(), &server).unwrap();
+        let refused =
+            super::provision_identity_durable_keys_offline(&borrowed, &alice).unwrap_err();
+        assert_eq!(refused.code, "installation-busy");
+        let joined = Store::open(&path, Limits::default()).unwrap();
+        let refused = super::provision_identity_durable_keys_offline(&joined, &alice).unwrap_err();
+        assert_eq!(refused.code, "installation-busy");
+        assert_eq!(joined.identity_durable_keys(&alice).unwrap().keys, None);
+        drop((borrowed, joined, server));
+        // Counter: with no server, a Store that opened the installation
+        // itself provisions, and keeps it: no server can start meanwhile.
+        let store = Store::open(&path, Limits::default()).unwrap();
+        assert_eq!(
+            InstallationOwnership::acquire(&path).unwrap_err().code,
+            "installation-busy"
+        );
+        super::provision_identity_durable_keys_offline(&store, &alice).unwrap();
+        assert!(store.identity_durable_keys(&alice).unwrap().keys.is_some());
+        // Released once the Store is gone.
+        drop(store);
+        drop(InstallationOwnership::acquire(&path).unwrap());
+    }
 }
