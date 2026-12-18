@@ -60,8 +60,9 @@ fn owner() -> (Arc<SessionRuntime>, SlotRef, CancellationToken) {
         .project_attach(key(), c("rt-laptop"), alice, 1)
         .unwrap();
     owner.project_attach(key(), c("rt-bob"), bob, 1).unwrap();
-    owner.project_owner(c("rt-laptop"), "conn-laptop", "idn-alice", slot);
-    owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot);
+    owner.project_owner(c("rt-laptop"), "conn-laptop", "idn-alice", slot, "cnv");
+    owner.project_owner(c("rt-bob"), "conn-bob", "idn-bob", slot, "cnv");
+    owner.project_session_conversation(slot, "cnv", 7);
     (owner, slot, stop)
 }
 
@@ -100,7 +101,7 @@ async fn connections_the_owner_does_not_hold_are_refused() {
             1,
         )
         .unwrap();
-    owner.project_owner(c("rt-tablet"), "conn-tablet", "idn-alice", slot);
+    owner.project_owner(c("rt-tablet"), "conn-tablet", "idn-alice", slot, "cnv");
     for (source, retained) in [
         ("conn-unknown", "conn-bob"),
         ("conn-laptop", "conn-unknown"),
@@ -122,6 +123,27 @@ async fn connections_the_owner_does_not_hold_are_refused() {
         &command("conn-laptop", "conn-bob", None),
     )
     .unwrap_err();
+    assert_eq!(refused.code, "forbidden");
+    stop.cancel();
+}
+
+/// Validator 02 finding 2: the conversation a replace's durable record and
+/// journal entries are addressed to comes from the Session owner's
+/// projection, as the durable keys come from the binding. A request naming
+/// another conversation is refused; nothing is interned or looked up.
+#[tokio::test]
+async fn the_conversation_comes_from_the_owner_and_another_is_refused() {
+    let (owner, _slot, stop) = owner();
+    let admitted = admission(&owner, &caller(), &command("conn-laptop", "conn-bob", None)).unwrap();
+    assert_eq!(admitted.submit.conversation, "cnv");
+    assert_eq!(admitted.submit.conversation_k, 7, "the owner's key");
+    // A later projection for the same Session keeps the key loaded first.
+    owner.project_session_conversation(_slot, "cnv", 99);
+    let again = admission(&owner, &caller(), &command("conn-laptop", "conn-bob", None)).unwrap();
+    assert_eq!(again.submit.conversation_k, 7);
+    let mut elsewhere = command("conn-laptop", "conn-bob", None);
+    elsewhere.conversation_id = "cnv-other".into();
+    let refused = admission(&owner, &caller(), &elsewhere).unwrap_err();
     assert_eq!(refused.code, "forbidden");
     stop.cancel();
 }

@@ -7,12 +7,14 @@
 //! operation ending Unknown still owes (an Interrupted close-out is a
 //! finished failure and holds nothing). Nothing is resent.
 //! This is the only place durable records inform the replace path.
+use super::durable_binding::JournalWriter;
 use connect_durable as durable;
 use connect_session_runtime::recovery::{
     self, EffectPhase, OperationClose, OperationPhase, Reach, RecoveryInput, RecoveryPlan, Rehold,
     Reservation, Reserved,
 };
 use connect_session_runtime::OriginalId;
+use std::sync::Arc;
 
 /// What recovery did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,14 +67,17 @@ fn effect_phase(state: durable::EffectState) -> EffectPhase {
 }
 
 /// Plan and apply recovery in one durable transaction. `now_ms` is wall time
-/// in Unix milliseconds, the unit of `expires_at`.
+/// in Unix milliseconds, the unit of `expires_at`. Each close-out's journal
+/// entry is appended by `journal` in the same transaction.
 pub(crate) async fn recover_unfinished(
     durable: &durable::Durable,
+    journal: Arc<dyn JournalWriter>,
     now_ms: u64,
 ) -> Result<Recovered, durable::Error> {
     let current = durable.owner_epoch().to_string();
     let ids = durable.ids().clone();
-    durable
+    let mut unit = journal.unit(0).map_err(|_| durable::Error::Storage)?;
+    let recovered = durable
         .write(move |tx| {
             let (operations, effects) = {
                 let reads = tx.reads();
@@ -135,27 +140,22 @@ pub(crate) async fn recover_unfinished(
                     continue;
                 }
                 let done = tx.close_operation(record.op, record.state, record.revision, close)?;
-                // M3: a close-out journals too, owed in the same transaction
-                // and paid by `pay_owed` before admission.
-                if let Some(journal) = done.journal {
-                    let (recipient, conversation) = {
-                        let reads = tx.reads();
-                        (
-                            reads.principal_id(done.owner)?,
-                            reads.journal_conversation(journal)?,
-                        )
-                    };
-                    if let (Some(recipient), Some(conversation)) = (recipient, conversation) {
+                // A close-out journals too, in this same transaction: the
+                // owner from its provisioned principal, the conversation by
+                // the key the accept stored.
+                let conversation = match done.journal {
+                    Some(key) => journal.conversation_in(tx, key)?,
+                    None => None,
+                };
+                if let Some(conversation) = conversation {
+                    if let Some(recipient) = tx.reads().principal_id(done.owner)? {
                         let entry = super::durable_binding::closeout_entry(
                             &done,
                             &ids.encode(done.op),
                             &recipient,
                             &conversation,
                         );
-                        tx.owe_journal(
-                            done.op,
-                            &super::durable_binding::encode_owed(std::slice::from_ref(&entry))?,
-                        )?;
+                        journal.append_in(tx, std::slice::from_ref(&entry))?;
                     }
                 }
                 closed.push(done);
@@ -184,7 +184,12 @@ pub(crate) async fn recover_unfinished(
             })
         })
         .await
-        .map(|done| done.value)
+        .map(|done| done.value);
+    if let (Some(unit), Ok(recovered)) = (unit.as_mut(), &recovered) {
+        unit.appended(recovered.closed.len());
+    }
+    drop(unit);
+    recovered
 }
 
 #[cfg(test)]

@@ -851,7 +851,7 @@ async fn the_attachment_projection_carries_the_identity_until_detach() {
     let slot = owner
         .project_attach(key("s5"), c("laptop"), p("alice"), 1)
         .unwrap();
-    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", slot);
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", slot, "cnv");
     // A switched command reads the identity from memory, not the Store.
     assert_eq!(owner.owner_of(&c("laptop")).as_deref(), Some("idn-alice"));
     assert_eq!(owner.owner_of(&c("phone")), None);

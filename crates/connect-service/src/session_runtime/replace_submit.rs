@@ -122,6 +122,14 @@ pub(crate) fn admission(
         .as_deref()
         .ok_or_else(|| Error::new("invalid-request", "Missing replacement source"))?;
     let old = owner.attached(source).ok_or_else(Error::forbidden)?;
+    // The conversation and its key are the owner's: the source's Session
+    // belongs to it. A request naming another conversation is refused.
+    let (conversation, conversation_k) = owner
+        .session_conversation(old.slot)
+        .ok_or_else(Error::forbidden)?;
+    if *old.conversation != *command.conversation_id || *conversation != *command.conversation_id {
+        return Err(Error::forbidden());
+    }
     let retained = owner
         .attached(retained_connid)
         .ok_or_else(Error::forbidden)?;
@@ -184,7 +192,8 @@ pub(crate) fn admission(
         submit: ReplaceSubmit {
             key: caller.key(&command.operation_id)?,
             digest: digest(command)?,
-            conversation: command.conversation_id.clone(),
+            conversation: conversation.to_string(),
+            conversation_k,
             session: command.session_id.clone(),
             participant,
             old: old.runtime,

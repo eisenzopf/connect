@@ -74,7 +74,12 @@
 //! [`Config::busy_timeout`] for the other writer, on its own thread.
 //!
 //! The journal: connect-store's `journal` table keeps its one writer until
-//! the event readers move. When the first command family moves, the readers
+//! the event readers move. A runtime operation's client entries are appended
+//! by that writer (connect-store code) on this crate's write connection
+//! inside the job that finishes or closes the operation
+//! ([`Tx::transition_journal`], set up by [`Config::transition_journal`]), so
+//! the outcome and its entries commit together; this crate's own code still
+//! writes no connect-store table. When the first command family moves, the readers
 //! move to `durable_journal_*` in the same change, the first durable `seq`
 //! is seeded above the old journal's highest sequence (the first period's
 //! `first_seq`) so client cursors stay monotonic, and the old table and its
@@ -122,11 +127,13 @@ pub use membership::{
     MAX_PENDING_INVITATIONS,
 };
 pub use operations::{
-    Accept, AcceptIntent, Accepted, Close, JournalKey, OperationLink, OperationRecord, Outcome,
-    PurgeReport, Status,
+    Accept, AcceptIntent, Accepted, Close, OperationLink, OperationRecord, Outcome, PurgeReport,
+    Status,
 };
 pub use schema::{PERIOD_TABLES, TABLES};
-pub use worker::{Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, Tx};
+pub use worker::{
+    Config, Cost, Counters, Done, Durable, LiveSizes, Pending, Reads, TransitionJournal, Tx,
+};
 
 /// Why a durable call did not complete. Messages carry no row contents.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

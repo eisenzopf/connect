@@ -104,7 +104,7 @@ fn now_ms() -> u64 {
 /// private current-thread runtime in a scoped thread, so this works whether
 /// or not the caller is inside tokio.
 pub(crate) fn open_and_recover(
-    store: &Store,
+    store: &Arc<Store>,
 ) -> Result<(Arc<durable::Durable>, Recovered), durable::Error> {
     let durable = Arc::new(super::durable_open::open(store.path(), false)?);
     let recovered = std::thread::scope(|scope| {
@@ -114,15 +114,7 @@ pub(crate) fn open_and_recover(
                     .enable_all()
                     .build()
                     .map_err(|_| durable::Error::Storage)?
-                    .block_on(async {
-                        let recovered = recover_unfinished(&durable, now_ms()).await?;
-                        // Finished-but-unjournaled operations and close-outs.
-                        let paid = super::durable_binding::pay_owed(&durable, store).await?;
-                        if paid > 0 {
-                            tracing::info!(target: "connect_service::replace", paid, "Start-up replayed owed journal entries");
-                        }
-                        Ok::<_, durable::Error>(recovered)
-                    })
+                    .block_on(recover_unfinished(&durable, store.clone(), now_ms()))
             })
             .join()
             .map_err(|_| durable::Error::Storage)?

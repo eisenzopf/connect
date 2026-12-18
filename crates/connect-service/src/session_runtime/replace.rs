@@ -95,6 +95,8 @@ pub(crate) struct ReplaceSubmit {
     pub(crate) key: OperationKey,
     pub(crate) digest: String,
     pub(crate) conversation: String,
+    /// The conversation's integer key, from the Session owner.
+    pub(crate) conversation_k: i64,
     pub(crate) session: String,
     pub(crate) participant: ParticipantId,
     pub(crate) old: ConnectionId,
@@ -1100,6 +1102,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                             command_type: "connection.replace",
                             digest: submit.digest.clone(),
                             conversation: submit.conversation.clone(),
+                            conversation_k: submit.conversation_k,
                             session: submit.session.clone(),
                             terminal_reserve: reserve,
                             expires_at: wall_ms()

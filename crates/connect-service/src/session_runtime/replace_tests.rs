@@ -261,6 +261,7 @@ fn submit(operation: &str, within: u64) -> ReplaceSubmit {
         },
         digest: format!("digest-{operation}"),
         conversation: "cnv".into(),
+        conversation_k: 7,
         session: "ses".into(),
         participant: p("alice"),
         old: c("laptop"),
@@ -543,6 +544,7 @@ async fn a_command_already_finished_durably_answers_from_its_record() {
         command_type: "connection.replace",
         digest: "digest-op-old".into(),
         conversation: "cnv".into(),
+        conversation_k: 7,
         session: "ses".into(),
         terminal_reserve: 1,
         expires_at: None,
@@ -1214,8 +1216,8 @@ fn generation(r: &Rig, connection: &str) -> u64 {
 async fn the_snapshot_context_is_the_owners_and_the_bound_targets() {
     let r = rig();
     let owner = r.replacer.owner().clone();
-    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot);
-    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot);
+    owner.project_owner(c("laptop"), "conn-laptop", "idn-alice", r.slot, "cnv");
+    owner.project_owner(c("bob"), "conn-bob", "idn-bob", r.slot, "cnv");
     r.replacer
         .submit(r.slot, &grant(), scoped("op-context"))
         .unwrap();

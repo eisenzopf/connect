@@ -5,17 +5,19 @@
 //! - `accept`: one operation row (`Tx::accept`);
 //! - `begin_external`: the attempt as Submitting plus the operation's move to
 //!   Committing (`Tx::begin_effect`), committed before the attempt is sent;
-//! - `finish`: the outcome (`Tx::finish_kept`), then the client journal
-//!   entries through connect-store's one journal writer
-//!   ([`JournalWriter`], boundary entry 6), never `durable_journal`.
+//! - `finish`: the outcome (`Tx::finish_kept`) and the client journal
+//!   entries, appended by connect-store's one journal writer inside the same
+//!   transaction ([`JournalWriter`], boundary entry 6), never
+//!   `durable_journal`. Both commit or neither does: nothing is owed and
+//!   nothing is cleared afterwards.
 //!
 //! The binding keeps the durable crate's `Accepted` handle of every open
 //! command so that only the accepting process can finish it. A finish whose
 //! write fails keeps the handle: the caller retries the same finish under the
-//! same operation ID once the writer recovers (ruling 3). A finish that
-//! committed but whose journal entries were not appended keeps them owed; the
-//! retry appends them, each once (stable entry IDs). If the process ends
-//! first, start-up recovery closes the operation.
+//! same operation ID once the writer recovers (ruling 3); a failed journal
+//! append fails the whole finish the same way. If the process ends first,
+//! start-up recovery closes the operation and journals the close-out in the
+//! same transaction.
 //!
 //! Methods block on the worker; they run on the service's durable lane
 //! (`spawn_blocking`), never in an owner turn or on a media path.
@@ -40,20 +42,55 @@ use connect_store::RuntimeJournalEntry;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// connect-store's single journal writer, as the binding uses it.
+/// connect-store's single journal writer, as the binding uses it: it
+/// appends inside a durable job's transaction (the Store's file is the
+/// durable file, boundary entry 6).
 pub(crate) trait JournalWriter: Send + Sync + 'static {
-    fn append(&self, entries: &[RuntimeJournalEntry]) -> Result<(), DurableError>;
+    /// Append `entries` in `tx`. An error fails the job, so the finish or
+    /// close-out it belongs to rolls back with it.
+    fn append_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        entries: &[RuntimeJournalEntry],
+    ) -> durable::Result<()>;
+    /// Held from before the job is queued until its commit or rollback is
+    /// reported, so the Store's in-process facts see the append.
+    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError>;
+    /// The conversation ID a stored key names, read in `tx` (start-up
+    /// close-outs only).
+    fn conversation_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        key: i64,
+    ) -> durable::Result<Option<String>>;
 }
 
 impl JournalWriter for connect_store::Store {
-    fn append(&self, entries: &[RuntimeJournalEntry]) -> Result<(), DurableError> {
-        match self.append_runtime_journal(entries) {
+    fn append_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        entries: &[RuntimeJournalEntry],
+    ) -> durable::Result<()> {
+        match connect_store::append_runtime_journal_in(tx.transition_journal(), entries) {
             Ok(_) => Ok(()),
-            // A failed COMMIT may still have reached the file; the stable
-            // entry IDs make the retry safe.
-            Err(error) if error.code == "storage" => Err(DurableError::Unknown),
-            Err(_) => Err(DurableError::Refused),
+            Err(error) if error.code == "invalid-request" => {
+                Err(durable::Error::Invalid("runtime journal entry"))
+            }
+            Err(_) => Err(durable::Error::Storage),
         }
+    }
+    fn unit(&self, rows: usize) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError> {
+        self.runtime_journal_unit(rows)
+            .map(Some)
+            .map_err(|_| DurableError::Refused)
+    }
+    fn conversation_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        key: i64,
+    ) -> durable::Result<Option<String>> {
+        connect_store::conversation_id_in(tx.transition_journal(), key)
+            .map_err(|_| durable::Error::Storage)
     }
 }
 
@@ -66,24 +103,11 @@ struct Open {
     begun: Option<String>,
 }
 
-/// A committed finish whose journal entries are not yet appended. The
-/// entries are also in `durable_owed_journal`, written by the finish
-/// transaction, so a crash before the append loses nothing.
-struct Owed {
-    op: durable::OpKey,
-    record: DurableRecord,
-    outcome: Finish,
-    entries: Vec<RuntimeJournalEntry>,
-}
-
 pub(crate) struct DurableBinding {
     durable: Arc<durable::Durable>,
     journal: Arc<dyn JournalWriter>,
     runtime: tokio::runtime::Handle,
     open: Mutex<HashMap<OperationKey, Open>>,
-    owed: Mutex<HashMap<OperationKey, Owed>>,
-    /// Interned journal conversations, by tenant key and conversation ID.
-    journals: Mutex<HashMap<(i64, String), durable::JournalKey>>,
     spent: Mutex<durable::Cost>,
 }
 
@@ -98,8 +122,6 @@ impl DurableBinding {
             journal,
             runtime,
             open: Mutex::new(HashMap::new()),
-            owed: Mutex::new(HashMap::new()),
-            journals: Mutex::new(HashMap::new()),
             spent: Mutex::new(durable::Cost::default()),
         }
     }
@@ -123,10 +145,6 @@ impl DurableBinding {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<OperationKey, Open>> {
         self.open.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn owed(&self) -> std::sync::MutexGuard<'_, HashMap<OperationKey, Owed>> {
-        self.owed.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn write<R, F>(&self, body: F) -> Result<R, durable::Error>
@@ -160,31 +178,6 @@ impl DurableBinding {
         Ok(found
             .filter(|record| record.command == durable::Command::ConnectionReplace)
             .map(|record| record_of(&record, key, &self.record_id(record.op))))
-    }
-
-    /// Append what a committed finish owes the journal; keep it owed on error.
-    fn pay(&self, key: &OperationKey) -> Result<DurableRecord, DurableError> {
-        let Some(owed) = self.owed().remove(key) else {
-            return Err(DurableError::NotOpen);
-        };
-        match self.journal.append(&owed.entries) {
-            Ok(()) => {
-                // Clear the durable copy. If this write fails the row stays
-                // and start-up replays it; the append skips present IDs.
-                let op = owed.op;
-                if let Err(error) = self.write(move |tx| tx.journal_paid(op)) {
-                    tracing::warn!(target: "connect_service::replace", ?error, "Owed journal row left for start-up replay");
-                }
-                Ok(owed.record)
-            }
-            Err(error) => {
-                self.owed().insert(key.clone(), owed);
-                Err(match error {
-                    DurableError::NotOpen => DurableError::Refused,
-                    other => other,
-                })
-            }
-        }
     }
 }
 
@@ -370,15 +363,6 @@ fn client_state(record: &DurableRecord) -> &'static str {
     }
 }
 
-/// Owed entries as `durable_owed_journal` holds them.
-pub(crate) fn encode_owed(entries: &[RuntimeJournalEntry]) -> durable::Result<Vec<u8>> {
-    serde_json::to_vec(entries).map_err(|_| durable::Error::Invalid("owed journal entries"))
-}
-
-pub(crate) fn decode_owed(bytes: &[u8]) -> Option<Vec<RuntimeJournalEntry>> {
-    serde_json::from_slice(bytes).ok()
-}
-
 /// The entry a restart close-out owes the operation's owner, from the row
 /// alone: same shape and ID scheme as a live finish's entry.
 pub(crate) fn closeout_entry(
@@ -410,29 +394,6 @@ pub(crate) fn closeout_entry(
         resource_revision: record.revision,
         membership: None,
     }
-}
-
-/// Append every owed entry a finished operation left in connect-durable,
-/// then clear each row (start-up, before admission). Idempotent: the
-/// append skips entry IDs already present.
-pub(crate) async fn pay_owed(
-    durable: &durable::Durable,
-    journal: &dyn JournalWriter,
-) -> Result<usize, durable::Error> {
-    let owed = durable.read(|r| r.owed_journal()).await?.value;
-    let mut paid = 0;
-    for (op, bytes) in owed {
-        let Some(entries) = decode_owed(&bytes) else {
-            tracing::warn!(target: "connect_service::replace", "Unreadable owed journal row kept");
-            continue;
-        };
-        journal
-            .append(&entries)
-            .map_err(|_| durable::Error::Storage)?;
-        durable.write(move |tx| tx.journal_paid(op)).await?;
-        paid += 1;
-    }
-    Ok(paid)
 }
 
 /// The finish's journal entries, with IDs stable across retries.
@@ -482,22 +443,12 @@ impl DurableSink for DurableBinding {
         let digest = digest_bytes(&record.digest);
         let reserve = record.terminal_reserve;
         let expires_at = record.expires_at;
-        let address = (record.key.keys.tenant, record.conversation.clone());
-        let known = self
-            .journals
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&address)
-            .copied();
-        let conversation = record.conversation.clone();
+        // The conversation's integer key comes from the Session owner with
+        // the record: the accept INSERT stores it, no lookup and no
+        // interning.
+        let conversation = record.conversation_k;
         let accepted = self.write(move |tx| {
-            // First replace in this conversation: intern its address (one
-            // statement, once); later accepts are one statement.
-            let journal = match known {
-                Some(key) => key,
-                None => tx.journal_conversation(owner.tenant(), &conversation)?,
-            };
-            let accept = tx.accept(durable::AcceptIntent {
+            tx.accept(durable::AcceptIntent {
                 owner,
                 operation_id: operation.as_bytes(),
                 command,
@@ -505,16 +456,8 @@ impl DurableSink for DurableBinding {
                 session: None,
                 terminal_reserve: Some(reserve),
                 expires_at,
-                journal: Some(journal),
-            })?;
-            Ok((accept, journal))
-        });
-        let accepted = accepted.map(|(accept, journal)| {
-            self.journals
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .insert(address, journal);
-            accept
+                journal: Some(conversation),
+            })
         });
         match accepted {
             Ok(durable::Accept::New(handle)) => {
@@ -584,17 +527,6 @@ impl DurableSink for DurableBinding {
         outcome: &Finish,
         journal: &[JournalNote],
     ) -> Result<DurableRecord, DurableError> {
-        // A committed finish with entries still owed: append them.
-        let owed = self
-            .owed()
-            .get(&accepted.key)
-            .map(|o| (o.record.accepted.record_id.clone(), o.outcome.clone()));
-        if let Some((record_id, done)) = owed {
-            if record_id != accepted.record_id || done != *outcome {
-                return Err(DurableError::NotOpen);
-            }
-            return self.pay(&accepted.key);
-        }
         let open = self.lock().get(&accepted.key).map(|o| {
             (
                 o.handle.clone(),
@@ -629,32 +561,27 @@ impl DurableSink for DurableBinding {
             accepted.record_id.clone(),
             journal.to_vec(),
         );
-        let (finished, view, entries) = match self.write(move |tx| {
+        let writer = self.journal.clone();
+        // Held across the job: the Store sees the append once it settled.
+        let unit = self.journal.unit(journal.len())?;
+        let written = self.write(move |tx| {
             let handle = handle.lock().unwrap_or_else(|p| p.into_inner());
             let finished = finish_in(tx, &handle, begun, &written)?;
             let view = record_of(&finished, &key, &record_id);
             let entries = entries_of(&finished, &view, &conversation, &notes);
-            // M3: the owed entries commit with the finish.
-            if !entries.is_empty() {
-                tx.owe_journal(finished.op, &encode_owed(&entries)?)?;
+            // The entries commit with the finish, or neither does.
+            writer.append_in(tx, &entries)?;
+            Ok(view)
+        });
+        drop(unit);
+        match written {
+            Ok(view) => {
+                self.lock().remove(&accepted.key);
+                Ok(view)
             }
-            Ok((finished, view, entries))
-        }) {
-            Ok(done) => done,
             // The handle stays open: the caller retries this finish.
-            Err(other) => return Err(error(other)),
-        };
-        self.lock().remove(&accepted.key);
-        self.owed().insert(
-            accepted.key.clone(),
-            Owed {
-                op: finished.op,
-                record: view,
-                outcome: outcome.clone(),
-                entries,
-            },
-        );
-        self.pay(&accepted.key)
+            Err(other) => Err(error(other)),
+        }
     }
 }
 

@@ -1042,11 +1042,25 @@ impl Policy {
         };
         match owner.project_attach(key, id.clone(), participant, origin.membership_epoch()) {
             Ok(slot) => {
+                // The Session's conversation key: one read when the Session
+                // opens, then held by the owner (boundary entry 3).
+                if owner.session_conversation(slot).is_none() {
+                    match self.store.conversation_key(origin.conversation_id()) {
+                        Ok(Some(conversation_k)) => owner.project_session_conversation(
+                            slot,
+                            origin.conversation_id(),
+                            conversation_k,
+                        ),
+                        _ => tracing::warn!(target: "connect_service::session_runtime",
+                            "Session conversation key unavailable"),
+                    }
+                }
                 owner.project_owner(
                     id,
                     origin.connection_id(),
                     &connection.principal.subject,
                     slot,
+                    origin.conversation_id(),
                 );
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
