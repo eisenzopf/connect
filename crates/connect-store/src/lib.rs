@@ -200,7 +200,10 @@ pub use session_invitations::{
 };
 mod journal_append;
 mod runtime_journal;
-pub use runtime_journal::RuntimeJournalEntry;
+pub use runtime_journal::{
+    append_runtime_journal_in, conversation_id_in, conversation_key_in,
+    register_runtime_journal_writer, RuntimeJournalEntry, RuntimeJournalUnit,
+};
 mod session_decisions;
 mod session_routes;
 mod sessions;
