@@ -286,6 +286,8 @@ fn an_unscoped_open_row_is_neither_replayed_nor_closed_using_todays_membership()
         start,
     } = f;
     drop(sink);
+    // The fixture's installed Session view retains the writer; release it.
+    world.release_view();
     Arc::try_unwrap(durable).ok().unwrap().close();
     let durable = durable::Durable::open(
         &dir.path().join("state.sqlite"),

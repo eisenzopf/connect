@@ -265,6 +265,23 @@ pub(crate) fn test_provision(
     keys
 }
 
+/// Start the installation's Session host for a Store test fixture. Session
+/// commands run in the Rust runtime; Store routes them to the adapter that
+/// membership recovery installs. Bind the durable keys of every existing
+/// identity first. Requires a multi-thread runtime for synchronous commands.
+#[cfg(test)]
+pub(crate) async fn test_session_host(
+    store: std::sync::Arc<connect_store::Store>,
+) -> std::sync::Arc<crate::Service> {
+    let service = crate::Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    let runtime = service.canonical_runtime.get().unwrap();
+    runtime.ensure_session_owner();
+    store.prepare_runtime_identities(&runtime.durable).unwrap();
+    runtime.activate_memberships().await.unwrap();
+    service
+}
+
 /// The keys [`test_provision`] assigns on a fresh database.
 #[cfg(test)]
 pub(crate) const TEST_KEYS: super::durable_sink::DurableKeys = super::durable_sink::DurableKeys {
