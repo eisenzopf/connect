@@ -130,6 +130,27 @@ pub(super) async fn emit(
             {
                 break;
             }
+            // No status retry without a notice for this exact operation.
+            tokio::select! {
+                early = read(reader) => {
+                    assert!(early.is_none(), "status read repeated without a notice");
+                    break;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(40)) => {}
+            }
+            if write(
+                writer,
+                signer,
+                &original,
+                "operation.updated",
+                update(false),
+                false,
+            )
+            .await
+            .is_none()
+            {
+                break;
+            }
             query = read(reader).await;
         }
         assert!(

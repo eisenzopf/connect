@@ -9,6 +9,8 @@ pub(super) mod media_routes;
 mod native_io;
 #[cfg(test)]
 mod native_retirement_tests;
+#[cfg(test)]
+mod operation_wait_tests;
 mod reconciliations;
 #[cfg(feature = "test-support")]
 pub use reconciliations::ReconciliationAnswerProbe;

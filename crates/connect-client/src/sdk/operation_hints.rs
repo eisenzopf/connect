@@ -7,7 +7,7 @@ use tokio::sync::watch;
 
 // Bound parked subscriptions independently of short-lived request slots. A
 // waiter releases its slot on cancellation or drop, without waiting for traffic.
-const MAX_WAITERS: usize = 1024;
+pub(super) const MAX_WAITERS: usize = 1024;
 
 #[derive(Default)]
 pub(super) struct Hints(Mutex<Registry>);
