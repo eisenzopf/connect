@@ -32,17 +32,7 @@ impl Groups {
             .issue(&identity, Scope::operator(), crate::now() + 600)
             .unwrap()
             .id;
-        let revision = old
-            .f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let revision = old.f.runtime_session().session.topology_revision;
         let command = TransitionCommand {
             operation_id: "new-private-group".into(),
             conversation_id: old.f.cid.clone(),
@@ -366,18 +356,7 @@ fn another_root_cannot_lend_execution_or_route_to_a_private_sip_outsider() {
 fn returning_one_sip_group_keeps_other_sealed_sip_group_without_role_or_recipient_loan() {
     let s = Groups::new();
     s.establish();
-    let revision = s
-        .old
-        .f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let revision = s.old.f.runtime_session().session.topology_revision;
     let command = TransitionCommand {
         operation_id: "return-second-sip-group".into(),
         conversation_id: s.old.f.cid.clone(),

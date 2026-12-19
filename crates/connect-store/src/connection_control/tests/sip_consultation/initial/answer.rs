@@ -2,11 +2,8 @@
 use super::*;
 
 fn public_state(f: &Fixture) -> Vec<String> {
-    let c = f.store.connection().unwrap();
-    ["SELECT json_group_array(json_array(state,topology_revision)) FROM sessions",
-     "SELECT json_group_array(json_array(session_id,participant_id,membership_epoch,state,role)) FROM session_participants",
-     "SELECT json_group_array(json_array(session_id,participant_id,membership_epoch,capabilities_json)) FROM session_presence_capabilities"]
-        .into_iter().map(|sql|c.query_row(sql,[],|r|r.get(0)).unwrap()).collect()
+    // Public Session state is owned by the Rust Session projection.
+    f.runtime_public_state()
 }
 
 #[test]
@@ -326,9 +323,11 @@ fn private_answer_backup_preserves_consent_detects_its_tampering_and_fences_old_
     // Simulate a different value in the offline fixture while exercising the
     // same installation owner and exact Conversation Writer as normal SQL.
     let copy = Store::open_administration(&tampered, Limits::default()).unwrap();
-    let writer = copy.try_acquire_authority(&[
-        AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap(),
-    ]).unwrap();
+    let writer = copy
+        .try_acquire_authority(&[
+            AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap()
+        ])
+        .unwrap();
     let c = copy.connection_for_local_mutation().unwrap();
     c.bind_available_mutation_authority(&copy, &writer).unwrap();
     c.execute_batch("DROP TRIGGER private_telephone_acceptance_immutable; UPDATE initial_telephone_private_acceptances SET accepted_at=accepted_at+1;").unwrap();

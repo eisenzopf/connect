@@ -39,13 +39,21 @@ type SignalHistory = std::sync::Arc<
         )>,
     >,
 >;
+/// Read the published Rust Session projection through a Store connection
+/// bound to its installation (the retired `sessions` row's owner).
+fn runtime_session_on(
+    c: &rusqlite::Connection,
+    sid: &str,
+) -> std::sync::Arc<crate::session_control::SessionProjection> {
+    crate::runtime_membership::adapters::live(c, sid).unwrap()
+}
 struct Fixture {
     signal_history: SignalHistory,
     signal_writer: Option<std::sync::Arc<connect_durable::Durable>>,
     packet_scope: Option<crate::PacketObserverScope>,
     // The installed test Session host's reader (Session commands run in the
     // Rust runtime host; Store routes them there).
-    _session_host: Option<std::sync::Arc<Store>>,
+    _session_host: Option<native_stream_authority::TaskSessionHost>,
     _dir: tempfile::TempDir,
     admin: String,
     store: Store,
@@ -112,6 +120,42 @@ impl Fixture {
                 &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
             )
             .unwrap()
+    }
+    /// Play the Conversation owner after controlled provisioning setup
+    /// (for example an identity kind change): republish the unchanged
+    /// Session roster against the fresh member directory.
+    fn republish_session(&self) {
+        self._session_host
+            .as_ref()
+            .unwrap()
+            .republish(&self.keys[0], &self.cid, "session")
+            .unwrap();
+    }
+    /// The published Rust Session projection (the retired `sessions` row's
+    /// owner): its view and initiator Identity.
+    fn runtime_session(&self) -> std::sync::Arc<crate::session_control::SessionProjection> {
+        runtime_session_on(&self.store.connection().unwrap(), "session")
+    }
+    /// Public Session state now owned by the Rust Session projection: its
+    /// state and topology revision, then each present appearance's
+    /// participant, epoch, role and accepted capabilities.
+    fn runtime_public_state(&self) -> Vec<String> {
+        let c = self.store.connection().unwrap();
+        let view = runtime_session_on(&c, "session");
+        let roster = crate::runtime_membership::adapters::roster(&c, "session").unwrap();
+        vec![
+            json!([view.session.state, view.session.topology_revision]).to_string(),
+            json!(roster
+                .iter()
+                .map(|m| json!([m.participant, m.epoch, m.role]))
+                .collect::<Vec<_>>())
+            .to_string(),
+            json!(roster
+                .iter()
+                .map(|m| json!([m.participant, m.epoch, m.accepted.as_deref()]))
+                .collect::<Vec<_>>())
+            .to_string(),
+        ]
     }
     fn new() -> Self {
         Self::with_endpoint_capabilities(vec!["audio".into(), "video".into()])
@@ -293,7 +337,7 @@ impl Fixture {
         f.signal_writer = Some(native_stream_authority::open_signal_writer(&f.store));
         native_stream_authority::provision_keys(&f);
         f.store.load_runtime_memberships().unwrap();
-        f._session_host = Some(f.store.task_media_host_for_test());
+        f._session_host = Some(f.store.task_session_host_for_test());
         f.store
             .execute(
                 &f.keys[0],

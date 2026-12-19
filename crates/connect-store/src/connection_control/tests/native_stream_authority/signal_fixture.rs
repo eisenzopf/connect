@@ -608,7 +608,9 @@ impl Owner {
                     Ok(seq[0])
                 }))
                 .map_err(|error| match error {
-                    connect_durable::Error::Busy => Error::new("capacity-exceeded", "Task journal capacity exhausted"),
+                    connect_durable::Error::Busy => {
+                        Error::new("capacity-exceeded", "Task journal capacity exhausted")
+                    }
                     _ => Error::storage(),
                 })?;
             task.publish(written.value)?;
@@ -856,9 +858,19 @@ impl Store {
     /// command admission as the signal fixture. Hold the joined reader only
     /// for setup so the command closure cannot retain the installation.
     pub(crate) fn task_media_host_for_test(&self) -> Arc<Store> {
+        self.task_session_host_for_test().reader
+    }
+
+    /// The same host as `task_media_host_for_test`, keeping its Session
+    /// owners so a fixture can play the Conversation owner's republication.
+    pub(crate) fn task_session_host_for_test(&self) -> TaskSessionHost {
         let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
         let weak = Arc::downgrade(&reader);
         let owners = Arc::new(Mutex::new(std::collections::HashMap::<String, Owner>::new()));
+        let host = TaskSessionHost {
+            reader: reader.clone(),
+            owners: owners.clone(),
+        };
         let peers = owners.clone();
         self.install_runtime_session_commands(move |credential, mut request, implicit| {
             let store = weak.upgrade().ok_or_else(Error::storage)?;
@@ -929,6 +941,40 @@ impl Store {
             result.map(|_| ())
         })
         .unwrap();
-        reader
+        host
+    }
+}
+
+/// The test Session host's reader and its Session owners.
+pub(crate) struct TaskSessionHost {
+    pub(crate) reader: Arc<Store>,
+    owners: Arc<Mutex<std::collections::HashMap<String, Owner>>>,
+}
+
+impl TaskSessionHost {
+    /// A committed provisioning change (for example an identity kind)
+    /// withdraws the published Session generation. In the service the
+    /// Conversation owner then republishes its unchanged Rust roster against
+    /// the fresh member directory. Do the same for this fixture's owner. It
+    /// changes no membership or presence, and refuses a changed epoch or an
+    /// inactive member exactly as the owner's projection does.
+    pub(crate) fn republish(&self, credential: &str, cid: &str, sid: &str) -> Result<()> {
+        let claim = crate::PeerOperationClaim {
+            action: connect_protocol::transitions::OperationAction::Get {
+                operation_id: "fixture-republish".into(),
+            },
+            conversation_id: Some(cid.into()),
+            session_id: Some(sid.into()),
+            connection_id: None,
+        };
+        let proof = self
+            .reader
+            .runtime_session_get_member(credential, &claim, cid, sid, None)?;
+        let mut owners = self.owners.lock().map_err(|_| Error::storage())?;
+        let owner = owners.get_mut(sid).ok_or_else(Error::forbidden)?;
+        let roster = owner.projection(&proof, crate::now())?;
+        self.reader.publish_runtime_roster(roster)?;
+        owner._directory = Some(proof.directory());
+        Ok(())
     }
 }

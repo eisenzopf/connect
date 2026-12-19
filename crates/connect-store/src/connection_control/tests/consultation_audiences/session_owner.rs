@@ -32,8 +32,7 @@ fn private_scene(f: &Fixture, session: &str, generation: &str, actors: [usize;3]
         };
         sources.push(consultation_reads::ready_request(f,actor,signed));
     }
-    let revision = f.store.connection().unwrap().query_row(
-        "SELECT topology_revision FROM sessions WHERE id=?1", [session], |r| r.get(0)).unwrap();
+    let revision = runtime_session_on(&f.store.connection().unwrap(), session).session.topology_revision;
     let command = TransitionCommand {
         operation_id: format!("{session}-{generation}-private"), conversation_id:f.cid.clone(), session_id: session.to_owned(),
         connection_id:Some(sources[0].connection_id().into()), expected_revision:revision,
@@ -113,16 +112,7 @@ fn handoff_command(
     legs: &[Arc<NativeMediaOrigin>],
 ) -> TransitionCommand {
     use connect_protocol::transitions::{OutgoingDisposition, RoleScope};
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let revision = f.runtime_session().session.topology_revision;
     TransitionCommand {
         operation_id: format!("transfer-after-{record}"),
         conversation_id: f.cid.clone(),
