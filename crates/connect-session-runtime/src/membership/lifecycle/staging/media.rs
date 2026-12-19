@@ -139,6 +139,15 @@ impl Session {
         })
     }
 
+    /// Once an end is reserved, no new device may attach: the attachments
+    /// read in the reserving turn are the complete set the end must release.
+    pub fn end_reserved(&self) -> bool {
+        self.roster
+            .as_ref()
+            .and_then(|o| o.pending.as_ref())
+            .is_some_and(|p| p.issuing_end || p.end_fence.is_some())
+    }
+
     pub fn staged_end_confirmed(&self, stamp: &MembershipStamp) -> bool {
         self.roster
             .as_ref()

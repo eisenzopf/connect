@@ -85,7 +85,7 @@ impl Session {
         if self.attachments.contains_key(&connection) {
             return Err(MoveError::Conflict);
         }
-        if !self.connection_authorized(&connection) {
+        if !self.connection_authorized(&connection) || self.end_reserved() {
             return Err(MoveError::NotPermitted);
         }
         let Some(permit) = self

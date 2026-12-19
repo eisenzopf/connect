@@ -118,21 +118,31 @@ impl Host {
                 if !current() {
                     return (Err(Refusal::Forbidden), Vec::new());
                 }
-                (
-                    s.reserve_staged_end(stamp, &admission.actor, request.expected_revision),
-                    Vec::new(),
-                )
+                // Read the holders in the same turn that reserves the end:
+                // from here no device can attach until the end settles.
+                let reserved =
+                    s.reserve_staged_end(stamp, &admission.actor, request.expected_revision);
+                (reserved.map(|turn| (turn, s.attachment_ids())), Vec::new())
             })
             .map_err(|_| Refusal::Unavailable)??;
+        let (turn, attached) = turn;
         // Record what physically holds this Session in the signed attempt, so
         // a restart settles it only by the rule of the row it settles.
         let release = {
             let mut legs = Vec::new();
+            // Core's connections plus every attachment the runtime admitted
+            // before the reserving turn, even one Core has not recorded yet.
+            let mut holders: std::collections::BTreeSet<String> =
+                attached.iter().map(|id| id.as_str().to_owned()).collect();
             if let Some(room) = &core {
                 let s = room.try_read().map_err(|_| Refusal::Unavailable)?;
-                for id in s.connections.keys() {
+                holders.extend(s.connections.keys().map(|id| id.to_string()));
+            }
+            {
+                for raw in &holders {
                     use rvoip_core::Transport;
-                    let owner = match runtime.core.connection_transport(id) {
+                    let id = rvoip_core::ids::ConnectionId::from_string(raw.clone());
+                    let owner = match runtime.core.connection_transport(&id) {
                         Ok(Transport::Sip) => "sip",
                         Ok(Transport::AmazonConnect) => "amazon_connect",
                         Ok(Transport::Vapi) => "vapi",
@@ -142,7 +152,7 @@ impl Host {
                     };
                     legs.push(end_attempt::Leg {
                         owner: owner.into(),
-                        id: id.to_string(),
+                        id: raw.clone(),
                     });
                 }
             }
