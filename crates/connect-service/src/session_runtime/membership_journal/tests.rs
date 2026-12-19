@@ -654,6 +654,16 @@ pub(crate) async fn exercise_owner(
     let d = Arc::new(Directory::test_provisioned(&tenant, &input).unwrap());
     let session = SessionId::new("call").unwrap();
     let session_k = Writer::allocate(&d, &session);
+    // Binding the writer journals both identities' durable key assignments
+    // first. Verify exactly those facts, then expect the Session facts next.
+    let setup = w
+        .journal
+        .read(|r| r.session_recovery(0, 16))
+        .await
+        .unwrap()
+        .value;
+    assert!(crate::session_runtime::durable_open::TestStore::after_assignments(&setup).is_empty());
+    let base = setup.last().map_or(0, |entry| entry.seq);
     for (identity, operation, revision, action) in [
         (
             &world.owner,
@@ -680,7 +690,7 @@ pub(crate) async fn exercise_owner(
             .unwrap();
         assert!(
             matches!(result, Outcome::Applied { revision: actual, seq, .. }
-            if actual == revision.map_or(0, |r| r + 1) && seq == actual as i64 + 1)
+            if actual == revision.map_or(0, |r| r + 1) && seq == base + actual as i64 + 1)
         );
     }
     assert_eq!(

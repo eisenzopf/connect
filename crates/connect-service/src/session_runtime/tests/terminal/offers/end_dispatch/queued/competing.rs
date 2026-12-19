@@ -1,6 +1,5 @@
 //! A late contender must fail before it acquires its own durable original.
 use super::*;
-use connect_protocol::transitions::OperationAction;
 
 fn accept(world: &TestStore, end: &Value) -> Value {
     json!({"v":2,"type":"session.accept","id":"accept","ts":chrono::Utc::now(),
@@ -17,14 +16,12 @@ async fn peer_acceptance_is_valid_before_an_end_fence() {
     let (_, guest) = issue(&world, &peer.identity_id, Scope::operator()).await;
     let response = http(&service, &guest, &accept(&world, &request), 200).await;
     assert_eq!(response["state"], "completed");
-    let saved = world
-        .store
-        .execute_operation_action(
-            guest.credential_id(),
-            OperationAction::Get {
-                operation_id: "accept".into(),
-            },
-        )
+    // Session operation records are owned by the Rust runtime view.
+    let saved = service
+        .canonical_runtime
+        .get()
+        .unwrap()
+        .session_operation(&peer.identity_id, "accept")
         .unwrap();
     assert_eq!(saved.command_type, "session.accept");
     let after = world
@@ -91,16 +88,10 @@ async fn contender(second_end: bool) {
             "competing end claimed a durable original"
         );
     } else {
-        let absent = world
-            .store
-            .execute_operation_action(
-                guest.credential_id(),
-                OperationAction::Get {
-                    operation_id: "accept".into(),
-                },
-            )
-            .unwrap_err();
-        assert_eq!(absent.code, "forbidden");
+        // Session operation records are owned by the Rust runtime view.
+        assert!(runtime
+            .session_operation(&peer.identity_id, "accept")
+            .is_none());
     }
     assert!(
         matches!(code, 403 | 409),
