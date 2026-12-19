@@ -36,11 +36,16 @@ async fn withdrawal_before_issue_leaves_no_attempt_or_permission_to_settle() {
     let tmp = tempfile::tempdir().unwrap();
     let w = writer(&tmp.path().join("revoked.sqlite"));
     let (stamp, mut fact) = prepared(&w, &room()).await;
-    assert!(
-        end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || false)
-            .await
-            .is_err()
-    );
+    assert!(end_attempt::issue(
+        &w.journal,
+        &fact,
+        &stamp,
+        w.clock,
+        end_attempt::Release::Core,
+        || false
+    )
+    .await
+    .is_err());
     assert!(stamp.end_issue().is_none());
     assert!(end_attempt::settle(&w.journal, &mut fact, &stamp).is_err());
     assert!(w
@@ -58,9 +63,19 @@ async fn issued_end_without_a_join_stays_fenced_across_restart() {
     let path = tmp.path().join("interrupted.sqlite");
     let w = writer(&path);
     let (stamp, fact) = prepared(&w, &room()).await;
-    let issue = end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || true)
-        .await
-        .unwrap();
+    let issue = end_attempt::issue(
+        &w.journal,
+        &fact,
+        &stamp,
+        w.clock,
+        end_attempt::Release::Legs(vec![end_attempt::Leg {
+            owner: "sip".into(),
+            id: "leg-1".into(),
+        }]),
+        || true,
+    )
+    .await
+    .unwrap();
     assert_eq!(issue.data_statements(), 1);
     let tail = w
         .journal
@@ -112,15 +127,95 @@ async fn issued_end_without_a_join_stays_fenced_across_restart() {
         .is_empty());
 }
 
+async fn interrupted(path: &std::path::Path, release: end_attempt::Release) {
+    let w = writer(path);
+    let (stamp, fact) = prepared(&w, &room()).await;
+    end_attempt::issue(&w.journal, &fact, &stamp, w.clock, release, || true)
+        .await
+        .unwrap();
+}
+
+async fn recovered_tail(path: &std::path::Path) -> Vec<connect_durable::session_journal::Entry> {
+    let w = writer(path);
+    w.journal
+        .read(|r| r.session_recovery(2, 8))
+        .await
+        .unwrap()
+        .value
+}
+
+#[tokio::test]
+async fn a_restart_settles_an_interrupted_core_end_once_without_dispatch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("core.sqlite");
+    interrupted(&path, end_attempt::Release::Core).await;
+    for _ in 0..2 {
+        let mut restored = writer(&path);
+        restored.catalog = Arc::new(Catalog::load(&restored.journal).await.unwrap());
+        assert!(!restored.end_unresolved(9, 101));
+        let tail = recovered_tail(&path).await;
+        assert_eq!(tail.len(), 3, "exactly one recovered Settlement");
+        assert_eq!(
+            tail[2].fact.phase,
+            Phase::Settlement {
+                original_seq: 3,
+                attempt_seq: 4,
+                terminal: true
+            }
+        );
+        // The frozen audience comes from the signed attempt, not a roster.
+        assert!(!tail[2].fact.deliveries.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_external_leg_settles_only_after_its_absence_is_proven() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("leg.sqlite");
+    let leg = end_attempt::Leg {
+        owner: "sip".into(),
+        id: "leg-1".into(),
+    };
+    interrupted(&path, end_attempt::Release::Legs(vec![leg.clone()])).await;
+    let w = writer(&path);
+    let held = Catalog::load_installed_with(&w.journal, 64, &|_| false)
+        .await
+        .unwrap();
+    assert!(held.ends.unresolved(9, 101));
+    assert_eq!(recovered_tail(&path).await.len(), 2);
+    let seen = std::sync::Mutex::new(Vec::new());
+    let released = Catalog::load_installed_with(&w.journal, 64, &|legs| {
+        seen.lock().unwrap().extend_from_slice(legs);
+        true
+    })
+    .await
+    .unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![leg]);
+    assert!(!released.ends.unresolved(9, 101));
+    let tail = recovered_tail(&path).await;
+    assert_eq!(tail.len(), 3);
+    assert!(matches!(
+        tail[2].fact.phase,
+        Phase::Settlement { terminal: true, .. }
+    ));
+}
+
 #[tokio::test]
 async fn exact_end_proof_rejects_crossed_attempt_swapped_audience_and_duplicate_settlement() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("joined.sqlite");
     let w = writer(&path);
     let (stamp, mut fact) = prepared(&w, &room()).await;
-    end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || true)
-        .await
-        .unwrap();
+    end_attempt::issue(
+        &w.journal,
+        &fact,
+        &stamp,
+        w.clock,
+        end_attempt::Release::Core,
+        || true,
+    )
+    .await
+    .unwrap();
     let raw = fact.clone();
     let entries = w
         .journal
