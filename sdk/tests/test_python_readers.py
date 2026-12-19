@@ -79,7 +79,10 @@ class TypedPythonReaders(PythonSdkFixture):
         self.assertEqual((error.exception.kind,error.exception.certainty),('cancelled','read-only'))
         self.assertTrue(waiter.cancelled());self.assertEqual((await anext(stream)).event_id,'event-1')
         self.assertIsNotNone(client._helper._process);self.assertFalse(client._helper._closed)
-        self.assertTrue(all(v['request']['action']['acknowledged'] is None for v in self.calls()))
+        actions=[v['request']['action'] for v in self.calls()]
+        # The parked helper wait is cancelled by its reader ID; the fact stays unacknowledged.
+        self.assertEqual([v['type'] for v in actions],['events_poll','events_cancel','events_poll'])
+        self.assertTrue(all(v.get('acknowledged') is None for v in actions))
         await stream.close()
 
     async def test_cancelled_event_wait_never_returns_stale_reply_after_revocation(self):
@@ -87,7 +90,8 @@ class TypedPythonReaders(PythonSdkFixture):
         waiter=asyncio.create_task(anext(stream));await self.sent();waiter.cancel()
         with self.assertRaises(SdkCancelledError):await waiter
         await self.assert_error('authentication',anext(stream))
-        self.assertEqual([v['request']['action']['acknowledged'] for v in self.calls()],[None,None])
+        polls=[v['request']['action'] for v in self.calls() if v['request']['action']['type']=='events_poll']
+        self.assertEqual([v['acknowledged'] for v in polls],[None,None])
         await stream.close()
 
     async def test_explicit_signal_pre_cancel_and_cancelled_wait_are_read_only(self):
@@ -260,8 +264,23 @@ class TypedPythonReaders(PythonSdkFixture):
         await self.assert_error('cancelled', asyncio.wait_for(waiting, 1))
         await stream.close()
         actions = [v['request']['action'] for v in self.calls()]
-        self.assertEqual([v['type'] for v in actions], ['incoming_poll', 'incoming_close'])
-        self.assertTrue(all(v['acknowledged'] is None for v in actions))
+        self.assertEqual([v['type'] for v in actions], ['incoming_poll', 'incoming_cancel', 'incoming_close'])
+        self.assertTrue(all(v.get('acknowledged') is None for v in actions))
+
+    async def test_cancelled_wait_ends_the_parked_helper_wait_so_the_next_read_is_not_held(self):
+        client=self.client({'eventsDelayMs':1200,'eventsLaterDelayMs':0});stream=self.events(client)
+        signal=Cancellation()
+        waiting=asyncio.create_task(stream.next(RequestOptions(1500,signal)))
+        await self.sent();signal.cancel()
+        await self.assert_error('cancelled',waiting)
+        loop=asyncio.get_running_loop();began=loop.time()
+        self.assertEqual((await stream.next(RequestOptions(1500))).event_id,'event-1')
+        self.assertLess(loop.time()-began,.6,'the abandoned helper wait held the next read')
+        actions=[v['request']['action'] for v in self.calls()]
+        self.assertEqual([v['type'] for v in actions],['events_poll','events_cancel','events_poll'])
+        self.assertEqual(actions[1]['reader_id'],actions[0]['reader_id'])
+        self.assertTrue(all(v.get('acknowledged') is None for v in actions))
+        await stream.close()
 
     def test_generic_session_matches_the_current_event_snapshot(self):
         from connect_sdk.protocol import valid_data
