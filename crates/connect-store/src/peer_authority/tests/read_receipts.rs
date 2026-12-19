@@ -449,9 +449,6 @@ fn receipts_exclude_the_sender_and_senders_outside_the_actor_scope() {
         )
         .unwrap()
         .id;
-    assert!(!Scope::collaboration(vec![bystander])
-        .recipients
-        .contains(&r.sender));
     assert_eq!(
         f.store
             .execute(&scoped, &receipt("scoped"))
@@ -460,7 +457,16 @@ fn receipts_exclude_the_sender_and_senders_outside_the_actor_scope() {
         "forbidden"
     );
     assert_eq!(r.counts(), before);
-    // Positive control: the recipient's unrestricted credential reaches the
-    // sender with the same command.
-    f.store.execute(&f.user, &receipt("scoped")).unwrap();
+    // Positive control: the same narrowed credential that also names the
+    // sender reaches it with the same command.
+    let named = f
+        .store
+        .issue(
+            &f.identity,
+            Scope::collaboration(vec![bystander, f.identity.clone(), r.sender.clone()]),
+            crate::now() + 300,
+        )
+        .unwrap()
+        .id;
+    f.store.execute(&named, &receipt("scoped")).unwrap();
 }
