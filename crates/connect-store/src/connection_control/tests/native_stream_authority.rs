@@ -1486,10 +1486,8 @@ fn native_data_source_all_audience_is_current_present_epochs_and_refuses_a_left_
         .unwrap();
     assert_eq!(all.recipients.len(), 4);
     drop(proof);
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",[&f.pids[1]]).unwrap();
-    }
+    // Session presence belongs to the runtime host.
+    f.leave_session(1);
     let proof = admit(&f, &request).unwrap();
     assert_eq!(
         f.store

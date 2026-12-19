@@ -380,6 +380,40 @@ impl Fixture {
         f.packet_scope = Some(f.store.retain_packet_observers().unwrap());
         f
     }
+    /// Session membership belongs to the runtime host. Change it with the
+    /// Session command the member or manager would send.
+    fn session_control(
+        &self,
+        actor: usize,
+        operation_id: &str,
+        expected_revision: u64,
+        action: Action,
+    ) -> Result<Outcome> {
+        self.store.execute(
+            &self.keys[actor],
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: operation_id.into(),
+                    conversation_id: self.cid.clone(),
+                    session_id: "session".into(),
+                    by_participant: None,
+                    expected_revision: Some(expected_revision),
+                    action,
+                },
+            },
+        )
+    }
+    /// The participant `actor` leaves the fixture's accepted Session.
+    fn leave_session(&self, actor: usize) {
+        let participant_id = self.pids[actor].clone();
+        self.session_control(
+            actor,
+            &format!("leave-{actor}"),
+            3,
+            Action::Leave { participant_id },
+        )
+        .unwrap();
+    }
     fn request(&self, actor: usize, id: &str) -> PrepareRequest {
         PrepareRequest::new(
             OfferIntent {

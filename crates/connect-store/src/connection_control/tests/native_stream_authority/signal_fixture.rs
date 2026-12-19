@@ -405,6 +405,24 @@ struct Owner {
     phone: Option<crate::RuntimeTelephoneFlow>,
 }
 
+// This fixture has no physical edges. A membership change whose decision
+// would withdraw an actual route is refused, never claimed as joined.
+fn unobserved(answer: &membership::Answer) -> Result<()> {
+    let decision = answer.decision().ok_or_else(Error::forbidden)?;
+    // Revision hints are notifications, not physical withdrawal.
+    if decision.effects.iter().all(|effect| match effect {
+        connect_session_runtime::Effect::FenceRoutes {
+            removed, senders, ..
+        } => removed.is_empty() && senders.is_empty(),
+        connect_session_runtime::Effect::Hint { .. } => true,
+        _ => false,
+    }) {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
+    }
+}
+
 impl Owner {
     fn new(invite: &Request) -> Self {
         Self {
@@ -552,6 +570,40 @@ impl Owner {
                 self.roster
                     .end_joined(&mut self.routes, &ticket, true)
                     .map_err(|_| Error::forbidden())?;
+                None
+            }
+            Action::Leave { participant_id } if self.phone.is_none() => {
+                let target = ParticipantId::new(participant_id).map_err(|_| Error::forbidden())?;
+                let answer = self
+                    .roster
+                    .leave(
+                        &mut self.routes,
+                        &original,
+                        &membership::Actor::member(grant.identity),
+                        request.expected_revision,
+                        &target,
+                    )
+                    .map_err(|_| Error::forbidden())?;
+                unobserved(&answer)?;
+                None
+            }
+            Action::Role {
+                participant_id,
+                role,
+            } if self.phone.is_none() => {
+                let target = ParticipantId::new(participant_id).map_err(|_| Error::forbidden())?;
+                let answer = self
+                    .roster
+                    .set_role(
+                        &mut self.routes,
+                        &original,
+                        &membership::Actor::member(grant.identity),
+                        request.expected_revision,
+                        &target,
+                        Role::new(role).map_err(|_| Error::forbidden())?,
+                    )
+                    .map_err(|_| Error::forbidden())?;
+                unobserved(&answer)?;
                 None
             }
             _ => return Err(Error::forbidden()),

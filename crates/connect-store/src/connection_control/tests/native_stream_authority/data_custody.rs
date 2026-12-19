@@ -198,7 +198,7 @@ fn native_data_all_replay_keeps_original_epoch_snapshots_after_presence_changes(
         .accept_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap();
     drop(proof);
-    f.change_fixture().execute("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",[&f.pids[1]]).unwrap();
+    f.leave_session(1);
     let proof = admit(&f, &request).unwrap();
     let projection = f
         .store
