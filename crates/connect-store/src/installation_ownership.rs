@@ -16,6 +16,7 @@ use std::{
 };
 
 mod native_work;
+pub(crate) use native_work::{contended, exact_admission, own_release, ATTEMPT};
 pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
 
 type Fingerprint = (u64, u64, u32);
@@ -947,11 +948,13 @@ impl Store {
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
-        let connection = self.connection.try_lock().map_err(|error| match error {
-            std::sync::TryLockError::WouldBlock => {
-                Error::new("authority-busy", "Current state is busy")
-            }
-            std::sync::TryLockError::Poisoned(_) => Error::storage(),
+        let connection = exact_admission(&self.sql_released, || {
+            self.connection.try_lock().map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => {
+                    Error::new("authority-busy", "Current state is busy")
+                }
+                std::sync::TryLockError::Poisoned(_) => Error::storage(),
+            })
         })?;
         let timing = SqlCustodyTiming::capture();
         if let Some(owner) = &owner {

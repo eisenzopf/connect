@@ -5,7 +5,7 @@ use crate::{
     NativeConsultationRead, NativeConsultationSelection, Store,
 };
 use connect_protocol::{ContextView, Error, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::sync::{Arc, Weak};
 mod authority;
@@ -258,9 +258,7 @@ impl Store {
         )?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.contended_immediate(&mut c)?;
         if !self.authority_covers(&held, &scopes(self, &tx, &context, true)?) {
             return Err(Error::forbidden());
         }
@@ -539,8 +537,7 @@ impl Store {
         drop(read);
         let (held, mut c) = self.private_provider_reservation_sql(&context, &hint, "creation")?;
         let tx = admission_stage("creation", "begin-immediate", || {
-            c.transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::storage())
+            self.contended_immediate(&mut c)
         })?;
         let current = admission_stage("creation", "transaction-current", || {
             self.private_provider_read_at_for(&tx, &context, held, ReadPhase::Planning, true)
@@ -670,9 +667,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.contended_immediate(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -740,8 +735,7 @@ impl Store {
         drop(read);
         let (held, mut c) = self.private_provider_reservation_sql(&context, &hint, "export")?;
         let tx = admission_stage("export", "begin-immediate", || {
-            c.transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| Error::storage())
+            self.contended_immediate(&mut c)
         })?;
         let current = admission_stage("export", "transaction-current", || {
             self.private_provider_read_at_for(&tx, &context, held, ReadPhase::Planning, true)
@@ -801,9 +795,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.contended_immediate(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,

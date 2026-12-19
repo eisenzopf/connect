@@ -156,47 +156,30 @@ async fn store_call<T: Send + 'static>(
         .await
         .map_err(|_| Error::storage())?
 }
-async fn preflight<T, F, Fut>(mut work: F, stop: &CancellationToken) -> Result<T>
+/// Bounded admission: a busy attempt parks on its exact holder's release.
+async fn preflight<T, F, W>(prepare: F, stop: &CancellationToken) -> Result<T>
 where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
+    F: FnMut() -> W,
+    W: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
 {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match work().await {
-            Err(e)
-                if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                    && tokio::time::Instant::now() < deadline =>
-            {
-                tokio::select! {_=stop.cancelled()=>return Err(e),_=tokio::time::sleep(Duration::from_millis(20))=>{}}
-            }
-            result => return result,
-        }
-    }
+    crate::store_wait::until_released(stop, Some(deadline), prepare).await
 }
 /// Observation retry never reacquires an IO permit or repeats a network write.
+/// It resumes only after the exact busy holder released, or ends on stop.
 async fn record(
     store: &Arc<Store>,
     f: impl Fn(&Store) -> Result<()> + Send + Sync + 'static,
     stop: &CancellationToken,
 ) -> Result<()> {
     let f = Arc::new(f);
-    loop {
+    crate::store_wait::until_released(stop, None, || {
         let work = f.clone();
         let s = store.clone();
-        match store_call(move || work(&s)).await {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if matches!(
-                    e.code.as_str(),
-                    "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                ) =>
-            {
-                tokio::select! {_ = stop.cancelled()=>return Err(e),_=tokio::time::sleep(Duration::from_millis(20))=>{}}
-            }
-            Err(e) => return Err(e),
-        }
-    }
+        move || work(&s)
+    })
+    .await
 }
 async fn run(
     service: Arc<Service>,
@@ -253,9 +236,9 @@ async fn run(
             let command = command.clone();
             let context_key = context_key.clone();
             let endpoint = endpoint.clone();
-            store_call(move || {
+            move || {
                 svc.prepare_private_provider_context(&execution, command, &context_key, &endpoint)
-            })
+            }
         },
         &stop,
     )
@@ -376,8 +359,15 @@ mod record_tests {
     }
 
     #[tokio::test]
-    async fn historical_record_retries_capacity_busy_and_storage_with_same_original_capture() {
+    async fn historical_record_resumes_on_holder_release_with_same_original_capture() {
+        use connect_store::{AuthorityMode, AuthorityScope};
         let (_dir, store) = store();
+        let held = store
+            .try_acquire_authority(&[
+                AuthorityScope::identity("record", AuthorityMode::Read).unwrap()
+            ])
+            .unwrap();
+        let write = AuthorityScope::identity("record", AuthorityMode::Write).unwrap();
         let original = Arc::new("original-captured-provider-outcome".to_owned());
         let expected = Arc::as_ptr(&original) as usize;
         let attempts = Arc::new(AtomicUsize::new(0));
@@ -385,29 +375,56 @@ mod record_tests {
         let owned = original.clone();
         let count = attempts.clone();
         let output = seen.clone();
-        record(
+        let waiter = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                record(
+                    &store,
+                    move |s| {
+                        output.lock().unwrap().push(Arc::as_ptr(&owned) as usize);
+                        count.fetch_add(1, Ordering::SeqCst);
+                        s.try_acquire_authority(std::slice::from_ref(&write))
+                            .map(drop)
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
+            })
+        };
+        while attempts.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "parked without retrying"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(*seen.lock().unwrap(), vec![expected; 2]);
+        // Pressure without a release owner is reported, never polled.
+        let count = attempts.clone();
+        let error = record(
             &store,
             move |_| {
-                output.lock().unwrap().push(Arc::as_ptr(&owned) as usize);
-                match count.fetch_add(1, Ordering::SeqCst) {
-                    0 => Err(Error::new(
-                        "capacity-exceeded",
-                        "Controlled historical journal pressure",
-                    )),
-                    1 => Err(Error::new(
-                        "authority-busy",
-                        "Controlled historical reader drain",
-                    )),
-                    2 => Err(Error::storage()),
-                    _ => Ok(()),
-                }
+                count.fetch_add(1, Ordering::SeqCst);
+                Err(Error::new(
+                    "capacity-exceeded",
+                    "Controlled journal pressure",
+                ))
             },
             &CancellationToken::new(),
         )
         .await
-        .unwrap();
-        assert_eq!(attempts.load(Ordering::SeqCst), 4);
-        assert_eq!(*seen.lock().unwrap(), vec![expected; 4]);
+        .unwrap_err();
+        assert_eq!(error.code, "capacity-exceeded");
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
         assert_eq!(Arc::strong_count(&original), 1);
     }
 

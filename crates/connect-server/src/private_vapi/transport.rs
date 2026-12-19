@@ -133,6 +133,22 @@ async fn metadata_read(
     }
 }
 
+/// Park a busy phase on its exact holder's release, bounded by the original
+/// read cutoff. A cutoff reports busy, as the next loop check would.
+async fn park(
+    stop: &CancellationToken,
+    until: i64,
+    wake: &mut connect_store::NativeRecoveryWait,
+) -> Result<()> {
+    let left = chrono::DateTime::from_timestamp(until, 0)
+        .and_then(|end| (end - chrono::Utc::now()).to_std().ok())
+        .unwrap_or_default();
+    match crate::store_wait::park(stop, Some(tokio::time::Instant::now() + left), wake).await {
+        crate::store_wait::Parked::Released => Ok(()),
+        crate::store_wait::Parked::Stopped => Err(problem("cancelled")),
+        crate::store_wait::Parked::Deadline => Err(problem("authority-busy")),
+    }
+}
 // All Store work is joined before the next try/cancellation check. The fixed
 // original read cutoff, not a new relative budget, bounds every retry.
 async fn phase_read(
@@ -151,12 +167,11 @@ async fn phase_read(
         }
         let s = store.clone();
         let f = read.clone();
-        match store_call(move || f(&s)).await {
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                tokio::select! { _=stop.cancelled()=>return Err(problem("cancelled")), _=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{} }
-            }
-            result => return result,
+        let (result, mut wake) = crate::store_wait::attempt(move || f(&s)).await?;
+        if !crate::store_wait::signalled(&result, &wake) {
+            return result;
         }
+        park(stop, until, &mut wake).await?;
     }
 }
 async fn reserve_creation(
@@ -183,12 +198,15 @@ async fn reserve_creation(
         };
         let s = store.clone();
         let c = context.clone();
-        match store_call(move || s.begin_private_provider_context_before(c, current, until)).await {
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                tokio::select! { _=stop.cancelled()=>return Err(problem("cancelled")), _=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{} }
-            }
-            result => return result,
+        let (result, mut wake) = crate::store_wait::attempt(move || {
+            s.begin_private_provider_context_before(c, current, until)
+        })
+        .await?;
+        if !crate::store_wait::signalled(&result, &wake) {
+            return result;
         }
+        // The refused reservation released its read; take a fresh one.
+        park(stop, until, &mut wake).await?;
     }
 }
 async fn reserve_export(
@@ -215,12 +233,15 @@ async fn reserve_export(
         };
         let s = store.clone();
         let c = context.clone();
-        match store_call(move || s.begin_private_provider_export_before(c, current, until)).await {
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                tokio::select! {_=stop.cancelled()=>return Err(problem("cancelled")),_=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{}}
-            }
-            result => return result,
+        let (result, mut wake) = crate::store_wait::attempt(move || {
+            s.begin_private_provider_export_before(c, current, until)
+        })
+        .await?;
+        if !crate::store_wait::signalled(&result, &wake) {
+            return result;
         }
+        // The refused reservation released its read; take a fresh one.
+        park(stop, until, &mut wake).await?;
     }
 }
 

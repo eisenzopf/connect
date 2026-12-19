@@ -2,20 +2,11 @@
 //! synchronous worker can cross several Store and Service read boundaries.
 //! Scope the listener to that attempt, including cancellation and unwinding.
 //! Neither SQL results nor granted authority survive an attempt here.
-use crate::{AuthorityGuardSet, AuthorityScope, NativeRecoveryWait, Store};
+use crate::{
+    installation_ownership::ATTEMPT, AuthorityGuardSet, AuthorityScope, NativeRecoveryWait, Store,
+};
 use connect_protocol::Result;
-use std::{cell::RefCell, sync::Arc};
-
-thread_local! {
-    static ATTEMPT: RefCell<Option<NativeRecoveryWait>> = const { RefCell::new(None) };
-}
-
-struct Restore(Option<NativeRecoveryWait>);
-impl Drop for Restore {
-    fn drop(&mut self) {
-        ATTEMPT.replace(self.0.take());
-    }
-}
+use std::sync::Arc;
 
 impl Store {
     /// Run one blocking metadata operation. A retry is legal only for
@@ -23,9 +14,17 @@ impl Store {
     pub fn assistant_attempt<T>(
         work: impl FnOnce() -> Result<T>,
     ) -> (Result<T>, NativeRecoveryWait) {
-        let _restore = Restore(ATTEMPT.replace(Some(NativeRecoveryWait::default())));
-        let result = work();
-        (result, ATTEMPT.take().unwrap_or_default())
+        crate::installation_ownership::contended(work)
+    }
+
+    /// Run one nonblocking Store operation with the exact release listener
+    /// of its busy primary SQL mutex or authority guard set retained. The
+    /// caller may retry only an authority-busy refusal that is `blocked()`,
+    /// after `released()`, its own cancellation or its real deadline.
+    pub fn contended_attempt<T>(
+        work: impl FnOnce() -> Result<T>,
+    ) -> (Result<T>, NativeRecoveryWait) {
+        crate::installation_ownership::contended(work)
     }
 
     pub(super) fn assistant_connection(
@@ -41,6 +40,17 @@ impl Store {
     /// nonblocking BEGIN can lose to a journal append while both the Store
     /// mutex and the Conversation fence are held. Sample that writer first.
     /// Only a refused BEGIN can be deferred, never DML or a commit error.
+    /// BEGIN IMMEDIATE on a nonblocking connection. Inside a contended
+    /// attempt, a refusal while the ordered Session writer has a transaction
+    /// in progress reports authority-busy with that writer's completion as
+    /// the release; any other refusal stays storage-unavailable.
+    pub(crate) fn contended_immediate<'a>(
+        &self,
+        connection: &'a mut rusqlite::Connection,
+    ) -> Result<rusqlite::Transaction<'a>> {
+        self.assistant_recording_transaction(connection)
+    }
+
     pub(super) fn assistant_recording_transaction<'a>(
         &self,
         connection: &'a mut rusqlite::Connection,

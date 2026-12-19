@@ -52,7 +52,9 @@ impl Store {
         &self,
         scopes: &[AuthorityScope],
     ) -> Result<Arc<AuthorityGuardSet>> {
-        self.authority.try_acquire(scopes)
+        crate::installation_ownership::exact_admission(self.authority.release_signal(), || {
+            self.authority.try_acquire(scopes)
+        })
     }
     pub fn authority_covers(&self, guard: &AuthorityGuardSet, scopes: &[AuthorityScope]) -> bool {
         self.authority.owns(guard) && guard.covers(scopes)

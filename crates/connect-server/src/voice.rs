@@ -380,37 +380,24 @@ async fn control(
         // is released here, before a result writer can wait behind revocation.
         let captured = Arc::new(dispatch.capture(result));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
-        let mut retry = Duration::from_millis(25);
-        loop {
-            let store = service.store.clone();
-            let captured = captured.clone();
-            let held = lease.clone();
-            let saved = tokio::task::spawn_blocking(move || {
-                let _lease = held;
-                store.record_voice_dispatch(&captured)
+        // Retry only the same immutable capture, and only after the exact busy
+        // holder released. No database probing or second provider IO.
+        let saved =
+            crate::store_wait::until_released(&CancellationToken::new(), Some(deadline), || {
+                let store = service.store.clone();
+                let captured = captured.clone();
+                let held = lease.clone();
+                move || {
+                    let _lease = held;
+                    store.record_voice_dispatch(&captured)
+                }
             })
             .await;
-            match saved {
-                Ok(Ok(())) => break,
-                Ok(Err(error))
-                    if matches!(
-                        error.code.as_str(),
-                        "storage-unavailable" | "authority-busy" | "authority-unavailable"
-                    ) && tokio::time::Instant::now() < deadline =>
-                {
-                    // Retry only the same immutable capture on an actual
-                    // write failure. No database probing or second provider IO.
-                    tokio::time::sleep_until((tokio::time::Instant::now() + retry).min(deadline))
-                        .await;
-                    retry = (retry * 2).min(Duration::from_secs(1));
-                }
-                _ => {
-                    tracing::warn!(
-                        "Captured voice result not committed; control stopped for reconciliation"
-                    );
-                    anyhow::bail!("Captured voice result not committed; recover uncertain work");
-                }
-            }
+        if saved.is_err() {
+            tracing::warn!(
+                "Captured voice result not committed; control stopped for reconciliation"
+            );
+            anyhow::bail!("Captured voice result not committed; recover uncertain work");
         }
         service.notify_changed();
     }

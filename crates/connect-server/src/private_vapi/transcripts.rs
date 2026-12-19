@@ -17,6 +17,10 @@ pub(super) struct Archive {
     pending: Option<JoinHandle<Result<()>>>,
     writer: Writer,
     failed: Option<Error>,
+    /// A refusal with no release owner: retrying it would be polling.
+    stalled: bool,
+    /// Ends a parked write wait at stop or the finish deadline.
+    withdraw: CancellationToken,
 }
 impl Archive {
     pub fn new(
@@ -24,22 +28,34 @@ impl Archive {
         context: PrivateProviderContext,
         receipt: Arc<PrivateProviderApplied>,
     ) -> Self {
-        Self::with_writer(Arc::new(move |entry| {
+        let withdraw = CancellationToken::new();
+        let parked = withdraw.clone();
+        let mut archive = Self::with_writer(Arc::new(move |entry| {
             let s = store.clone();
             let c = context.clone();
             let p = receipt.clone();
-            tokio::task::spawn_blocking(move || {
-                s.try_record_private_provider_transcript(
-                    &c,
-                    &p,
-                    &entry.source,
-                    &entry.role,
-                    "final",
-                    &entry.body,
-                )
-                .map(|_| ())
+            let parked = parked.clone();
+            // A busy write parks on its exact holder's release, never a tick.
+            tokio::spawn(async move {
+                crate::store_wait::until_released(&parked, None, || {
+                    let (s, c, p, entry) = (s.clone(), c.clone(), p.clone(), entry.clone());
+                    move || {
+                        s.try_record_private_provider_transcript(
+                            &c,
+                            &p,
+                            &entry.source,
+                            &entry.role,
+                            "final",
+                            &entry.body,
+                        )
+                        .map(|_| ())
+                    }
+                })
+                .await
             })
-        }))
+        }));
+        archive.withdraw = withdraw;
+        archive
     }
     fn with_writer(writer: Writer) -> Self {
         Self {
@@ -48,6 +64,8 @@ impl Archive {
             pending: None,
             writer,
             failed: None,
+            stalled: false,
+            withdraw: CancellationToken::new(),
         }
     }
     pub fn push(&mut self, source: String, role: String, body: String) -> Result<()> {
@@ -63,7 +81,7 @@ impl Archive {
         Ok(())
     }
     fn start(&mut self) {
-        if self.pending.is_none() && self.failed.is_none() {
+        if self.pending.is_none() && self.failed.is_none() && !self.stalled {
             if let Some(entry) = self.entries.front() {
                 self.pending = Some((self.writer)(entry.clone()));
             }
@@ -73,13 +91,24 @@ impl Archive {
         let Some(work) = self.pending.take() else {
             return Ok(());
         };
-        match work.await.map_err(|_| Error::storage())? {
+        self.settle(work.await)
+    }
+    fn settle(
+        &mut self,
+        joined: std::result::Result<Result<()>, tokio::task::JoinError>,
+    ) -> Result<()> {
+        match joined.map_err(|_| Error::storage())? {
             Ok(()) => {
                 let entry = self.entries.pop_front().ok_or_else(Error::storage)?;
                 self.bytes -= entry.source.len() + entry.role.len() + entry.body.len();
                 Ok(())
             }
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => Ok(()),
+            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
+                // The writer already waited for any release owner. Keep the
+                // entry unconfirmed rather than retrying on the media clock.
+                self.stalled = true;
+                Ok(())
+            }
             Err(e) => {
                 self.failed = Some(e.clone());
                 Err(e)
@@ -100,18 +129,39 @@ impl Archive {
     pub async fn finish(mut self, stop: &CancellationToken) -> Result<()> {
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
-            self.completed().await?;
+            if let Some(pending) = self.pending.as_mut() {
+                let joined = tokio::select! {biased;
+                    joined = pending => Some(joined),
+                    _ = stop.cancelled() => None,
+                    _ = tokio::time::sleep_until(until) => None,
+                };
+                match joined {
+                    Some(joined) => {
+                        self.pending = None;
+                        self.settle(joined)?;
+                    }
+                    None => {
+                        // Withdraw a parked wait, but join an admitted write.
+                        self.withdraw.cancel();
+                        self.completed().await?;
+                    }
+                }
+            }
             if let Some(e) = self.failed {
                 return Err(e);
             }
             if self.entries.is_empty() {
                 return Ok(());
             }
-            if stop.is_cancelled() || tokio::time::Instant::now() >= until {
+            if self.stalled
+                || self.withdraw.is_cancelled()
+                || stop.is_cancelled()
+                || tokio::time::Instant::now() >= until
+            {
+                self.withdraw.cancel();
                 return Err(problem("private-transcript-unconfirmed"));
             }
             self.start();
-            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 }
@@ -172,20 +222,14 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn archive_retries_same_callback_only_after_busy_store_result() {
+    async fn archive_never_polls_a_busy_result_that_already_waited_for_release() {
         let attempts = Arc::new(Mutex::new(Vec::new()));
-        let count = Arc::new(AtomicUsize::new(0));
         let recorded = attempts.clone();
         let mut archive = Archive::with_writer(Arc::new(move |entry| {
             let recorded = recorded.clone();
-            let count = count.clone();
             tokio::spawn(async move {
                 recorded.lock().unwrap().push(entry.source);
-                if count.fetch_add(1, Ordering::SeqCst) == 0 {
-                    Err(Error::new("authority-busy", "fixture writer busy"))
-                } else {
-                    Ok(())
-                }
+                Err(Error::new("authority-busy", "fixture writer busy"))
             })
         }));
         archive
@@ -195,11 +239,19 @@ mod tests {
                 "actual final".into(),
             )
             .unwrap();
-        archive.finish(&CancellationToken::new()).await.unwrap();
-        assert_eq!(
-            *attempts.lock().unwrap(),
-            vec!["same-logical-callback", "same-logical-callback"]
-        );
+        for _ in 0..5 {
+            archive.tick().await.unwrap();
+            tokio::task::yield_now().await;
+        }
+        let error = tokio::time::timeout(
+            Duration::from_secs(1),
+            archive.finish(&CancellationToken::new()),
+        )
+        .await
+        .expect("an unowned refusal is reported, not retried until the deadline")
+        .unwrap_err();
+        assert_eq!(error.code, "private-transcript-unconfirmed");
+        assert_eq!(*attempts.lock().unwrap(), vec!["same-logical-callback"]);
     }
     #[tokio::test]
     async fn cancellation_drains_admitted_write_and_does_not_start_queued_callback() {

@@ -66,6 +66,7 @@ impl std::task::Wake for Signal {
 pub(crate) struct Released(pub(crate) Arc<Signal>);
 impl Drop for Released {
     fn drop(&mut self) {
+        crate::installation_ownership::own_release(&self.0);
         self.0.notify();
     }
 }

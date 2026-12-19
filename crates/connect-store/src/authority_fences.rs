@@ -481,6 +481,11 @@ impl Manager {
         self.released.listen()
     }
 
+    /// The signal behind `native_recovery_release`, for an exact armed wait.
+    pub(crate) fn release_signal(&self) -> &Arc<crate::wake::Signal> {
+        &self.released
+    }
+
     pub(crate) fn media_snapshot_registry(
         self: &Arc<Self>,
     ) -> Result<Arc<crate::media_authorization::Registry>> {
