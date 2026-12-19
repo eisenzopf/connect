@@ -278,6 +278,8 @@ pub use tasks::{
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
+mod release_wait;
+pub use release_wait::{StoreRelease, StoreReleaseWait};
 pub const SCHEMA_VERSION: u32 = 162;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.

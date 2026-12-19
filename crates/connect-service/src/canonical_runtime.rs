@@ -7,6 +7,8 @@ mod listeners;
 #[cfg(test)]
 mod packet_observers;
 mod role_scopes;
+#[cfg(test)]
+mod busy_metadata_wait_tests;
 use crate::StoreInvocationAuthority;
 pub(crate) use audience_metadata::capture_audience_metadata;
 use connect_protocol::{Error, Result};
@@ -27,6 +29,26 @@ use rvoip_uctp::v2::{
 };
 use std::sync::{Arc, Mutex, Weak};
 
+/// Park a Core metadata observation refused `MetadataBusy` until the exact
+/// refusing lock is released (its epoch was captured at the refusal, so a
+/// release before this await is not lost), stop, cancellation or `until`.
+/// A refusal from a source that does not signal records nothing; only that
+/// case keeps the original short recheck.
+pub(crate) async fn busy_metadata_wait(
+    refused: rvoip_core::staged_streams::metadata_release::Refused,
+    until: tokio::time::Instant,
+    stop: &tokio_util::sync::CancellationToken,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
+    let recheck = refused.is_empty();
+    tokio::select! { biased;
+        _ = stop.cancelled() => Err(Error::forbidden()),
+        _ = cancel.cancelled() => Err(Error::forbidden()),
+        _ = tokio::time::sleep_until(until) => Err(Error::forbidden()),
+        _ = refused.released() => Ok(()),
+        _ = tokio::time::sleep(std::time::Duration::from_millis(5)), if recheck => Ok(()),
+    }
+}
 pub(crate) fn participant_observation_busy(
     error: &rvoip_core::orchestrator::participant_control::ParticipantControlError,
 ) -> bool {
@@ -809,16 +831,15 @@ impl Runtime {
             {
                 return Err(Error::forbidden());
             }
-            match self.core.try_participant_revision(sid) {
+            let (result, refused) = rvoip_core::staged_streams::metadata_release::recording(|| {
+                self.core.try_participant_revision(sid)
+            });
+            match result {
                 Ok(revision) => return Ok(revision),
                 Err(error) if participant_observation_busy(&error) => {}
                 Err(error) => return Err(participant_observation_error(error)),
             }
-            tokio::select! { biased;
-                _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                _ = cancel.cancelled() => return Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(until.min(tokio::time::Instant::now()+std::time::Duration::from_millis(5))) => {},
-            }
+            busy_metadata_wait(refused, until, &self.stop, cancel).await?;
         }
     }
     /// Async setup splits the one-time container projection from an existence
@@ -858,7 +879,10 @@ impl Runtime {
             {
                 return Err(Error::forbidden());
             }
-            match self.core.try_participant_control_enabled(&sid) {
+            let (result, refused) = rvoip_core::staged_streams::metadata_release::recording(|| {
+                self.core.try_participant_control_enabled(&sid)
+            });
+            match result {
                 Ok(true) => break,
                 Ok(false) => {
                     self.enable_missing_participant_control(&sid)?;
@@ -867,11 +891,7 @@ impl Runtime {
                 Err(error) if participant_observation_busy(&error) => {}
                 Err(error) => return Err(participant_observation_error(error)),
             }
-            tokio::select! { biased;
-                _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                _ = cancel.cancelled() => return Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(until.min(tokio::time::Instant::now()+std::time::Duration::from_millis(5))) => {},
-            }
+            busy_metadata_wait(refused, until, &self.stop, cancel).await?;
         }
         self.core
             .attach_peer_session(peer, principal, &sid, &lease)

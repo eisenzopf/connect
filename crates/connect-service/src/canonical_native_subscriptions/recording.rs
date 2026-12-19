@@ -98,6 +98,7 @@ impl Policy {
         runtime.reap_control_work(&mut work);
         work.spawn(async move {
             loop {
+                let notice = store.release_notice();
                 let saved = match &original {
                     Original::Success(receipt) => store.complete_native_stream(receipt),
                     Original::Unknown(lease) => store.native_stream_attempt_uncertain(lease),
@@ -105,11 +106,28 @@ impl Policy {
                         store.record_native_stream_without_effect(receipt)
                     }
                 };
-                if let Ok(saved) = saved {
-                    recording.committed();
-                    listener.recorded(&saved);
-                    return;
+                let error = match saved {
+                    Ok(saved) => {
+                        drop(notice);
+                        recording.committed();
+                        listener.recorded(&saved);
+                        return;
+                    }
+                    Err(error) => error,
+                };
+                if error.code == "authority-busy" {
+                    // An in-process holder notifies on release.
+                    let released = notice.busy();
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => return,
+                        _ = released => {}
+                    }
+                    continue;
                 }
+                drop(notice);
+                // Other refusals (cross-process SQLite, storage) have no
+                // release notification: keep the original recheck.
                 tokio::select! {
                     biased;
                     _ = stop.cancelled() => return,
