@@ -1,0 +1,175 @@
+use super::*;
+use crate::{
+    append_budget::measure, artifacts::bind_test_writer, conversation_control::IdleDecision, Scope,
+};
+use connect_protocol::conversations::{
+    ConversationPolicy, ConversationState, CreateRequest, ListQuery,
+};
+
+fn setup() -> (tempfile::TempDir, Store, Arc<Durable>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("expiry.sqlite3");
+    let store = Store::initialize(&path, Default::default()).unwrap();
+    let writer = bind_test_writer(&store, &[]);
+    crate::identity::test_installation(&path);
+    let owner = store.create_identity("owner").unwrap();
+    let key = store
+        .issue(&owner.id, Scope::operator(), now() + 3600)
+        .unwrap()
+        .id;
+    (dir, store, writer, key)
+}
+fn create(store: &Store, key: &str, id: &str) -> String {
+    let mut request = CreateRequest::persistent(vec![]);
+    request.policy = ConversationPolicy::Ephemeral;
+    request.idle_close_secs = Some(10);
+    let Outcome::Conversation(v) = store
+        .execute(
+            key,
+            &Operation::Create {
+                request_id: id.into(),
+                request,
+            },
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    v.id
+}
+
+#[test]
+fn idle_close_is_one_addressed_append_and_survives_restart() {
+    let (_dir, store, writer, key) = setup();
+    let at = now();
+    let clock = crate::test_clock::Clock::at(at);
+    let cid = create(&store, &key, "idle");
+    assert_eq!(
+        store.check_idle_conversation(&cid).unwrap(),
+        IdleDecision::Later(at + 10)
+    );
+    let page = store.idle_deadlines_after(0).unwrap();
+    assert_eq!(page.len(), 1);
+    let address = page[0].0;
+    assert_eq!(page[0], (address, cid.clone(), at + 10));
+    clock.set(at + 10);
+    let check = || store.check_idle_conversation(&cid).unwrap();
+    assert_eq!(
+        measure(&store, "room-idle", (1, 1), check),
+        IdleDecision::Closed
+    );
+    let proof = {
+        let c = store.connection().unwrap();
+        let entry = membership_recovery(&c, 0)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.fact.is_idle_close())
+            .unwrap();
+        assert_eq!(entry.fact.conversation_k, Some(address));
+        assert!(entry.seq > 0);
+        let proof: (i64, [u8; 32]) = (entry.seq, Sha256::digest(&entry.fact.body).into());
+        let grants = index(&c).unwrap();
+        assert_eq!(grants.0.read().unwrap().rooms[&cid].idle_close, Some(proof));
+        proof
+    };
+    assert_eq!(
+        measure(&store, "room-idle-replay", (0, 0), check),
+        IdleDecision::Inactive
+    );
+    assert!(store.idle_deadlines_after(0).unwrap().is_empty());
+    assert!(store
+        .list_conversations(&key, ListQuery::default())
+        .unwrap()
+        .conversations
+        .is_empty());
+    let path = store.path().to_owned();
+    drop(store);
+    drop(writer);
+    let store = Store::open(&path, Default::default()).unwrap();
+    let _writer = bind_test_writer(&store, &[]);
+    let mut query = ListQuery::default();
+    query.filter.state = ConversationState::Closed;
+    let rooms = store.list_conversations(&key, query).unwrap().conversations;
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0].id, cid);
+    assert_eq!(rooms[0].closed_at, Some(at + 10));
+    assert_eq!(rooms[0].reason.as_deref(), Some("idle timeout"));
+    assert_eq!(rooms[0].revision, 1);
+    let c = store.connection().unwrap();
+    assert_eq!(room(&c, &cid).unwrap().key, address);
+    let grants = index(&c).unwrap();
+    assert_eq!(grants.0.read().unwrap().rooms[&cid].idle_close, Some(proof));
+    let closed:(bool,i64,i64,i64,String)=c.query_row("SELECT closed,revision,closed_at,reason_code,reason FROM temp.conversations WHERE id=?1",[&cid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+    assert_eq!(closed, (true, 1, at + 10, 0, "idle timeout".into()));
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM main.conversations", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    drop(c);
+    let next = create(&store, &key, "after-restart");
+    assert!(room(&store.connection().unwrap(), &next).unwrap().key > address);
+}
+
+#[test]
+fn idle_rollback_never_closes_or_publishes_a_room() {
+    let (_dir, store, _writer, key) = setup();
+    let at = now();
+    let clock = crate::test_clock::Clock::at(at);
+    let block = || {
+        store.connection().unwrap().execute_batch(
+        "CREATE TEMP TRIGGER reject_room BEFORE INSERT ON main.durable_journal_facts WHEN NEW.subject_kind=26 BEGIN SELECT RAISE(ABORT,'refuse'); END;").unwrap()
+    };
+    let release = || {
+        store
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER temp.reject_room")
+            .unwrap()
+    };
+    block();
+    let request = Operation::Create {
+        request_id: "retry".into(),
+        request: CreateRequest::persistent(Vec::new()),
+    };
+    assert!(store.execute(&key, &request).is_err());
+    release();
+    assert!(store
+        .list_conversations(&key, ListQuery::default())
+        .unwrap()
+        .conversations
+        .is_empty());
+    assert!(store.execute(&key, &request).is_ok());
+    let cid = create(&store, &key, "expires");
+    clock.set(at + 12);
+    block();
+    assert!(store.check_idle_conversation(&cid).is_err());
+    release();
+    assert!(!room(&store.connection().unwrap(), &cid).unwrap().closed);
+    assert_eq!(
+        store.check_idle_conversation(&cid).unwrap(),
+        IdleDecision::Closed
+    );
+}
+
+#[test]
+fn mounted_room_cursor_preserves_high_water_and_checks_current_scope() {
+    let (_dir, store, _writer, key) = setup();
+    let first = create(&store, &key, "first");
+    let second = create(&store, &key, "second");
+    let mut query = ListQuery {
+        limit: Some(1),
+        ..Default::default()
+    };
+    let page = store.list_conversations(&key, query.clone()).unwrap();
+    assert_eq!(page.conversations[0].id, first);
+    query.cursor = Some(page.next_cursor.unwrap());
+    let _third = create(&store, &key, "third");
+    let page = store.list_conversations(&key, query.clone()).unwrap();
+    assert_eq!(page.conversations.len(), 1);
+    assert_eq!(page.conversations[0].id, second);
+    assert!(page.next_cursor.is_none());
+    query.filter.state = ConversationState::Closed;
+    assert!(store.list_conversations(&key, query).is_err());
+}

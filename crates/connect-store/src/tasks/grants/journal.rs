@@ -9,7 +9,7 @@ use connect_durable::{
     session_journal::{Entry, Fact, Phase, SUBJECT_TASK_GRANT},
     Durable,
 };
-use connect_protocol::{Error, Result};
+use connect_protocol::{tasks::GrantDefinition, Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -27,12 +27,29 @@ fn err<T>(_: T) -> Error {
 #[derive(Default)]
 struct State {
     bindings: HashMap<Key, (String, String)>,
+    setups: HashMap<String, Setup>,
+    nonces: std::collections::HashSet<String>,
     by_id: HashMap<String, GrantRow>,
     issued: HashMap<(String, String), String>,
 }
+struct Setup {
+    binding: Option<(String, GrantDefinition)>,
+    dispatched: bool,
+}
+impl Setup {
+    fn check(&self, credential: &str, definition: &GrantDefinition) -> Result<bool> {
+        match &self.binding {
+            Some((owner, original)) if owner == credential && original == definition => {
+                Ok(self.dispatched)
+            }
+            _ => Err(Error::forbidden()),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Index(RwLock<State>);
-pub(super) fn index(c: &Connection) -> Option<Arc<Index>> {
+pub(in crate::tasks) fn index(c: &Connection) -> Option<Arc<Index>> {
     let owner = crate::authority_facts::active_owner(c)?;
     let index = owner.session_writer.get()?.task_grants.clone();
     crate::authority_facts::used_process_state();
@@ -40,7 +57,12 @@ pub(super) fn index(c: &Connection) -> Option<Arc<Index>> {
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Change {
+pub(in crate::tasks) enum Change {
+    ProviderCall {
+        session: String,
+        definition: GrantDefinition,
+        dispatched: bool,
+    },
     Bind(InvocationBinding),
     Issue {
         request: String,
@@ -74,6 +96,23 @@ impl Decision {
     }
     fn fact(&self, body: Vec<u8>) -> Result<Fact> {
         let (target, revision) = match &self.change {
+            Change::ProviderCall {
+                session,
+                definition,
+                dispatched,
+            } => {
+                definition.validate(self.at)?;
+                let nonce = &definition.binding.external_id;
+                if session.is_empty()
+                    || definition.task_id != self.task
+                    || definition.binding.kind
+                        != connect_protocol::tasks::InvocationKind::ProviderCall
+                    || uuid::Uuid::parse_str(nonce).is_err()
+                {
+                    return Err(Error::storage());
+                }
+                (format!("provider-call/{session}/{nonce}/{dispatched}"), 1)
+            }
             Change::Bind(b) => {
                 b.validate()?;
                 (serde_json::to_string(&("bind", b)).map_err(err)?, 1)
@@ -146,6 +185,38 @@ impl Index {
                 }
             }
         }
+        // Import immutable pre-cutover reservations once. Unknown setup
+        // markers still prevent a replacement or unprotected physical call.
+        let mut q = c
+            .prepare(
+                "SELECT session_id, nonce, binding_json, EXISTS(
+            SELECT 1 FROM main.media_start_admissions WHERE kind='call'
+            AND resource_id='provider-call:' || s.session_id || ':' || s.nonce)
+            FROM main.vapi_session_setups s",
+            )
+            .map_err(err)?;
+        let mut entries = q.query([]).map_err(err)?;
+        while let Some(row) = entries.next().map_err(err)? {
+            let session = row.get(0).map_err(err)?;
+            if let Some(nonce) = row.get::<_, Option<String>>(1).map_err(err)? {
+                if !state.nonces.insert(nonce) {
+                    return Err(Error::storage());
+                }
+            }
+            let binding = row
+                .get::<_, Option<String>>(2)
+                .map_err(err)?
+                .map(|s| serde_json::from_str(&s).map_err(err))
+                .transpose()?;
+            let dispatched = row.get(3).map_err(err)?;
+            state.setups.insert(
+                session,
+                Setup {
+                    binding,
+                    dispatched,
+                },
+            );
+        }
         rows::import(c, |owner, request, row| {
             if !state
                 .bindings
@@ -163,6 +234,51 @@ impl Index {
         })?;
         Ok(Self(RwLock::new(state)))
     }
+    pub(in crate::tasks) fn protected(&self, session: &str) -> Result<bool> {
+        Ok(self.0.read().map_err(err)?.setups.contains_key(session))
+    }
+    pub(in crate::tasks) fn require_available(&self, session: &str, nonce: &str) -> Result<()> {
+        let state = self.0.read().map_err(err)?;
+        if state.setups.contains_key(session) || state.nonces.contains(nonce) {
+            return Err(Error::new(
+                "conflict",
+                "Session or invocation already has a protected Vapi setup",
+            ));
+        }
+        Ok(())
+    }
+    pub(in crate::tasks) fn dispatched(
+        &self,
+        session: &str,
+        credential: &str,
+        definition: &GrantDefinition,
+    ) -> Result<bool> {
+        self.0
+            .read()
+            .map_err(err)?
+            .setups
+            .get(session)
+            .ok_or_else(Error::forbidden)?
+            .check(credential, definition)
+    }
+    #[cfg(test)]
+    pub(in crate::tasks) fn expire_for_test(&self, id: &str) {
+        self.0
+            .write()
+            .unwrap()
+            .by_id
+            .get_mut(id)
+            .unwrap()
+            .grant
+            .expires_at = 0;
+    }
+
+    #[cfg(test)]
+    pub(in crate::tasks) fn forget_for_test(&self, id: &str) {
+        // Simulate a missing grant with its Task and physical socket retained.
+        assert!(self.0.write().unwrap().by_id.remove(id).is_some());
+    }
+
     pub(super) fn get(&self, id: &str) -> Result<Option<GrantRow>> {
         Ok(self.0.read().map_err(err)?.by_id.get(id).cloned())
     }
@@ -191,6 +307,32 @@ impl Index {
         let mut s = self.0.write().map_err(err)?;
         let origin = (d.task.clone(), d.credential);
         match d.change {
+            Change::ProviderCall {
+                session,
+                definition,
+                dispatched,
+            } => {
+                if dispatched {
+                    let setup = s.setups.get_mut(&session).ok_or_else(Error::storage)?;
+                    if setup.check(&origin.1, &definition).map_err(err)? {
+                        return Err(Error::storage());
+                    }
+                    setup.dispatched = true;
+                } else {
+                    if s.setups.contains_key(&session)
+                        || !s.nonces.insert(definition.binding.external_id.clone())
+                    {
+                        return Err(Error::storage());
+                    }
+                    s.setups.insert(
+                        session,
+                        Setup {
+                            binding: Some((origin.1, definition)),
+                            dispatched: false,
+                        },
+                    );
+                }
+            }
             Change::Bind(binding) => {
                 let binding = key(&binding)?;
                 if s.bindings.contains_key(&binding) {
@@ -231,7 +373,7 @@ impl Index {
         Ok(())
     }
 }
-pub(super) fn stage(
+pub(in crate::tasks) fn stage(
     store: &Store,
     c: &Connection,
     actor: &Actor,
@@ -240,15 +382,13 @@ pub(super) fn stage(
     change: Change,
 ) -> Result<()> {
     let index = index(c).ok_or_else(Error::storage)?;
-    let (tenant, principal, conversation) = c
-        .query_row(
-            "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k FROM identities i
-        JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-            rusqlite::params![actor.identity_id, record.conversation_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .map_err(err)?;
+    let (tenant, principal, conversation) =
+        crate::tasks::journal::address(c, &actor.identity_id, &record.conversation_id)?;
     let deadline = match &change {
+        Change::ProviderCall { definition, .. } => actor
+            .expires_at
+            .min(record.expires_at)
+            .min(definition.expires_at),
         Change::Issue { row, .. } => actor
             .expires_at
             .min(record.expires_at)

@@ -1,7 +1,7 @@
 //! Currentness inside the managed cut. Resolve registry entries, physical
 //! owners and principals before Core acquires final guards. The callbacks
 //! below use only pinned resources and revocable in-memory witnesses.
-use super::{owner_continuation::Invocation, owner_start::Start, *};
+use super::{owner_continuation::Invocation, owner_program::Pair, owner_start::Start, *};
 use crate::session_runtime::replace_participant_control::HeldPhase;
 use rvoip_core::orchestrator::participant_control::{
     ManagedAttemptBinding, ParticipantReplacementScope, PeerCutPublication, ReplacementFinalCurrent,
@@ -26,7 +26,7 @@ pub(super) struct Current<'a> {
     adapter: Adapter<'a>,
     attempt: ManagedAttemptBinding<'a>,
     resources: &'a FinalResourceBank,
-    publication: &'a PeerCutPublication,
+    pair: &'a Pair,
     cancelled: CancellationToken,
     owners: BTreeMap<ConnectionId, MediaOwner>,
     principals: BTreeMap<ConnectionId, AuthenticatedPrincipal>,
@@ -37,12 +37,12 @@ impl<'a> Current<'a> {
         invocation: &'a Invocation,
         attempt: ManagedAttemptBinding<'a>,
         resources: &'a FinalResourceBank,
-        publication: &'a PeerCutPublication,
+        pair: &'a Pair,
     ) -> ControlResult<Self> {
         let start = &invocation.started()?.start;
         if attempt.record != start.record
             || !matches!(invocation.phase, HeldPhase::Commit(_))
-            || publication.is_published()
+            || !pair.pending()
         {
             return Err(StreamControlError::Authority);
         }
@@ -67,7 +67,7 @@ impl<'a> Current<'a> {
             adapter: Adapter::Native { invocation, start },
             attempt,
             resources,
-            publication,
+            pair,
             cancelled,
             owners,
             principals,
@@ -79,14 +79,14 @@ impl<'a> Current<'a> {
         route: &'a SipCurrentMediaRoute<'a>,
         attempt: ManagedAttemptBinding<'a>,
         resources: &'a FinalResourceBank,
-        publication: &'a PeerCutPublication,
+        pair: &'a Pair,
     ) -> ControlResult<Self> {
         let bound = &invocation.bound;
         if route.scope().attempt_binding()
             != (attempt.record, attempt.attempt_id, attempt.effect_id)
             || !route.is_current()
             || !invocation.current()
-            || publication.is_published()
+            || !pair.pending()
         {
             return Err(StreamControlError::Authority);
         }
@@ -100,7 +100,7 @@ impl<'a> Current<'a> {
             adapter: Adapter::Telephone { invocation, route },
             attempt,
             resources,
-            publication,
+            pair,
             cancelled: bound
                 .root
                 .prepared
@@ -124,7 +124,7 @@ impl<'a> Current<'a> {
                 return attempt.record == self.attempt.record
                     && attempt.attempt_id == self.attempt.attempt_id
                     && attempt.effect_id == self.attempt.effect_id
-                    && !self.publication.is_published()
+                    && self.pair.pending()
                     && !self.cancelled.is_cancelled()
                     && route.is_current()
                     && invocation.current()
@@ -134,7 +134,7 @@ impl<'a> Current<'a> {
         attempt.record == self.attempt.record
             && attempt.attempt_id == self.attempt.attempt_id
             && attempt.effect_id == self.attempt.effect_id
-            && !self.publication.is_published()
+            && self.pair.pending()
             && !self.cancelled.is_cancelled()
             && !root.cancel.is_cancelled()
             && tokio::time::Instant::now() < root.deadline
@@ -189,7 +189,7 @@ impl ReplacementFinalCurrent for Current<'_> {
         if !self.current(self.attempt) {
             return Err(StreamControlError::Authority);
         }
-        Ok(Some(self.publication.clone()))
+        Ok(Some(self.pair.publication.clone()))
     }
 
     fn is_current(

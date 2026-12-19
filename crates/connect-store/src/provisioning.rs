@@ -435,11 +435,17 @@ fn apply(
             ..
         } => {
             require_identity(c, actor, tenant, identity_id, true)?;
-            let permitted:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND tenant_id=?2 AND closed=0)",params![conversation_id,tenant],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let room = crate::membership::journal::room(c, conversation_id)?;
+            let permitted = !room.closed && room.tenant == tenant;
             if !permitted || crate::session_media::fenced(c, conversation_id)? {
                 return Err(Error::forbidden());
             }
-            let count: u64 = c.query_row("SELECT COUNT(*) FROM participants p JOIN identities i ON i.id=p.identity_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0",[conversation_id],|r|r.get(0)).map_err(storage)?;
+            let count = if let Some(rows) = crate::membership::journal::active(c, conversation_id)?
+            {
+                rows.len() as u64
+            } else {
+                c.query_row("SELECT COUNT(*) FROM participants p JOIN identities i ON i.id=p.identity_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0",[conversation_id],|r|r.get::<_,u64>(0)).map_err(storage)?
+            };
             if count >= store.limits.participants as u64 {
                 return Err(Error::new(
                     "capacity-exceeded",

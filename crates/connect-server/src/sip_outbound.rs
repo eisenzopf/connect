@@ -26,12 +26,6 @@ enum OriginationOutcome {
     CleanupUncertain,
 }
 
-#[derive(Clone, Copy)]
-enum AuthorityCheck {
-    ObserveCancellation,
-    AdmitDispatch,
-}
-
 impl Worker {
     pub(crate) fn start(
         store: Arc<Store>,
@@ -55,22 +49,10 @@ impl Worker {
                 let Some(job) = job else {
                     tokio::select! {
                         _ = cancelled.cancelled() => return Ok(()),
-                        _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+                        ready = store.sip_work_ready() => ready?,
                     }
                     continue;
                 };
-                if job.action == SipLegAction::Start
-                    && check_authority(
-                        store.clone(),
-                        job.clone(),
-                        AuthorityCheck::ObserveCancellation,
-                    )
-                    .await?
-                {
-                    check_authority(store.clone(), job.clone(), AuthorityCheck::AdmitDispatch)
-                        .await?;
-                    continue;
-                }
                 match job.action {
                     SipLegAction::Start => {
                         let result: anyhow::Result<OriginationOutcome> = async {
@@ -98,13 +80,7 @@ impl Worker {
                                     job.leg.id.clone(),
                                 )
                                 .await?;
-                            if !check_authority(
-                                store.clone(),
-                                job.clone(),
-                                AuthorityCheck::AdmitDispatch,
-                            )
-                            .await?
-                            {
+                            if !check_authority(store.clone(), job.clone()).await? {
                                 return Ok(OriginationOutcome::Cancelled);
                             }
                             let outcome = activation::wait(
@@ -133,13 +109,7 @@ impl Worker {
                         .map_err(|_| connect_protocol::Error::storage())??;
                     }
                     SipLegAction::End => {
-                        if !check_authority(
-                            store.clone(),
-                            job.clone(),
-                            AuthorityCheck::AdmitDispatch,
-                        )
-                        .await?
-                        {
+                        if !check_authority(store.clone(), job.clone()).await? {
                             continue;
                         }
                         let result = match job.leg.connection_id.as_deref() {
@@ -155,15 +125,20 @@ impl Worker {
                                 "active SIP leg has no connection",
                             )),
                         };
-                        store.finish_sip_leg_job(
-                            &job,
-                            if result.is_ok() { "ended" } else { "uncertain" },
-                            Some(if result.is_ok() {
-                                "local-hangup"
-                            } else {
-                                "sip-hangup-uncertain"
-                            }),
-                        )?;
+                        let write_store = store.clone();
+                        tokio::task::spawn_blocking(move || {
+                            write_store.finish_sip_leg_job(
+                                &job,
+                                if result.is_ok() { "ended" } else { "uncertain" },
+                                Some(if result.is_ok() {
+                                    "local-hangup"
+                                } else {
+                                    "sip-hangup-uncertain"
+                                }),
+                            )
+                        })
+                        .await
+                        .map_err(|_| connect_protocol::Error::storage())??;
                     }
                 }
             }
@@ -194,18 +169,11 @@ impl Drop for Worker {
 }
 
 // Keep SQLite off the async executor, including after asynchronous preparation.
-async fn check_authority(
-    store: Arc<Store>,
-    job: connect_store::SipLegJob,
-    check: AuthorityCheck,
-) -> anyhow::Result<bool> {
-    tokio::task::spawn_blocking(move || match check {
-        AuthorityCheck::AdmitDispatch => store.sip_dispatch_allowed(&job),
-        AuthorityCheck::ObserveCancellation => store.sip_origination_cancelled(&job),
-    })
-    .await
-    .map_err(|_| connect_protocol::Error::storage())?
-    .map_err(Into::into)
+async fn check_authority(store: Arc<Store>, job: connect_store::SipLegJob) -> anyhow::Result<bool> {
+    tokio::task::spawn_blocking(move || store.sip_dispatch_allowed(&job))
+        .await
+        .map_err(|_| connect_protocol::Error::storage())?
+        .map_err(Into::into)
 }
 
 // A resolver translates storage faults to its protocol-facing 503 error. Keep

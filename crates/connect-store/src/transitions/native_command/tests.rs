@@ -4,7 +4,7 @@ use serde_json::json;
 pub(super) fn fresh() -> Index {
     Index::new(Seal::new_from_slice(&[1; 32]).unwrap())
 }
-fn admit() -> Mutation {
+pub(super) fn admit() -> Mutation {
     Mutation {
         record: "native-root".into(),
         tenant: 1,
@@ -92,7 +92,7 @@ pub(super) fn begin() -> Change {
         runtime: "runtime".into(),
     })
 }
-fn finish(state: OperationState, result: Option<Value>) -> Change {
+pub(super) fn finish(state: OperationState, result: Option<Value>) -> Change {
     Change::Finish {
         state,
         effect: Some("effect".into()),

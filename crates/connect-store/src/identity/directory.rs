@@ -184,6 +184,15 @@ impl Directory {
         }
         Ok(())
     }
+    pub(crate) fn tenant_address(&self, name: &str) -> Result<i64> {
+        self.0
+            .read()
+            .map_err(err)?
+            .tenants
+            .get(name)
+            .copied()
+            .ok_or_else(Error::storage)
+    }
     pub(crate) fn installation(&self) -> Result<String> {
         Ok(self.0.read().map_err(err)?.installation.clone())
     }

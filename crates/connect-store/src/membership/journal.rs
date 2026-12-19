@@ -20,9 +20,16 @@ use std::{
 mod admin;
 mod directory;
 pub(crate) use admin::AdminGrant;
-pub(crate) use directory::{appearance, current_epoch, participant, room, roster, RoomInfo};
+pub(crate) use directory::{
+    address_high, address_id, address_key, appearance, current_epoch, idle_page, participant, room,
+    room_page, roster, session_history, RoomInfo,
+};
 mod command;
+pub(crate) mod idle;
+pub(crate) mod idle_rule;
 mod opening;
+pub(crate) use opening::prior_address;
+pub(crate) mod opening_rule;
 pub(crate) use opening::open;
 mod events;
 pub(crate) mod parent_schema;
@@ -41,10 +48,18 @@ fn storage<T>(_: T) -> Error {
 pub(crate) struct Index(RwLock<State>);
 #[derive(Default)]
 struct State {
+    // Address order is also the high-water mark of a list cursor. Failed
+    // reservations may leave a gap, but a published address is never reused.
+    address_high: i64,
+    by_address: BTreeMap<i64, String>,
+    by_member: HashMap<String, std::collections::BTreeSet<i64>>,
     participants: HashMap<String, (String, String)>,
     rooms: HashMap<String, Room>,
     originals: HashMap<(String, String), Arc<Decision>>,
     openings: HashMap<(String, String), Arc<Saved>>,
+    // Only the cold-start binding of a pre-journal Create belongs here.
+    // Its result and current disclosure authority are checked separately.
+    adopted_openings: HashMap<(String, String, String), Option<String>>,
     invitation_high: i64,
 }
 #[derive(Default)]
@@ -53,6 +68,7 @@ struct Room {
     // Only journaled increases are additive. A close advances a separate
     // revision and the old provisioning row is not advanced by grant turns.
     advances: u64,
+    idle_close: Option<(i64, [u8; 32])>,
     members: BTreeMap<String, Appearance>,
     invites: BTreeMap<String, Invite>,
     shares: BTreeMap<String, Share>,
@@ -148,6 +164,15 @@ struct Decision {
 struct Envelope {
     decision: Decision,
     seal: [u8; 32],
+}
+
+#[cfg(test)]
+pub(crate) fn close_for_test(c: &Connection, cid: &str) {
+    let installed = index(c).unwrap();
+    let mut state = installed.0.write().unwrap();
+    let room = state.rooms.get_mut(cid).unwrap().parent.as_mut().unwrap();
+    room.closed = true;
+    room.closed_at = Some(crate::now());
 }
 
 #[cfg(test)]
@@ -256,6 +281,9 @@ fn decode(entry: &Entry) -> Result<Envelope> {
 }
 impl Store {
     pub fn check_membership_entry(entry: &Entry) -> Result<()> {
+        if entry.fact.is_idle_close() {
+            return idle::decode(entry).map(|_| ());
+        }
         if opening::is_opening(&entry.fact.body) {
             return opening::decode(entry).map(|_| ());
         }
@@ -296,6 +324,21 @@ impl Room {
     }
 }
 impl State {
+    fn bind_room(&mut self, cid: &str, info: RoomInfo) -> Result<()> {
+        if info.key <= 0
+            || self.by_address.contains_key(&info.key)
+            || self
+                .rooms
+                .get(cid)
+                .is_some_and(|room| room.parent.is_some())
+        {
+            return Err(Error::storage());
+        }
+        self.address_high = self.address_high.max(info.key);
+        self.by_address.insert(info.key, cid.to_owned());
+        self.rooms.entry(cid.to_owned()).or_default().parent = Some(info);
+        Ok(())
+    }
     fn bind_participant(&mut self, m: &MemberView) -> Result<()> {
         let address = (m.conversation_id.clone(), m.identity_id.clone());
         if m.membership_epoch == 0
@@ -311,6 +354,16 @@ impl State {
                 .is_some_and(|old| old != &address)
         {
             return Err(Error::storage());
+        }
+        if let Some(parent) = self
+            .rooms
+            .get(&m.conversation_id)
+            .and_then(|room| room.parent.as_ref())
+        {
+            self.by_member
+                .entry(m.identity_id.clone())
+                .or_default()
+                .insert(parent.key);
         }
         self.participants.insert(m.participant_id.clone(), address);
         Ok(())
@@ -477,6 +530,10 @@ impl Index {
                     }
                 }
                 if entry.fact.subject_kind != SUBJECT_MEMBERSHIP {
+                    continue;
+                }
+                if entry.fact.is_idle_close() {
+                    idle::restore(&entry, writer, &mut state, originals)?;
                     continue;
                 }
                 if opening::is_opening(&entry.fact.body) {

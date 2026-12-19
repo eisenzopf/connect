@@ -1,6 +1,7 @@
 //! The runtime owns deadline scheduling. This keyed transition still
 //! closes the conversation and writes its authorized recipients atomically.
 use super::*;
+use grants::idle_rule::Timer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdleDecision {
@@ -22,12 +23,27 @@ const CHECK: &str = "SELECT
     OR EXISTS(SELECT 1 FROM operations WHERE conversation_id=v.id AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))
     FROM conversations v WHERE v.id=?1 AND v.closed=0 AND v.policy='ephemeral' AND v.idle_close_secs IS NOT NULL";
 
-fn schedule(c: &Connection, cid: &str) -> Result<Option<IdleDecision>> {
+fn deadline(c: &Connection, cid: &str, last: Option<i64>, room: &grants::RoomInfo) -> Result<i64> {
+    let timeout =
+        i64::try_from(room.idle.ok_or_else(Error::storage)?).map_err(|_| Error::storage())?;
+    let activity = crate::messages::journal::last_activity(c, cid)?;
+    room.created
+        .max(last.unwrap_or_default())
+        .max(activity.unwrap_or_default())
+        .checked_add(timeout)
+        .ok_or_else(Error::storage)
+}
+fn schedule(
+    c: &Connection,
+    cid: &str,
+    due: &mut Option<grants::idle::Due>,
+) -> Result<Option<IdleDecision>> {
     if crate::session_media::fenced(c, cid)? {
         return Ok(Some(IdleDecision::Inactive));
     }
     let mut last = None;
-    let mut live = crate::voice::journal::installed(c)
+    let mut live = false;
+    let external = crate::voice::journal::installed(c)
         .map(|index| index.busy(cid))
         .transpose()?
         .unwrap_or(false);
@@ -39,8 +55,39 @@ fn schedule(c: &Connection, cid: &str) -> Result<Option<IdleDecision>> {
             "ended" | "rejected" | "cancelled" | "failed"
         );
     }
+    if let Some(index) = grants::index(c) {
+        if grants::address_key(&index, cid)?.is_none() {
+            return Ok(Some(IdleDecision::Inactive));
+        }
+        let info = grants::room(c, cid)?;
+        if info.closed || info.policy != "ephemeral" {
+            return Ok(Some(IdleDecision::Inactive));
+        }
+        let at = deadline(c, cid, last, &info)?;
+        if at > crate::now() {
+            return Ok(Some(IdleDecision::Later(at)));
+        }
+        let pending = external || crate::sessions::pending_bootstrap_operation(c, cid)?;
+        if live || pending {
+            return Ok(Some(IdleDecision::Blocked));
+        }
+        let installed = crate::operations::application::installed(c).ok_or_else(Error::storage)?;
+        let timer = Timer {
+            tenant: installed.identities.tenant_address(&info.tenant)?,
+            room: info.key,
+            revision: info.revision,
+            deadline: at,
+        };
+        *due = Some(grants::idle::Due {
+            timer,
+            closed: info.closed,
+            no_pending: !pending,
+            empty: !live,
+        });
+        return Ok(None);
+    }
     let read = c
-        .query_row(CHECK, rusqlite::params![cid, last, live], |r| {
+        .query_row(CHECK, rusqlite::params![cid, last, live || external], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?))
         })
         .optional()
@@ -58,6 +105,7 @@ fn schedule(c: &Connection, cid: &str) -> Result<Option<IdleDecision>> {
 pub struct IdleAdmission {
     id: String,
     scopes: Vec<AuthorityScope>,
+    armed: Option<Timer>,
     waiting: Option<AuthorityScope>,
     manager: std::sync::Weak<crate::authority_fences::Manager>,
 }
@@ -80,6 +128,9 @@ impl Store {
     pub fn idle_deadlines_after(&self, after: i64) -> Result<Vec<(i64, String, i64)>> {
         self.require_runtime_owner()?;
         let db = self.connection()?;
+        if let Some(index) = grants::index(&db) {
+            return grants::idle_page(&index, after);
+        }
         let mut q = db
             .prepare_cached(
                 "SELECT conversation_k,id,opened_at+idle_close_secs
@@ -114,13 +165,15 @@ impl Store {
             held
         } else {
             let c = self.connection()?;
-            if let Some(decision) = schedule(&c, cid)? {
+            let mut due = None;
+            if let Some(decision) = schedule(&c, cid, &mut due)? {
                 return Ok(decision);
             }
             let scopes =
                 crate::authority_admission::conversation_scopes(&c, cid, AuthorityMode::Write)?;
             IdleAdmission {
                 id: cid.to_owned(),
+                armed: due.map(|d| d.timer),
                 scopes,
                 waiting: None,
                 manager: std::sync::Arc::downgrade(&self.authority),
@@ -148,17 +201,30 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         self.require_runtime_owner()?;
-        if let Some(decision) = schedule(&tx, cid)? {
+        let mut due = None;
+        if let Some(decision) = schedule(&tx, cid, &mut due)? {
             return Ok(decision);
         }
         let scopes =
             crate::authority_admission::conversation_scopes(&tx, cid, AuthorityMode::Write)?;
-        if !self.authority_covers(&guard, &scopes) {
+        let current = due.as_ref().map(|d| d.timer);
+        if !self.authority_covers(&guard, &scopes) || current != admission.armed {
             // The committed scope changed between admission and the
             // transaction. The new scope itself is the wake.
             admission.scopes = scopes;
+            admission.armed = current;
             *pending = Some(admission);
             return Ok(IdleDecision::Blocked);
+        }
+        if let Some(due) = due {
+            grants::idle::commit(
+                self,
+                tx,
+                cid,
+                admission.armed.ok_or_else(Error::storage)?,
+                due,
+            )?;
+            return Ok(IdleDecision::Closed);
         }
         crate::sessions::ensure_conversation_closable(&tx, cid)?;
         let mut recipients=tx.prepare("SELECT identity_id FROM participants WHERE conversation_id=?1 AND active=1 ORDER BY identity_id").map_err(|_|Error::storage())?;

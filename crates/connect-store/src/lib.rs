@@ -272,13 +272,13 @@ pub use recovery::{Snapshot, SnapshotBlob};
 pub use sessions::{RoutedInboundSession, VapiSessionRoute};
 pub use sip_legs::{SipConnectionEnd, SipLegAction, SipLegJob};
 pub use tasks::{
-    IssuedTaskGrant, NativeTaskAuthority, TaskCreateDefaults, TaskInvocation,
+    IssuedTaskGrant, NativeTaskAuthority, RuntimeTaskSession, TaskCreateDefaults, TaskInvocation,
     TaskObservationBinding, VapiSessionContext,
 };
 mod cached_sql;
 pub(crate) mod native_stream_projection;
 mod wake;
-pub const SCHEMA_VERSION: u32 = 161;
+pub const SCHEMA_VERSION: u32 = 162;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
 // Compiled operation/source SQL only; never a row, transaction or grant cache.
 // One connection.offer runs ~190 statements; a cache smaller than one command's

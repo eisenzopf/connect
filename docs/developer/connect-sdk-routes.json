@@ -88,44 +88,44 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:357",
-        "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
+        "ref": "crates/connect-store/src/operations/mod.rs:305",
+        "note": "Verify the bound creation ID, scopes and authorized original. Only fresh mounted creation reaches the membership owner."
       },
       {
         "layer": "store",
-        "fn": "operations::mutations::apply",
-        "ref": "crates/connect-store/src/operations/mutations.rs:101",
-        "note": "Dispatch Operation::Create with the selected conversation ID."
+        "fn": "membership::journal::opening::open",
+        "ref": "crates/connect-store/src/membership/journal/opening.rs:265",
+        "note": "Validate the initial identities and tenant in Rust. Assign participant appearances and sign one opening with the receipt and addressed roster."
       },
       {
         "layer": "store",
-        "fn": "conversation_control::create",
-        "ref": "crates/connect-store/src/conversation_control.rs:225",
-        "note": "Insert conversations and initial participants and emit conversation_created."
+        "fn": "Store::stage_application",
+        "ref": "crates/connect-store/src/artifacts/command.rs:46",
+        "note": "Stage the fact and defer publication of the directory and original until commit."
       },
       {
         "layer": "store",
-        "fn": "conversations::insert_events",
-        "ref": "crates/connect-store/src/conversations.rs:341",
-        "note": "Build recipient journal rows for the accepted mutation."
+        "fn": "artifacts::Transaction::commit",
+        "ref": "crates/connect-store/src/artifacts/command.rs:105",
+        "note": "Reserve receipt and delivery capacity, select ORCH-CREATE/request, call Durable::append_application_group and enforce current installation and deadline at commit."
+      },
+      {
+        "layer": "durable",
+        "fn": "session_journal::append",
+        "ref": "crates/connect-durable/src/session_journal.rs:1071",
+        "note": "Insert the creation fact in the journal. The signed opening carries the policy, revision and initial participants."
+      },
+      {
+        "layer": "durable",
+        "fn": "session_journal::append",
+        "ref": "crates/connect-durable/src/session_journal.rs:1131",
+        "note": "Insert all addressed deliveries in the same transaction with one statement. No separate participant or receipt write."
       },
       {
         "layer": "store",
-        "fn": "journal_append::append_all",
-        "ref": "crates/connect-store/src/journal_append.rs:122",
-        "note": "Batch the ordinary journal rows into one ordered INSERT."
-      },
-      {
-        "layer": "store",
-        "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:256",
-        "note": "Insert the namespaced operation and operation_control_receipts row for the original."
-      },
-      {
-        "layer": "store",
-        "fn": "Store::execute_runtime_composed",
-        "ref": "crates/connect-store/src/conversations.rs:244",
-        "note": "Commit the mutation, journal and receipt in one Store transaction."
+        "fn": "Opening::install",
+        "ref": "crates/connect-store/src/membership/journal/opening.rs:132",
+        "note": "After ORCH-CREATE/commit install the Conversation address, original and appearance epochs in the Rust directory. Recovery folds the same signed opening."
       },
       {
         "layer": "service",
@@ -134,7 +134,7 @@
         "note": "Return conversation.opened and the Conversation receipt in ACK details."
       }
     ],
-    "gap": "Creation remains SQL-backed. The typed handle validates the returned conversation and exposes an Operation for subsequent status reads.",
+    "gap": "Mounted creation records the original, roster, appearance epochs and receipt together. Verify no duplicate creation or disclosure on a changed request, lost response, restart or revoked identity. Check YAML-001 admission and YAML-002 settlement at commit and recovery.",
     "managed": "crates/connect-client/src/sdk/helper.rs:324"
   },
   "message.private": {
@@ -214,13 +214,13 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:357",
+        "ref": "crates/connect-store/src/operations/mod.rs:358",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
         "layer": "store",
         "fn": "operations::mutations::apply",
-        "ref": "crates/connect-store/src/operations/mutations.rs:115",
+        "ref": "crates/connect-store/src/operations/mutations.rs:94",
         "note": "Call messages::write for the Conversation audience."
       },
       {
@@ -250,7 +250,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:256",
+        "ref": "crates/connect-store/src/operations/receipts.rs:259",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -472,13 +472,13 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:357",
+        "ref": "crates/connect-store/src/operations/mod.rs:358",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
         "layer": "store",
         "fn": "operations::mutations::apply",
-        "ref": "crates/connect-store/src/operations/mutations.rs:26",
+        "ref": "crates/connect-store/src/operations/mutations.rs:25",
         "note": "Dispatch membership to the revision-checked Store controller."
       },
       {
@@ -514,7 +514,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:256",
+        "ref": "crates/connect-store/src/operations/receipts.rs:259",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -634,13 +634,13 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:357",
+        "ref": "crates/connect-store/src/operations/mod.rs:358",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
         "layer": "store",
         "fn": "operations::mutations::apply",
-        "ref": "crates/connect-store/src/operations/mutations.rs:26",
+        "ref": "crates/connect-store/src/operations/mutations.rs:25",
         "note": "Dispatch membership to the revision-checked Store controller."
       },
       {
@@ -676,7 +676,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:256",
+        "ref": "crates/connect-store/src/operations/receipts.rs:259",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -796,13 +796,13 @@
       {
         "layer": "store",
         "fn": "operations::execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:357",
+        "ref": "crates/connect-store/src/operations/mod.rs:358",
         "note": "Resolve replay before applying a fresh mutation within a savepoint. Save its receipt before commit."
       },
       {
         "layer": "store",
         "fn": "operations::mutations::apply",
-        "ref": "crates/connect-store/src/operations/mutations.rs:26",
+        "ref": "crates/connect-store/src/operations/mutations.rs:25",
         "note": "Dispatch membership to the revision-checked Store controller."
       },
       {
@@ -844,7 +844,7 @@
       {
         "layer": "store",
         "fn": "operations::receipts::save",
-        "ref": "crates/connect-store/src/operations/receipts.rs:256",
+        "ref": "crates/connect-store/src/operations/receipts.rs:259",
         "note": "Insert the namespaced operation and operation_control_receipts row for the original."
       },
       {
@@ -1072,25 +1072,25 @@
       {
         "layer": "service",
         "fn": "Views::validate_media",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:161",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:165",
         "note": "Validate applicable media constraints and leave replay identity to the owner."
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-        "note": "Check live membership, activate a cold slot if needed, and keep the receipt permit."
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+        "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:717",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:784",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:355",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:357",
         "note": "Open a new session or invite participants at the current topology revision."
       },
       {
@@ -1143,14 +1143,14 @@
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:822",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:945",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
         "layer": "service",
         "fn": "Views::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
         "note": "Build the proposed session and appearance views from the staged intent."
       },
       {
@@ -1192,31 +1192,31 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:753",
+        "ref": "crates/connect-durable/src/session_journal.rs:873",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:806",
+        "ref": "crates/connect-durable/src/session_journal.rs:926",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1004",
+        "ref": "crates/connect-durable/src/session_journal.rs:1125",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1021",
+        "ref": "crates/connect-durable/src/session_journal.rs:1142",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
         "note": "Reserve the exact proposal under the shard before installing the final group guard."
       },
       {
@@ -1275,8 +1275,8 @@
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:671",
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:722",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
@@ -1645,25 +1645,25 @@
       {
         "layer": "service",
         "fn": "Views::validate_media",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:161",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:165",
         "note": "Validate applicable media constraints and leave replay identity to the owner."
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-        "note": "Check live membership, activate a cold slot if needed, and keep the receipt permit."
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+        "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:717",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:784",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:355",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:357",
         "note": "Accept the current issue for this participant."
       },
       {
@@ -1716,14 +1716,14 @@
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:822",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:945",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
         "layer": "service",
         "fn": "Views::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
         "note": "Build the proposed session and appearance views from the staged intent."
       },
       {
@@ -1765,31 +1765,31 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:753",
+        "ref": "crates/connect-durable/src/session_journal.rs:873",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:806",
+        "ref": "crates/connect-durable/src/session_journal.rs:926",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1004",
+        "ref": "crates/connect-durable/src/session_journal.rs:1125",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1021",
+        "ref": "crates/connect-durable/src/session_journal.rs:1142",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
         "note": "Reserve the exact proposal under the shard before installing the final group guard."
       },
       {
@@ -1848,8 +1848,8 @@
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:671",
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:722",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
@@ -2161,25 +2161,25 @@
       {
         "layer": "service",
         "fn": "Views::validate_media",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:161",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:165",
         "note": "Validate applicable media constraints and leave replay identity to the owner."
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-        "note": "Check live membership, activate a cold slot if needed, and keep the receipt permit."
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+        "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:717",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:784",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:355",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:357",
         "note": "Reject one pending appearance and preserve other participants."
       },
       {
@@ -2232,14 +2232,14 @@
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:822",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:945",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
         "layer": "service",
         "fn": "Views::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
         "note": "Build the proposed session and appearance views from the staged intent."
       },
       {
@@ -2281,31 +2281,31 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:753",
+        "ref": "crates/connect-durable/src/session_journal.rs:873",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:806",
+        "ref": "crates/connect-durable/src/session_journal.rs:926",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1004",
+        "ref": "crates/connect-durable/src/session_journal.rs:1125",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1021",
+        "ref": "crates/connect-durable/src/session_journal.rs:1142",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
         "note": "Reserve the exact proposal under the shard before installing the final group guard."
       },
       {
@@ -2364,8 +2364,8 @@
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:671",
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:722",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
@@ -2671,25 +2671,25 @@
       {
         "layer": "service",
         "fn": "Views::validate_media",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:161",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:165",
         "note": "Validate applicable media constraints and leave replay identity to the owner."
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-        "note": "Check live membership, activate a cold slot if needed, and keep the receipt permit."
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+        "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:717",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:784",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:355",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:357",
         "note": "Cancel a pending session before the first invitee accepts."
       },
       {
@@ -2724,14 +2724,14 @@
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:822",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:945",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
         "layer": "service",
         "fn": "Views::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
         "note": "Build the proposed session and appearance views from the staged intent."
       },
       {
@@ -2773,31 +2773,31 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:753",
+        "ref": "crates/connect-durable/src/session_journal.rs:873",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:806",
+        "ref": "crates/connect-durable/src/session_journal.rs:926",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1004",
+        "ref": "crates/connect-durable/src/session_journal.rs:1125",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1021",
+        "ref": "crates/connect-durable/src/session_journal.rs:1142",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
         "note": "Reserve the exact proposal under the shard before installing the final group guard."
       },
       {
@@ -2856,8 +2856,8 @@
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:671",
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:722",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
@@ -3109,13 +3109,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:944",
+        "ref": "crates/connect-durable/src/session_journal.rs:1064",
         "note": "Insert facts and, when addressed, the delivery batch."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1010",
+        "ref": "crates/connect-durable/src/session_journal.rs:1131",
         "note": "Optional second INSERT with the full addressed delivery batch."
       },
       {
@@ -3307,13 +3307,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:944",
+        "ref": "crates/connect-durable/src/session_journal.rs:1064",
         "note": "Insert facts and, when addressed, the delivery batch."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1010",
+        "ref": "crates/connect-durable/src/session_journal.rs:1131",
         "note": "Optional second INSERT with the full addressed delivery batch."
       },
       {
@@ -3457,7 +3457,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_handoff",
-        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:675",
+        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:665",
         "note": "Stage the confirmed change in the same Store transaction as the operation result."
       },
       {
@@ -3499,13 +3499,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:944",
+        "ref": "crates/connect-durable/src/session_journal.rs:1064",
         "note": "Insert facts and, when addressed, the delivery batch."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1010",
+        "ref": "crates/connect-durable/src/session_journal.rs:1131",
         "note": "Optional second INSERT with the full addressed delivery batch."
       },
       {
@@ -3529,7 +3529,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_handoff",
-        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:684",
+        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:674",
         "note": "PendingMovement::commit checks the pinned owner immediately before commit, then publishes the confirmed movement."
       },
       {
@@ -3745,25 +3745,25 @@
       {
         "layer": "service",
         "fn": "Views::validate_media",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:161",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:165",
         "note": "Validate applicable media constraints and leave replay identity to the owner."
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-        "note": "Check live membership, activate a cold slot if needed, and keep the receipt permit."
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+        "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:717",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:784",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:355",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:357",
         "note": "Map leave and role to member changes, upgrade and codec to Parameters with a codec flag."
       },
       {
@@ -3810,20 +3810,20 @@
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:822",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:945",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
         "layer": "service",
         "fn": "Views::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
         "note": "Build the proposed session and appearance views from the staged intent."
       },
       {
         "layer": "service",
         "fn": "membership_journal::check_policy",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:315",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:317",
         "note": "For medium and codec changes, check the prepared proposal and SessionUpdateApplied effect. Physical adapter confirmation is separate."
       },
       {
@@ -3865,31 +3865,31 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:753",
+        "ref": "crates/connect-durable/src/session_journal.rs:873",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:806",
+        "ref": "crates/connect-durable/src/session_journal.rs:926",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1004",
+        "ref": "crates/connect-durable/src/session_journal.rs:1125",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1021",
+        "ref": "crates/connect-durable/src/session_journal.rs:1142",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
         "note": "Reserve the exact proposal under the shard before installing the final group guard."
       },
       {
@@ -3948,8 +3948,8 @@
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:671",
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:722",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
@@ -4279,31 +4279,31 @@
       {
         "layer": "service",
         "fn": "Views::validate_media",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:161",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:165",
         "note": "Validate applicable media constraints and leave replay identity to the owner."
       },
       {
         "layer": "service",
-        "fn": "Runtime::run_member_command",
-        "ref": "crates/connect-service/src/canonical_sessions.rs:980",
+        "fn": "Runtime::run_admitted_member_command",
+        "ref": "crates/connect-service/src/canonical_sessions.rs:997",
         "note": "Detach the end command so caller cancellation does not abandon a fenced slot."
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-        "note": "Check live membership, activate a cold slot if needed, and keep the receipt permit."
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+        "note": "Runtime::run_admitted_member_command submits the admitted SDK request without a Task effect. Check live membership, activate a cold slot if needed and retain the receipt permit."
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:717",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:784",
         "note": "Bind issuer, scope and stable operation digest. A recognized replay bypasses the append."
       },
       {
         "layer": "service",
         "fn": "Admission::prepare",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:355",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:357",
         "note": "Preserve reason and checked code in the terminal proposal."
       },
       {
@@ -4344,14 +4344,14 @@
       },
       {
         "layer": "service",
-        "fn": "Turn::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:822",
+        "fn": "Turn::stage_bound",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:945",
         "note": "Encode one immediate fact with the original digest and addressed delivery epochs, including authorized history readers."
       },
       {
         "layer": "service",
         "fn": "Views::stage",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
         "note": "Build the proposed session and appearance views from the staged intent."
       },
       {
@@ -4417,31 +4417,31 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:753",
+        "ref": "crates/connect-durable/src/session_journal.rs:873",
         "note": "Reject a second session batch in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:806",
+        "ref": "crates/connect-durable/src/session_journal.rs:926",
         "note": "Pass the current journal high watermark to append and retain the new sequence."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1004",
+        "ref": "crates/connect-durable/src/session_journal.rs:1125",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1021",
+        "ref": "crates/connect-durable/src/session_journal.rs:1142",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
         "layer": "service",
         "fn": "receipt::submit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
         "note": "Reserve the exact proposal under the shard before installing the final group guard."
       },
       {
@@ -4500,8 +4500,8 @@
       },
       {
         "layer": "service",
-        "fn": "Writer::execute",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:671",
+        "fn": "Writer::execute_with_task",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal.rs:722",
         "note": "The successful callback settles grants and installs the committed views."
       },
       {
@@ -4783,7 +4783,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:885",
+        "ref": "crates/connect-durable/src/session_journal.rs:1005",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -4981,7 +4981,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:885",
+        "ref": "crates/connect-durable/src/session_journal.rs:1005",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5101,13 +5101,13 @@
       {
         "layer": "service",
         "fn": "ServiceMedia::cut",
-        "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:296",
+        "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:303",
         "note": "Check telephone delivery first. A prepared native move receives dispatch_cut."
       },
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:118",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:140",
         "note": "Run the native completion job for the issued plan."
       },
       {
@@ -5125,13 +5125,13 @@
       {
         "layer": "service",
         "fn": "owner_execution::Completion::run",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:66",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:70",
         "note": "Commit the prepared physical plan. Only a moved result is passed on for owner publication."
       },
       {
         "layer": "service",
         "fn": "Replacer::published",
-        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:318",
+        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:347",
         "note": "Completion::run supplies the sealed observation for the matching attempt."
       },
       {
@@ -5185,7 +5185,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:885",
+        "ref": "crates/connect-durable/src/session_journal.rs:1005",
         "note": "Write immutable facts and any addressed deliveries in at most two INSERTs. Roll back both on conflict."
       }
     ],
@@ -5389,7 +5389,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:885",
+        "ref": "crates/connect-durable/src/session_journal.rs:1005",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5605,7 +5605,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:885",
+        "ref": "crates/connect-durable/src/session_journal.rs:1005",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5821,7 +5821,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:885",
+        "ref": "crates/connect-durable/src/session_journal.rs:1005",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -6157,19 +6157,19 @@
       {
         "layer": "durable",
         "fn": "Tx::append_session_facts",
-        "ref": "crates/connect-durable/src/session_journal.rs:753",
+        "ref": "crates/connect-durable/src/session_journal.rs:873",
         "note": "Append one private decision fact for the selected branch. A saved retry skips this entire append."
       },
       {
         "layer": "durable",
         "fn": "Tx::append_session_batch",
-        "ref": "crates/connect-durable/src/session_journal.rs:806",
+        "ref": "crates/connect-durable/src/session_journal.rs:926",
         "note": "Claim the issuer-scoped mutation ID and submit exactly one ordered batch."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1004",
+        "ref": "crates/connect-durable/src/session_journal.rs:1125",
         "note": "Insert the immutable decision in durable_journal_facts. A private decision has no delivery rows."
       }
     ],
@@ -7219,13 +7219,13 @@
       {
         "layer": "store",
         "fn": "execute_context",
-        "ref": "crates/connect-store/src/operations/mod.rs:357",
+        "ref": "crates/connect-store/src/operations/mod.rs:358",
         "note": "Select the peer or HTTP authority once. Report an explicit read on behalf of the authenticated participant. The Store still writes mutable receipt state. Move live decisions into the Rust owner. Follow the journal plan for any durable checkpoint."
       },
       {
         "layer": "store",
         "fn": "apply",
-        "ref": "crates/connect-store/src/operations/mutations.rs:33",
+        "ref": "crates/connect-store/src/operations/mutations.rs:32",
         "note": "Select the peer or HTTP authority once. Report an explicit read on behalf of the authenticated participant. The Store still writes mutable receipt state. Move live decisions into the Rust owner. Follow the journal plan for any durable checkpoint."
       },
       {

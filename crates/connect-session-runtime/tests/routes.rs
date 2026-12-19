@@ -215,6 +215,39 @@ fn an_unpublished_cut_withdraws_its_pending_table() {
 }
 
 #[test]
+fn a_detach_withdraws_final_cut_admission_but_keeps_the_original_for_reconciliation() {
+    for endpoint in ["phone", "laptop"] {
+        let (runtime, slot, view) = session();
+        let plan = cut_in_flight(&runtime, slot, None);
+        let captured = view.pending(&plan.attempt).unwrap();
+        assert!(view.cut_pending(&plan.attempt));
+        runtime.turn(slot, 11, |s| s.detach(&c(endpoint))).unwrap();
+        assert!(captured.admits(&c("phone"), &c("bob"), &t("audio")));
+        assert!(!view.cut_pending(&plan.attempt));
+        runtime
+            .turn(slot, 12, |s| {
+                assert!(s.owns_cut(&plan));
+                s.complete_cut(&plan.attempt, CutOutcome::Uncertain, 12)
+                    .unwrap();
+                assert!(s.owns_cut(&plan));
+            })
+            .unwrap();
+        assert!(!view.cut_pending(&plan.attempt));
+        runtime
+            .turn(slot, 13, |s| {
+                s.complete_cut(&plan.attempt, CutOutcome::Unpublished, 13)
+                    .unwrap();
+                assert!(!s.owns_cut(&plan));
+            })
+            .unwrap();
+        if endpoint == "phone" {
+            assert!(admits(&view, "laptop", "bob"));
+            assert!(admits(&view, "bob", "laptop"));
+        }
+    }
+}
+
+#[test]
 fn a_revocation_while_the_cut_is_in_flight_withdraws_the_pending_table_at_once() {
     let (runtime, slot, view) = session();
     let plan = cut_in_flight(&runtime, slot, None);
@@ -226,6 +259,7 @@ fn a_revocation_while_the_cut_is_in_flight_withdraws_the_pending_table_at_once()
         "the adapter cannot switch to a table built on the old grant"
     );
     assert!(!view.current().sends(&c("laptop")), "sending is fenced now");
+    assert!(!view.cut_pending(&plan.attempt));
 }
 
 #[test]
@@ -293,4 +327,6 @@ fn a_withdrawn_plan_cannot_retrieve_a_retry_table() {
         .unwrap();
     assert!(view.pending(&first).is_none());
     assert!(view.pending(&second).is_some());
+    assert!(!view.cut_pending(&first));
+    assert!(view.cut_pending(&second));
 }

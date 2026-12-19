@@ -120,6 +120,8 @@
       "TX-020",
       "TX-021",
       "TX-022",
+      "TX-025",
+      "TX-026",
       "TX-027"
     ],
     "responsibility": "The ordered worker and confirmed topology publisher share one sequence and one append function. The worker also flushes replacement, device and private receipt batches. Only committed facts and addressed deliveries advance the reader. Recovery rebuilds Rust state before serving projections.",
@@ -141,7 +143,8 @@
       "D/movement#append_store_group",
       "D/movement#append_application_group",
       "artifacts/command#stage_application",
-      "artifacts/command#commit"
+      "artifacts/command#commit",
+      "D/session_journal#append_task_session"
     ],
     "readers": [
       "D/movement#Sequence::adopt",
@@ -154,7 +157,8 @@
       "session_control/ending/budget#Limits::restore_deliveries",
       "D/session_journal#application_recovery",
       "operations/application#snapshot_ids",
-      "events/snapshots#visit_sources"
+      "events/snapshots#visit_sources",
+      "D/session_journal#task_session_charge"
     ],
     "tables": [
       "durable_journal_facts",
@@ -201,6 +205,7 @@
       "TX-020",
       "TX-021",
       "TX-022",
+      "TX-026",
       "TX-027"
     ],
     "responsibility": "Hold the current issuer, exact membership epoch and recipient set. The Session owner stages a proposal, joins physical release for end and publishes only after the correlated commit. Withdrawal fences access immediately.",
@@ -215,14 +220,19 @@
       "runtime_membership/topology#PendingMovement::commit",
       "runtime_membership/load#publish_runtime_roster",
       "runtime_membership/load#withdraw_runtime_roster",
-      "S/session_runtime/membership_journal/end_attempt#issue"
+      "S/session_runtime/membership_journal/end_attempt#issue",
+      "S/canonical_sessions#run_admitted_member_command",
+      "S/session_runtime/membership_journal/routed#install_routed_adapter",
+      "S/session_runtime/membership_journal#execute_with_task"
     ],
     "readers": [
       "S/session_runtime/membership_journal/projection/read#Views::session",
       "S/session_runtime/membership_journal/projection/read#Views::operation",
       "S/session_runtime/membership_journal/recovery#recover",
       "events/session_inbox#project",
-      "runtime_membership/journal_audience#register"
+      "runtime_membership/journal_audience#register",
+      "S/session_runtime/membership_journal/catalog#load_registered",
+      "tasks/effects/journal#is_task_session_receipt"
     ],
     "tables": [],
     "subject": "SUBJECT_SESSION"
@@ -411,7 +421,7 @@
       "TX-020",
       "TX-021"
     ],
-    "responsibility": "Keep the conversation address and historical grants available. WR-043 owns installed appearances and explicit history decisions. WR-036 resolves participant references during the cutover.",
+    "responsibility": "Historical installations retain Conversation and grant rows. WR-043 owns mounted openings, idle expiry, appearances and history decisions. WR-036 resolves stored participant references.",
     "owners": [
       "conversation_control#create",
       "membership#execute_membership",
@@ -521,7 +531,7 @@
       "TX-025",
       "TX-026"
     ],
-    "responsibility": "Task grants, replies and effects keep the task namespace and delegated authority. Nested operations still require the current Store proof.",
+    "responsibility": "Retain historical task, grant and reply references. WR-048 owns mounted effects. WR-053 binds provider setup and dispatch to the current task grant. The historical vapi_session_setups table has no direct writer.",
     "owners": [
       "tasks/lifecycle#change",
       "tasks/claims#execute",
@@ -609,13 +619,12 @@
       "TX-019",
       "TX-024"
     ],
-    "responsibility": "Store paths remain for offer, transport, ICE and stream metadata. Rust roster and controller checks still gate media use.",
+    "responsibility": "Store paths remain for offer, transport, ICE and stream metadata. Rust roster and controller checks still gate media use. Historical media_start_admissions and media_end_intents have no direct writers. WR-053 and WR-066 own current telephone admissions and intents.",
     "owners": [
       "connection_control#apply",
       "transitions/native_offers#accept_native_offer_with_peer",
       "transitions/native_offers/observations#complete_native_offer_with_peer",
-      "transitions/native_streams#accept_native_stream_with_peer",
-      "media_end#record"
+      "transitions/native_streams#accept_native_stream_with_peer"
     ],
     "readers": [
       "transitions/native_streams#native_stream_record_at",
@@ -752,18 +761,15 @@
       "TX-026",
       "TX-027"
     ],
-    "responsibility": "Keep telephone answer evidence, publication and cleanup separate from native setup. Retain installation route import and detect unresolved legacy calls. WR-066 owns current voice work. Bind each SIP leg to its current issuer and freeze the original Session participant epochs for its audience.",
+    "responsibility": "Keep telephone answer evidence, publication and cleanup separate from native setup. Retain installation route import and detect unresolved historical calls and SIP legs. WR-066 owns mounted voice and SIP commands.",
     "owners": [
       "transitions/initial_telephone#prepare_initial_telephone",
       "transitions/native_replacements/telephone/runtime/media/lifetime#prepare_telephone_publication",
-      "sip_legs#end",
-      "voice#configure_voice_route",
-      "sip_legs#dial"
+      "voice#configure_voice_route"
     ],
     "readers": [
       "transitions/native_replacements/telephone/runtime/media/lifetime#telephone_route_projection",
       "transitions/native_replacements/telephone/runtime/media/lifetime#try_telephone_media_read",
-      "sip_legs#get",
       "participant_routes/bindings#Directory::bootstrap",
       "voice/journal#recover",
       "runtime_membership/snapshots#Index::original_epochs",
@@ -1199,7 +1205,7 @@
       "TX-025",
       "TX-027"
     ],
-    "responsibility": "Fresh schema 161 binds direct participant references to the installed membership directory and signing joins to the verified issuance bindings. Preserve exact room, identity, epoch and historical audience checks. Reject stale guards when opening a Store.",
+    "responsibility": "Schema 162 retains the participant and signing references introduced in 161. Read signed Conversation openings and policy from the mounted directory for historical joins. Preserve exact room, identity, epoch and audience checks. Reject stale guards when opening a Store.",
     "owners": [
       "membership/journal/parent_schema#install",
       "membership/journal/parent_schema#programs",
@@ -1366,7 +1372,7 @@
     "subject": "SUBJECT_WORK"
   },
   "WR-043": {
-    "title": "Conversation opening, invitations and appearances",
+    "title": "Conversation opening, idle closure and membership",
     "storage": "Rust and facts",
     "transactions": [
       "TX-012",
@@ -1377,18 +1383,31 @@
       "TX-023",
       "TX-027"
     ],
-    "responsibility": "Publish the initial roster and subsequent grants through the same immutable appearance directory. Check exact participant and epoch before a retry or delivery.",
+    "responsibility": "Publish the signed opening, roster, idle close and grants through the same immutable appearance directory. Recheck the armed timer, capacity, live Sessions and external work under the writer guard. Select YAML-239 for eligible idle expiry. Check exact participant and epoch before retry or delivery.",
     "owners": [
       "membership/journal/opening#open",
       "membership/journal/command#stage",
       "membership/journal#State::install",
-      "membership/journal#State::bind_participant"
+      "membership/journal#State::bind_participant",
+      "membership/journal#State::bind_room",
+      "S/idle_policy#run_idle_policy",
+      "conversation_control/idle#check_idle_conversation_waiting",
+      "membership/journal/idle_rule#admit",
+      "membership/journal/idle#commit",
+      "membership/journal/idle#Expiry::apply"
     ],
     "readers": [
       "membership/journal#Index::recover",
       "membership/journal/opening#fold",
       "membership/journal/events#event",
-      "membership/journal#Decision::saved"
+      "membership/journal#Decision::saved",
+      "membership/journal/directory#room",
+      "membership/journal/directory#room_page",
+      "membership/journal/directory#idle_page",
+      "conversation_control/idle#schedule",
+      "messages/journal#last_activity",
+      "membership/journal/idle#restore",
+      "membership/journal/idle#project"
     ],
     "tables": [],
     "subject": "SUBJECT_MEMBERSHIP"
@@ -1519,6 +1538,9 @@
     "title": "Delegated task decisions and events",
     "storage": "Rust and facts",
     "transactions": [
+      "TX-001",
+      "TX-002",
+      "TX-004",
       "TX-014",
       "TX-016",
       "TX-020",
@@ -1527,16 +1549,23 @@
       "TX-026",
       "TX-027"
     ],
-    "responsibility": "Commit a delegated effect and its ordered task events with the enclosing decision. Replay validates the parent, lifecycle and linked message evidence before publishing task state.",
+    "responsibility": "Commit a delegated effect and its ordered private events with the enclosing decision. Bind each Session success to the exact Session fact. A definitive refusal retains a private failed effect. Replay verifies the signed parent link, lifecycle and original request.",
     "owners": [
       "tasks/effects/journal#stage_at",
       "tasks/effects/journal#PendingEffect::commit",
-      "tasks/effects/journal#PendingEffect::fact"
+      "tasks/effects/journal#PendingEffect::fact",
+      "tasks/effects/journal/session#run",
+      "tasks/effects/journal/session#RuntimeTaskSession::stage",
+      "tasks/effects/journal/session#RuntimeTaskSession::publish",
+      "tasks/effects/journal/session#commit_refusal"
     ],
     "readers": [
       "tasks/effects/journal#EffectIndex::fold",
       "tasks/effects/journal/read#EffectIndex::page",
-      "tasks/effects/journal/read#EffectIndex::load"
+      "tasks/effects/journal/read#EffectIndex::load",
+      "tasks/effects/journal/session#Parent::matches",
+      "tasks/effects/journal#parent_matches",
+      "tasks/effects/journal/session#result"
     ],
     "tables": [],
     "subject": "SUBJECT_TASK_EFFECT"
@@ -1651,18 +1680,24 @@
     "transactions": [
       "TX-020",
       "TX-023",
+      "TX-025",
       "TX-026",
       "TX-027"
     ],
-    "responsibility": "Publish a grant or its revocation with the exact task scope. Restore the current binding before delegated work can run.",
+    "responsibility": "Publish each grant and revocation with its task scope. Persist the protected provider Session binding and one physical admission. Restore the current binding before delegated work can run.",
     "owners": [
       "tasks/grants/journal#stage",
-      "tasks/grants/journal#Index::install"
+      "tasks/grants/journal#Index::install",
+      "tasks/media_setup_binding#register_vapi_task_session_setup",
+      "tasks/media_setup#admit_vapi_task_session_call"
     ],
     "readers": [
       "tasks/grants/journal#Index::fold",
       "tasks/grants/journal#Index::binding",
-      "tasks/grants/journal#Index::original"
+      "tasks/grants/journal#Index::original",
+      "tasks/media_setup_binding#vapi_session_requires_task_setup",
+      "tasks/media_setup#check_definition",
+      "tasks/grants/journal#Index::dispatched"
     ],
     "tables": [],
     "subject": "SUBJECT_TASK_GRANT"
@@ -2031,7 +2066,7 @@
     "subject": "SUBJECT_ROUTING"
   },
   "WR-066": {
-    "title": "Telephone commands, dispatch and recovery",
+    "title": "Telephone and SIP commands, dispatch and recovery",
     "storage": "Rust and facts",
     "transactions": [
       "TX-004",
@@ -2046,7 +2081,7 @@
       "TX-026",
       "TX-027"
     ],
-    "responsibility": "Stage call commands with original recipient epochs. Commit ingress and dispatch checkpoints against the prior sealed generation. Keep control addresses private, preserve interrupted work for reconciliation and deliver only to authorized appearances.",
+    "responsibility": "Seal voice and SIP decisions with their original recipient epochs. Publish only after commit. A SIP claim precedes a single local wire admission. Preserve connection identity on uncertain cleanup and resolve late authoritative ends without redispatch. Keep private command receipts separate from addressed voice deliveries.",
     "owners": [
       "voice/journal/commands#stage",
       "voice/journal#Index::commit",
@@ -2057,7 +2092,17 @@
       "voice/jobs#claim_voice_job",
       "voice/custody#begin_voice_dispatch",
       "voice/custody#record_voice_dispatch",
-      "voice#finish_voice_result"
+      "voice#finish_voice_result",
+      "sip_legs/commands#stage",
+      "sip_legs/journal#Index::stage",
+      "sip_legs/journal#Index::commit",
+      "sip_legs/journal#Rows::publish",
+      "sip_legs/worker#claim_sip_leg_job",
+      "sip_legs/worker#prepare_sip_leg",
+      "sip_legs/dispatch#sip_dispatch_allowed",
+      "sip_legs/worker#finish_sip_leg_job",
+      "sip_legs/termination#observe_sip_connection_end",
+      "sip_legs/worker#recover_sip_legs"
     ],
     "readers": [
       "voice/journal#recover",
@@ -2070,7 +2115,17 @@
       "voice/journal/commands#original",
       "voice/journal/commands#event",
       "voice/journal/commands#inbox",
-      "voice/jobs#Index::effect"
+      "voice/jobs#Index::effect",
+      "sip_legs/journal#Index::recover",
+      "sip_legs/journal#Rows::plan",
+      "sip_legs/journal#Index::effect",
+      "sip_legs/worker#Row::allowed",
+      "sip_legs/worker#sip_work_ready",
+      "sip_legs/dispatch#wait_for_sip_activation",
+      "sip_legs#status",
+      "sip_legs/commands#saved",
+      "sip_legs/commands#original",
+      "sip_legs/commands#members"
     ],
     "tables": [],
     "subject": "SUBJECT_TELEPHONE"

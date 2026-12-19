@@ -289,13 +289,7 @@ fn issued_route(
     let Some(owner) = crate::operations::application::installed(c) else {
         return Ok(None);
     };
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM conversations WHERE id=?1",
-            [cid],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let tenant = crate::membership::journal::room(c, cid)?.tenant;
     let Some(e) = owner.resources.at_address(&tenant, transport, address)? else {
         return Ok(None);
     };

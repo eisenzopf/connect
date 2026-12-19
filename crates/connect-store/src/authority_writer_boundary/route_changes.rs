@@ -206,7 +206,7 @@ impl State {
 
     // Match the exact operation-only trigger. A fresh command always needs
     // updated grants, while physical listener custody has narrower loss rules.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn stage_credential_operations(
         &self,
         id: &str,

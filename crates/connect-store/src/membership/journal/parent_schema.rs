@@ -5,7 +5,7 @@
 use super::{storage, Connection, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
-const BASE: &str = include_str!("../../../migrations/161_participant_bindings.sql");
+const BASE: &str = include_str!("../../../migrations/162_conversation_addresses.sql");
 const VIEW: &str = "connect_current_participants_v161";
 
 pub(crate) fn require_empty(c: &Connection) -> Result<()> {

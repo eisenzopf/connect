@@ -27,7 +27,7 @@ fn movement_inbox_binds_installation_keys_before_pagination() {
         c.prepare_cached(session_inbox::DELIVERY_QUERY)
             .unwrap()
             .query_map(
-                params!["owner", "room", 4, after, through, sessions, movements, rooms, false],
+                params![2, 3, 4, 1, after, through, sessions, movements, rooms, false],
                 |r| r.get::<_, i64>(6),
             )
             .unwrap()
@@ -167,7 +167,7 @@ fn device_inbox_separates_owner_and_public_scope_and_resolves_only_its_own_origi
         c.prepare_cached(session_inbox::DELIVERY_QUERY)
             .unwrap()
             .query_map(
-                params!["reader", "room", 4, 0, 6, public, false, false, owner],
+                params![2, 3, 4, 1, 0, 6, public, false, false, owner],
                 |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(10)?)),
             )
             .unwrap()

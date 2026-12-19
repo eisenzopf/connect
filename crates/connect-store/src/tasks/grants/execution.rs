@@ -47,6 +47,11 @@ impl Store {
         runtime: &DiscoveryRuntime,
         clock: Clock,
     ) -> Result<TaskOutcome> {
+        if let Some(result) =
+            super::super::effects::session::execute(self, request, clock, None, Some(invocation))
+        {
+            return result;
+        }
         let _upload = if let TaskCommand::Invoke {
             operation, task_id, ..
         } = &request.command

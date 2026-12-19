@@ -14,7 +14,10 @@ struct Source {
 
 pub(crate) fn facts(original: Fact) -> Result<Vec<Fact>> {
     let mut group = vec![original];
-    if group[0].subject_kind != SUBJECT_MEMBERSHIP || opening::is_opening(&group[0].body) {
+    if group[0].subject_kind != SUBJECT_MEMBERSHIP
+        || group[0].is_idle_close()
+        || opening::is_opening(&group[0].body)
+    {
         return Ok(group);
     }
     let env: Envelope = serde_json::from_slice(&group[0].body).map_err(storage)?;
@@ -152,6 +155,15 @@ pub(crate) fn event(
             }
             participant_id = Some(m.participant_id.clone());
             ("conversation_participant_updated", membership(m))
+        }
+        SUBJECT_MEMBERSHIP if idle::is_idle(body) => {
+            let Some(event) = idle::project(c, actor, member, seq, body, revision)? else {
+                return Ok(None);
+            };
+            (
+                "conversation_closed",
+                JournalData::ConversationClosed(event),
+            )
         }
         SUBJECT_MEMBERSHIP if opening::is_opening(body) => {
             let v = serde_json::from_slice::<opening::Signed>(body)

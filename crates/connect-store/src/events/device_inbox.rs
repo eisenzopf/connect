@@ -19,14 +19,21 @@ macro_rules! addressed {
               AND o.subject_kind=f.subject_kind AND o.subject_k=f.subject_k
               AND o.actor_k=f.actor_k AND o.conversation_k=f.conversation_k
               AND o.session_k IS f.session_k) END
-         FROM identities i JOIN conversations c ON c.tenant_id=i.tenant_id
-         CROSS JOIN durable_journal_deliveries d INDEXED BY journal_inbox ON d.recipient_k=i.durable_principal_k
-         CROSS JOIN durable_journal_facts f ON f.seq=d.seq AND f.tenant_k=i.durable_tenant_k
-           AND f.conversation_k=c.conversation_k
-         WHERE i.id=?1 AND c.id=?2 AND d.membership_epoch=?3 "
+         FROM durable_journal_deliveries d INDEXED BY journal_inbox
+         CROSS JOIN durable_journal_facts f ON f.seq=d.seq AND f.tenant_k=?4
+           AND f.conversation_k=?2
+         WHERE d.recipient_k=?1 AND d.membership_epoch=?3 "
     };
 }
 pub(crate) use addressed;
+
+/// Resolve both sides of the address through the admitted directories
+/// before seeking the recipient index. Never accept numeric IDs from a peer.
+pub(crate) fn delivery_address(c: &Connection, who: &str, cid: &str) -> Result<(i64, i64, i64)> {
+    let room = crate::membership::journal::room(c, cid)?;
+    let (tenant, principal) = crate::identity::directory::keys(c, who, &room.tenant)?;
+    Ok((principal, room.key, tenant))
+}
 
 pub(super) fn project(
     c: &Connection,

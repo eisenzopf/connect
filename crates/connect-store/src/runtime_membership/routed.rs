@@ -1,13 +1,16 @@
-//! A routed adapter uses the installation's command host. Never call it
-//! inside a SQLite Unit, a directory guard or held authority reservations.
+//! A routed adapter uses the installation's command host outside SQLite.
+//! The ordinary adapter re-admits the credential. The Task adapter receives
+//! an existing scoped admission and may not re-acquire its reservations.
 use super::*;
 use connect_protocol::session_control::{Request, SessionView};
 use connect_protocol::transitions::OperationRecord;
 
 type Handler =
     dyn Fn(String, Request, Option<String>) -> Result<(OperationRecord, SessionView)> + Send + Sync;
+type TaskHandler = dyn Fn(crate::RuntimeTaskSession) -> Result<()> + Send + Sync;
 #[derive(Default)]
 pub(super) struct Routed {
+    tasks: RwLock<Option<Arc<TaskHandler>>>,
     handler: RwLock<Option<Arc<Handler>>>,
     hosts: OnceLock<crate::EndpointRuntime>,
 }
@@ -48,6 +51,34 @@ impl Store {
             }
         }
         delegate.ok_or_else(Error::forbidden)
+    }
+
+    /// A task already has a narrower Session admission. Never fall back to
+    /// the ordinary adapter, which has no custody of the task receipt.
+    pub fn install_runtime_task_sessions(
+        &self,
+        command: impl Fn(crate::RuntimeTaskSession) -> Result<()> + Send + Sync + 'static,
+    ) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        *owner
+            .memberships
+            .1
+            .tasks
+            .write()
+            .map_err(|_| Error::storage())? = Some(Arc::new(command));
+        Ok(())
+    }
+    pub(crate) fn run_task_session(&self, task: crate::RuntimeTaskSession) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let run = owner
+            .memberships
+            .1
+            .tasks
+            .read()
+            .map_err(|_| Error::storage())?
+            .clone()
+            .ok_or_else(|| Error::new("authority-busy", "Task Session host is unavailable"))?;
+        run(task)
     }
 
     pub fn install_runtime_session_commands(

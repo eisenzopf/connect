@@ -155,9 +155,8 @@ impl Ready {
                             bound,
                             view: proof.view(),
                         };
-                        let current =
-                            Current::telephone(&held, &proof, binding, &bank, &pair.publication)
-                                .map_err(|_| Error::forbidden())?;
+                        let current = Current::telephone(&held, &proof, binding, &bank, &pair)
+                            .map_err(|_| Error::forbidden())?;
                         let scope = ParticipantReplacementScope {
                             conversation: audio.control.target.member.conversation(),
                             session: audio.pending.appearance().session(),

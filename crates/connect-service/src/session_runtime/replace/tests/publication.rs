@@ -1,6 +1,54 @@
 use super::*;
 
 #[tokio::test]
+async fn a_lost_installation_fences_only_the_published_candidate_and_never_resends() {
+    let r = rig();
+    r.replacer
+        .submit(r.slot, &grant(), submit("lost-install", 60_000))
+        .unwrap();
+    prepared(&r, "lost-install").await;
+    let plan = ready_and_cut(&r, "lost-install").await;
+    let mut stale = plan.clone();
+    stale.attempt.sequence += 1;
+    r.replacer
+        .unobserved_publication(r.slot, &stale, &c("phone"));
+    r.replacer.unobserved_publication(r.slot, &plan, &c("bob"));
+    let owner = r.replacer.owner();
+    owner
+        .read(r.slot, |session| {
+            assert!(session.owns_cut(&plan));
+            assert!(session.attachment(&c("laptop")).unwrap().sends);
+        })
+        .unwrap();
+    let (send, mut notices) = tokio::sync::mpsc::channel(2);
+    *r.sink.notices.lock().unwrap() = Some(send);
+    r.replacer
+        .unobserved_publication(r.slot, &plan, &c("phone"));
+    r.replacer
+        .unobserved_publication(r.slot, &plan, &c("phone"));
+    let (_, state) = tokio::time::timeout(Duration::from_secs(2), notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state,
+        connect_protocol::transitions::OperationState::Unknown
+    );
+    owner
+        .read(r.slot, |session| {
+            assert!(!session.owns_cut(&plan));
+            assert_eq!(session.work().publications, 1);
+            assert!(session.attachment(&c("bob")).unwrap().sends);
+            assert!(session
+                .edges()
+                .all(|e| e.source != c("phone") && e.receiver != c("phone")));
+        })
+        .unwrap();
+    assert_eq!(r.sink.writes().finishes, 1);
+    r.stop.cancel();
+}
+
+#[tokio::test]
 async fn published_without_an_observed_result_is_never_completed() {
     let r = rig();
     r.replacer

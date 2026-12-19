@@ -96,6 +96,9 @@ pub(crate) fn source_owner(
     kind: ContentKind,
     id: &str,
 ) -> Result<Option<String>> {
+    if kind == ContentKind::SipLeg {
+        return crate::sip_legs::owner(c, conversation, id);
+    }
     if kind == ContentKind::Call {
         return crate::voice::journal::owner(c, conversation, id);
     }
@@ -162,6 +165,9 @@ fn identity_audience(
         if crate::membership::journal::shared(c, &current, kind, id)? {
             return Ok(true);
         }
+    }
+    if kind == ContentKind::SipLeg {
+        return crate::sip_legs::original(c, conversation, id, identity);
     }
     if kind == ContentKind::Call {
         return crate::voice::journal::original(c, conversation, id, identity);
@@ -276,7 +282,7 @@ pub(crate) fn visible(
     if !actor.permits_recipient(&owner) {
         return Ok(false);
     }
-    if kind == ContentKind::Call {
+    if matches!(kind, ContentKind::Call | ContentKind::SipLeg) {
         return visible_to_identity(c, &actor.identity_id, conversation, kind, id);
     }
     let same_tenant: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2)",params![owner,conversation],|r|r.get(0)).map_err(|_|Error::storage())?;
@@ -327,13 +333,8 @@ pub(crate) fn session_issuer(
     session: &str,
 ) -> Result<(MemberView, Option<String>)> {
     let issuer = member(c, &actor.identity_id, conversation, true)?;
-    let open: bool = !crate::session_media::fenced(c, conversation)?
-        && c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND closed=0)",
-            [conversation],
-            |row| row.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let open = !crate::session_media::fenced(c, conversation)?
+        && !crate::membership::journal::room(c, conversation)?.closed;
     if !open {
         return Err(Error::forbidden());
     }
@@ -362,6 +363,9 @@ pub(crate) fn source_members(
     kind: ContentKind,
     id: &str,
 ) -> Result<Vec<String>> {
+    if kind == ContentKind::SipLeg {
+        return crate::sip_legs::members(c, conversation, id);
+    }
     if kind == ContentKind::Call {
         return crate::voice::journal::members(c, conversation, id);
     }

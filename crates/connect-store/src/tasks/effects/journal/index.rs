@@ -20,6 +20,8 @@ pub(super) struct State {
     pub(super) by_resource: HashMap<(String, String), Vec<String>>,
     pub(super) by_wire: HashMap<String, String>,
     pub(super) inbox: HashMap<String, BTreeMap<i64, TaskEvent>>,
+    // Fixed at activation after merging the historical inbox with replay.
+    pub(super) ordinary_high: Option<i64>,
     pub(super) anchors: Vec<i64>,
 }
 fn key(s: &StoredEffect) -> Key {

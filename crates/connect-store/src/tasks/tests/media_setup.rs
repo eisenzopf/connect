@@ -51,6 +51,33 @@ pub(super) fn fixture() -> (
     (m, session, subject, definition, route)
 }
 #[test]
+fn same_identity_caller_cannot_dispatch_to_an_excluded_recipient() {
+    let (m, s, source, d, route) = fixture();
+    let restricted =
+        m.f.store
+            .issue(
+                &m.f.owner,
+                crate::Scope::communications(vec![m.f.owner.clone()]),
+                m.f.now + 600,
+            )
+            .unwrap();
+    let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
+    assert_eq!(
+        m.f.store
+            .admit_vapi_task_session_call(&m.f.key.id, &d, &restricted.id, &s.id, &route)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
+    assert!(m
+        .f
+        .store
+        .admit_vapi_task_session_call(&m.f.key.id, &d, &source, &s.id, &route)
+        .unwrap());
+}
+
+#[test]
 fn one_physical_call_admission_never_repeats_and_denied_source_cannot_borrow_owner() {
     let (m, s, source, d, route) = fixture();
     assert!(m
@@ -135,7 +162,7 @@ fn foreign_task_scope_expiry_route_and_cancellation_leave_no_admission() {
 fn sqlite_failure_rolls_back_physical_admission_and_exact_retry_is_possible() {
     let (m, s, source, d, route) = fixture();
     let c = m.f.store.connection().unwrap();
-    c.execute_batch("CREATE TRIGGER fail_call_admission BEFORE INSERT ON media_start_admissions BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
+    c.execute_batch("CREATE TRIGGER fail_call_admission BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=37 BEGIN SELECT RAISE(ABORT,'test fault'); END;").unwrap();
     drop(c);
     let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
     assert_eq!(
@@ -214,9 +241,8 @@ fn expiry_during_lock_wait_denies_physical_admission_without_mutation() {
             .unwrap()
             < expires
     );
-    while crate::now() <= expires {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let wait = expires.saturating_sub(crate::now()).max(0) as u64;
+    std::thread::sleep(std::time::Duration::from_secs(wait));
     assert!(!worker.is_finished());
     drop(guard);
     assert!(worker.join().unwrap().is_err());

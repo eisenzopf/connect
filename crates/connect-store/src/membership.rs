@@ -16,6 +16,14 @@ fn conflict() -> Error {
     )
 }
 fn tenant(c: &Connection, actor: &Actor, cid: &str) -> Result<String> {
+    if journal::index(c).is_some() {
+        let room = journal::room(c, cid)?;
+        let person = crate::identity::directory::lookup(c, &actor.identity_id)?;
+        if person.revoked || person.tenant_id != room.tenant {
+            return Err(Error::forbidden());
+        }
+        return Ok(room.tenant);
+    }
     c.query_row("SELECT v.tenant_id FROM conversations v JOIN identities i ON i.tenant_id=v.tenant_id WHERE v.id=?1 AND i.id=?2 AND i.revoked=0",params![cid,actor.identity_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)
 }
 fn revision(c: &Connection, cid: &str) -> Result<u64> {
@@ -29,14 +37,7 @@ fn revision(c: &Connection, cid: &str) -> Result<u64> {
 }
 
 pub(crate) fn provisioned_revision(c: &Connection, cid: &str) -> Result<u64> {
-    let base = c
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [cid],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    journal::revision(c, cid, base)
+    Ok(journal::room(c, cid)?.revision)
 }
 fn manage(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
     tenant(c, actor, cid)?;

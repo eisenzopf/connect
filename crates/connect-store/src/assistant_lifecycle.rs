@@ -7,7 +7,7 @@ use connect_durable::{
     session_journal::{Delivery, Entry, Fact, Phase, SUBJECT_ASSISTANT_LIFECYCLE},
     MovementTransaction,
 };
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -494,27 +494,17 @@ fn append(
 }
 
 fn scope(tx: &Connection, source: &Target) -> Result<(i64, i64, i64, Vec<i64>)> {
-    let (tenant,actor,room):(i64,i64,i64)=tx.query_row("SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k
-        FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-        params![source.owner,source.conversation],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
-    let principals = {
-        let names: Vec<_> = source.audience.iter().map(|a| &a.0).collect();
-        let mut q = tx
-            .prepare_cached(
-                "SELECT i.durable_principal_k FROM json_each(?1) a JOIN identities i
-            ON i.id=a.value AND i.durable_tenant_k=?2 AND i.revoked=0 ORDER BY a.key",
-            )
-            .map_err(err)?;
-        let values = q
-            .query_map(
-                params![serde_json::to_string(&names).map_err(err)?, tenant],
-                |r| r.get(0),
-            )
-            .map_err(err)?
-            .collect::<rusqlite::Result<Vec<i64>>>()
-            .map_err(err)?;
-        values
-    };
+    let info = crate::membership::journal::room(tx, &source.conversation)?;
+    let (tenant, actor) = crate::identity::directory::keys(tx, &source.owner, &info.tenant)?;
+    let room = info.key;
+    let mut principals = Vec::with_capacity(source.audience.len());
+    for a in &source.audience {
+        let (t, key) = crate::identity::directory::keys(tx, &a.0, &info.tenant)?;
+        if t != tenant {
+            return Err(Error::forbidden());
+        }
+        principals.push(key);
+    }
     Ok((tenant, actor, room, principals))
 }
 

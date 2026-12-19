@@ -1,4 +1,5 @@
 //! One current conversation model for canonical dispatch and ordinary facades.
+use crate::membership::journal as grants;
 use crate::{
     conversations::{authorized_conversation, capacity, insert_events},
     identity::actor_from_connection,
@@ -23,15 +24,11 @@ pub(crate) fn normalize_create(
     request: &mut CreateRequest,
 ) -> Result<()> {
     request.normalize()?;
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM identities WHERE id=?1 AND revoked=0",
-            [&actor.identity_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?
-        .ok_or_else(Error::forbidden)?;
+    let person = crate::identity::directory::lookup(c, &actor.identity_id)?;
+    if person.revoked {
+        return Err(Error::forbidden());
+    }
+    let tenant = person.tenant_id;
     if request.tenant_id.as_ref().is_some_and(|id| id != &tenant) {
         return Err(Error::forbidden());
     }
@@ -55,8 +52,18 @@ pub(crate) fn create_resources(
     request: &CreateRequest,
     store: &Store,
 ) -> Result<Vec<String>> {
+    resolve_create(c, actor, request, store).map(|(_, ids)| ids)
+}
+
+fn resolve_create(
+    c: &Connection,
+    actor: &Actor,
+    request: &CreateRequest,
+    store: &Store,
+) -> Result<(String, Vec<String>)> {
     let mut request = request.clone();
     normalize_create(c, actor, &mut request)?;
+    let tenant = request.tenant_id.ok_or_else(Error::storage)?;
     if request.initial_participants.len() > store.limits.participants {
         return Err(invalid());
     }
@@ -68,13 +75,26 @@ pub(crate) fn create_resources(
     if ids.iter().any(|id| !actor.permits_recipient(id)) {
         return Err(Error::forbidden());
     }
+    if grants::index(c).is_some() {
+        for id in &ids {
+            // normalize_create has already checked the admitted issuer.
+            if id == &actor.identity_id {
+                continue;
+            }
+            let person = crate::identity::directory::lookup(c, id)?;
+            if person.revoked || person.tenant_id != tenant {
+                return Err(Error::forbidden());
+            }
+        }
+        return Ok((tenant, ids));
+    }
     let available: usize = c
         .query_row(
             "SELECT count(*) FROM json_each(?1) a JOIN identities i ON i.id=a.value
         WHERE i.tenant_id=?2 AND i.revoked=0",
             params![
                 serde_json::to_string(&ids).map_err(|_| Error::storage())?,
-                request.tenant_id
+                tenant
             ],
             |r| r.get(0),
         )
@@ -82,7 +102,7 @@ pub(crate) fn create_resources(
     if available != ids.len() {
         return Err(Error::forbidden());
     }
-    Ok(ids)
+    Ok((tenant, ids))
 }
 /// Returns a server-selected result ID plus all current/frozen source scopes.
 /// A concurrent retry may resolve a different candidate to the committed ID.
@@ -97,18 +117,9 @@ pub(crate) fn create_plan(
     actor.require("create")?;
     connect_protocol::transitions::id(id)?;
     connect_protocol::transitions::id(candidate)?;
-    let resources = create_resources(c, actor, request, store)?;
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM identities WHERE id=?1",
-            [&actor.identity_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let saved: Option<Option<String>> = if let Some(prior) =
-        crate::membership::journal::saved(c, &actor.identity_id, id)?
-    {
-        Some(prior.conversation_id)
+    let (tenant, resources) = resolve_create(c, actor, request, store)?;
+    let saved = if let Some(index) = grants::index(c) {
+        grants::prior_address(&index, &tenant, &actor.identity_id, id)?
     } else {
         c.query_row("SELECT conversation_id FROM operations WHERE owner_id=?1 AND tenant_id=?2 AND operation_id=?3",params![actor.identity_id,tenant,id],|r|r.get(0)).optional().map_err(|_|Error::storage())?
     };
@@ -137,24 +148,26 @@ pub(crate) fn create_plan(
             },
             false,
         )?);
-    } else if c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1)",
-            [&target],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(|_| Error::storage())?
-    {
+    } else if crate::runtime_journal::conversation_key_in(c, &target)?.is_some() {
         return Err(Error::forbidden());
     }
     Ok((target, AuthorityScope::merged(&scopes)?))
 }
 pub(crate) fn view(c: &Connection, actor: &Actor, cid: &str) -> Result<Conversation> {
     authorized_conversation(c, actor, cid)?;
-    let row=c.query_row("SELECT tenant_id,policy,idle_close_secs,metadata_json,opened_at,revision,closed,closed_at,reason_code,reason FROM conversations WHERE id=?1",[cid],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<u64>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,i64>(4)?,r.get::<_,u64>(5)?,r.get::<_,bool>(6)?,r.get::<_,Option<i64>>(7)?,r.get::<_,Option<u64>>(8)?,r.get::<_,Option<String>>(9)?))).map_err(|_|Error::storage())?;
-    let (tenant, policy, idle, metadata, opened, revision, closed, closed_at, reason_code, reason) =
-        row;
-    let revision = crate::membership::journal::revision(c, cid, revision)?;
+    let info = grants::room(c, cid)?;
+    let (tenant, policy, idle, metadata, opened, revision, closed, closed_at, reason_code, reason) = (
+        info.tenant,
+        info.policy,
+        info.idle,
+        info.metadata,
+        info.created,
+        info.revision,
+        info.closed,
+        info.closed_at,
+        info.reason_code,
+        info.reason,
+    );
     let (revision, closed, closed_at, reason_code, reason) =
         match crate::session_media::conversation_close(c, cid)? {
             Some(crate::RuntimeConversationClose::Closed {
@@ -170,38 +183,56 @@ pub(crate) fn view(c: &Connection, actor: &Actor, cid: &str) -> Result<Conversat
             ),
             _ => (revision, closed, closed_at, reason_code, reason),
         };
-    let mut statement=c.prepare("SELECT p.participant_id,p.identity_id,i.kind,p.role,i.display_name FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id LIMIT 129").map_err(|_|Error::storage())?;
     let mut participants = vec![];
-    let mut count = 0;
-    for row in statement
-        .query_map([cid], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, Option<String>>(4)?,
-            ))
-        })
-        .map_err(|_| Error::storage())?
-    {
-        let (pid, id, kind, role, display) = row.map_err(|_| Error::storage())?;
-        count += 1;
-        if count > 128 {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Conversation participant bound exceeded",
-            ));
+    if grants::index(c).is_some() {
+        for member in grants::roster(c, cid, 128)? {
+            let person = crate::identity::directory::lookup(c, &member.identity_id)?;
+            if person.tenant_id == tenant
+                && !person.revoked
+                && actor.permits_recipient(&member.identity_id)
+            {
+                participants.push(Participant {
+                    participant_id: member.participant_id,
+                    identity_id: member.identity_id,
+                    kind: member.kind,
+                    role: member.role,
+                    display_name: person.display_name,
+                });
+            }
         }
-        if actor.permits_recipient(&id) {
-            participants.push(Participant {
-                participant_id: pid,
-                identity_id: id,
-                kind: serde_json::from_value(serde_json::json!(kind))
-                    .map_err(|_| Error::storage())?,
-                role,
-                display_name: display,
-            });
+    } else {
+        let mut statement=c.prepare("SELECT p.participant_id,p.identity_id,i.kind,p.role,i.display_name FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.conversation_id=?1 AND p.active=1 AND i.revoked=0 ORDER BY p.participant_id LIMIT 129").map_err(|_|Error::storage())?;
+        let mut count = 0;
+        for row in statement
+            .query_map([cid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(|_| Error::storage())?
+        {
+            let (pid, id, kind, role, display) = row.map_err(|_| Error::storage())?;
+            count += 1;
+            if count > 128 {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Conversation participant bound exceeded",
+                ));
+            }
+            if actor.permits_recipient(&id) {
+                participants.push(Participant {
+                    participant_id: pid,
+                    identity_id: id,
+                    kind: serde_json::from_value(serde_json::json!(kind))
+                        .map_err(|_| Error::storage())?,
+                    role,
+                    display_name: display,
+                });
+            }
         }
     }
     Ok(Conversation {
@@ -361,13 +392,11 @@ fn hashes(actor: &Actor, query: &ListQuery) -> Result<(String, String)> {
 fn authorize_filter(c: &Connection, actor: &Actor, query: &ListQuery) -> Result<String> {
     query.validate()?;
     actor.require("conversation.list")?;
-    let tenant: String = c
-        .query_row(
-            "SELECT tenant_id FROM identities WHERE id=?1 AND revoked=0",
-            [&actor.identity_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let person = crate::identity::directory::lookup(c, &actor.identity_id)?;
+    if person.revoked {
+        return Err(Error::forbidden());
+    }
+    let tenant = person.tenant_id;
     if query
         .filter
         .tenant_id
@@ -377,13 +406,19 @@ fn authorize_filter(c: &Connection, actor: &Actor, query: &ListQuery) -> Result<
         return Err(Error::forbidden());
     }
     if let Some(id) = &query.filter.identity_id {
-        let live:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM identities WHERE id=?1 AND tenant_id=?2 AND revoked=0)",params![id,tenant],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let person = crate::identity::directory::lookup(c, id)?;
+        let live = !person.revoked && person.tenant_id == tenant;
         if !live || !actor.permits_recipient(id) {
             return Err(Error::forbidden());
         }
     }
     if let Some(pid) = &query.filter.participant_id {
-        let id:Option<String>=c.query_row("SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id WHERE p.participant_id=?1 AND p.tenant_id=?2 AND p.active=1 AND i.revoked=0",params![pid,tenant],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+        let (room, who) = grants::appearance(c, pid)?.ok_or_else(Error::forbidden)?;
+        let member = grants::participant(c, &room, pid)?;
+        if grants::room(c, &room)?.tenant != tenant || who != member.identity_id {
+            return Err(Error::forbidden());
+        }
+        let id = Some(who);
         if !id.as_ref().is_some_and(|id| actor.permits_recipient(id)) {
             return Err(Error::forbidden());
         }
@@ -398,6 +433,7 @@ pub(crate) fn list_plan(
 ) -> Result<(ListPage, Vec<AuthorityScope>)> {
     let tenant = authorize_filter(c, actor, query)?;
     let (scope, filter) = hashes(actor, query)?;
+    let index = grants::index(c);
     let (last, high, expires) = if let Some(cursor) = &query.cursor {
         let p: Position = crate::cursor::open(c, cursor)?;
         if p.purpose != "conversation-list/1"
@@ -419,12 +455,16 @@ pub(crate) fn list_plan(
     } else {
         (
             0,
-            c.query_row(
-                "SELECT COALESCE(MAX(rowid),0) FROM conversations",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?,
+            if let Some(index) = index.as_ref() {
+                grants::address_high(index)?
+            } else {
+                c.query_row(
+                    "SELECT COALESCE(MAX(rowid),0) FROM conversations",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| Error::storage())?
+            },
             (crate::now() + 30).min(actor.expires_at),
         )
     };
@@ -432,39 +472,68 @@ pub(crate) fn list_plan(
     if limit == 0 {
         return Err(invalid());
     }
-    let since = query
-        .filter
-        .since
-        .map(|v| v.timestamp() + i64::from(v.timestamp_subsec_nanos() > 0));
-    let until = query.filter.until.map(|v| v.timestamp());
-    let mut statement=c.prepare("SELECT v.rowid,v.id,v.closed FROM conversations v JOIN participants own ON own.conversation_id=v.id AND own.identity_id=?1 AND own.active=1 WHERE v.tenant_id=?2 AND v.rowid>?3 AND v.rowid<=?4 AND (?5='all' OR v.closed=0 OR ?5='closed') AND (?6 IS NULL OR v.opened_at>=?6) AND (?7 IS NULL OR v.opened_at<=?7) AND (?8 IS NULL OR EXISTS(SELECT 1 FROM participants p JOIN identities i ON i.id=p.identity_id WHERE p.conversation_id=v.id AND p.identity_id=?8 AND p.active=1 AND i.revoked=0)) AND (?9 IS NULL OR EXISTS(SELECT 1 FROM participants p WHERE p.conversation_id=v.id AND p.participant_id=?9 AND p.active=1)) ORDER BY v.rowid").map_err(|_|Error::storage())?;
     let state = match query.filter.state {
         ConversationState::Open => "open",
         ConversationState::Closed => "closed",
         ConversationState::All => "all",
     };
-    let rows = statement
-        .query_map(
-            params![
-                actor.identity_id,
-                tenant,
-                last,
-                high,
-                state,
-                since,
-                until,
-                query.filter.identity_id,
-                query.filter.participant_id
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                ))
-            },
-        )
-        .map_err(|_| Error::storage())?;
+    let mut statement;
+    let rows: Box<dyn Iterator<Item = Result<(i64, String, bool)>> + '_> = if let Some(index) =
+        index
+    {
+        let mut after = last;
+        let mut page = Vec::new().into_iter();
+        let who = &actor.identity_id;
+        let name = &tenant;
+        Box::new(std::iter::from_fn(move || {
+            if page.len() == 0 {
+                if after >= high {
+                    return None;
+                }
+                match grants::room_page(&index, who, name, query, after, high) {
+                    Ok(batch) => {
+                        after = batch.last()?.0;
+                        page = batch.into_iter();
+                    }
+                    Err(e) => {
+                        after = high;
+                        return Some(Err(e));
+                    }
+                }
+            }
+            page.next().map(Ok)
+        }))
+    } else {
+        let since = query
+            .filter
+            .since
+            .map(|v| v.timestamp() + i64::from(v.timestamp_subsec_nanos() > 0));
+        let until = query.filter.until.map(|v| v.timestamp());
+        statement=c.prepare("SELECT v.rowid,v.id,v.closed FROM conversations v JOIN participants own ON own.conversation_id=v.id AND own.identity_id=?1 AND own.active=1 WHERE v.tenant_id=?2 AND v.rowid>?3 AND v.rowid<=?4 AND (?5='all' OR v.closed=0 OR ?5='closed') AND (?6 IS NULL OR v.opened_at>=?6) AND (?7 IS NULL OR v.opened_at<=?7) AND (?8 IS NULL OR EXISTS(SELECT 1 FROM participants p JOIN identities i ON i.id=p.identity_id WHERE p.conversation_id=v.id AND p.identity_id=?8 AND p.active=1 AND i.revoked=0)) AND (?9 IS NULL OR EXISTS(SELECT 1 FROM participants p WHERE p.conversation_id=v.id AND p.participant_id=?9 AND p.active=1)) ORDER BY v.rowid").map_err(|_|Error::storage())?;
+        let rows = statement
+            .query_map(
+                params![
+                    actor.identity_id,
+                    tenant,
+                    last,
+                    high,
+                    state,
+                    since,
+                    until,
+                    query.filter.identity_id,
+                    query.filter.participant_id
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                    ))
+                },
+            )
+            .map_err(|_| Error::storage())?;
+        Box::new(rows.map(|r| r.map_err(|_| Error::storage())))
+    };
     let mut scopes = vec![AuthorityScope::identity(
         &actor.identity_id,
         AuthorityMode::Read,
@@ -475,7 +544,7 @@ pub(crate) fn list_plan(
     let mut position = last;
     let mut more = false;
     for row in rows {
-        let (seq, id, legacy_closed) = row.map_err(|_| Error::storage())?;
+        let (seq, id, legacy_closed) = row?;
         if state != "all" {
             let closed = legacy_closed
                 || matches!(

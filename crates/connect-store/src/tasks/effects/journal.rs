@@ -2,6 +2,7 @@
 //! private decision. Subsequent progress cannot issue another dispatch.
 mod index;
 mod read;
+pub(in crate::tasks) mod session;
 use super::{
     rows::{self, StoredEffect},
     Execution,
@@ -234,8 +235,15 @@ fn parent_matches(saved: &StoredEffect, kind: i64, name: &str, body: &[u8]) -> R
                 && matches!(saved.effect.outcome.as_deref(),Some(Outcome::Accepted{message_id,..})
                     if signed["change"]["message"].as_str()==Some(message_id.as_str()))
         }
-        Operation::CallStart { .. } | Operation::CallEnd { .. } => {
+        Operation::SipDial { .. }
+        | Operation::SipEnd { .. }
+        | Operation::CallStart { .. }
+        | Operation::CallEnd { .. } => {
             kind == connect_durable::session_journal::SUBJECT_TELEPHONE && name == wire
+        }
+        operation if session::is_session(operation) => {
+            let parent: session::Parent = serde_json::from_slice(body).map_err(err)?;
+            kind == 7 && name == wire && parent.matches(saved)
         }
         Operation::AvailabilitySet { .. } => {
             kind == connect_durable::session_journal::SUBJECT_ROUTING && name == wire
@@ -261,6 +269,19 @@ fn decode(entry: &Entry) -> Result<Envelope> {
     Ok(env)
 }
 impl Store {
+    /// The Session catalog uses this while scanning the next immutable
+    /// sequence. The Store fold checks the witness and the exact parent body.
+    pub fn is_task_session_receipt(entry: &Entry) -> bool {
+        entry.fact.subject_kind == SUBJECT_TASK_EFFECT
+            && decode(entry).is_ok_and(|e| {
+                e.decision.paired.is_some()
+                    && e.decision
+                        .original
+                        .as_ref()
+                        .is_some_and(|v| session::is_session(&v.operation))
+            })
+    }
+
     pub fn check_task_effect_entry(entry: &Entry) -> Result<()> {
         decode(entry).map(|_| ())
     }
@@ -277,11 +298,23 @@ impl EffectIndex {
         if env.witness != env.decision.sign(writer)? {
             return Err(Error::storage());
         }
+        if env.decision.paired.is_none()
+            && env
+                .decision
+                .original
+                .as_ref()
+                .is_some_and(|v| session::is_session(&v.operation) && v.effect.outcome.is_some())
+        {
+            return Err(Error::storage());
+        }
         if let Some((key, at, hash)) = env.decision.paired {
             let original = env.decision.original.as_ref().ok_or_else(Error::storage)?;
-            let (kind,name,body):(i64,String,Vec<u8>)=c.prepare_cached("SELECT subject_kind,mutation_id,body FROM durable_journal_facts
-                WHERE seq=?1 AND tenant_k=?2 AND actor_k=?3 AND conversation_k=?4 AND session_k IS NULL
-                AND subject_k=?5 AND occurred_ms=?6 AND original_seq=seq AND format_version=1 AND kind=1 AND terminal=1").map_err(err)?
+            let (kind,name,body):(i64,String,Vec<u8>)=c.prepare_cached("SELECT subject_kind,
+                COALESCE(mutation_id,(SELECT mutation_id FROM durable_journal_facts WHERE seq=f.original_seq)),body FROM durable_journal_facts f
+                WHERE seq=?1 AND tenant_k=?2 AND actor_k=?3 AND conversation_k=?4
+                AND subject_k=?5 AND occurred_ms=?6 AND format_version=1 AND terminal=1
+                AND ((session_k IS NULL AND original_seq=seq AND kind=1 AND subject_kind<>7)
+                  OR (session_k=subject_k AND subject_kind=7 AND ((original_seq=seq AND kind=1) OR kind=5)))").map_err(err)?
                 .query_row(params![entry.seq.checked_sub(1).ok_or_else(Error::storage)?,env.decision.tenant,env.decision.actor,
                     env.decision.conversation,key,at],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
             if !parent_matches(original, kind, &name, &body)?
@@ -313,10 +346,20 @@ impl PendingEffect {
     }
     pub(crate) fn fact(&mut self, writer: &Durable, first: Option<&Fact>) -> Result<Fact> {
         if let Some(p) = first {
-            let Phase::Immediate { mutation_id, .. } = &p.phase else {
-                return Err(Error::storage());
-            };
             let saved = self.decision.original.as_ref().ok_or_else(Error::storage)?;
+            let mutation_id = match &p.phase {
+                Phase::Immediate { mutation_id, .. } => mutation_id.as_str(),
+                Phase::Settlement { terminal: true, .. }
+                    if p.subject_kind == 7
+                        && matches!(saved.operation, Operation::SessionEnd { .. }) =>
+                {
+                    saved
+                        .wire_request_id
+                        .as_deref()
+                        .ok_or_else(Error::storage)?
+                }
+                _ => return Err(Error::storage()),
+            };
             if !parent_matches(saved, p.subject_kind, mutation_id, &p.body)? {
                 return Err(Error::storage());
             }
@@ -383,10 +426,9 @@ pub(super) fn stage_at(
     let Some(index) = installed(c) else {
         return Ok(());
     };
-    let (tenant,principal,conversation,anchor)=c.query_row(
-        "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k,(SELECT COALESCE(MAX(sequence),0) FROM task_events)
-        FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-        params![actor.identity_id,task.conversation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(err)?;
+    let (tenant, principal, conversation) =
+        crate::tasks::journal::address(c, &actor.identity_id, &task.conversation_id)?;
+    let anchor = index.anchor()?;
     let revision = if first {
         1
     } else {

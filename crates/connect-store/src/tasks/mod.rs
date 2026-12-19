@@ -9,7 +9,7 @@ pub use defaults::TaskCreateDefaults;
 mod effects;
 pub(crate) use effects::journal as effect_journal;
 pub(crate) use effects::journal::{EffectIndex, PendingEffect};
-pub use effects::TaskObservationBinding;
+pub use effects::{session::RuntimeTaskSession, TaskObservationBinding};
 pub(crate) mod grants;
 pub use grants::{IssuedTaskGrant, NativeTaskAuthority, TaskInvocation};
 mod inbox;

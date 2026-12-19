@@ -3,6 +3,35 @@ use super::*;
 use connect_protocol::transitions::OperationState;
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
+    /// Core published but the successor could not be installed. Consume only
+    /// that attempt, fence the uninstalled candidate in the same turn and
+    /// withhold the result so settlement records Unknown.
+    pub(crate) fn unobserved_publication(
+        &self,
+        slot: SlotRef,
+        plan: &CutPlan,
+        successor: &ConnectionId,
+    ) {
+        use connect_session_runtime::AttachmentState;
+        let now = self.owner.now();
+        let _ = self.owner.turn(slot, |session| {
+            if !session.owns_cut(plan)
+                || !session.attachment(successor).is_some_and(|a| {
+                    matches!(&a.state, AttachmentState::Candidate(id) if id == &plan.attempt.original)
+                })
+            {
+                return ((), Vec::new());
+            }
+            let Ok(mut effects) =
+                session.complete_cut(&plan.attempt, CutOutcome::Published, now)
+            else {
+                return ((), Vec::new());
+            };
+            effects.extend(session.detach(successor));
+            ((), effects)
+        });
+    }
+
     /// Never infer publication from a missing slot. A terminal Session may
     /// have been released while its exact, accepted finish is queued, being
     /// written, or awaiting a retry. All three are positive evidence.

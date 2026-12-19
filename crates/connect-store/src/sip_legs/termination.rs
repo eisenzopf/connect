@@ -1,7 +1,6 @@
 //! Connection events cannot acknowledge a worker's unfinished cleanup.
-use crate::{now, Store};
-use connect_protocol::{Error, Result};
-use rusqlite::params;
+use super::{journal::Change, Store};
+use connect_protocol::Result;
 
 /// Classification retained from the media adapter's terminal event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,32 +47,34 @@ impl Store {
         end: SipConnectionEnd,
         reason: &str,
     ) -> Result<()> {
-        let authority = self.runtime_query_authority(
-            crate::authority_admission::runtime::SIP_CONNECTION,
-            &[&connection_id],
-        )?;
-        let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        self.require_runtime_query(
-            &tx,
-            &authority,
-            crate::authority_admission::runtime::SIP_CONNECTION,
-            &[&connection_id],
-        )?;
-        tx.execute(
-                "UPDATE sip_legs SET state=?1,ended_reason=?2,end_requested=0,updated_at=?3 WHERE connection_id=?4 AND state NOT IN ('ended','failed','cancelled') AND NOT (?5 AND state IN ('starting','ending','uncertain'))",
-                params![
-                    if end == SipConnectionEnd::Failed { "failed" } else { "ended" },
-                    reason,
-                    now(),
-                    connection_id,
-                    end == SipConnectionEnd::Cancelled,
-                ],
+        let index = self.telephone()?.sip.clone();
+        let Some(id) = index.read()?.connections.get(connection_id).cloned() else {
+            return Ok(());
+        };
+        self.with_sip_leg(&index, &id, |db, row| {
+            if row.terminal()
+                || (end == SipConnectionEnd::Cancelled
+                    && matches!(row.leg.state.as_str(), "starting" | "ending" | "uncertain"))
+                || index.read()?.connections.get(connection_id) != Some(&id)
+            {
+                return Ok(());
+            }
+            let state = if end == SipConnectionEnd::Failed {
+                "failed"
+            } else {
+                "ended"
+            };
+            index.commit(
+                self,
+                db,
+                &row,
+                Change::Observe {
+                    state: state.into(),
+                    connection: Some(connection_id.into()),
+                    reason: Some(reason.into()),
+                },
+                i64::MAX,
             )
-            .map_err(|_| Error::storage())?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(())
+        })
     }
 }

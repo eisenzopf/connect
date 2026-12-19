@@ -230,7 +230,39 @@ impl Store {
         owner: &Arc<InstallationOwnership>,
         guard: &AuthorityGuardSet,
     ) -> Result<RuntimeSessionDirectory> {
-        let (tenant, tenant_k, conversation_k, owner_identity, revision, closed, policy, idle_close_secs, metadata, opened_at) =
+        let (
+            tenant,
+            tenant_k,
+            conversation_k,
+            owner_identity,
+            revision,
+            closed,
+            policy,
+            idle_close_secs,
+            metadata,
+            opened_at,
+        ) = if crate::membership::journal::index(db).is_some() {
+            let info = crate::membership::journal::room(db, cid)?;
+            let creator = info.creator.ok_or_else(Error::forbidden)?;
+            let identity = crate::identity::directory::lookup(db, &creator)?;
+            if identity.tenant_id != info.tenant {
+                return Err(Error::forbidden());
+            }
+            let tenant_key = identity.keys.ok_or_else(Error::storage)?.0;
+            (
+                info.tenant,
+                tenant_key,
+                info.key,
+                creator,
+                info.revision,
+                info.closed,
+                info.policy,
+                info.idle,
+                info.metadata,
+                info.created,
+            )
+        } else {
+            let (tenant, key, room, creator, revision, closed, policy, idle, metadata, at) =
             crate::authority_facts::row(db,
                "SELECT c.tenant_id,i.durable_tenant_k,c.conversation_k,c.creator_identity,c.revision,c.closed,
                        c.policy,c.idle_close_secs,c.metadata_json,c.opened_at
@@ -241,22 +273,48 @@ impl Store {
                        r.get::<_, String>(6)?, r.get::<_, Option<u64>>(7)?,
                        r.get::<_, Option<String>>(8)?, r.get::<_, i64>(9)?)))?
                 .ok_or_else(Error::forbidden)?;
+            (
+                tenant, key, room, creator, revision, closed, policy, idle, metadata, at,
+            )
+        };
         let policy = serde_json::from_value(serde_json::Value::String(policy))
             .map_err(|_| Error::storage())?;
         let metadata = metadata
             .map(|value| serde_json::from_str(&value).map_err(|_| Error::storage()))
             .transpose()?;
-        let revision = crate::membership::journal::revision(db, cid, revision)?;
         if tenant_k <= 0 || conversation_k <= 0 {
             return Err(Error::storage());
         }
-        let rows=crate::authority_facts::all(db,
+        let rows = if crate::membership::journal::index(db).is_some() {
+            let mut rows = Vec::new();
+            for member in crate::membership::journal::roster(db, cid, self.limits.participants)? {
+                let person = crate::identity::directory::lookup(db, &member.identity_id)?;
+                if person.revoked || person.tenant_id != tenant {
+                    continue;
+                }
+                let (t, p) = person.keys.ok_or_else(Error::storage)?;
+                rows.push((
+                    member.participant_id,
+                    member.identity_id,
+                    person.kind,
+                    member.role,
+                    member.membership_epoch,
+                    t,
+                    p,
+                    person.display_name,
+                ));
+            }
+            rows.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+            rows
+        } else {
+            crate::authority_facts::all(db,
             "SELECT p.participant_id,p.identity_id,p.kind,p.role,p.membership_epoch,i.durable_tenant_k,i.durable_principal_k,i.display_name
              FROM participants p JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id
              WHERE p.conversation_id=?1 AND p.tenant_id=?2 AND p.active=1 AND i.revoked=0
              ORDER BY p.identity_id LIMIT ?3",
             rusqlite::params![cid,tenant,self.limits.participants.saturating_add(1)],
-            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?,r.get::<_,Option<String>>(7)?)))?;
+            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,u64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?,r.get::<_,Option<String>>(7)?)))?
+        };
         if rows.len() > self.limits.participants {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -362,6 +420,15 @@ impl Store {
         let mut history = HashMap::<String, Vec<String>>::new();
         if active_members == 0 {
             return Ok(history);
+        }
+        if let Some(index) = crate::membership::journal::index(db) {
+            return crate::membership::journal::session_history(
+                db,
+                &index,
+                cid,
+                tenant,
+                self.limits.sessions,
+            );
         }
         let bound = self.limits.sessions.saturating_mul(active_members as u64);
         let limit = i64::try_from(bound.saturating_add(1)).unwrap_or(i64::MAX);

@@ -1,5 +1,5 @@
 //! Short-lived invocation authority, separate from the task owner's credential.
-mod admission;
+pub(in crate::tasks) mod admission;
 mod authentication;
 mod authority;
 mod bindings;

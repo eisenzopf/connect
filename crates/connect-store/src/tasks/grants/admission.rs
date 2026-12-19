@@ -7,7 +7,7 @@ use connect_protocol::{
 };
 use rusqlite::Connection;
 
-pub(super) fn authorize(
+pub(in crate::tasks) fn authorize(
     c: &Connection,
     invocation: &TaskInvocation,
     request: &TaskRequest,

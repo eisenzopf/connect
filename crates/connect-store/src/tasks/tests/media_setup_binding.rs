@@ -41,7 +41,7 @@ fn failed_setup_registration_rolls_back_and_preserves_retry_identity() {
     route.session_id = session.id.clone();
     definition.binding.external_id = uuid::Uuid::new_v4().to_string();
     m.f.store.connection().unwrap().execute_batch(
-        "CREATE TRIGGER fail_setup BEFORE INSERT ON vapi_session_setups BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        "CREATE TRIGGER fail_setup BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=37 BEGIN SELECT RAISE(ABORT,'fixture'); END;",
     ).unwrap();
     let before = Store::inspect_snapshot(m.f.store.path()).unwrap();
     assert_eq!(
@@ -147,4 +147,125 @@ fn one_private_invocation_cannot_be_registered_for_two_sessions() {
         .store
         .vapi_session_requires_task_setup(&second.id)
         .unwrap());
+}
+
+#[test]
+fn rejected_task_receipt_rolls_back_the_session_and_replay_checks_current_grant() {
+    use super::native_resource_fixture::MediaFixture;
+    use connect_protocol::{tasks::*, Operation};
+    let m = MediaFixture::new();
+    let store = &m.f.store;
+    let request = TaskRequest::new(TaskCommand::Invoke {
+        request_id: "task-invite".into(),
+        task_id: m.task.id.clone(),
+        step_id: "session".into(),
+        operation: Box::new(Operation::SessionInvite {
+            request_id: "task-invite".into(),
+            conversation_id: m.f.cid.clone(),
+            participant_id: m.peer_id.clone(),
+            media: vec!["audio".into()],
+        }),
+        reply_to: None,
+        wait_for_reply: false,
+    });
+    let issue = |id: &str, permission| {
+        let grant = store
+            .issue_local_task_grant(
+                &m.f.key.id,
+                id,
+                &GrantDefinition {
+                    task_id: m.task.id.clone(),
+                    binding: InvocationBinding {
+                        kind: InvocationKind::Native,
+                        adapter: "task-session".into(),
+                        external_id: id.into(),
+                    },
+                    operations: vec![permission],
+                    expires_at: m.f.now + 120,
+                },
+            )
+            .unwrap();
+        store
+            .authenticate_local_task_grant(grant.expose_secret())
+            .unwrap()
+    };
+    let denied = issue("read", TaskPermission::SessionGet);
+    let grant = issue("invite", TaskPermission::SessionInvite);
+    let counts = || {
+        let c = store.connection().unwrap();
+        c.query_row("SELECT count(*), count(*) FILTER (WHERE subject_kind=7), count(*) FILTER (WHERE subject_kind=32)
+            FROM durable_journal_facts", [], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?))).unwrap()
+    };
+    let before = counts();
+    assert_eq!(
+        store
+            .execute_task_invocation(&denied, &request)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    store.connection().unwrap().execute_batch(
+        "CREATE TRIGGER reject_receipt BEFORE INSERT ON durable_journal_facts WHEN NEW.subject_kind=32 BEGIN SELECT RAISE(ABORT,'receipt'); END;"
+    ).unwrap();
+    assert!(store.execute_task_invocation(&grant, &request).is_err());
+    assert_eq!(counts(), before);
+    assert_eq!(
+        crate::tasks::storage::load(&store.connection().unwrap(), &m.task.id)
+            .unwrap()
+            .record,
+        m.task
+    );
+    store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER reject_receipt")
+        .unwrap();
+    let result = store.execute_task_invocation(&grant, &request).unwrap();
+    assert!(matches!(
+        &result,
+        TaskOutcome::Tool(TaskToolResult::Completed { .. })
+    ));
+    let applied = (before.0 + 2, before.1 + 1, before.2 + 1);
+    assert_eq!(counts(), applied);
+    assert_eq!(
+        store.execute_task_invocation(&grant, &request).unwrap(),
+        result
+    );
+    assert_eq!(counts(), applied);
+    store
+        .revoke_task_grant(&m.f.key.id, grant.grant_id())
+        .unwrap();
+    let revoked = counts();
+    assert_eq!(
+        store
+            .execute_task_invocation(&grant, &request)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(counts(), revoked);
+}
+
+#[test]
+fn setup_and_physical_dispatch_recover_after_the_runtime_owner_is_gone() {
+    let (m, s, caller, definition, route) = fixture();
+    let path = m.f.store.path().to_owned();
+    let credential = m.f.key.id.clone();
+    assert!(m
+        .f
+        .store
+        .admit_vapi_task_session_call(&credential, &definition, &caller, &s.id, &route)
+        .unwrap());
+    let _dir = m.f._dir;
+    drop(m.f.store);
+    drop(m._host);
+    let reopened = Store::open(&path, Limits::default()).unwrap();
+    let _writer = reopened.telephone_fixture().unwrap();
+    assert!(reopened.vapi_session_requires_task_setup(&s.id).unwrap());
+    let c = reopened.connection().unwrap();
+    let index = crate::tasks::grants::journal::index(&c).unwrap();
+    assert!(index.dispatched(&s.id, &credential, &definition).unwrap());
+    assert!(index
+        .require_available("new-session", &definition.binding.external_id)
+        .is_err());
 }

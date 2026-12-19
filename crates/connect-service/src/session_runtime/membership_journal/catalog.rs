@@ -133,6 +133,7 @@ impl Catalog {
         closes: &mut Ordered,
     ) -> connect_durable::Result<Self> {
         let mut pending = None;
+        let mut task_receipt = false;
         // A group may straddle two reader pages. Do not admit another
         // mutation or a truncated tail into this installation.
         let mut progress = std::collections::VecDeque::<Fact>::new();
@@ -147,6 +148,11 @@ impl Catalog {
                     return Err(Storage::Invalid("Session sequence gap"));
                 }
                 next = entry.seq;
+                if std::mem::take(&mut task_receipt)
+                    && !connect_store::Store::is_task_session_receipt(&entry)
+                {
+                    return Err(Storage::Invalid("missing Session task effect"));
+                }
                 if let Some(expected) = progress.pop_front() {
                     if entry.fact != expected {
                         return Err(Storage::Invalid("crossed topology progress"));
@@ -381,6 +387,15 @@ impl Catalog {
                 {
                     return Err(Storage::Invalid("crossed Session address"));
                 }
+                if f.subject_kind == SUBJECT_SESSION {
+                    #[derive(Deserialize)]
+                    struct Binding {
+                        task_intent: Option<String>,
+                    }
+                    let binding: Binding = serde_json::from_slice(&f.body)
+                        .map_err(|_| Storage::Invalid("malformed Session task binding"))?;
+                    task_receipt = binding.task_intent.is_some();
+                }
                 let subject = (f.tenant_k, f.subject_k);
                 if f.revision != Some(0) || f.subject_kind == delivery::SUBJECT_LIFECYCLE {
                     let key = catalog
@@ -447,6 +462,9 @@ impl Catalog {
                 }
             }
             if !more {
+                if task_receipt {
+                    return Err(Storage::Invalid("truncated Session task effect"));
+                }
                 if !progress.is_empty() {
                     return Err(Storage::Invalid("truncated topology progress"));
                 }

@@ -143,19 +143,22 @@ fn metadata(
     let cid = &scope.current.conversation_id;
     let records =
         scope.actor.permits("record_get") && scope.delegate.is_none_or(|d| d.permits("record_get"));
+    let (principal, room, tenant) =
+        crate::events::delivery_address(c, &scope.actor.identity_id, cid)?;
     let mut q = c
         .prepare_cached(concat!(
             crate::events::addressed!(),
-            "AND d.projection=1 AND d.seq BETWEEN ?4 AND ?5
-         AND (f.subject_kind IN (23,30) OR (?6 AND f.subject_kind IN (29,33))
-           OR (?7 AND f.subject_kind IN (7,8,41,42,44))) ORDER BY d.seq DESC"
+            "AND d.projection=1 AND d.seq BETWEEN ?5 AND ?6
+         AND (f.subject_kind IN (23,30) OR (?7 AND f.subject_kind IN (29,33))
+           OR (?8 AND f.subject_kind IN (7,8,41,42,44))) ORDER BY d.seq DESC"
         ))
         .map_err(storage)?;
     let mut rows = q
         .query(params![
-            scope.actor.identity_id,
-            cid,
+            principal,
+            room,
             scope.current.membership_epoch,
+            tenant,
             first,
             last,
             records,

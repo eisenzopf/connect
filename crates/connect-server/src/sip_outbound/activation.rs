@@ -22,28 +22,27 @@ where
     C: FnOnce() -> CF,
     CF: Future<Output = rvoip_core::Result<()>>,
 {
+    // The observer registers before reading the current deadline. If the
+    // observer fails, cleanup still owns the possibly submitted INVITE.
+    // Keep the preparation alive through explicit cleanup. Dropping the
+    // future early also starts the supervisor's fallback cleanup.
     tokio::pin!(activation);
-    loop {
-        let cancel = tokio::select! {
-            _ = stopping.cancelled() => true,
-            result = &mut activation => {
+    let authority = tokio::select! {
+        biased;
+        _ = stopping.cancelled() => Ok(()),
+        observed = store.wait_for_sip_activation(&job, &mut activation) => match observed {
+            Ok(Some(result)) => {
                 result.map_err(Into::into)?;
                 return Ok(OriginationOutcome::Active);
             }
-            _ = tokio::time::sleep(Duration::from_millis(50)) => {
-                let store = store.clone();
-                let job = job.clone();
-                tokio::task::spawn_blocking(move || store.sip_origination_cancelled(&job))
-                    .await.map_err(|_| connect_protocol::Error::storage())??
-            }
-        };
-        if cancel {
-            return Ok(
-                match tokio::time::timeout(CLEANUP_TIMEOUT, cleanup()).await {
-                    Ok(Ok(())) => OriginationOutcome::Cancelled,
-                    _ => OriginationOutcome::CleanupUncertain,
-                },
-            );
-        }
-    }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        },
+    };
+    let outcome = match tokio::time::timeout(CLEANUP_TIMEOUT, cleanup()).await {
+        Ok(Ok(())) => OriginationOutcome::Cancelled,
+        _ => OriginationOutcome::CleanupUncertain,
+    };
+    authority?;
+    Ok(outcome)
 }

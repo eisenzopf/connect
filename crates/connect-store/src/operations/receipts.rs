@@ -24,6 +24,9 @@ pub(crate) fn receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Sa
             return Ok(Some(saved));
         }
     }
+    if let Some(saved) = crate::sip_legs::saved(c, actor, id)? {
+        return Ok(Some(saved));
+    }
     if let Some(saved) = crate::voice::journal::saved(c, actor, id)? {
         return Ok(Some(saved));
     }

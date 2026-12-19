@@ -1,5 +1,5 @@
 use crate::{Actor, Store};
-mod commands;
+pub(crate) mod commands;
 use connect_protocol::session_control::{Action, Request};
 use connect_protocol::{Error, Result, Session};
 use rusqlite::Connection;
@@ -352,10 +352,22 @@ pub(crate) fn ensure_conversation_closable(c: &Connection, conversation_id: &str
     ensure_external_releases(c, conversation_id)
 }
 
+pub(crate) fn pending_bootstrap_operation(c: &Connection, conversation_id: &str) -> Result<bool> {
+    // Only adopted rooms can have an ordinary operation. Its composite
+    // foreign key requires a physical Conversation in the same tenant.
+    if crate::membership::journal::index(c).is_some()
+        && crate::membership::journal::room(c, conversation_id)?.journal
+    {
+        return Ok(false);
+    }
+    c.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE conversation_id=?1 AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))",[conversation_id],|r|r.get(0)).map_err(|_|Error::storage())
+}
 pub(crate) fn ensure_external_releases(c: &Connection, conversation_id: &str) -> Result<()> {
-    let live=crate::voice::journal::installed(c).map(|index|index.busy(conversation_id)).transpose()?.unwrap_or(false) || c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sip_legs WHERE conversation_id=?1 AND state NOT IN ('ended','cancelled','failed','forbidden')) OR EXISTS(SELECT 1 FROM operations WHERE conversation_id=?1 AND ledger_version=1 AND state NOT IN ('completed','cancelled','failed'))",
-            [conversation_id],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
+    let live = crate::voice::journal::installed(c)
+        .map(|index| index.busy(conversation_id))
+        .transpose()?
+        .unwrap_or(false)
+        || pending_bootstrap_operation(c, conversation_id)?;
     if live {
         Err(conflict(
             "End or reject live sessions before closing the conversation",

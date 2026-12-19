@@ -21,6 +21,34 @@ use connect_client::sdk::{self, MoveInput, MoveTarget, MutationOptions};
 
 const REPLACE_OPS: &[&str] = &["connection.replace", "operation.cancel"];
 
+/// Keep wire payloads, identifiers and untrusted strings out of diagnostics.
+fn move_problem(problem: Option<&serde_json::Value>) -> &str {
+    match problem.and_then(|p| p.get("code")).and_then(|v| v.as_str()) {
+        Some(
+            code @ ("expired" | "refused" | "forbidden" | "conflict" | "invalid" | "unavailable"
+            | "provider-failed" | "timeout" | "credential-revoked" | "uncertain"
+            | "target-lost" | "not-published" | "interrupted"),
+        ) => code,
+        Some(_) => "unrecognized",
+        None => "absent",
+    }
+}
+
+#[test]
+fn replacement_failure_diagnostics_accept_only_known_problem_codes() {
+    assert_eq!(move_problem(None), "absent");
+    assert_eq!(
+        move_problem(Some(
+            &serde_json::json!({"code":"not-published","body":"ignored"})
+        )),
+        "not-published"
+    );
+    assert_eq!(
+        move_problem(Some(&serde_json::json!({"code":"untrusted-detail"}))),
+        "unrecognized"
+    );
+}
+
 fn mutation(id: &str) -> MutationOptions {
     MutationOptions {
         operation_id: id.parse().unwrap(),
@@ -132,7 +160,21 @@ async fn replace_moves_call_to_new_device_without_disturbing_retained_audio() {
                     "decoded media alone is not a committed move"
                 );
                 span.confirm_ready(target).await;
-                let value = operation.wait(request_options()).await.unwrap().value;
+                let value = operation
+                    .wait(request_options())
+                    .await
+                    .unwrap_or_else(|error| {
+                        let seen = error.observation.as_ref();
+                        panic!(
+                            "SDK replacement after readiness algorithm={algorithm} kind={:?} certainty={:?} state={:?} revision={:?} problem={}",
+                            error.kind,
+                            error.certainty,
+                            seen.map(|s| &s.state),
+                            seen.map(|s| s.revision),
+                            move_problem(seen.and_then(|s| s.problem.as_ref())),
+                        )
+                    })
+                    .value;
                 span.terminal();
                 let original = status_reader.status(&command).await.unwrap();
                 assert_eq!(original.record_id, prepared.record_id);

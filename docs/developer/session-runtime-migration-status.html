@@ -64,6 +64,7 @@ th{font-weight:600}
 <section class="band"><div class="wrap">
 <h2>Current work</h2>
 <div id="batch-dependency">
+<p><b>December 16 · coordinated verification after 21b930677.</b> The runtime and durable suites passed 611 checks with five ignored. All 37 selected Store integrations passed. The Store library and server runs are in progress. The prior checkpoint had 713 linked results. New verification is recorded per named case.</p>
 <h3>What has to finish before the migration can close?</h3>
 <p id="batch-checks"><strong>302 distinct regression checks</strong> · 302 passed. Shared checks count once across the 28 changes. 0 of 28 have final behavior sign-off.</p>
 <p>The <a href="connect-runtime-edit-plan.html#active-batch">28-item implementation batch</a> is a prerequisite for final sign-off. Other workstreams can proceed in parallel. The batch tracks source changes and focused checks. Closing the migration also requires independent review and behavior evidence across <a href="session-runtime-migration-status.html#workstreams">RT-0 through RT-13</a>, including recovery, transport continuity, and full command costs.</p>
@@ -76,7 +77,7 @@ th{font-weight:600}
 </div>
 <p>Review each transaction in the <a href="connect-top-down-validation.html">master validation index</a>, <a href="session-runtime-transactions.html">transaction map</a> and <a href="connect-writer-inventory.html">writer inventory</a>. The <a href="connect-orchestration-verification-guide.md">verification guide</a> describes evidence requirements. The two-write limit applies to each journal append. Complete command traces need separate verification. Earlier results below cover earlier source revisions.</p>
 <p><a href="connect-runtime-edit-plan.html#gaps">Completion tracker for the original 50 and added findings</a> · <a href="connect-runtime-edit-plan.html#changes">Evidence by change</a> · <a href="connect-top-down-validation.html">Master index</a></p>
-<h3>Current implementation and checks</h3>
+<h3>Last verified checkpoint · 21b930677</h3>
 <ul class="now" id="now"></ul>
 </div></section>
 
@@ -112,7 +113,7 @@ th{font-weight:600}
 {
 const S={
 updated:"December 16, 2026",
-commit:"SQLite batch after 05d46ee87",
+commit:"work in progress after 21b930677",
 pr:"https://github.com/eisenzopf/connect/pull/6",
 summary:"The master index covers 21 actions, 28 SDK methods and 27 transactions, with source links for all four SDKs. 53 of 53 findings have source corrections. 0 remain open, including 0 P1s. The 28-item batch is required for sign-off. Source totals exclude outstanding behavior and migration checks across 14 workstreams.",
 
@@ -121,24 +122,24 @@ now:["The mounted Store now recovers routing, signed identity assignments, priva
 merged:[["Restart recovery", "a5e91a58, be9ee1cd, 740edc99", "Dec 12–13"], ["Connections (R1)", "5b99f7d8, e9e592d6, bd1c7ba0", "Dec 13"], ["Session gate and membership (R2)", "3f83b1c9, ef95f1a6, 7a56afd5, 07374009, 52caba3d, ce2afe85, f9997e41", "Dec 13"], ["Handoff (R3) and sweep", "96bd76d8, 32293d0d, 8079b9f1, 3a4f8cce, 0faebf09, 8813b724, 9751d78e, eb0cda6f, d218047c, 4b538493", "Dec 12–13"], ["Credential binding and capacity (R5, R5b)", "5f7fd3a4, 6e83524a, 95e82cc1, 797f7e8f, 310174f3, 0d381610, 1815cd70", "Dec 13"], ["Re-hold at restart (R4)", "cc8cb27b, 628faae9, 987c9af1, 92a0eaf8", "Dec 13"], ["Refused reservation (abort-reserve)", "5fd8f71b, 4882b027", "Dec 13"], ["Offer behaviour tests (B2)", "be2729a7, 51affbf2", "Dec 13"], ["connect-service test fixes", "8dd2becf, 1d49fce4", "Dec 12"], ["Design documents", "462d3b24, 8b1dfc93", "Dec 12"]],
 ws:[
 ["RT-0", "SQL measurement", "prog", "Per-phase costs now cover the signed offer through retirement and a native device switch. Identity creation and availability each used one INSERT. One telephone call used three checkpoints of two, one and two INSERTs. Transport admission used zero SQL.", "Eliminate the remaining live Store reads and measure each transport, concurrency and recovery."],
-["RT-1", "Session runtime crate", "prog", "Signed, HTTP and named library commands share the Rust roster, original command and staged publication. The previous host evidence covers 17 isolated checks.", "Route task-issued Session invitations through the runtime host and verify the nine blocked media setup cases, including restart."],
-["RT-2","Typed move plan","prog","ReplaceAttachment and TransferResponsibility in the runtime; it replays reference traces M01, M02, M03, M04, M13 and M14 from model-traces.json.","Add the remaining transfer traces to the reference model."],
-["RT-3","Readiness slots and cut","prog","Per-track slots, one guarded begin_cut/complete_cut with Published, Unpublished and Uncertain outcomes, in the runtime crate.","Drive the real rvoip prepared cut from the CutPlan."],
+["RT-1", "Session runtime crate", "prog", "Task invitations, replies and Session commands enter the same Rust owner as signed and library calls. The task effect and Session decision share the durable commit.", "Check rollback, task grant withdrawal and replay after two restarts on the installed service."],
+["RT-2", "Typed move plan", "prog", "The typed move plan covers replacement and transfer. Linked traces M17–M21 check the original path, deadlines, duplex readiness and one publication.", "Compare the decoded media evidence with the typed traces on each approved profile."],
+["RT-3", "Readiness slots and cut", "prog", "The prepared native cut uses the typed plan. A stale or detached candidate cannot publish. Only a metadata conflict can keep the unconsumed token.", "Check concurrent release and delayed detachment through the real adapter."],
 ["RT-4", "Durable journal", "prog", "Migration 16 removes redundant index keys. Rust restores operation receipts and delivery capacity in journal order. Addressed batches use one fact INSERT and one delivery INSERT. A worker with an ambiguous commit retires.", "Review Conversation address rows and residual SIP writes. Measure cold recovery separately from warm access."],
 ["RT-5", "Exact authority fences", "prog", "The conversation owner holds reverse grants. The host withdrew one identity from two Sessions before dispatch and restored the later revision without reopening access.", "Exercise withdrawal through signed peers during live media."],
 ["RT-6", "connection.replace on the owner", "prog", "The ten replacement and four Mac cases passed on rerun. A separate trace of the HTTP move to a signed native target recorded a 129.756 ms reply and a maximum 48.294 ms audio gap.", "Explain the intermittent ES256 failure after readiness. Verify each transport and late withdrawal at the handoff boundary with the normal SDK."],
 ["RT-7", "Handoff beyond the pilot", "prog", "Confirmed native and telephone movement effects now stage the Session revision in Rust before the guarded connection commit.", "Run the strict B4 cases and verify no publication on rollback."],
-["RT-8", "Status and selective views", "prog", "Session status resolves the original receipt. Route selection, connector manifests, endpoint generations and availability now use resident indexes. Snapshot capture adopts legacy slots at activation.", "Verify cursor continuity, action and recipient ceilings and membership changes during replay."],
+["RT-8", "Status and selective views", "prog", "The Rust directory resolves signed Conversation addresses, participants, history and cursor high water. Inbox queries bind the four admitted keys.", "Measure mixed-history page cost and bound residual projections under concurrent load."],
 ["RT-9","Old-receiver retirement","prog","Firefox on r048: takeover ends the drain after 14, 30 and 40 ms; withheld takeover expires at 500\u2013501 ms; 9 of 9 runs pass (receiver-overlap-drain.json). Core: 21 of 21 targeted tests.","Independent review; revocation and shutdown endings in Firefox."],
 ["RT-10", "Session end", "prog", "Explicit end now fences a stamped owner, joins physical release and then submits its terminal fact.", "Recheck disconnects, installation recovery, failed writes, current access and signed shutdown."],
-["RT-11", "Adapter parity", "prog", "SIP uses the issuing grant and original participant epoch. Telephone claims persist before external dispatch. Admission to the transport stays in Rust.", "Verify hangup, revocation and replacement under native, SIP and WebRTC traffic. Verify a trusted inbound event source for Vapi."],
-["RT-12", "Remove duplicate authorities", "prog", "Fresh schema 161 retains the removal of 18 old Session tables. The owner holds current state and the journal holds original facts and deliveries.", "Retire SIP and Conversation parent writes. Bound historical lookups and measure idle SQL, event wakes and cold recovery."],
+["RT-11", "Adapter parity", "prog", "SIP Dial and End, dispatch claims and terminal results use encrypted subject 50. Withdrawal wakes the affected attempt. An uncertain start keeps its connection ID for a late end.", "Check a ready activation racing revocation and real provider cleanup after a restart."],
+["RT-12", "Remove duplicate authorities", "prog", "Fresh schema 162 keeps 18 Session tables retired. New mounted Conversations use a signed opening. Idle close uses YAML-239 followed by YAML-005 on commit and replay.", "Bound mixed-history reads, remove remaining runtime SQL paths and measure recovery on adopted installations."],
 ["RT-13","Qualification","prog","First native profile verified at 46a88711. Matrix not run.","Decoded-continuity comparison per family; matrix needs approval."]
 ],
 issues:[
 "Dec 15 · RT-6. After readiness the SDK reported a recorded application failure on one ES256 device move. It passed on rerun and in five isolated repeats. The server cause remains unknown.",
-"Dec 15 · RT-1. The same nine task media setup cases failed on 05d46ee87 and this branch at the first task-issued Session invitation. Task invocation still reaches the unsupported Store branch. Separate media fixtures use the Session host and create signed task effects for focused checks.",
-"Dec 15 · RT-11 and RT-12. SIP Dial and End use the signed directory for parent checks. Their leg, audience, operation and end-intent records still have ordinary SQL writers.",
+"Dec 16 · RT-1. The task command now enters the Session host. Check the nine media setup regressions and the new rollback and restart cases against that path.",
+"Dec 16 · RT-11 and RT-12. An immediate SIP activation can race a committed withdrawal. Check both the already-ready and pending activation cases before sign-off.",
 "Dec 15 · Conversation creation still writes a foreign-key address. Unmounted setup and historical queries still use SQL. The standalone Vapi worker requires an explicit operator signal to reconcile after startup.",
 "Dec 15 · The earlier 297 diagnostics came from old fixtures. The complete Store unit-test target now builds. Pending qualification includes recovery after uncertain external work, transport profiles and the remaining ordinary writers.",
 ],
@@ -167,6 +168,7 @@ earlierIssues:[
 "Superseded Dec 12: D2 is replaced by D6 (one command at a time). Was: plan decisions D1 (new runtime crate) and D2 (family-by-family switch, old path deleted) are proceeding on my recommendation until you say otherwise."
 ],
 log:[
+["Dec 16","Schema 162 removes the mounted Conversation parent write. Journal openings, policy expiry, SIP dispatch and Task Session commands are under coordinated verification. The runtime and durable suites passed 611 cases with five ignored. The 37 selected Store integrations passed."],
 ["Dec 16","The tracker checked all 713 regression references against local logs and the 28 changes against their reviewed case lists. Both desktop and mobile views linked each storage change to the migration. Final sign-off requires two independent reviewers and linked behavior evidence per change."],
 ["Dec 15","All 246 server and service cases passed together on unchanged code. The ES256 and EdDSA device move also passed five isolated runs. This leaves the earlier ES256 failure unexplained. All 302 distinct batch regressions passed, and the master index links 713 passing regression references."],
 ["Dec 15","After the corrections, 245 of 246 combined server and service checks passed. The ES256 device move failed after readiness. The SDK reported a recorded application failure. The same check passed on the preceding run. The earlier 27 failures did not recur."],

@@ -49,7 +49,11 @@ fn native_provider_route_cannot_inherit_the_owners_broader_context_projection() 
         m.f.store
             .connection()
             .unwrap()
-            .query_row("SELECT COUNT(*) FROM context_deliveries", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=46 AND revision=1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
     assert_eq!(deliveries, 1);
 }
@@ -195,7 +199,8 @@ fn narrow_invocation_created_session_keeps_provenance_across_explicit_grant_repl
             .connection()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM task_effects WHERE task_id=?1",
+                "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=32
+                     AND json_extract(CAST(body AS TEXT),'$.decision.task')=?1",
                 [&m.task.id],
                 |r| r.get(0),
             )

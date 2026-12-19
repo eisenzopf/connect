@@ -63,10 +63,12 @@ impl Reply {
         reply: TaskReply,
         at: i64,
     ) -> Result<Self> {
-        let (tenant,principal,conversation,anchor)=c.query_row(
-            "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k,(SELECT COALESCE(MAX(sequence),0) FROM task_events)
-             FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-             params![actor.identity_id,record.conversation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(storage)?;
+        let (tenant, principal, conversation) = crate::tasks::journal::address(
+            c, &actor.identity_id, &record.conversation_id,
+        )?;
+        let anchor = crate::tasks::effect_journal::installed(c)
+            .ok_or_else(Error::storage)?
+            .anchor()?;
         let updated = if reply.task_id.is_some() {
             let mut next = record.clone();
             if next.state == TaskState::Waiting {

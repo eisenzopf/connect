@@ -120,6 +120,10 @@ impl Live {
 }
 
 impl Proposal {
+    pub(crate) fn session_view(&self) -> &SessionView {
+        &self.session
+    }
+
     /// Bind the prepared policy to the same command, issuer, resource and
     /// topology edge as the runtime intent. This witnesses local policy only.
     pub(crate) fn prepared(&self, request: &Request, intent: &Intent) -> bool {

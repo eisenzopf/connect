@@ -437,6 +437,18 @@ impl Owner {
         record_id: String,
         now: i64,
     ) -> Result<(OperationRecord, SessionView)> {
+        self.apply_bound(store, proof, request, record_id, now, None)
+    }
+
+    fn apply_bound(
+        &mut self,
+        store: &Store,
+        proof: &RuntimeSessionAdmission,
+        request: &Request,
+        record_id: String,
+        now: i64,
+        task: Option<crate::RuntimeTaskSession>,
+    ) -> Result<(OperationRecord, SessionView)> {
         let issuer = &proof.member;
         if !proof.current()
             || self.roster.session().as_str() != request.session_id
@@ -484,7 +496,7 @@ impl Owner {
                     resources,
                     targets,
                 }));
-                capabilities
+                Some(capabilities)
             }
             Action::Accept { capabilities } => {
                 if !self.roster.presence(&grant.participant).is_some_and(|p| {
@@ -504,14 +516,103 @@ impl Owner {
                     )
                     .map_err(|_| Error::forbidden())?;
                 assert!(answer.decision().unwrap().intent.is_some());
-                capabilities
+                Some(capabilities)
+            }
+            Action::End {
+                reason_code,
+                reason,
+            } if self.phone.is_none() => {
+                let membership::EndDispatch::Join { ticket, effects } = self
+                    .roster
+                    .begin_end(
+                        &mut self.routes,
+                        &original,
+                        &membership::Actor::member(grant.identity),
+                        request.expected_revision,
+                        (*reason_code).try_into().map_err(|_| Error::forbidden())?,
+                        reason,
+                    )
+                    .map_err(|_| Error::forbidden())?
+                else {
+                    return Err(Error::forbidden());
+                };
+                // This fixture has no physical edges. Never claim that an
+                // unobserved media withdrawal has joined.
+                if !matches!(effects.as_slice(),
+                    [connect_session_runtime::Effect::FenceRoutes { removed, senders, .. }]
+                        if removed.is_empty() && senders.is_empty())
+                {
+                    return Err(Error::forbidden());
+                }
+                self.roster
+                    .end_joined(&mut self.routes, &ticket, true)
+                    .map_err(|_| Error::forbidden())?;
+                None
             }
             _ => return Err(Error::forbidden()),
         };
-        self.accepted
-            .insert(issuer.participant_id.clone(), capabilities.clone());
+        if let Some(capabilities) = capabilities {
+            self.accepted
+                .insert(issuer.participant_id.clone(), capabilities.clone());
+        }
         let roster = self.projection(proof, now)?;
         let view = roster.session.clone();
+        if let Some(mut task) = task {
+            use connect_durable::session_journal::{Delivery, Fact, Phase};
+            let writer = crate::transitions::native_streams::witness::writer(store)?;
+            let key = connect_durable::movement_ledger::session_address(
+                proof.tenant_k,
+                proof.conversation_k,
+                &request.session_id,
+            );
+            let mut deliveries = Vec::new();
+            for row in &roster.members {
+                deliveries.push(Delivery {
+                    recipient_k: proof.resolve(&row.member.identity_id)?.principal_k,
+                    membership_epoch: Some(row.member.membership_epoch.try_into().unwrap()),
+                    projection: 1,
+                });
+            }
+            deliveries.sort_unstable_by_key(|d| d.recipient_k);
+            // The Store fixture drives the checked runtime membership turn
+            // and real paired writer. Service catalog replay has its own test.
+            let body = serde_json::to_vec(&json!({
+                "task_intent": task.intent(), "request": request,
+            }))
+            .unwrap();
+            let parent = Fact {
+                tenant_k: proof.tenant_k,
+                conversation_k: Some(proof.conversation_k),
+                session_k: Some(key),
+                subject_kind: 7,
+                subject_k: key,
+                actor_k: proof.resolve(&issuer.identity_id)?.principal_k,
+                revision: Some(view.topology_revision.try_into().unwrap()),
+                occurred_ms: now * 1000,
+                phase: Phase::Immediate {
+                    mutation_id: request.operation_id.clone(),
+                    digest: Sha256::digest(&body).into(),
+                },
+                body,
+                deliveries,
+            };
+            let receipt = task.stage(&writer, &parent, &view)?;
+            let admission = task.admission().clone();
+            let written = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(writer.write(move |tx| {
+                    let seq = tx.append_task_session(&[parent, receipt])?;
+                    tx.guard_session_commit(move || admission.current())?;
+                    Ok(seq[0])
+                }))
+                .map_err(|error| match error {
+                    connect_durable::Error::Busy => Error::new("capacity-exceeded", "Task journal capacity exhausted"),
+                    _ => Error::storage(),
+                })?;
+            task.publish(written.value)?;
+        }
         store.publish_runtime_roster(roster)?;
         self._directory = Some(proof.directory());
         let result = Outcome::SessionControl(ControlOutcome {
@@ -567,7 +668,8 @@ impl Owner {
             let state = match p.state {
                 PresenceState::Invited => "invited",
                 PresenceState::Accepted => "present",
-                _ => return Err(Error::forbidden()),
+                PresenceState::Left => "left",
+                PresenceState::Removed => "removed",
             };
             members.push(RuntimeRosterMember {
                 invitation: (pid.as_str() != invitation.participant).then(|| invitation.clone()),
@@ -580,6 +682,7 @@ impl Owner {
         let state = match self.roster.phase() {
             membership::Phase::Invited => "invited",
             membership::Phase::Accepted => "accepted",
+            membership::Phase::Ended(membership::EndKind::Ended) => "ended",
             _ => return Err(Error::forbidden()),
         };
         let view = SessionView {
@@ -595,7 +698,7 @@ impl Owner {
             topology_revision: self.roster.revision(),
             created_at: self.created,
             updated_at: now,
-            ended_reason: None,
+            ended_reason: self.roster.ending().map(|end| end.reason.to_string()),
         };
         if !proof.current() {
             return Err(Error::forbidden());
@@ -755,16 +858,15 @@ impl Store {
     pub(crate) fn task_media_host_for_test(&self) -> Arc<Store> {
         let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
         let weak = Arc::downgrade(&reader);
-        let owner = Mutex::new(None::<Owner>);
+        let owners = Arc::new(Mutex::new(std::collections::HashMap::<String, Owner>::new()));
+        let peers = owners.clone();
         self.install_runtime_session_commands(move |credential, mut request, implicit| {
             let store = weak.upgrade().ok_or_else(Error::storage)?;
-            // Mirror the routed adapter. Translated replies have no wire
-            // revision, so bind them to the current roster in this owner turn.
-            let mut owner = owner.lock().map_err(|_| Error::storage())?;
+            let mut owners = peers.lock().map_err(|_| Error::storage())?;
             if implicit.is_some() && !matches!(request.action, Action::Invite { .. }) {
                 request.expected_revision = Some(
-                    owner
-                        .as_ref()
+                    owners
+                        .get(&request.session_id)
                         .ok_or_else(Error::forbidden)?
                         .roster
                         .revision(),
@@ -775,13 +877,50 @@ impl Store {
             if implicit.as_deref() != Some(proof.member.identity_id.as_str()) {
                 return Err(Error::forbidden());
             }
-            owner.get_or_insert_with(|| Owner::new(&request)).apply(
-                &store,
-                &proof,
-                &request,
-                format!("opr_{}", uuid::Uuid::new_v4().simple()),
-                crate::now(),
-            )
+            owners
+                .entry(request.session_id.clone())
+                .or_insert_with(|| Owner::new(&request))
+                .apply(
+                    &store,
+                    &proof,
+                    &request,
+                    format!("opr_{}", uuid::Uuid::new_v4().simple()),
+                    crate::now(),
+                )
+        })
+        .unwrap();
+        let weak = Arc::downgrade(&reader);
+        self.install_runtime_task_sessions(move |task| {
+            let store = weak.upgrade().ok_or_else(Error::storage)?;
+            let mut owners = owners.lock().map_err(|_| Error::storage())?;
+            let proof = task.admission().clone();
+            let mut request = task.request().clone();
+            let initial = matches!(request.action, Action::Invite { .. });
+            if !initial {
+                request.expected_revision = Some(
+                    owners
+                        .get(&request.session_id)
+                        .ok_or_else(Error::forbidden)?
+                        .roster
+                        .revision(),
+                );
+            }
+            request.normalize()?;
+            let result = owners
+                .entry(request.session_id.clone())
+                .or_insert_with(|| Owner::new(&request))
+                .apply_bound(
+                    &store,
+                    &proof,
+                    &request,
+                    format!("opr_{}", uuid::Uuid::new_v4().simple()),
+                    crate::now(),
+                    Some(task),
+                );
+            if initial && result.is_err() {
+                owners.remove(&request.session_id);
+            }
+            result.map(|_| ())
         })
         .unwrap();
         reader

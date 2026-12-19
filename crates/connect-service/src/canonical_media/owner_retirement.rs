@@ -17,9 +17,14 @@ impl Target {
         state: std::result::Result<Option<u64>, RuntimeError>,
         committed: bool,
     ) -> Option<Self> {
+        // An owner retirement alone cannot prove that Core switched media.
+        // A disconnect or a late withdrawal can also retire an attachment.
+        if !committed {
+            return None;
+        }
         match state {
             Ok(Some(generation)) => Some(Self::Retired(generation)),
-            Err(RuntimeError::Stale) if committed => Some(Self::Closed),
+            Err(RuntimeError::Stale) => Some(Self::Closed),
             _ => None,
         }
     }
@@ -137,6 +142,7 @@ mod tests {
             None
         );
         assert_eq!(Target::resolve(Err(RuntimeError::Poisoned), true), None);
+        assert_eq!(Target::resolve(Ok(Some(9)), false), None);
         assert_eq!(Target::resolve(Ok(Some(9)), true), Some(Target::Retired(9)));
     }
 }

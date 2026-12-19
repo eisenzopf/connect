@@ -2,7 +2,7 @@
 pub(crate) mod admission;
 mod connection_revision;
 mod device_inbox;
-pub(crate) use device_inbox::addressed;
+pub(crate) use device_inbox::{addressed, delivery_address};
 mod history;
 pub(crate) use history::History;
 mod journal;

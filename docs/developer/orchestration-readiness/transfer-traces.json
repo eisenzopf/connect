@@ -1,0 +1,25 @@
+{
+  "format": "connect/transfer-traces/3",
+  "transaction": "TX-011",
+  "command": "session.handoff",
+  "linked_publication": [
+    "ORCH-HANDOFF/begin-linked",
+    "ORCH-REPLACE/prepare",
+    "ORCH-REPLACE/request-publish",
+    "ORCH-NOTIFY/after-cut-no-drain"
+  ],
+  "cases": [
+    {"id": "M17", "role_scope": "session", "outgoing": "observe", "conversation_revision_delta": 0, "observer_receives": true},
+    {"id": "M18", "role_scope": "session", "outgoing": "leave", "conversation_revision_delta": 0, "observer_receives": false},
+    {"id": "M19", "role_scope": "conversation", "outgoing": "observe", "conversation_revision_delta": 1, "observer_receives": true},
+    {"id": "M20", "role_scope": "conversation", "outgoing": "leave", "conversation_revision_delta": 1, "observer_receives": false}
+  ],
+  "refusal": {
+    "id": "M21",
+    "before": "M17",
+    "omit": "consultation_record_id",
+    "operation": "refused-missing-private-reference",
+    "problem": "forbidden",
+    "published": false
+  }
+}

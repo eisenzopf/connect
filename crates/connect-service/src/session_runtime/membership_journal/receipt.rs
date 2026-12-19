@@ -200,7 +200,19 @@ pub(super) async fn submit(
         .journal
         .try_write_observed(
             move |tx| {
-                let appended = tx.append_session_facts(&facts)?;
+                let appended = if facts.get(1).is_some_and(|f| {
+                    f.subject_kind == connect_durable::session_journal::SUBJECT_TASK_EFFECT
+                }) {
+                    tx.append_task_session(&facts).inspect_err(|error| {
+                        // Busy at the task debit is a proven capacity refusal.
+                        // A full submission queue still reports unavailable.
+                        if matches!(error, Storage::Busy) {
+                            let _ = precommit.set(Err(Refusal::Capacity));
+                        }
+                    })?
+                } else {
+                    tx.append_session_facts(&facts)?
+                };
                 let seq = appended.first().copied().ok_or(Storage::Storage)?;
                 // Reserve before the final group boundary. Waiting for the
                 // Session shard or a later job cannot age a positive check.

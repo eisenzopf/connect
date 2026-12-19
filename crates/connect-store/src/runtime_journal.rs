@@ -189,6 +189,9 @@ pub(crate) fn append_runtime_journal_in(
 /// once, when the Session opens (boundary entry 3's transition), and a
 /// runtime operation's durable record carries it.
 pub(crate) fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Option<i64>> {
+    if let Some(index) = crate::membership::journal::index(c) {
+        return crate::membership::journal::address_key(&index, conversation_id);
+    }
     c.prepare_cached("SELECT conversation_k FROM conversations WHERE id=?1")
         .and_then(|mut s| {
             rusqlite::OptionalExtension::optional(s.query_row([conversation_id], |r| r.get(0)))
@@ -199,6 +202,9 @@ pub(crate) fn conversation_key_in(c: &Connection, conversation_id: &str) -> Resu
 /// The conversation ID a key names (start-up close-outs, which journal from
 /// the durable row alone).
 pub(crate) fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<String>> {
+    if let Some(index) = crate::membership::journal::index(c) {
+        return crate::membership::journal::address_id(&index, key);
+    }
     c.prepare_cached("SELECT id FROM conversations WHERE conversation_k=?1")
         .and_then(|mut s| rusqlite::OptionalExtension::optional(s.query_row([key], |r| r.get(0))))
         .map_err(|_| Error::storage())

@@ -1,4 +1,5 @@
 //! Protected selection and physical admission of a task's existing voice leg.
+use super::grants::journal;
 use crate::{identity::actor_from_connection_at, sessions::VapiSessionRoute, Actor, Store};
 use connect_protocol::{
     tasks::{GrantDefinition, InvocationKind, TaskRecord},
@@ -7,8 +8,7 @@ use connect_protocol::{
 use rusqlite::{params, Connection, TransactionBehavior};
 
 impl Store {
-    /// Read-only protected composition check. Immediate transaction admission
-    /// establishes the authorization clock after lock acquisition. A session ID
+    /// Read-only protected composition check. A session ID
     /// alone cannot select another task, owner or conversation.
     pub fn authorize_vapi_task_session_setup(
         &self,
@@ -16,11 +16,10 @@ impl Store {
         task_id: &str,
         session_id: &str,
     ) -> Result<VapiSessionRoute> {
-        let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
-        Ok(check(&tx, credential_id, task_id, session_id, crate::now())?.1)
+        let c = self.connection()?;
+        crate::authority_facts::steady(&c, |current| {
+            Ok(check(current, credential_id, task_id, session_id, crate::now())?.1)
+        })
     }
 
     /// Atomically recheck the protected grant ceiling and authenticated caller
@@ -35,17 +34,8 @@ impl Store {
         session_id: &str,
         expected: &VapiSessionRoute,
     ) -> Result<bool> {
-        let authority = self.runtime_conversation_authority(|c| {
-            let (_, task) = check_definition(
-                c,
-                credential_id,
-                definition,
-                session_id,
-                expected,
-                crate::now(),
-            )?;
-            Ok(vec![task.conversation_id])
-        })?;
+        let authority =
+            self.runtime_conversation_authority(|_| Ok(vec![expected.conversation_id.clone()]))?;
         let mut c = self.connection_with_authority(&authority)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -60,29 +50,44 @@ impl Store {
         let now = crate::now();
         let (actor, task) =
             check_definition(&tx, credential_id, definition, session_id, expected, now)?;
-        super::media_setup_binding::authorize(&tx, credential_id, definition, session_id)?;
+        let index = journal::index(&tx).ok_or_else(Error::storage)?;
+        let dispatched = index.dispatched(session_id, credential_id, definition)?;
+        let mut actor = actor;
         if caller.starts_with(connect_protocol::tasks::TASK_PRINCIPAL_PREFIX) {
             let source = Self::native_session_authority(&tx, caller, session_id)?;
+            actor.expires_at = actor.expires_at.min(source.actor.expires_at);
             if source.task.id != task.id {
                 return Err(Error::forbidden());
             }
         } else {
             let source = actor_from_connection_at(&tx, caller, now)?;
-            source.require("session_get")?;
+            actor.expires_at = actor.expires_at.min(source.expires_at);
             source.require("session_invite")?;
-            if source.identity_id != actor.identity_id {
+            let session = crate::sessions::authorize_binding(&tx, &source, session_id)?;
+            if source.identity_id != actor.identity_id
+                || !source.permits_recipient(&session.participant_id)
+            {
                 return Err(Error::forbidden());
             }
         }
-        let key = format!(
-            "provider-call:{session_id}:{}",
-            definition.binding.external_id
-        );
-        // This admits a physical provider call, not the durable session itself.
-        // The namespaced key cannot collide with an ordinary voice-call ID.
-        let admitted = crate::media_end::admit_start(&tx, "call", &key)?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(admitted)
+        if dispatched {
+            return Ok(false);
+        }
+        let tx = crate::artifacts::Transaction::new(self, tx);
+        journal::stage(
+            self,
+            &tx,
+            &actor,
+            &task,
+            now,
+            journal::Change::ProviderCall {
+                session: session_id.into(),
+                definition: definition.clone(),
+                dispatched: true,
+            },
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 }
 pub(super) fn check_definition(

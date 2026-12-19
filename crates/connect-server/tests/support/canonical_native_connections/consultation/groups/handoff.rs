@@ -197,14 +197,45 @@ async fn handoff_failure_snapshot_preserves_private_consistent_state_and_case_me
     f.server.shutdown().await.unwrap();
 }
 
+fn transfer_traces() -> Value {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/developer/orchestration-readiness/transfer-traces.json"
+    )))
+    .unwrap()
+}
+
+// Keep the HTTP and both signed SDK fixtures on the same reviewed V3
+// scenarios as the Session executor. Removing a combination fails the test.
+pub(super) fn transfer_cases() -> Vec<(OutgoingDisposition, RoleScope)> {
+    let corpus = transfer_traces();
+    let cases = corpus["cases"].as_array().unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = Vec::new();
+    for case in cases {
+        let disposition: OutgoingDisposition =
+            serde_json::from_value(case["outgoing"].clone()).unwrap();
+        let scope: RoleScope = serde_json::from_value(case["role_scope"].clone()).unwrap();
+        let observe = disposition == OutgoingDisposition::Observe;
+        let conversation = scope == RoleScope::Conversation;
+        assert!(seen.insert((observe, conversation)));
+        assert_eq!(case["observer_receives"], json!(observe));
+        assert_eq!(
+            case["conversation_revision_delta"],
+            json!(u64::from(conversation))
+        );
+        if observe && !conversation {
+            assert_eq!(case["id"], corpus["refusal"]["before"]);
+        }
+        result.push((disposition, scope));
+    }
+    assert_eq!(seen.len(), 4);
+    result
+}
+
 #[tokio::test]
 async fn production_native_private_handoff_commits_roles_and_retains_remote_audio() {
-    for (disposition, role_scope) in [
-        (OutgoingDisposition::Observe, RoleScope::Session),
-        (OutgoingDisposition::Leave, RoleScope::Session),
-        (OutgoingDisposition::Observe, RoleScope::Conversation),
-        (OutgoingDisposition::Leave, RoleScope::Conversation),
-    ] {
+    for (disposition, role_scope) in transfer_cases() {
         handoff_case(disposition, role_scope, false).await;
     }
 }
@@ -333,12 +364,22 @@ async fn verify_signed_handoff_trial(mode: &str) {
         assert_eq!(scope.sql.statements, 0, "{name} executed SQL");
     }
     if mode != "projection" {
-        let reservation = report.scopes.get("reserve_original").expect("record reservation");
+        let reservation = report
+            .scopes
+            .get("reserve_original")
+            .expect("record reservation");
         assert!(reservation.calls >= 1 && reservation.unwound == 0);
         assert_eq!(report.scopes["physical_cut"].inclusive_sql.statements, 0);
-        for witness in ["rust_session_owner_reserved", "rust_session_owner_published", "rust_session_owner_routes_verified"] {
-            assert_eq!(report.marks.get(witness).map_or(0, |m| m.hits),
-                u64::from(mode == "rust-owner"), "live ownership witness {witness}");
+        for witness in [
+            "rust_session_owner_reserved",
+            "rust_session_owner_published",
+            "rust_session_owner_routes_verified",
+        ] {
+            assert_eq!(
+                report.marks.get(witness).map_or(0, |m| m.hits),
+                u64::from(mode == "rust-owner"),
+                "live ownership witness {witness}"
+            );
         }
         if mode == "current" {
             assert!(reservation.inclusive_sql.select > 0);
@@ -347,7 +388,10 @@ async fn verify_signed_handoff_trial(mode: &str) {
         } else {
             let admission = &report.scopes["rust_owner_signed_admission"];
             assert!(admission.calls > 0 && admission.unwound == 0);
-            assert_eq!(admission.inclusive_sql.statements, 0, "live admission must use Rust");
+            assert_eq!(
+                admission.inclusive_sql.statements, 0,
+                "live admission must use Rust"
+            );
         }
     }
     assert!(
@@ -511,11 +555,12 @@ async fn handoff_case_with_pilot(
     peers[RA].config = source_config;
     peers[PA].config = Some(f.client.clone());
     #[cfg(feature = "test-support")]
-    let updates_setup = if pilot.is_some() && std::env::var_os("CONNECT_NATIVE_SESSION_UPDATE_MODE").is_some() {
-        Some(pilot_updates::Setup::enroll(&f, &cid, &mut peers[PA].client).await)
-    } else {
-        None
-    };
+    let updates_setup =
+        if pilot.is_some() && std::env::var_os("CONNECT_NATIVE_SESSION_UPDATE_MODE").is_some() {
+            Some(pilot_updates::Setup::enroll(&f, &cid, &mut peers[PA].client).await)
+        } else {
+            None
+        };
 
     if initial_activation {
         // The third Participant has accepted before either public source
@@ -570,7 +615,9 @@ async fn handoff_case_with_pilot(
     .await;
     wait_state(&f, &group.key.id, &group.command.operation_id, true).await;
     #[cfg(feature = "test-support")]
-    if let Some(trial) = pilot.filter(|_|std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner")) {
+    if let Some(trial) = pilot.filter(|_| {
+        std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner")
+    }) {
         // The prior operation's journal can reach Completed just before the
         // private transports finish promotion. Keep sending while the actual
         // consultation publishes its owner; no fixture state is injected.
@@ -579,8 +626,13 @@ async fn handoff_case_with_pilot(
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
-        with_live_media(&mut peers, None, tokio::time::timeout(Duration::from_secs(5), installed))
-            .await.expect("completed private consultation must install its live Session owner");
+        with_live_media(
+            &mut peers,
+            None,
+            tokio::time::timeout(Duration::from_secs(5), installed),
+        )
+        .await
+        .expect("completed private consultation must install its live Session owner");
     }
     if transport_recovery {
         let mut observer =
@@ -715,9 +767,15 @@ async fn handoff_case_with_pilot(
         ]),
     };
     if disposition == OutgoingDisposition::Observe && role_scope == RoleScope::Session {
+        let corpus = transfer_traces();
+        let negative = &corpus["refusal"];
+        assert_eq!(negative["id"], "M21");
+        assert_eq!(negative["problem"], "forbidden");
+        assert_eq!(negative["published"], false);
+        assert_eq!(negative["omit"], "consultation_record_id");
         for (id, missing_private_reference, code) in [
             ("refused-copied-policy", false, "forbidden"),
-            ("refused-missing-private-reference", true, "forbidden"),
+            (negative["operation"].as_str().unwrap(), true, "forbidden"),
         ] {
             let mut refused = command.clone();
             refused.operation_id = id.into();
@@ -726,7 +784,10 @@ async fn handoff_case_with_pilot(
                     .payload_extensions
                     .insert("policy_ref".into(), json!(group.record));
             } else {
-                refused.payload_extensions.remove("consultation_record_id");
+                assert!(refused
+                    .payload_extensions
+                    .remove(negative["omit"].as_str().unwrap())
+                    .is_some());
             }
             if mcp {
                 crate::canonical_mcp::TransitionProbe::submit(&f, &refused, &key.token)
@@ -969,12 +1030,18 @@ async fn handoff_case_with_pilot(
         && std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref() == Ok("rust-owner")
     {
         // Obtain the installed owner from the live server. The fixture only reads it.
-        let owner = f.server.store.native_session_owner(&command.session_id)
+        let owner = f
+            .server
+            .store
+            .native_session_owner(&command.session_id)
             .expect("transfer from the decoded consultation must precede submission");
         assert!(!owner.published());
-        let edges = [(PA, CA), (CA, PA)].map(|(s,r)| (peers[s].id.clone(), peers[r].id.clone()));
+        let edges = [(PA, CA), (CA, PA)].map(|(s, r)| (peers[s].id.clone(), peers[r].id.clone()));
         assert_eq!(owner.routes(), std::collections::BTreeSet::from(edges));
-        let original_role = owner.presence_role(&peers[PA].id).expect("private speaker").to_owned();
+        let original_role = owner
+            .presence_role(&peers[PA].id)
+            .expect("private speaker")
+            .to_owned();
         assert_ne!(original_role, "observer");
         Some((owner, original_role))
     } else {
@@ -1009,13 +1076,26 @@ async fn handoff_case_with_pilot(
                 let record_event = |event| {
                     if let Some(pilot) = pilot {
                         if event == "sdk_submit" {
-                            if std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").is_some() {
+                            if std::env::var_os("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON")
+                                .is_some()
+                            {
                                 let setup = pilot.report();
-                                let candidate = std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON").as_deref()
-                                    == Ok("rust-owner");
-                                eprintln!("native-handoff-comparison-setup {}", serde_json::to_string(&setup).unwrap());
-                                assert_eq!(setup.marks.get("rust_session_owner_installed").map_or(0, |m| m.hits),
-                                    u64::from(candidate), "mode must match the pre-command authority");
+                                let candidate =
+                                    std::env::var("CONNECT_NATIVE_SESSION_HANDOFF_COMPARISON")
+                                        .as_deref()
+                                        == Ok("rust-owner");
+                                eprintln!(
+                                    "native-handoff-comparison-setup {}",
+                                    serde_json::to_string(&setup).unwrap()
+                                );
+                                assert_eq!(
+                                    setup
+                                        .marks
+                                        .get("rust_session_owner_installed")
+                                        .map_or(0, |m| m.hits),
+                                    u64::from(candidate),
+                                    "mode must match the pre-command authority"
+                                );
                             }
                             pilot.reset_after_calibration();
                         }
@@ -1067,15 +1147,20 @@ async fn handoff_case_with_pilot(
     };
     #[cfg(feature = "test-support")]
     if let Some(updates) = updates {
-        updates.finish(&cid, pilot.expect("instrumented Rust-owner handoff")).await;
+        updates
+            .finish(&cid, pilot.expect("instrumented Rust-owner handoff"))
+            .await;
     }
     #[cfg(feature = "test-support")]
     if let Some((owner, original_role)) = comparison_owner {
         assert!(owner.published());
         assert_eq!(owner.presence_role(&peers[PA].id), Some("observer"));
-        assert_eq!(owner.presence_role(&peers[CA].id), Some(original_role.as_str()));
+        assert_eq!(
+            owner.presence_role(&peers[CA].id),
+            Some(original_role.as_str())
+        );
         let edges = [(RA, CA), (CA, RA), (RA, PA), (CA, PA)]
-            .map(|(s,r)| (peers[s].id.clone(), peers[r].id.clone()));
+            .map(|(s, r)| (peers[s].id.clone(), peers[r].id.clone()));
         assert_eq!(owner.routes(), std::collections::BTreeSet::from(edges));
         mark("rust_session_owner_routes_verified");
     }

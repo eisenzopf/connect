@@ -583,6 +583,7 @@ impl Ledger {
                             && f.subject_kind != crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
                             && !f.is_task_grant_revocation()
                             && !f.is_record_policy()
+                            && !f.is_idle_close()
                             && !matches!(
                                 f.subject_kind,
                                 crate::session_journal::SUBJECT_TOPOLOGY_PROGRESS

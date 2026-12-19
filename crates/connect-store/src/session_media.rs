@@ -61,6 +61,13 @@ pub(crate) fn conversation_close(
 }
 
 pub(crate) fn fenced(c: &rusqlite::Connection, cid: &str) -> Result<bool> {
+    if let Some(index) = crate::membership::journal::index(c) {
+        if crate::membership::journal::address_key(&index, cid)?.is_some()
+            && crate::membership::journal::room(c, cid)?.closed
+        {
+            return Ok(true);
+        }
+    }
     Ok(conversation_close(c, cid)?.is_some())
 }
 

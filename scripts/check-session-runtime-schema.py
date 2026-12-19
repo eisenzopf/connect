@@ -338,6 +338,11 @@ def verify():
         db.execute('PRAGMA foreign_keys=ON')
         db.create_function("connect_grant_covered", 3, no_live_authority)
         db.create_function("connect_grant_changes", 2, no_live_authority)
+        room_source=(STORE / 'src/membership/journal/projections.rs').read_text()
+        for name,arity in [('connect_openings_v1',0),('connect_room_column_v1',2)]:
+            if not re.search(r'create_scalar_function\(\s*"'+name+r'"\s*,\s*'+str(arity)+r'\s*,',room_source):
+                raise ValueError('Missing Conversation callback '+name)
+            db.create_function(name,arity,no_live_authority)
         db.create_function("connect_signing_bindings_v161", 1, no_live_authority)
         identity_hooks = [('connect_identity_names_v1', 0), ('connect_identity_column_v1', 2),
                           ('connect_identity_parent_v161', 2), ('connect_identity_ready_v1', 0)]
@@ -379,7 +384,7 @@ def verify():
             if db.execute("SELECT tbl_name FROM sqlite_schema WHERE type='trigger' AND name=?", (name,)).fetchone() != (target,):
                 raise ValueError('Incorrect generated parent guard ' + name)
         actual = db.execute('PRAGMA user_version').fetchone()[0]
-        if not version or int(version[1]) != actual or actual < 161:
+        if not version or int(version[1]) != actual or actual < 162:
             raise ValueError(f'Unexpected schema {actual}')
         check_sdp_custody(db)
         tables = {name for name, in db.execute(
@@ -423,8 +428,8 @@ def verify():
         prefix = re.search(r'macro_rules! addressed\s*\{\s*\(\)\s*=>\s*\{\s*"(SELECT f\.seq,f\.subject_kind,[^"]+)"', addressed)
         if not prefix:
             raise ValueError('Missing original-address join for Session deliveries')
-        for file, name, arity in [('session_inbox.rs', 'DELIVERY_QUERY', 9),
-                                  ('publications/offers/history.rs', 'HISTORY', 3)]:
+        for file, name, arity in [('session_inbox.rs', 'DELIVERY_QUERY', 10),
+                                  ('publications/offers/history.rs', 'HISTORY', 4)]:
             suffix = re.search(r'const '+name+r': &str = concat!\(\s*device_inbox::addressed!\(\),\s*"([^"]+)"\s*\);',
                                (events / file).read_text())
             if not suffix:
@@ -439,6 +444,8 @@ def verify():
         # Compiling SELECTs does not execute an authority lookup.
         authority = (STORE / 'src/provisioning/resources/authority.sql').read_text()
         db.executescript(authority)
+        db.executescript((STORE / 'src/membership/journal/projections.sql').read_text())
+        db.execute('EXPLAIN SELECT conversation_k,id,tenant_id,creator_identity,closed,revision,closed_at,reason_code,reason FROM temp.conversations')
         db.execute('EXPLAIN SELECT id,alias,tenant_id,revoked,durable_tenant_k,durable_principal_k FROM temp.identities')
         db.execute('EXPLAIN SELECT id,identity_id,operations,revoked FROM temp.credentials')
         admission = (STORE / 'src/session_admission.rs').read_text()

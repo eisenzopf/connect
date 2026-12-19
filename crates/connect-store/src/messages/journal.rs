@@ -129,6 +129,7 @@ struct State {
     public: BTreeMap<i64, Arc<Change>>,
     messages: HashMap<String, (i64, Arc<Change>)>,
     history: HashMap<String, BTreeMap<i64, Arc<Change>>>,
+    last_activity: HashMap<String, i64>,
     context: HashMap<String, i64>,
     anchors: Vec<i64>,
     preferences: HashMap<Appearance, (bool, bool)>,
@@ -138,6 +139,11 @@ struct State {
 #[derive(Default)]
 pub(crate) struct Index(RwLock<State>);
 
+pub(crate) fn last_activity(c: &Connection, cid: &str) -> Result<Option<i64>> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    Ok(state.last_activity.get(cid).copied())
+}
 pub(crate) fn index(c: &Connection) -> Option<Arc<Index>> {
     let owner = crate::authority_facts::active_owner(c)?;
     let result = owner.session_writer.get()?.messages.clone();
@@ -327,6 +333,15 @@ impl Index {
     ) -> Result<Arc<Self>> {
         let mut state = State::default();
         let mut sms = voice.take_sms_links()?;
+        let mut activity=c.prepare("SELECT conversation_id,MAX(accepted_at) FROM main.messages GROUP BY conversation_id").map_err(storage)?;
+        for row in activity
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(storage)?
+        {
+            let (cid, at) = row.map_err(storage)?;
+            state.last_activity.insert(cid, at);
+        }
+        drop(activity);
         // Historical messages share the byte ceiling with journal history.
         state.bytes = c
             .query_row(
@@ -670,6 +685,8 @@ impl State {
                     .ok_or_else(Error::storage)?;
                 self.context
                     .insert(v.message.clone().ok_or_else(Error::storage)?, position);
+                let last = self.last_activity.entry(cid.clone()).or_default();
+                *last = (*last).max(v.at);
                 self.history.entry(cid).or_default().insert(rank, v.clone());
                 self.messages.insert(
                     v.message.clone().ok_or_else(Error::storage)?,

@@ -11,7 +11,7 @@ use connect_protocol::{
     tasks::{TaskEvent, TaskEventData, TaskOutcome, TaskRecord, TaskState, TaskStepClaim},
     Error, Result,
 };
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -330,6 +330,17 @@ pub(super) fn prior(
     }
     Ok(Some((value.task.clone(), value.outcome.clone())))
 }
+/// Resolve the current principal and room from the mounted directories.
+pub(crate) fn address(
+    c: &Connection,
+    identity: &str,
+    cid: &str,
+) -> Result<(i64, i64, i64)> {
+    let room = crate::membership::journal::room(c, cid)?;
+    let (tenant, principal) = crate::identity::directory::keys(c, identity, &room.tenant)?;
+    Ok((tenant, principal, room.key))
+}
+
 pub(super) fn stage(
     c: &Connection,
     actor: &Actor,
@@ -348,24 +359,12 @@ pub(super) fn stage(
         TaskOutcome::Claim(_) | TaskOutcome::ReplyAccepted { .. } => storage::load(c, task)?.record,
         _ => return Err(Error::storage()),
     };
-    let (tenant, principal, conversation) = c
-        .query_row(
-            "SELECT i.durable_tenant_k,i.durable_principal_k,v.conversation_k FROM identities i
-        JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-            params![actor.identity_id, record.conversation_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .map_err(err)?;
+    let (tenant, principal, conversation) =
+        address(c, &actor.identity_id, &record.conversation_id)?;
     let writer = crate::transitions::native_streams::witness::writer(store)?;
     let effects = super::effect_journal::installed(c).ok_or_else(Error::storage)?;
     let notice = if let Some(at) = occurred {
-        let anchor = c
-            .query_row(
-                "SELECT COALESCE(MAX(sequence),0) FROM task_events",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(err)?;
+        let anchor = effects.anchor()?;
         Some(Notice {
             id: uuid::Uuid::new_v4().to_string(),
             at,
@@ -428,6 +427,25 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn historical_inbox() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE task_events(sequence INTEGER PRIMARY KEY, id TEXT,
+             task_id TEXT, actor_id TEXT, created_at INTEGER, data_json TEXT)",
+        ).unwrap();
+        let state = storage::json(&TaskEventData::State {
+            state: TaskState::Ready,
+            revision: 0,
+            reason: None,
+        }).unwrap();
+        c.execute(
+            "INSERT INTO task_events VALUES(3,'first','t','owner',1,?1),
+             (4,'next','t','owner',2,?1),(7,'other','other','actor',3,?1)",
+            [state],
+        ).unwrap();
+        c
+    }
+
     fn claim_at(n: u64) -> Decision {
         Decision {
             tenant: 1,
@@ -491,12 +509,26 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![43]
         );
-        let (_, _, events) = inbox.page("t", 3, 10, 3).unwrap();
+        drop(state);
+        let c = historical_inbox();
+        inbox.bootstrap_events(&c).unwrap();
+        c.execute_batch("DROP TABLE task_events").unwrap();
+        assert_eq!(inbox.anchor().unwrap(), 7);
+        let (high, events) = inbox.page("t", 3, 2).unwrap();
+        assert_eq!(high, 9);
         assert_eq!(
             events.iter().map(|e| e.sequence).collect::<Vec<_>>(),
             vec![4, 5]
         );
-        assert_eq!(inbox.rank(4).unwrap(), 6);
+        let (_, tail) = inbox.page("t", 5, 10).unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].sequence, 6);
+        assert_eq!(tail[0].id, "next");
+        assert_eq!(inbox.page("other", 6, 1).unwrap().1[0].sequence, 9);
+        let mut later = claim_at(2);
+        later.notice.as_mut().unwrap().anchor = inbox.anchor().unwrap();
+        index.install(later, &inbox).unwrap();
+        assert_eq!(inbox.page("t", 6, 1).unwrap().1[0].sequence, 10);
     }
     #[test]
     fn task_mismatch_cannot_claim_another_step() {
@@ -506,7 +538,10 @@ mod tests {
         let inbox = crate::tasks::EffectIndex::default();
         assert!(index.install(d, &inbox).is_err());
         assert!(index.0.read().unwrap().claims.is_empty());
-        assert!(inbox.page("t", 0, 5, 0).unwrap().2.is_empty());
+        let c = historical_inbox();
+        c.execute_batch("DELETE FROM task_events").unwrap();
+        inbox.bootstrap_events(&c).unwrap();
+        assert!(inbox.page("t", 0, 5).unwrap().1.is_empty());
     }
 }
 impl State {

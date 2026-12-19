@@ -277,6 +277,13 @@ fn execute_context(
     }
     if matches!(
         operation,
+        Operation::SipDial { .. } | Operation::SipEnd { .. }
+    ) {
+        current_actor(c, actor)?;
+        return crate::sip_legs::stage(c, store, actor, operation, resources, &digest, context);
+    }
+    if matches!(
+        operation,
         Operation::CallStart { .. } | Operation::CallEnd { .. }
     ) {
         current_actor(c, actor)?;
@@ -340,13 +347,7 @@ fn execute_context(
         .map_err(|_| Error::storage())?;
     // Task invocation IDs remain in their task namespace. Do not label one as
     // a core operation that can be queried through operation.get/request_status.
-    // SIP queues and end intents produce no SQL journal events. Avoid
-    // writing a synthetic context row that also assumes a SQL principal.
-    let journal_context = context.is_none()
-        && !matches!(
-            operation,
-            Operation::SipDial { .. } | Operation::SipEnd { .. }
-        );
+    let journal_context = context.is_none();
     if journal_context {
         c.execute(
             "INSERT INTO journal_context VALUES(1,?1,?2)",

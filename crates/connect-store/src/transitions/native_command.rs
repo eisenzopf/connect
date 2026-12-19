@@ -24,6 +24,8 @@ mod decision;
 pub(crate) use bridge::{install, register};
 pub(super) use decision::Decision;
 pub(crate) mod epochs;
+mod handoff;
+pub(super) use handoff::confirms_handoff_leg;
 mod media;
 pub(crate) mod parent;
 mod progress;

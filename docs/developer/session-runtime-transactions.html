@@ -6052,7 +6052,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_start",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingStart (crates/connect-store/src/operations/mutations.rs:49)",
+     "implementation": "Operation::ContactPairingStart (crates/connect-store/src/operations/mutations.rs:48)",
      "sdk": "Operations.contact_pairing_start (sdk/python/connect_sdk/operations.py:36) | Operations.contactPairingStart (sdk/typescript/src/operations.ts:88)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6061,7 +6061,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_complete",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingComplete (crates/connect-store/src/operations/mutations.rs:54)",
+     "implementation": "Operation::ContactPairingComplete (crates/connect-store/src/operations/mutations.rs:53)",
      "sdk": "Operations.contact_pairing_complete (sdk/python/connect_sdk/operations.py:41) | Operations.contactPairingComplete (sdk/typescript/src/operations.ts:100)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6070,7 +6070,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_revoke",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingRevoke (crates/connect-store/src/operations/mutations.rs:59)",
+     "implementation": "Operation::ContactPairingRevoke (crates/connect-store/src/operations/mutations.rs:58)",
      "sdk": "Operations.contact_pairing_revoke (sdk/python/connect_sdk/operations.py:46) | Operations.contactPairingRevoke (sdk/typescript/src/operations.ts:112)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6088,7 +6088,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "task",
      "family": "task",
      "mode": "dispatch",
-     "implementation": "Store::execute_task_with_runtime (crates/connect-store/src/tasks/owner.rs:37)",
+     "implementation": "Store::execute_task_with_runtime (crates/connect-store/src/tasks/owner.rs:37) | Store::execute_task_runtime_at (crates/connect-store/src/tasks/owner.rs:59) | Store::execute_task_invocation_runtime_at (crates/connect-store/src/tasks/grants/execution.rs:43) | Session effects (crates/connect-store/src/tasks/effects/journal/session.rs:138) | Other effects (crates/connect-store/src/tasks/effects/mod.rs:67)",
      "sdk": "ApplicationClient::task_diagnostics (crates/connect-client/src/task_diagnostics/mod.rs:32) | Operations.task (sdk/python/connect_sdk/task_operations.py:47) | Operations.task (sdk/typescript/src/task_operations.ts:90)",
      "response": "task",
      "actions": [
@@ -6096,112 +6096,112 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
        "name": "task.create",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "admin"
       },
       {
        "name": "task.get",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:105",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | crates/connect-store/src/tasks/grants/execution.rs:110",
        "flow": "read"
       },
       {
        "name": "task.cancel",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:106",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | crates/connect-store/src/tasks/grants/execution.rs:111",
        "flow": "admin"
       },
       {
        "name": "task.transition",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "admin"
       },
       {
        "name": "task.replies",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "read"
       },
       {
        "name": "task.assign_reply",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "admin"
       },
       {
        "name": "task.reply",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "admin"
       },
       {
        "name": "task.inbox",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:109",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | crates/connect-store/src/tasks/grants/execution.rs:114",
        "flow": "history"
       },
       {
        "name": "task.consume_reply",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "admin"
       },
       {
        "name": "task.invoke",
        "family": "task",
        "mode": "write + external effect",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:50",
+       "implementation": "Store::execute_task_runtime_at (crates/connect-store/src/tasks/owner.rs:59) | Store::execute_task_invocation_runtime_at (crates/connect-store/src/tasks/grants/execution.rs:43) | Session branch, effects::session::execute (crates/connect-store/src/tasks/effects/journal/session.rs:138) | Runtime::run_admitted_member_command (crates/connect-service/src/canonical_sessions.rs:888) | Tx::append_task_session (crates/connect-durable/src/session_journal.rs:856) | Other effects, Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | effects::invoke (crates/connect-store/src/tasks/effects/mod.rs:67) | SIP branch, sip_legs::stage (crates/connect-store/src/sip_legs/commands.rs:248)",
        "flow": "external"
       },
       {
        "name": "task.recall",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:112",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | crates/connect-store/src/tasks/grants/execution.rs:117",
        "flow": "read"
       },
       {
        "name": "task.wait",
        "family": "task",
        "mode": "read / wait",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:109",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | crates/connect-store/src/tasks/grants/execution.rs:114",
        "flow": "read"
       },
       {
        "name": "task.effect_get",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100) | crates/connect-store/src/tasks/grants/execution.rs:102",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | crates/connect-store/src/tasks/grants/execution.rs:107",
        "flow": "read"
       },
       {
        "name": "task.claim",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "admin"
       },
       {
        "name": "task.claim_get",
        "family": "task",
        "mode": "read",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "read"
       },
       {
        "name": "task.release_claim",
        "family": "task",
        "mode": "write",
-       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:100)",
+       "implementation": "Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105)",
        "flow": "admin"
       }
      ],
@@ -6247,7 +6247,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.invite",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:24)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6256,7 +6256,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.join",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:24)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6265,7 +6265,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.decline",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:24)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6274,7 +6274,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.cancel_invitation",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:24)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6283,7 +6283,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.leave",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:24)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6292,7 +6292,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.share_history",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:24)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6301,7 +6301,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.revoke_history_share",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:25)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mutations.rs:24)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6337,7 +6337,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message_receipt.delivered",
      "family": "message",
      "mode": "write",
-     "implementation": "Operation::MessageReceipt (crates/connect-store/src/operations/mutations.rs:28)",
+     "implementation": "Operation::MessageReceipt (crates/connect-store/src/operations/mutations.rs:27)",
      "sdk": "Operations.message_receipt (sdk/python/connect_sdk/operations.py:122) | Operations.messageReceipt (sdk/typescript/src/operations.ts:260)",
      "response": "receipt_acknowledged",
      "flow": "receipt"
@@ -6355,7 +6355,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "receipt_preferences_set",
      "family": "message",
      "mode": "write",
-     "implementation": "Operation::ReceiptPreferencesSet (crates/connect-store/src/operations/mutations.rs:41)",
+     "implementation": "Operation::ReceiptPreferencesSet (crates/connect-store/src/operations/mutations.rs:40)",
      "sdk": "Operations.set_receipt_preferences (sdk/python/connect_sdk/operations.py:128) | Operations.setReceiptPreferences (sdk/typescript/src/operations.ts:280)",
      "response": "receipt_preferences",
      "flow": "receipt"
@@ -6391,7 +6391,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "sip_status",
      "family": "provider",
      "mode": "read",
-     "implementation": "Operation::SipStatus (crates/connect-store/src/operations/reads.rs:104)",
+     "implementation": "Operation::SipStatus (crates/connect-store/src/operations/reads.rs:104) | sip_legs::status (crates/connect-store/src/sip_legs.rs:52)",
      "sdk": "Operations.sip_status (sdk/python/connect_sdk/operations.py:197) | Operations.sipStatus (sdk/typescript/src/operations.ts:458)",
      "response": "sip_leg",
      "flow": "read"
@@ -6409,7 +6409,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "availability_set",
      "family": "availability",
      "mode": "write",
-     "implementation": "Operation::AvailabilitySet (crates/connect-store/src/operations/mutations.rs:94)",
+     "implementation": "Operation::AvailabilitySet (crates/connect-store/src/operations/mutations.rs:73)",
      "sdk": "Operations.availability_set (sdk/python/connect_sdk/operations.py:210) | Operations.availabilitySet (sdk/typescript/src/operations.ts:480)",
      "response": "availability",
      "flow": "admin"
@@ -6548,7 +6548,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "conversation.create",
      "family": "conversation",
      "mode": "write",
-     "implementation": "Service::canonical_conversation_held (crates/connect-service/src/canonical_conversations.rs:101)",
+     "implementation": "Service::canonical_conversation_held (crates/connect-service/src/canonical_conversations.rs:101) | membership::journal::opening::open (crates/connect-store/src/membership/journal/opening.rs:265) | Opening::install (crates/connect-store/src/membership/journal/opening.rs:132)",
      "peer_sdk": "Client::create_conversation (crates/connect-client/src/sdk/conversations.rs:91)",
      "flow": "room"
     },

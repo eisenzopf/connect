@@ -15,9 +15,10 @@
       "guard": "Race a new invitation against an old reply. Keep target epochs, revision checks, immediate withdrawal and the original receipt.",
       "refs": [
         "crates/connect-service/src/canonical_sessions.rs:108",
-        "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:201",
-        "crates/connect-durable/src/session_journal.rs:944",
-        "crates/connect-durable/src/session_journal.rs:1010"
+        "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:205",
+        "crates/connect-durable/src/session_journal.rs:1064",
+        "crates/connect-durable/src/session_journal.rs:1131",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:482"
       ],
       "authority": {
         "model": "Session start · Participant join · Conversation continue",
@@ -55,12 +56,13 @@
       "saving": "Skip irrelevant media checks and repeat decoding. A separate observed start can still require another append.",
       "guard": "Race accept against cancel. Refuse stale replies and never infer readiness from acceptance or multiple devices of one participant.",
       "refs": [
-        "crates/connect-service/src/canonical_sessions.rs:886",
-        "crates/connect-service/src/canonical_sessions.rs:900",
+        "crates/connect-service/src/canonical_sessions.rs:885",
+        "crates/connect-service/src/canonical_sessions.rs:977",
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:77",
-        "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:184",
-        "crates/connect-durable/src/session_journal.rs:944",
-        "crates/connect-durable/src/session_journal.rs:1010"
+        "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:188",
+        "crates/connect-durable/src/session_journal.rs:1064",
+        "crates/connect-durable/src/session_journal.rs:1131",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:482"
       ],
       "authority": {
         "model": "Session start · Participant join",
@@ -96,12 +98,13 @@
       "saving": "Skip media preflight for non-media requests and avoid dispatch for unchanged plans. Count physical child attempts independently of the shared policy and aggregate append.",
       "guard": "Revoke while the writer is blocked. Fail one codec target and lose another response. Restore the aggregate under the original reference.",
       "refs": [
-        "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:184",
-        "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:221",
+        "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:188",
+        "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:225",
         "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs:244",
         "crates/connect-service/src/canonical_session_codecs/runtime.rs:236",
-        "crates/connect-durable/src/session_journal.rs:944",
-        "crates/connect-durable/src/session_journal.rs:1010"
+        "crates/connect-durable/src/session_journal.rs:1064",
+        "crates/connect-durable/src/session_journal.rs:1131",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:482"
       ],
       "authority": {
         "model": "Session upgrade · Participant leave · scoped role change",
@@ -143,8 +146,8 @@
         "crates/connect-service/src/canonical_sessions.rs:163",
         "crates/connect-service/src/canonical_sessions.rs:197",
         "crates/connect-service/src/session_runtime/membership_journal/host.rs:92",
-        "crates/connect-durable/src/session_journal.rs:944",
-        "crates/connect-durable/src/session_journal.rs:1010"
+        "crates/connect-durable/src/session_journal.rs:1064",
+        "crates/connect-durable/src/session_journal.rs:1131"
       ],
       "authority": {
         "model": "Session end · Connection terminate · Stream close",
@@ -504,12 +507,12 @@
       "saving": "Remove parallel event materialization and repeated sequence discovery after one writer owns the order. Preserve separate attempt evidence.",
       "guard": "Race handoff with withdrawal and a late callback. Require one owner, the correct generation and a retained or retired leg matching the variant.",
       "refs": [
-        "crates/connect-store/src/transitions/native_handoffs.rs:675",
-        "crates/connect-store/src/transitions/native_handoffs.rs:683",
-        "crates/connect-store/src/transitions/native_handoffs.rs:684",
+        "crates/connect-store/src/transitions/native_handoffs.rs:665",
+        "crates/connect-store/src/transitions/native_handoffs.rs:673",
+        "crates/connect-store/src/transitions/native_handoffs.rs:674",
         "crates/connect-durable/src/movement.rs:229",
-        "crates/connect-store/src/transitions/native_handoffs.rs:683",
-        "crates/connect-store/src/transitions/native_handoffs.rs:683"
+        "crates/connect-store/src/transitions/native_handoffs.rs:673",
+        "crates/connect-store/src/transitions/native_handoffs.rs:673"
       ],
       "authority": {
         "model": "Participant take over and hand off",
@@ -535,19 +538,43 @@
     "room": {
       "kind": "redesign",
       "path": [
-        "Choose open, explicit close or expiry",
-        "Check policy and children",
-        "Join required children",
-        "Commit lifecycle",
-        "Notify"
+        "Bind creation ID or close trigger",
+        "Resolve current roster and blockers",
+        "Join explicit children or await release and expiry",
+        "Append signed lifecycle and addressed deliveries",
+        "Publish directory and notify"
       ],
-      "action": "Use blocker release and real deadlines for idle expiry. For explicit close fence admission and join every owned child before final publication. Derive revision and close reason from the committed fact.",
+      "action": "Stage opening and initial appearances together. For idle expiry wait for a real deadline, blocker release or authority availability and revalidate the armed timer. Fence explicit close until all owned children join.",
       "saving": "Avoid periodic blocked-work queries and trigger-maintained lifecycle copies. Each genuinely ended child retains its own outcome.",
       "guard": "Hold a child across expiry. Verify no idle query loop, immediate wake on release and truthful replay of a failed explicit close.",
       "refs": [
         "crates/connect-service/src/idle_policy.rs:243",
-        "crates/connect-store/src/conversation_control/idle.rs:42",
-        "crates/connect-service/src/idle_policy.rs:246"
+        "crates/connect-store/src/conversation_control/idle.rs:89",
+        "crates/connect-service/src/idle_policy.rs:246",
+        "crates/connect-store/src/membership/journal/opening_rule.rs:91",
+        "crates/connect-store/src/membership/journal/opening_rule.rs:100",
+        "crates/connect-store/src/membership/journal/opening_rule.rs:127",
+        "crates/connect-store/src/operations/mod.rs:305",
+        "crates/connect-store/src/membership/journal/opening.rs:265",
+        "crates/connect-store/src/artifacts/command.rs:46",
+        "crates/connect-store/src/artifacts/command.rs:105",
+        "crates/connect-durable/src/movement.rs:254",
+        "crates/connect-durable/src/session_journal.rs:1071",
+        "crates/connect-durable/src/session_journal.rs:1131",
+        "crates/connect-store/src/membership/journal/opening.rs:132",
+        "crates/connect-service/src/idle_policy.rs:170",
+        "crates/connect-store/src/conversation_control/idle.rs:36",
+        "crates/connect-store/src/voice/journal.rs:276",
+        "crates/connect-store/src/sip_legs/journal.rs:414",
+        "crates/connect-store/src/conversation_control/idle.rs:155",
+        "crates/connect-store/src/membership/journal/idle_rule.rs:55",
+        "crates/connect-store/src/membership/journal/idle.rs:190",
+        "crates/connect-store/src/membership/journal/idle_rule.rs:111",
+        "crates/connect-store/src/membership/journal/opening.rs:218",
+        "crates/connect-store/src/membership/journal/idle.rs:134",
+        "crates/connect-store/src/membership/journal/opening.rs:465",
+        "crates/connect-store/src/membership/journal/idle_rule.rs:198",
+        "crates/connect-store/src/membership/journal/idle_rule.rs:160"
       ],
       "authority": {
         "model": "Conversation open and close",
@@ -567,7 +594,7 @@
       "impact": "Idle work",
       "case": "Explicit close versus blocked idle expiry",
       "baseline": "Blocked idle closure schedules another check in 60 seconds. Busy authority schedules a one-second retry. Explicit close has separate lifecycle writes.",
-      "comparison": "Use actual child releases and deadlines. Remove lifecycle-table updates and triggers. Explicit close with active children must preserve pending work."
+      "comparison": "Compare the historical SQL path with a mounted opening, a matching replay and eligible idle expiry. Count zero appends on replay or blocked idle work. Preserve the explicit close obligation across a crash."
     },
     "member": {
       "kind": "merge",
@@ -739,8 +766,8 @@
       "saving": "Eliminate content UPDATEs and revision triggers. Target zero journal work for a recoverable staging-only chunk.",
       "guard": "Retry the same chunk after interruption. Reject a different payload at the same offset and stale upload generations. Verify final digest.",
       "refs": [
-        "crates/connect-store/src/artifacts/command.rs:391",
-        "crates/connect-store/src/artifacts/command.rs:394",
+        "crates/connect-store/src/artifacts/command.rs:420",
+        "crates/connect-store/src/artifacts/command.rs:423",
         "crates/connect-store/migrations/027_event_provenance.sql:11",
         "crates/connect-store/migrations/027_event_provenance.sql:13"
       ],
@@ -852,12 +879,16 @@
         "Read resident state or activate",
         "Return authorized projection"
       ],
-      "action": "Index originals by their contract scope across owners and route directly. Keep current authority in the Rust owner. Fetch durable history only on a real miss or cold activation.",
+      "action": "Index originals by their contract scope across owners and route directly. Keep current authority in the Rust owner. Fetch durable history only on a real miss or cold activation. SIP status must match the resident leg and its Conversation after authorization.",
       "saving": "Target zero SQL on a resident hit including authorization. Avoid serial owner probes and full result clones for routing.",
       "guard": "Compare repeated reads with cold activation, concurrent conflicting IDs, credential rotation and immediate revocation. Never return a stale projection.",
       "refs": [
         "crates/connect-service/src/canonical_operations.rs:108",
-        "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:43"
+        "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:43",
+        "crates/connect-store/src/operations/reads.rs:104",
+        "crates/connect-store/src/sip_legs.rs:52",
+        "crates/connect-store/src/sip_legs/commands.rs:351",
+        "crates/connect-store/src/sip_legs/tests.rs:91"
       ],
       "authority": {
         "model": "Conversation continue and resume · cross-cutting authorized status reads",
@@ -1055,12 +1086,34 @@
         "Observe outcome",
         "Settle or recover"
       ],
-      "action": "Preserve separate attempt and resolution facts. Allocation and final authority checks straddle a possible state change. Reuse recorded evidence on retry and fence removed assistants.",
-      "saving": "Prevent accidental repeat provider work. No safe deletion of a durable attempt or uncertainty boundary identified.",
+      "action": "Preserve separate attempt and resolution facts. Allocation and final authority checks straddle a possible state change. Reuse recorded evidence on retry and fence removed assistants. For outbound SIP, retain the queued original, exact claim and observed result. Preparation and successful final admission stay in memory.",
+      "saving": "Prevent accidental repeat provider work. No safe deletion of a durable attempt or uncertainty boundary identified. Use the claimed leg’s cancellation and scope events instead of waking every unrelated attempt.",
       "guard": "Restart twice after dispatch with no answer. Never redial blindly, revive an assistant or report cleanup without evidence.",
       "refs": [
         "crates/connect-service/src/initial_telephone.rs:368",
-        "crates/connect-service/src/initial_telephone.rs:379"
+        "crates/connect-service/src/initial_telephone.rs:379",
+        "crates/connect-store/src/operations/mod.rs:283",
+        "crates/connect-store/src/sip_legs/commands.rs:248",
+        "crates/connect-store/src/sip_legs/journal.rs:512",
+        "crates/connect-store/src/sip_legs/journal.rs:467",
+        "crates/connect-store/src/sip_legs/journal.rs:313",
+        "crates/connect-server/src/sip_outbound.rs:30",
+        "crates/connect-store/src/sip_legs/worker.rs:145",
+        "crates/connect-store/src/sip_legs/worker.rs:158",
+        "crates/connect-store/src/sip_legs/worker.rs:202",
+        "crates/connect-store/src/sip_legs/dispatch.rs:135",
+        "crates/connect-store/src/sip_legs/dispatch.rs:73",
+        "crates/connect-store/src/sip_legs/worker.rs:229",
+        "crates/connect-store/src/sip_legs/journal.rs:533",
+        "crates/connect-store/src/sip_legs/termination.rs:44",
+        "crates/connect-store/src/tasks/media_setup_binding.rs:12",
+        "crates/connect-store/src/tasks/media_setup.rs:29",
+        "crates/connect-store/src/tasks/grants/journal.rs:376",
+        "crates/connect-store/src/sip_legs/tests.rs:91",
+        "crates/connect-store/src/sip_legs/tests.rs:170",
+        "crates/connect-store/src/sip_legs/tests.rs:196",
+        "crates/connect-store/src/sip_legs/tests.rs:232",
+        "crates/connect-store/src/sip_legs/tests.rs:278"
       ],
       "authority": {
         "model": "Cross-cutting provider, telephone and assistant effects",
@@ -1088,20 +1141,54 @@
     "admin": {
       "kind": "conditional",
       "path": [
-        "Bind policy and request",
-        "Check authority",
-        "Stage domain change",
-        "Commit result",
-        "Schedule required effects"
+        "Authorize exact task, policy or record",
+        "Resolve original and target owner",
+        "Stage typed change and required effect",
+        "Append the decision and any addressed deliveries",
+        "Publish the committed result"
       ],
-      "action": "Keep the effect, grant, capacity and receipt indexes in Rust. Append local policy and task changes as facts and track independent provider attempts explicitly.",
-      "saving": "Remove task-effect rows, the separate authority row and immediate result reload.",
+      "action": "For Task Session work use a single admitted command and the shared Session writer. Pair the private result with its exact parent in the same commit. Keep provider attempts and physical End issue separate when work crosses an external boundary.",
+      "saving": "Eliminate the second effect transaction and immediate result reload for the paired Session path. An authorized replay needs no new append.",
       "guard": "Compare the constructed result with a reloaded one, revoke delegated access during execution and retry the same task step.",
       "refs": [
         "crates/connect-store/src/tasks/effects/rows.rs:244",
         "crates/connect-store/src/tasks/effects/rows.rs:246",
         "crates/connect-store/src/tasks/effects/rows.rs:207",
-        "crates/connect-store/src/tasks/effects/rows.rs:245"
+        "crates/connect-store/src/tasks/effects/rows.rs:245",
+        "crates/connect-store/src/tasks/owner.rs:59",
+        "crates/connect-store/src/tasks/grants/execution.rs:43",
+        "crates/connect-store/src/tasks/owner.rs:105",
+        "crates/connect-store/src/tasks/effects/mod.rs:67",
+        "crates/connect-store/src/tasks/effects/journal/session.rs:138",
+        "crates/connect-store/src/tasks/effects/journal/session.rs:151",
+        "crates/connect-service/src/session_runtime/membership_journal/routed.rs:9",
+        "crates/connect-service/src/canonical_sessions.rs:888",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:784",
+        "crates/connect-store/src/tasks/effects/journal/session.rs:68",
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:206",
+        "crates/connect-durable/src/session_journal.rs:856",
+        "crates/connect-durable/src/session_journal.rs:926",
+        "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:122",
+        "crates/connect-store/src/tasks/effects/journal/session.rs:115",
+        "crates/connect-store/src/tasks/effects/journal/session.rs:354",
+        "crates/connect-store/src/tasks/effects/journal.rs:223",
+        "crates/connect-store/src/tasks/effects/journal.rs:290",
+        "crates/connect-store/src/tasks/grants/journal.rs:299",
+        "crates/connect-store/src/tasks/media_setup_binding.rs:12",
+        "crates/connect-store/src/tasks/media_setup.rs:29",
+        "crates/connect-store/src/tasks/grants/journal.rs:376",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs:42",
+        "crates/connect-store/src/operations/mod.rs:283",
+        "crates/connect-store/src/sip_legs/commands.rs:248",
+        "crates/connect-store/src/sip_legs/journal.rs:512",
+        "crates/connect-store/src/sip_legs/journal.rs:467",
+        "crates/connect-store/src/sip_legs/journal.rs:313",
+        "crates/connect-store/src/sip_legs/tests.rs:91",
+        "crates/connect-store/src/records/mutations/journal.rs:265",
+        "crates/connect-store/src/records/retention/policy.rs:140",
+        "crates/connect-durable/src/session_journal.rs:1071",
+        "crates/connect-durable/src/session_journal.rs:1131"
       ],
       "authority": {
         "model": "Cross-cutting administrative policy, tasks and records",
@@ -1123,7 +1210,7 @@
       "impact": "SQLite reads",
       "case": "Newly prepared task effect versus replay",
       "baseline": "The new task-effect path checks capacity, inserts an effect and its authority, then loads the stored result. Subsequent outcome updates are separate.",
-      "comparison": "No live task-table SQL. Price the local mutation and any later provider call separately."
+      "comparison": "Compare the previous effect and authority rows with the paired Session append and the replay. Count claims, issue, final resolution and provider IO separately."
     },
     "recovery": {
       "kind": "conditional",
@@ -1136,10 +1223,23 @@
       ],
       "action": "Activate only needed partitions where the dependency graph permits. Group bounded independent repairs only when they preserve order, authority and visibility across a crash.",
       "saving": "Reduce unrelated catalog scans and individual commit overhead. Preserve each proven repair and measure read amplification separately.",
-      "guard": "Replay twice with interrupted joins and uncertain external attempts. Reject incomplete history and prove the same cursor, grants and dispositions.",
+      "guard": "Replay twice with interrupted joins and uncertain external attempts. Reject incomplete history and prove the same cursor, grants and dispositions. Require exact task parent binding and no redispatch of an uncertain SIP generation.",
       "refs": [
         "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:63",
-        "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:113"
+        "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:113",
+        "crates/connect-store/src/membership/journal/opening.rs:218",
+        "crates/connect-store/src/membership/journal/idle.rs:134",
+        "crates/connect-store/src/tasks/effects/journal.rs:223",
+        "crates/connect-store/src/tasks/effects/journal.rs:290",
+        "crates/connect-store/src/tasks/grants/journal.rs:299",
+        "crates/connect-store/src/sip_legs/journal.rs:440",
+        "crates/connect-store/src/sip_legs/worker.rs:122",
+        "crates/connect-store/src/sip_legs/termination.rs:44",
+        "crates/connect-store/src/sip_legs/tests.rs:170",
+        "crates/connect-store/src/sip_legs/tests.rs:196",
+        "crates/connect-store/src/sip_legs/tests.rs:232",
+        "crates/connect-store/src/sip_legs/tests.rs:278",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs:42"
       ],
       "authority": {
         "model": "Cross-cutting restart, replay and owner recovery",
@@ -1186,12 +1286,16 @@
           "Bind creation ID and check replay"
         ],
         [
-          19,
-          "Create participants and journal recipients"
+          17,
+          "Stage the signed roster and receipt"
+        ],
+        [
+          20,
+          "Append the fact and its addressed deliveries"
         ],
         [
           21,
-          "Save receipt and commit"
+          "Publish committed appearances and original"
         ],
         [
           22,
@@ -1223,25 +1327,30 @@
         {
           "steps": "15-17",
           "kind": "merge",
-          "why": "Normalize the create request once within the transaction. Pass the tenant and sorted participants through resource authorization and creation instead of cloning, sorting and looking up the tenant again.",
-          "guard": "Bind the current tenant and auto-add the creator exactly once. Reject a revoked recipient or mismatched tenant and retain the same canonical digest.",
+          "why": "Keep creation ID and scope checks at the authority boundary. Carry a normalized initial roster through admission and opening to avoid repeated sorting or cloning.",
+          "guard": "Require the bound tenant, current recipients and exactly one creator appearance. Preserve the canonical request digest and initial appearance epochs.",
           "refs": [
-            "crates/connect-store/src/operations/mod.rs:84",
-            "crates/connect-store/src/operations/resources.rs:144",
-            "crates/connect-store/src/conversation_control.rs:20",
-            "crates/connect-store/src/conversation_control.rs:58",
-            "crates/connect-store/src/conversation_control.rs:233"
+            "crates/connect-store/src/conversation_control.rs:21",
+            "crates/connect-store/src/conversation_control.rs:109",
+            "crates/connect-store/src/operations/mod.rs:305",
+            "crates/connect-store/src/membership/journal/opening.rs:265",
+            "crates/connect-store/src/artifacts/command.rs:46"
           ]
         },
         {
           "steps": "15-22",
           "kind": "conditional",
-          "why": "A matching replay returns its authorized receipt before fresh creation, audience append and receipt save. Step 21 closes the transaction and 22 renders the reply.",
-          "guard": "Drop the reply after commit and retry with the same ID. Expect the original conversation and no new created event. Changed intent must conflict.",
+          "why": "An authorized replay returns the original before steps 16–21. A fresh opening uses one facts insert and one addressed deliveries insert in a single commit.",
+          "guard": "Drop the first response and replay across restart. Require the original Conversation and participant IDs, no added event, rejection of changed intent and current recipient authority.",
           "refs": [
-            "crates/connect-store/src/operations/mod.rs:179",
-            "crates/connect-store/src/operations/mod.rs:211",
-            "crates/connect-store/src/conversations.rs:244",
+            "crates/connect-store/src/operations/mod.rs:181",
+            "crates/connect-store/src/operations/mod.rs:305",
+            "crates/connect-store/src/artifacts/command.rs:105",
+            "crates/connect-durable/src/movement.rs:254",
+            "crates/connect-durable/src/session_journal.rs:1071",
+            "crates/connect-durable/src/session_journal.rs:1131",
+            "crates/connect-store/src/membership/journal/opening.rs:132",
+            "crates/connect-store/src/membership/journal/opening.rs:218",
             "crates/connect-service/src/canonical.rs:945"
           ]
         },
@@ -1272,7 +1381,7 @@
           ]
         }
       ],
-      "route_sha256": "3a29d0ed7020673443075baa2903c0319545ac1b25ba5d81f2907f0ba5adc294"
+      "route_sha256": "b33b5cab56d38b5fdfd6bf9d4540c2c4323c02c884c03fc782c73089d542c8f8"
     },
     "message.private": {
       "stages": [
@@ -1379,7 +1488,7 @@
           ]
         }
       ],
-      "route_sha256": "90d7d58e89d6fdd5fabf47a1601b628c5139ca4cf413b38360c99c9917148408"
+      "route_sha256": "099340b6c44880f846f09940e59a7c3026a51da7c5e3e4727bfa961dcdc5a48f"
     },
     "conversation.snapshot": {
       "stages": [
@@ -1555,7 +1664,7 @@
           "why": "Load revision and closed together. Advance with a checked revision UPDATE RETURNING revision in place of a second revision query. Preserve the separate insert and inactive identity reactivation cases.",
           "guard": "Stale revision or an active duplicate must leave no event. Reactivation preserves the participant ID, increments the epoch once and cancels pending invitations.",
           "refs": [
-            "crates/connect-store/src/membership.rs:21",
+            "crates/connect-store/src/membership.rs:29",
             "crates/connect-store/src/membership/control.rs:237",
             "crates/connect-store/src/membership/control.rs:275",
             "crates/connect-store/src/membership/mutations.rs:145"
@@ -1599,7 +1708,7 @@
           ]
         }
       ],
-      "route_sha256": "599a58ebe75524eb899b0d74b1dbab605463bc98745491c7c2113ae9a9c95f75"
+      "route_sha256": "9c96435990b7361bc49928c9d486b906b936551d68a55db4c1e7f933cf475bac"
     },
     "participant.update": {
       "stages": [
@@ -1719,7 +1828,7 @@
           ]
         }
       ],
-      "route_sha256": "39c3492a62b15dc213f9df11135d132113501c014f48828db7d5ddb586a08bad"
+      "route_sha256": "451eecb35bad9e81e3900a3730d55c8326732af542e807d86874edb950077ee8"
     },
     "participant.remove": {
       "stages": [
@@ -1852,7 +1961,7 @@
           ]
         }
       ],
-      "route_sha256": "27b0dae91ced30be9eda8bfdb89f9af9d9dd78b888d0af268311987c3f20bcb1"
+      "route_sha256": "0e13abd1823f8f779e0a7fe1e7b2233869564b78fce16072634afc9b3471b7df"
     },
     "session.invite": {
       "stages": [
@@ -2008,8 +2117,8 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:226",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:221"
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:175",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:225"
           ]
         },
         {
@@ -2018,11 +2127,15 @@
           "why": "Stage one normalized intent against a private roster. Resolve an exact authorized replay before emitting a fact. Recover a cold slot only when needed.",
           "guard": "The same intent returns the saved result under current access. Changed intent conflicts. Test a replay after the recent-original window fills.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:717",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:777",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:482",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:774",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:845",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:891",
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:629",
+            "crates/connect-service/src/canonical_sessions.rs:888",
+            "crates/connect-service/src/canonical_sessions.rs:976",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
           ]
         },
         {
@@ -2043,9 +2156,9 @@
           "why": "The return from staging encodes the immutable fact. The next stage builds a prospective public view. These have different audiences and lifetimes.",
           "guard": "A failed proposal must roll back the stamp without exposing a view or a private operation ID to history readers.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:822",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:826"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:900",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:904"
           ]
         },
         {
@@ -2068,8 +2181,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:753",
-            "crates/connect-durable/src/session_journal.rs:1004"
+            "crates/connect-durable/src/session_journal.rs:873",
+            "crates/connect-durable/src/session_journal.rs:1125"
           ]
         },
         {
@@ -2078,8 +2191,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:1008",
-            "crates/connect-durable/src/session_journal.rs:1021"
+            "crates/connect-durable/src/session_journal.rs:1129",
+            "crates/connect-durable/src/session_journal.rs:1142"
           ]
         },
         {
@@ -2088,12 +2201,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:363",
             "crates/connect-durable/src/worker_commit.rs:299",
             "crates/connect-durable/src/worker_commit.rs:410",
             "crates/connect-durable/src/worker_commit.rs:261",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:226",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:112",
             "crates/connect-durable/src/worker_commit.rs:314"
           ]
@@ -2117,9 +2230,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:671",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:673",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:683",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -2173,7 +2286,7 @@
           ]
         }
       ],
-      "route_sha256": "4e423c2973bd0ba29cad5cc81658a21073e8d901d9d03ed64b376a6c3dec0bd0"
+      "route_sha256": "38e07fd9c5d0c3fd5bd722e8e9ac0bbf835a35580a0e7a00803015ec9fb0ab63"
     },
     "session.accept": {
       "stages": [
@@ -2316,7 +2429,7 @@
           "why": "Resolve a pending issue only for a fresh signed reply without an inbound binding. A routed reply supplies the issue and a replay can follow its existing receipt.",
           "guard": "Reject a delayed reply to the previous invitation even after reinviting the same participant at the same epoch.",
           "refs": [
-            "crates/connect-service/src/canonical_sessions.rs:886",
+            "crates/connect-service/src/canonical_sessions.rs:885",
             "crates/connect-service/src/session_runtime/membership_journal/delivery.rs:407",
             "crates/connect-service/src/canonical_invitations.rs:276"
           ]
@@ -2329,8 +2442,8 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:226",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:221"
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:175",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:225"
           ]
         },
         {
@@ -2339,11 +2452,15 @@
           "why": "Stage one normalized intent against a private roster. Resolve an exact authorized replay before emitting a fact. Recover a cold slot only when needed.",
           "guard": "The same intent returns the saved result under current access. Changed intent conflicts. Test a replay after the recent-original window fills.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:717",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:777",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:482",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:774",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:845",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:891",
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:629",
+            "crates/connect-service/src/canonical_sessions.rs:888",
+            "crates/connect-service/src/canonical_sessions.rs:976",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
           ]
         },
         {
@@ -2374,9 +2491,9 @@
           "why": "The return from staging encodes the immutable fact. The next stage builds a prospective public view. These have different audiences and lifetimes.",
           "guard": "A failed proposal must roll back the stamp without exposing a view or a private operation ID to history readers.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:822",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:826"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:900",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:904"
           ]
         },
         {
@@ -2399,8 +2516,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:753",
-            "crates/connect-durable/src/session_journal.rs:1004"
+            "crates/connect-durable/src/session_journal.rs:873",
+            "crates/connect-durable/src/session_journal.rs:1125"
           ]
         },
         {
@@ -2409,8 +2526,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:1008",
-            "crates/connect-durable/src/session_journal.rs:1021"
+            "crates/connect-durable/src/session_journal.rs:1129",
+            "crates/connect-durable/src/session_journal.rs:1142"
           ]
         },
         {
@@ -2419,12 +2536,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:363",
             "crates/connect-durable/src/worker_commit.rs:299",
             "crates/connect-durable/src/worker_commit.rs:410",
             "crates/connect-durable/src/worker_commit.rs:261",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:226",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:112",
             "crates/connect-durable/src/worker_commit.rs:314"
           ]
@@ -2448,9 +2565,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:671",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:673",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:683",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -2493,7 +2610,7 @@
           ]
         }
       ],
-      "route_sha256": "1f24b6a6640247199e2e9e5f9d0575bb070c512bca2b36b7fd552b2102f9f439"
+      "route_sha256": "c36e8223659b94be83cf613976e1180f25b673d698fff8e127906d8e05583003"
     },
     "session.reject": {
       "stages": [
@@ -2636,7 +2753,7 @@
           "why": "Resolve a pending issue only for a fresh signed reply without an inbound binding. A routed reply supplies the issue and a replay can follow its existing receipt.",
           "guard": "Reject a delayed reply to the previous invitation even after reinviting the same participant at the same epoch.",
           "refs": [
-            "crates/connect-service/src/canonical_sessions.rs:886",
+            "crates/connect-service/src/canonical_sessions.rs:885",
             "crates/connect-service/src/session_runtime/membership_journal/delivery.rs:407",
             "crates/connect-service/src/canonical_invitations.rs:276"
           ]
@@ -2659,8 +2776,8 @@
           "guard": "Keep issuer and recipient checks in allows, proposal scope validation and the owner’s revision and replay checks.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:77",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:205"
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:175",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:209"
           ]
         },
         {
@@ -2669,11 +2786,15 @@
           "why": "Stage one normalized intent against a private roster. Resolve an exact authorized replay before emitting a fact. Recover a cold slot only when needed.",
           "guard": "The same intent returns the saved result under current access. Changed intent conflicts. Test a replay after the recent-original window fills.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:717",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:777",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:482",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:774",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:845",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:891",
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:629",
+            "crates/connect-service/src/canonical_sessions.rs:888",
+            "crates/connect-service/src/canonical_sessions.rs:976",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
           ]
         },
         {
@@ -2704,9 +2825,9 @@
           "why": "The return from staging encodes the immutable fact. The next stage builds a prospective public view. These have different audiences and lifetimes.",
           "guard": "A failed proposal must roll back the stamp without exposing a view or a private operation ID to history readers.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:822",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:826"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:900",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:904"
           ]
         },
         {
@@ -2729,8 +2850,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:753",
-            "crates/connect-durable/src/session_journal.rs:1004"
+            "crates/connect-durable/src/session_journal.rs:873",
+            "crates/connect-durable/src/session_journal.rs:1125"
           ]
         },
         {
@@ -2739,8 +2860,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:1008",
-            "crates/connect-durable/src/session_journal.rs:1021"
+            "crates/connect-durable/src/session_journal.rs:1129",
+            "crates/connect-durable/src/session_journal.rs:1142"
           ]
         },
         {
@@ -2749,12 +2870,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:363",
             "crates/connect-durable/src/worker_commit.rs:299",
             "crates/connect-durable/src/worker_commit.rs:410",
             "crates/connect-durable/src/worker_commit.rs:261",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:226",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:112",
             "crates/connect-durable/src/worker_commit.rs:314"
           ]
@@ -2778,9 +2899,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:671",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:673",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:683",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -2823,7 +2944,7 @@
           ]
         }
       ],
-      "route_sha256": "09a14e056440bcdb17d12743d82021eb379afaa8f653e5103051b62641b26ca9"
+      "route_sha256": "b2b41ae154fa1677f961c25c2eaa6e6578e891845f843faf2c4da8d1462b9205"
     },
     "session.cancel": {
       "stages": [
@@ -2978,8 +3099,8 @@
           "guard": "Keep issuer and recipient checks in allows, proposal scope validation and the owner’s revision and replay checks.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:77",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:205"
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:175",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:209"
           ]
         },
         {
@@ -2988,11 +3109,15 @@
           "why": "Stage one normalized intent against a private roster. Resolve an exact authorized replay before emitting a fact. Recover a cold slot only when needed.",
           "guard": "The same intent returns the saved result under current access. Changed intent conflicts. Test a replay after the recent-original window fills.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:717",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:777",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:482",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:774",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:845",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:891",
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:629",
+            "crates/connect-service/src/canonical_sessions.rs:888",
+            "crates/connect-service/src/canonical_sessions.rs:976",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
           ]
         },
         {
@@ -3012,9 +3137,9 @@
           "why": "The return from staging encodes the immutable fact. The next stage builds a prospective public view. These have different audiences and lifetimes.",
           "guard": "A failed proposal must roll back the stamp without exposing a view or a private operation ID to history readers.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:822",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:826"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:900",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:904"
           ]
         },
         {
@@ -3037,8 +3162,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:753",
-            "crates/connect-durable/src/session_journal.rs:1004"
+            "crates/connect-durable/src/session_journal.rs:873",
+            "crates/connect-durable/src/session_journal.rs:1125"
           ]
         },
         {
@@ -3047,8 +3172,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:1008",
-            "crates/connect-durable/src/session_journal.rs:1021"
+            "crates/connect-durable/src/session_journal.rs:1129",
+            "crates/connect-durable/src/session_journal.rs:1142"
           ]
         },
         {
@@ -3057,12 +3182,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:363",
             "crates/connect-durable/src/worker_commit.rs:299",
             "crates/connect-durable/src/worker_commit.rs:410",
             "crates/connect-durable/src/worker_commit.rs:261",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:226",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:112",
             "crates/connect-durable/src/worker_commit.rs:314"
           ]
@@ -3086,9 +3211,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:671",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:673",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:683",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -3131,7 +3256,7 @@
           ]
         }
       ],
-      "route_sha256": "a5d424f12b1a7b27a64e8f62b0bcfca12b304b0253f15caa2d918a4badff0b6d"
+      "route_sha256": "3f633d9a84b727c10448a0189c2f7f891e32b1640c644dc60ea358f39cf984b8"
     },
     "session.consult": {
       "stages": [
@@ -3239,8 +3364,8 @@
           "guard": "Check zero and multiple recipients, preserve exact epochs and sequence ordering under competing writers. The two-write limit here covers the append alone.",
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
-            "crates/connect-durable/src/session_journal.rs:944",
-            "crates/connect-durable/src/session_journal.rs:1010"
+            "crates/connect-durable/src/session_journal.rs:1064",
+            "crates/connect-durable/src/session_journal.rs:1131"
           ]
         },
         {
@@ -3268,7 +3393,7 @@
           ]
         }
       ],
-      "route_sha256": "2ee4fbc71634cabbe21be0e3958e4522d6b6da6933519db8c83be2b674eb1faa"
+      "route_sha256": "39494dfd3e66c40dbde9f7d70be4b878ae5f107ddb2c8456a92b7fe0fa500798"
     },
     "session.consult.return": {
       "stages": [
@@ -3376,8 +3501,8 @@
           "guard": "Check zero and multiple recipients, preserve exact epochs and sequence ordering under competing writers. The two-write limit here covers the append alone.",
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
-            "crates/connect-durable/src/session_journal.rs:944",
-            "crates/connect-durable/src/session_journal.rs:1010"
+            "crates/connect-durable/src/session_journal.rs:1064",
+            "crates/connect-durable/src/session_journal.rs:1131"
           ]
         },
         {
@@ -3405,7 +3530,7 @@
           ]
         }
       ],
-      "route_sha256": "d4134095d7cdafaad5d6184b4665de20a46e657615ce930cbc669a923eb8f11d"
+      "route_sha256": "3f6fefa6f20bc7a3b092cc2fa5890515b7ee9ff61e8ef386cdeea746ae78db8c"
     },
     "session.handoff": {
       "stages": [
@@ -3499,10 +3624,10 @@
           "why": "Stage the owner change inside the existing transaction. The final two steps are its post-commit callback, not another movement.",
           "guard": "Rollback must release the reservation without publishing. A successful commit advances topology exactly once, even after restart.",
           "refs": [
-            "crates/connect-store/src/transitions/native_handoffs.rs:675",
+            "crates/connect-store/src/transitions/native_handoffs.rs:665",
             "crates/connect-store/src/runtime_membership/topology.rs:443",
             "crates/connect-service/src/session_runtime/membership_journal/topology.rs:337",
-            "crates/connect-store/src/transitions/native_handoffs.rs:684",
+            "crates/connect-store/src/transitions/native_handoffs.rs:674",
             "crates/connect-session-runtime/src/directory/membership.rs:236"
           ]
         },
@@ -3513,8 +3638,8 @@
           "guard": "Check zero and multiple recipients, preserve exact epochs and sequence ordering under competing writers. The two-write limit here covers the append alone.",
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
-            "crates/connect-durable/src/session_journal.rs:944",
-            "crates/connect-durable/src/session_journal.rs:1010"
+            "crates/connect-durable/src/session_journal.rs:1064",
+            "crates/connect-durable/src/session_journal.rs:1131"
           ]
         },
         {
@@ -3526,7 +3651,7 @@
             "crates/connect-store/src/events/session_journal.rs:19",
             "crates/connect-store/src/events/session_journal.rs:57",
             "crates/connect-store/src/transitions/rows.rs:722",
-            "crates/connect-store/src/transitions/native_handoffs.rs:767"
+            "crates/connect-store/src/transitions/native_handoffs.rs:757"
           ]
         },
         {
@@ -3542,7 +3667,7 @@
           ]
         }
       ],
-      "route_sha256": "08bdc115159868a417622ea9273b300f2f4af0697841cf0df21b11559166cb62"
+      "route_sha256": "8653d7f5a918828001d784782a31a636f71bbba1962b8282034756f87aacd80f"
     },
     "session.update": {
       "stages": [
@@ -3687,8 +3812,8 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:226",
             "crates/connect-service/src/session_runtime/membership_journal/projection/receipts.rs:248",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:221"
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:175",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:225"
           ]
         },
         {
@@ -3697,11 +3822,15 @@
           "why": "Stage one normalized intent against a private roster. Resolve an exact authorized replay before emitting a fact. Recover a cold slot only when needed.",
           "guard": "The same intent returns the saved result under current access. Changed intent conflicts. Test a replay after the recent-original window fills.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:717",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:777",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:482",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:774",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:845",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:891",
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:629",
+            "crates/connect-service/src/canonical_sessions.rs:888",
+            "crates/connect-service/src/canonical_sessions.rs:976",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
           ]
         },
         {
@@ -3722,9 +3851,9 @@
           "why": "The return from staging encodes the immutable fact. The next stage builds a prospective public view. These have different audiences and lifetimes.",
           "guard": "A failed proposal must roll back the stamp without exposing a view or a private operation ID to history readers.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:822",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:826"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:900",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:904"
           ]
         },
         {
@@ -3733,9 +3862,9 @@
           "why": "Check the applied policy witness only on parameter branches. Keep it distinct from the earlier preparation decision.",
           "guard": "A policy proposal without matching operation and Session custody cannot be published as applied. It proves no physical codec outcome.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:315",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:335",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:343"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:317",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:337",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:345"
           ]
         },
         {
@@ -3758,8 +3887,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:753",
-            "crates/connect-durable/src/session_journal.rs:1004"
+            "crates/connect-durable/src/session_journal.rs:873",
+            "crates/connect-durable/src/session_journal.rs:1125"
           ]
         },
         {
@@ -3768,8 +3897,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:1008",
-            "crates/connect-durable/src/session_journal.rs:1021"
+            "crates/connect-durable/src/session_journal.rs:1129",
+            "crates/connect-durable/src/session_journal.rs:1142"
           ]
         },
         {
@@ -3778,12 +3907,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:363",
             "crates/connect-durable/src/worker_commit.rs:299",
             "crates/connect-durable/src/worker_commit.rs:410",
             "crates/connect-durable/src/worker_commit.rs:261",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:226",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:112",
             "crates/connect-durable/src/worker_commit.rs:314"
           ]
@@ -3807,9 +3936,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:671",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:673",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:683",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -3864,7 +3993,7 @@
           ]
         }
       ],
-      "route_sha256": "2b42d7d59c00d0be4dac746aa18950e1a6c80432a54b752101ea6a0374da2855"
+      "route_sha256": "db0db40123bb79ba9e7787e9cbbd4e2b28fb9e3226c309bc78b6f7311fa1de95"
     },
     "session.end": {
       "stages": [
@@ -4019,8 +4148,8 @@
           "guard": "Keep issuer and recipient checks in allows, proposal scope validation and the owner’s revision and replay checks.",
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:77",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:171",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:205"
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:175",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:209"
           ]
         },
         {
@@ -4029,8 +4158,8 @@
           "why": "The detached task owns the end command after the caller disconnects. Only the response waiter has a request timeout.",
           "guard": "Cancel the waiter during a blocked release. The owner must finish or remain fenced without initiating another teardown.",
           "refs": [
-            "crates/connect-service/src/canonical_sessions.rs:980",
-            "crates/connect-service/src/canonical_sessions.rs:983"
+            "crates/connect-service/src/canonical_sessions.rs:1000",
+            "crates/connect-service/src/canonical_sessions.rs:1003"
           ]
         },
         {
@@ -4039,11 +4168,15 @@
           "why": "Stage one normalized intent against a private roster. Resolve an exact authorized replay before emitting a fact. Recover a cold slot only when needed.",
           "guard": "The same intent returns the saved result under current access. Changed intent conflicts. Test a replay after the recent-original window fills.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:480",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:717",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:777",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:813",
-            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:611"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:482",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:774",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:845",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:891",
+            "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:629",
+            "crates/connect-service/src/canonical_sessions.rs:888",
+            "crates/connect-service/src/canonical_sessions.rs:976",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:504",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
           ]
         },
         {
@@ -4063,9 +4196,9 @@
           "why": "The return from staging encodes the immutable fact. The next stage builds a prospective public view. These have different audiences and lifetimes.",
           "guard": "A failed proposal must roll back the stamp without exposing a view or a private operation ID to history readers.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal.rs:822",
-            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:194",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:826"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:900",
+            "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:198",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:904"
           ]
         },
         {
@@ -4100,8 +4233,8 @@
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:169",
             "crates/connect-durable/src/worker_receipt.rs:68",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:203",
-            "crates/connect-durable/src/session_journal.rs:753",
-            "crates/connect-durable/src/session_journal.rs:1004"
+            "crates/connect-durable/src/session_journal.rs:873",
+            "crates/connect-durable/src/session_journal.rs:1125"
           ]
         },
         {
@@ -4110,8 +4243,8 @@
           "why": "Batch addressed deliveries only when the fact has recipients. Never run a separate insert for each recipient.",
           "guard": "A fact without recipients costs one data write. With recipients it costs two and an invalid recipient rolls back both.",
           "refs": [
-            "crates/connect-durable/src/session_journal.rs:1008",
-            "crates/connect-durable/src/session_journal.rs:1021"
+            "crates/connect-durable/src/session_journal.rs:1129",
+            "crates/connect-durable/src/session_journal.rs:1142"
           ]
         },
         {
@@ -4120,12 +4253,12 @@
           "why": "Reserve the proposal and check the retained witness once after grouped jobs. Report success after COMMIT. A failed guard rolls back the group and an unknown result requires resolution.",
           "guard": "Revoke before the gate or fail the outer commit and confirm that no success is published. Also exercise revocation while a grouped commit is pending.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:208",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:220",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:363",
             "crates/connect-durable/src/worker_commit.rs:299",
             "crates/connect-durable/src/worker_commit.rs:410",
             "crates/connect-durable/src/worker_commit.rs:261",
-            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:214",
+            "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:226",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:112",
             "crates/connect-durable/src/worker_commit.rs:314"
           ]
@@ -4149,9 +4282,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:671",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:673",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:683",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -4194,7 +4327,7 @@
           ]
         }
       ],
-      "route_sha256": "50b278d8c80770407e8442d572a8d3bfddc7d799c84f07e05fa47aa8ddf55374"
+      "route_sha256": "c36cf5ae6150b04282c3e3e4bea920b5063fe931e8e664453951fb0493a798ee"
     },
     "connection.offer": {
       "stages": [
@@ -4300,7 +4433,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:885"
+            "crates/connect-durable/src/session_journal.rs:1005"
           ]
         },
         {
@@ -4326,7 +4459,7 @@
           ]
         }
       ],
-      "route_sha256": "dcb33010526cc288f8c7465bbced4d474db282d6f2a23d263858e43028af3014"
+      "route_sha256": "b96b1ed2e62b542585f0113fd8879f8c8b1871d974b1f97a832df738eab9a9ff"
     },
     "connection.update": {
       "stages": [
@@ -4454,7 +4587,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:885"
+            "crates/connect-durable/src/session_journal.rs:1005"
           ]
         },
         {
@@ -4479,7 +4612,7 @@
           ]
         }
       ],
-      "route_sha256": "b7783538a96332ec3b7e03eb05973c546817f3d0118e5c3b6af63c1ad961734c"
+      "route_sha256": "ecfbf8e8d8bdd8e65f3fdeadd1b43c80aaf36aa4810841c770d3f878f8169aaf"
     },
     "connection.replace": {
       "stages": [
@@ -4574,8 +4707,8 @@
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:43",
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:48",
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:56",
-            "crates/connect-service/src/session_runtime/replace_adapter.rs:300",
-            "crates/connect-service/src/session_runtime/replace_adapter.rs:309",
+            "crates/connect-service/src/session_runtime/replace_adapter.rs:307",
+            "crates/connect-service/src/session_runtime/replace_adapter.rs:316",
             "crates/connect-service/src/session_runtime/replace_adapter.rs:10",
             "crates/connect-durable/src/external_effects.rs:114"
           ]
@@ -4586,10 +4719,10 @@
           "why": "The native completion job returns a sealed observation to the original owner. This is a callback after the cut, not a second dispatch.",
           "guard": "A stale observation cannot advance a newer attempt. Withhold success if publication is uncertain or successor installation fails.",
           "refs": [
-            "crates/connect-service/src/canonical_media/owner_execution.rs:118",
-            "crates/connect-service/src/canonical_media/owner_execution.rs:73",
-            "crates/connect-service/src/canonical_media/owner_execution.rs:82",
-            "crates/connect-service/src/session_runtime/replace/operations.rs:339",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:140",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:77",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:91",
+            "crates/connect-service/src/session_runtime/replace/operations.rs:368",
             "crates/connect-session-runtime/src/session/cut.rs:187"
           ]
         },
@@ -4613,7 +4746,7 @@
           "guard": "Deduplicate existing event IDs and preserve ordering. A failed append must roll back the result and effect settlement.",
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
-            "crates/connect-durable/src/session_journal.rs:885",
+            "crates/connect-durable/src/session_journal.rs:1005",
             "crates/connect-store/src/events/movement_inbox.rs:7"
           ]
         },
@@ -4640,7 +4773,7 @@
           ]
         }
       ],
-      "route_sha256": "0b722fad12304cb2aeca626ede4cabd71725b4da3432250488fa2231bef57f64"
+      "route_sha256": "0ab6a83adfcc27867c8534d6b0228bdf858e94883bc5bb3496d90f561e8c3c6b"
     },
     "connection.end": {
       "stages": [
@@ -4768,7 +4901,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:885"
+            "crates/connect-durable/src/session_journal.rs:1005"
           ]
         },
         {
@@ -4793,7 +4926,7 @@
           ]
         }
       ],
-      "route_sha256": "4c8e51aebaf9597c711a931be29b1bac2dbc9503a90d21236a70179fd0d87d42"
+      "route_sha256": "b3b373119c4bcbd67e221a03e580972164292838c34a6dac3636d179ca53bf3b"
     },
     "stream.subscribe": {
       "stages": [
@@ -4942,7 +5075,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:885"
+            "crates/connect-durable/src/session_journal.rs:1005"
           ]
         },
         {
@@ -4966,7 +5099,7 @@
           ]
         }
       ],
-      "route_sha256": "8c5cb8abaf5ba0522a63d076e87fa9ed404da6e0e0002279fc375dbc1e079924"
+      "route_sha256": "66022e98643a5bc62e265ee7464e8e084013b0a81a62b63fe427680dce1b40ee"
     },
     "stream.unsubscribe": {
       "stages": [
@@ -5115,7 +5248,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:885"
+            "crates/connect-durable/src/session_journal.rs:1005"
           ]
         },
         {
@@ -5139,7 +5272,7 @@
           ]
         }
       ],
-      "route_sha256": "0c316590e53a696a516f5cfef381e0120e871d819871a7318d76cd2a3f4ca2b5"
+      "route_sha256": "1c2d9d1610b5c610cf12983a77e304638a402c9e0804a8f8b293abac334a6bc4"
     },
     "operation.status": {
       "stages": [
@@ -5425,13 +5558,13 @@
           "guard": "Keep one decision under its own ID, one original target link and no addressed delivery. A refusal cannot signal physical work.",
           "refs": [
             "crates/connect-service/src/session_runtime/replace/decisions.rs:514",
-            "crates/connect-durable/src/session_journal.rs:753",
-            "crates/connect-durable/src/session_journal.rs:806",
-            "crates/connect-durable/src/session_journal.rs:1004"
+            "crates/connect-durable/src/session_journal.rs:873",
+            "crates/connect-durable/src/session_journal.rs:926",
+            "crates/connect-durable/src/session_journal.rs:1125"
           ]
         }
       ],
-      "route_sha256": "72a8fd9e9e96f1e6eba213d7d9bf1af57ccbcfe9484bfcc79afafbe38549f2ae"
+      "route_sha256": "d99a2d336d5a65b60012a64dc87a1e136b226df7225e8fbd2b9aac5883669316"
     },
     "operation.reconcile": {
       "stages": [
@@ -6134,8 +6267,8 @@
             "crates/connect-store/src/conversations.rs:206",
             "crates/connect-store/src/operations/mod.rs:31",
             "crates/connect-store/src/operations/mod.rs:69",
-            "crates/connect-store/src/operations/mod.rs:357",
-            "crates/connect-store/src/operations/mutations.rs:33",
+            "crates/connect-store/src/operations/mod.rs:358",
+            "crates/connect-store/src/operations/mutations.rs:32",
             "crates/connect-store/src/recipient_receipts.rs:60",
             "crates/connect-store/src/canonical_control.rs:50",
             "crates/connect-store/src/conversations.rs:46"
@@ -6173,7 +6306,7 @@
           ]
         }
       ],
-      "route_sha256": "f6201024e02b25015f56102c9662f452893ab2c43243d938d92aa2c7704d161a"
+      "route_sha256": "72607c2333d63864d4a467eba2a9f6526ba5c17a1404c8d000558ede84d123df"
     }
   }
 }

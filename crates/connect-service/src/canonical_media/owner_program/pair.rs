@@ -17,6 +17,16 @@ impl Drop for Pair {
 }
 
 impl Pair {
+    /// Both directions were staged from this one attempt and Session view.
+    /// The Session can withdraw it between resource capture and Core's cut.
+    pub(in crate::canonical_media) fn pending(&self) -> bool {
+        let [(_, target), (_, _)] = self.programs.as_slice() else {
+            return false;
+        };
+        let audio = &target.epoch.audio;
+        !self.publication.is_published() && audio.view.cut_pending(&audio.attempt)
+    }
+
     pub(in crate::canonical_media) fn stage(
         held: &Invocation,
         attempt: &CutAttempt,

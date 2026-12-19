@@ -61,22 +61,40 @@ fn failed_end_admission_write_leaves_the_exact_generation_claimed() {
     f.store
         .execute(&f.key.id, &sip_end(&f, "end", &leg))
         .unwrap();
-    let job = f.store.claim_sip_leg_job().unwrap().unwrap();
-    f.store.connection().unwrap().execute_batch(
-        "CREATE TRIGGER fail_end BEFORE UPDATE OF state ON media_end_intents WHEN NEW.state='dispatching' BEGIN SELECT RAISE(ABORT,'fixture'); END;",
-    ).unwrap();
+    let pending = f.store.pending_sip_end_for_test(&leg);
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_end BEFORE INSERT ON durable_journal_facts
+         WHEN NEW.subject_kind=50 AND NEW.mutation_id GLOB 'telephone_progress_sip_*'
+         BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+        )
+        .unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
-        f.store.sip_dispatch_allowed(&job).unwrap_err().code,
+        f.store.claim_sip_leg_job().unwrap_err().code,
         "storage-unavailable"
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    assert_eq!(f.store.pending_sip_end_for_test(&leg), pending);
     f.store
         .connection()
         .unwrap()
         .execute_batch("DROP TRIGGER fail_end")
         .unwrap();
-    assert!(f.store.sip_dispatch_allowed(&job).unwrap());
+    let job = crate::append_budget::measure(&f.store, "sip.end.claim-retry", (1, 0), || {
+        f.store.claim_sip_leg_job().unwrap().unwrap()
+    });
+    assert_eq!(job.action, crate::SipLegAction::End);
+    assert_eq!(job.leg.id, leg);
+    assert_eq!(job.end_intent_id, Some(pending.0));
+    assert!(crate::append_budget::measure(
+        &f.store,
+        "sip.end.wire-gate",
+        (0, 0),
+        || { f.store.sip_dispatch_allowed(&job).unwrap() }
+    ));
     let reopened = Store::open(f.store.path(), Limits::default()).unwrap();
     assert!(!reopened.sip_dispatch_allowed(&job).unwrap());
     reopened.recover_sip_legs().unwrap();

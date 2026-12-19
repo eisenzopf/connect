@@ -11,8 +11,8 @@ use rvoip_core::{
     ids::ConversationId,
     orchestrator::participant_control::{
         FinalControlGrant, ManagedAttemptBinding, ManagedCutAttempt, ManagedCutPostPublication,
-        ManagedCutPublished, ParticipantReplacementLease, ParticipantReplacementScope,
-        PreparedManagedCut, ReplacementPhase,
+        ManagedCutPublished, ParticipantControlError, ParticipantReplacementLease,
+        ParticipantReplacementScope, PreparedManagedCut, ReplacementPhase,
     },
     staged_streams::{
         device_replacement::{AudioDeviceReplacementHandle, AudioDeviceReplacementOutcome},
@@ -31,6 +31,33 @@ pub(crate) enum Outcome {
     Unpublished,
     Uncertain,
     Moved(Box<Publication>),
+}
+
+// Only these pre-entry failures are safe to retry, and only following a
+// recorded release. A consumed Core token has its own explicit outcome.
+fn metadata_contended(error: &ParticipantControlError) -> bool {
+    matches!(
+        error,
+        ParticipantControlError::Media(
+            StreamControlError::MetadataBusy | StreamControlError::Backpressure
+        )
+    )
+}
+
+fn reason(error: &ParticipantControlError) -> &'static str {
+    match error {
+        ParticipantControlError::Authority => "authority",
+        ParticipantControlError::Cancelled => "cancelled",
+        ParticipantControlError::Deadline => "deadline",
+        ParticipantControlError::Media(StreamControlError::Authority) => "media-authority",
+        ParticipantControlError::Media(StreamControlError::NotReady) => "media-not-ready",
+        ParticipantControlError::Media(StreamControlError::MetadataBusy) => "metadata-busy",
+        ParticipantControlError::Media(StreamControlError::Backpressure) => "backpressure",
+        ParticipantControlError::Media(_) => "media",
+        ParticipantControlError::Core(_) => "core",
+        ParticipantControlError::Transition(_) => "transition",
+        ParticipantControlError::Unsupported => "unsupported",
+    }
 }
 
 fn resources(
@@ -113,8 +140,18 @@ impl Prepared {
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
-                Err(_) => return Err(Error::forbidden()),
+                Err(error) => {
+                    tracing::warn!(
+                        stage = "resources",
+                        reason = reason(&error.into()),
+                        "Replacement cut refused"
+                    );
+                    return Err(Error::forbidden());
+                }
             };
+            // Neither owner capture nor role verification consumes the Core
+            // token. A temporary refusal here used to end a ready move.
+            let mut entering = Some(token);
             let (result, refused) = metadata_release::recording(|| {
                 let scope = ParticipantReplacementScope {
                     conversation: &conversation,
@@ -124,12 +161,11 @@ impl Prepared {
                     phase: ReplacementPhase::Commit,
                     plan: Some(plan.media()),
                 };
-                let current = Current::capture(&held, binding, &bank, &pair.publication)
-                    .map_err(|_| Error::forbidden())?;
-                let authority = held.current(&scope).map_err(|_| Error::forbidden())?;
+                let current = Current::capture(&held, binding, &bank, &pair)?;
+                let authority = held.current(&scope)?;
                 started.lifecycle.begin_movement();
-                Ok::<_, Error>(runtime.core.try_commit_prepared_managed_cut(
-                    token,
+                Ok::<_, ParticipantControlError>(runtime.core.try_commit_prepared_managed_cut(
+                    entering.take().ok_or(ParticipantControlError::Authority)?,
                     FinalControlGrant::Replacement {
                         authority: &authority,
                         attempt: binding,
@@ -141,20 +177,48 @@ impl Prepared {
                 ))
             });
             drop(bank);
-            let (outcome, post) = match result? {
-                ManagedCutAttempt::StillUnpublished(same) => {
+            let (outcome, post) = match result {
+                Err(error) if metadata_contended(&error) => {
+                    token = entering.take().ok_or_else(Error::forbidden)?;
+                    drop(pair);
+                    root.wait_release(&cancel, refused).await?;
+                    continue;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        stage = "final-authority",
+                        reason = reason(&error),
+                        "Replacement cut refused"
+                    );
+                    return Err(Error::forbidden());
+                }
+                Ok(ManagedCutAttempt::StillUnpublished(same)) => {
                     token = same.into_prepared();
                     drop(pair);
                     root.wait_release(&cancel, refused).await?;
                     continue;
                 }
-                ManagedCutAttempt::Refused { post, .. } => (Outcome::Unpublished, post),
-                ManagedCutAttempt::EffectPossible { post, .. } => (Outcome::Uncertain, post),
-                ManagedCutAttempt::Published(ManagedCutPublished::Replacement {
+                Ok(ManagedCutAttempt::Refused { post, error }) => {
+                    tracing::warn!(
+                        stage = "core",
+                        reason = reason(&error),
+                        "Replacement cut refused"
+                    );
+                    (Outcome::Unpublished, post)
+                }
+                Ok(ManagedCutAttempt::EffectPossible { post, error }) => {
+                    tracing::warn!(
+                        stage = "core",
+                        reason = reason(&error),
+                        "Replacement cut uncertain"
+                    );
+                    (Outcome::Uncertain, post)
+                }
+                Ok(ManagedCutAttempt::Published(ManagedCutPublished::Replacement {
                     outcome,
                     handle,
                     post,
-                }) => (
+                })) => (
                     Outcome::Moved(Box::new(Publication {
                         pair,
                         observed: outcome,
@@ -162,7 +226,7 @@ impl Prepared {
                     })),
                     post,
                 ),
-                ManagedCutAttempt::Published(ManagedCutPublished::Handoff { post, .. }) => {
+                Ok(ManagedCutAttempt::Published(ManagedCutPublished::Handoff { post, .. })) => {
                     (Outcome::Uncertain, post)
                 }
             };
@@ -185,5 +249,29 @@ pub(super) async fn finish_post(
         .is_err()
     {
         runtime.retirement_failed.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_metadata_contention_can_keep_an_unconsumed_cut_token() {
+        for error in [
+            StreamControlError::MetadataBusy,
+            StreamControlError::Backpressure,
+        ] {
+            assert!(metadata_contended(&ParticipantControlError::Media(error)));
+        }
+        for error in [
+            ParticipantControlError::Authority,
+            ParticipantControlError::Deadline,
+            ParticipantControlError::Cancelled,
+            ParticipantControlError::Media(StreamControlError::Authority),
+            ParticipantControlError::Media(StreamControlError::NotReady),
+        ] {
+            assert!(!metadata_contended(&error));
+        }
     }
 }

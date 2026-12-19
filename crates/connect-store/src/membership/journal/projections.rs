@@ -19,6 +19,78 @@ pub(crate) fn register_bindings(
     // installation that loses its owner must fail closed instead.
     let offline = Weak::ptr_eq(installation, &Weak::new());
     let owner = installation.clone();
+    // Historical SQL adapters enumerate names only. A point lookup must
+    // never serialize metadata and grant history for other Conversations.
+    c.create_scalar_function(
+        "connect_openings_v1",
+        0,
+        FunctionFlags::SQLITE_UTF8,
+        move |_| {
+            if offline {
+                return Ok("[]".to_owned());
+            }
+            let owner = owner
+                .upgrade()
+                .filter(|o| o.current())
+                .ok_or_else(unavailable)?;
+            let Some(writer) = owner.session_writer.get() else {
+                return Ok("[]".to_owned());
+            };
+            crate::authority_facts::used_process_state();
+            let state = writer.grants.0.read().map_err(|_| unavailable())?;
+            let entries = state
+                .rooms
+                .iter()
+                .filter_map(|(cid, r)| r.parent.as_ref().filter(|p| p.journal).map(|_| cid))
+                .collect::<Vec<_>>();
+            serde_json::to_string(&entries).map_err(|_| unavailable())
+        },
+    )
+    .map_err(storage)?;
+    let owner = installation.clone();
+    c.create_scalar_function(
+        "connect_room_column_v1",
+        2,
+        FunctionFlags::SQLITE_UTF8,
+        move |ctx| {
+            use rusqlite::types::Value;
+            if offline {
+                return Ok(Value::Null);
+            }
+            let owner = owner
+                .upgrade()
+                .filter(|o| o.current())
+                .ok_or_else(unavailable)?;
+            let Some(writer) = owner.session_writer.get() else {
+                return Ok(Value::Null);
+            };
+            crate::authority_facts::used_process_state();
+            let state = writer.grants.0.read().map_err(|_| unavailable())?;
+            let id = ctx.get::<String>(0)?;
+            let Some(info) = state.rooms.get(&id).and_then(|r| r.parent.as_ref()) else {
+                return Ok(Value::Null);
+            };
+            Ok(match ctx.get::<i64>(1)? {
+                1 => Value::Integer(info.key),
+                2 => Value::Text(info.tenant.clone()),
+                3 => Value::Text(info.policy.clone()),
+                4 => Value::Integer(info.created),
+                5 => info.idle.map_or(Value::Null, |n| Value::Integer(n as i64)),
+                6 => info.metadata.clone().map_or(Value::Null, Value::Text),
+                7 => info.creator.clone().map_or(Value::Null, Value::Text),
+                8 => Value::Integer(info.closed.into()),
+                9 => Value::Integer(info.revision as i64),
+                10 => info.closed_at.map_or(Value::Null, Value::Integer),
+                11 => info
+                    .reason_code
+                    .map_or(Value::Null, |n| Value::Integer(n as i64)),
+                12 => info.reason.clone().map_or(Value::Null, Value::Text),
+                _ => return Err(unavailable()),
+            })
+        },
+    )
+    .map_err(storage)?;
+    let owner = installation.clone();
     c.create_scalar_function(
         "connect_connection_parent_v161",
         3,

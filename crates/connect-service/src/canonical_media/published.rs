@@ -2,15 +2,18 @@
 //! enter the mutex. Publication happens before the writer releases its guard.
 //! A routing snapshot is never an authorization grant.
 use arc_swap::ArcSwap;
+use rvoip_core::staged_streams::metadata_release::{ReleaseGuard, ReleaseMutex};
 use std::ops::{Deref, DerefMut};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, LockResult, Mutex, MutexGuard, PoisonError, TryLockError, TryLockResult,
+    Arc, LockResult, PoisonError, TryLockError, TryLockResult,
 };
 
 pub(super) struct Published<T: Clone> {
     value: ArcSwap<T>,
-    writer: Mutex<T>,
+    // A contended Routes::prepare must arm the same release signal as Core's
+    // metadata guards. Only writers participate. Readers still use ArcSwap.
+    writer: ReleaseMutex<T>,
     poisoned: AtomicBool,
 }
 
@@ -24,7 +27,7 @@ impl<T: Clone> Published<T> {
     pub(super) fn new(value: T) -> Self {
         Self {
             value: ArcSwap::from_pointee(value.clone()),
-            writer: Mutex::new(value),
+            writer: ReleaseMutex::new(value),
             poisoned: AtomicBool::new(false),
         }
     }
@@ -40,7 +43,7 @@ impl<T: Clone> Published<T> {
         Ok(value)
     }
 
-    fn guard<'a>(&'a self, value: MutexGuard<'a, T>) -> Write<'a, T> {
+    fn guard<'a>(&'a self, value: ReleaseGuard<'a, T>) -> Write<'a, T> {
         Write {
             owner: self,
             value,
@@ -70,7 +73,7 @@ impl<T: Clone> Published<T> {
 
 pub(super) struct Write<'a, T: Clone> {
     owner: &'a Published<T>,
-    value: MutexGuard<'a, T>,
+    value: ReleaseGuard<'a, T>,
     // Taking the same writer lock for an identity check must not clone
     // the registry. Any mutable borrow still publishes on guard release.
     borrowed_mutably: bool,
@@ -101,6 +104,28 @@ impl<T: Clone> Drop for Write<'_, T> {
 mod tests {
     use super::*;
     use std::{collections::BTreeMap, sync::mpsc, thread};
+
+    #[tokio::test(start_paused = true)]
+    async fn contended_writer_releases_after_publication_even_before_wait_is_polled() {
+        use rvoip_core::staged_streams::metadata_release;
+        let registry = Published::new(7);
+        let mut writer = registry.lock().unwrap();
+        *writer = 8;
+        let (busy, refused) = metadata_release::recording(|| {
+            matches!(registry.try_lock(), Err(TryLockError::WouldBlock))
+        });
+        assert!(busy);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(*registry.snapshot().unwrap(), 7);
+        drop(writer);
+        tokio::time::timeout(std::time::Duration::from_secs(1), refused.released())
+            .await
+            .expect("the release must survive waiter registration");
+        assert_eq!(*registry.snapshot().unwrap(), 8);
+        let (retry, refused) = metadata_release::recording(|| registry.try_lock());
+        assert_eq!(*retry.unwrap(), 8);
+        assert!(refused.is_empty());
+    }
 
     #[test]
     fn readers_use_complete_published_map_while_writer_prepares_next_state() {

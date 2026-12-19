@@ -298,6 +298,16 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Private task events consume ordinary space and replay as addressed
+    /// occupancy. They cannot borrow a connection's terminal or retirement hold.
+    pub(crate) fn charge_task_events(&mut self, rows: u64) -> Result<()> {
+        if self.charges.retiring.is_some() || self.charges.finished != self.finished.len() {
+            return Err(Error::Conflict("unexpected transition in Session task"));
+        }
+        self.charge_append(usize::try_from(rows).map_err(|_| Error::Storage)?)?;
+        self.record_deliveries(rows)
+    }
+
     pub(crate) fn charge_append(&mut self, rows: usize) -> Result<()> {
         let Some(budget) = self.transition.and_then(|j| j.capacity.as_ref()) else {
             return Ok(());

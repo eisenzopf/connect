@@ -13,21 +13,17 @@ fn retained_binding_metadata_cannot_turn_a_deleted_grant_into_owner_authority() 
     m.f.store
         .bind_session_connection(&subject, &session.id, "native")
         .unwrap();
-    let c = m.f.store.connection().unwrap();
-    c.execute(
-        "DELETE FROM task_grants WHERE id=?1",
-        [task_grant_id(&subject).unwrap()],
-    )
-    .unwrap();
-    let metadata: Option<String> = c
-        .query_row(
-            "SELECT task_grant_id FROM session_bindings WHERE connection_id='native'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(metadata.is_none());
-    drop(c);
+    crate::tasks::grants::journal::index(&m.f.store.connection().unwrap())
+        .unwrap()
+        .forget_for_test(task_grant_id(&subject).unwrap());
+    // The live socket remains an observation. It cannot substitute for its grant.
+    assert_eq!(
+        m.f.store
+            .authorize_session_binding(&m.f.key.id, &session.id)
+            .unwrap()
+            .state,
+        "ready"
+    );
     assert!(m
         .f
         .store
@@ -43,5 +39,11 @@ fn retained_binding_metadata_cannot_turn_a_deleted_grant_into_owner_authority() 
         .store
         .authorize_session_binding(&m.f.key.id, &session.id)
         .is_ok());
-    m.f.store.unbind_session_connection("native").unwrap();
+    let after =
+        m.f.store
+            .unbind_session_connection("native")
+            .unwrap()
+            .unwrap();
+    assert_eq!(after.id, session.id);
+    assert_eq!(after.state, "accepted");
 }

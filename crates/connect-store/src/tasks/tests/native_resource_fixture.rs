@@ -3,6 +3,7 @@ use crate::{IssuedCredential, Scope};
 use connect_protocol::{tasks::*, Operation, Outcome, Session};
 
 pub(super) struct MediaFixture {
+    pub(super) _host: std::sync::Arc<crate::Store>,
     pub f: Fixture,
     pub peer: IssuedCredential,
     pub peer_id: String,
@@ -19,8 +20,11 @@ impl MediaFixture {
                 f.now + 3600,
             )
             .unwrap();
+        f.store.telephone_fixture().unwrap();
+        let host = f.store.task_media_host_for_test();
         let task = Self::create_task(&f, &peer_id, "media-task");
         Self {
+            _host: host,
             f,
             peer,
             peer_id,

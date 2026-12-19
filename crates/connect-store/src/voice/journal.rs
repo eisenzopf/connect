@@ -241,7 +241,8 @@ struct Rows {
     active: HashMap<String, usize>,
 }
 pub(crate) struct Index {
-    installation: String,
+    pub(crate) installation: String,
+    pub(crate) sip: Arc<crate::sip_legs::journal::Index>,
     rows: RwLock<Rows>,
     work: tokio::sync::Notify,
     discovery: tokio::sync::Notify,
@@ -273,7 +274,7 @@ impl Index {
         Ok(out)
     }
     pub(crate) fn busy(&self, cid: &str) -> Result<bool> {
-        Ok(self.read()?.active.get(cid).copied().unwrap_or(0) > 0)
+        Ok(self.read()?.active.get(cid).copied().unwrap_or(0) > 0 || self.sip.busy(cid)?)
     }
     pub(crate) fn provider(&self, id: &str) -> Result<Option<String>> {
         Ok(self.read()?.providers.get(id).cloned())
@@ -555,10 +556,11 @@ pub(crate) fn recover(
         })
         .map_err(err)?;
     let mut rows = Rows::default();
+    let sip = Arc::new(crate::sip_legs::journal::Index::default());
     let mut after = 0;
     // Provisioning may precede worker activation. Never infer the fate of an
     // ordinary in-flight call from an empty durable log.
-    let unresolved:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM main.voice_calls WHERE state NOT IN ('ended','failed','cancelled','forbidden'))",[],|r|r.get(0)).map_err(err)?;
+    let unresolved:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM main.voice_calls WHERE state NOT IN ('ended','failed','cancelled','forbidden')) OR EXISTS(SELECT 1 FROM main.sip_legs WHERE state NOT IN ('ended','failed','cancelled'))",[],|r|r.get(0)).map_err(err)?;
     if unresolved {
         return Err(Error::new(
             "conflict",
@@ -574,8 +576,12 @@ pub(crate) fn recover(
         for entry in entries {
             Store::check_telephone(&entry)?;
             let mut bytes = entry.fact.body.clone();
-            let d: Decision =
-                serde_json::from_slice(vault.open_provider(&mut bytes)?).map_err(err)?;
+            let plaintext = vault.open_provider(&mut bytes)?;
+            if sip.recover(&entry, plaintext, &installation, originals)? {
+                after = entry.seq;
+                continue;
+            }
+            let d: Decision = serde_json::from_slice(plaintext).map_err(err)?;
             if d.installation != installation || d.fact(entry.fact.body.clone())? != entry.fact {
                 return Err(Error::storage());
             }
@@ -591,6 +597,7 @@ pub(crate) fn recover(
     }
     Ok(Arc::new(Index {
         installation,
+        sip,
         rows: RwLock::new(rows),
         work: Default::default(),
         retired: Default::default(),

@@ -1,0 +1,347 @@
+#![allow(clippy::unwrap_used)]
+use super::*;
+use crate::{append_budget::measure, Scope};
+use connect_protocol::{conversations::CreateRequest, Limits, Operation, Outcome};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    store: Store,
+    caller: String,
+    peer: String,
+    cid: String,
+    dial: Operation,
+}
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::initialize(&dir.path().join("sip.sqlite3"), Limits::default()).unwrap();
+        store.telephone_fixture().unwrap();
+        crate::identity::test_installation(store.path());
+        let create = |name| {
+            let identity = store.create_identity(name).unwrap().id;
+            let key = store
+                .issue(&identity, Scope::operator(), crate::now() + 1200)
+                .unwrap()
+                .id;
+            (identity, key)
+        };
+        let (_, caller) = create("caller");
+        let (peer_id, peer) = create("peer");
+        let Outcome::Conversation(room) = store
+            .execute(
+                &caller,
+                &Operation::Create {
+                    request_id: "room".into(),
+                    request: CreateRequest::persistent(vec![peer_id.clone()]),
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        store
+            .sip_session_fixture(&caller, &peer_id, &room.id, "accepted", false)
+            .unwrap();
+        let dial = Operation::SipDial {
+            request_id: "dial".into(),
+            conversation_id: room.id.clone(),
+            session_id: "accepted".into(),
+            destination: "sip:private-name@127.0.0.1:5099".into(),
+        };
+        Self {
+            _dir: dir,
+            store,
+            caller,
+            peer,
+            cid: room.id,
+            dial,
+        }
+    }
+    fn invoke(&self) -> SipLeg {
+        let Outcome::SipLeg(leg) = self.store.execute(&self.caller, &self.dial).unwrap() else {
+            panic!()
+        };
+        leg
+    }
+    fn end(&self, id: &str, request: &str) -> Operation {
+        Operation::SipEnd {
+            request_id: request.into(),
+            conversation_id: self.cid.clone(),
+            sip_leg_id: id.into(),
+        }
+    }
+    fn status(&self, id: &str) -> SipLeg {
+        let Outcome::SipLeg(leg) = self
+            .store
+            .execute(
+                &self.caller,
+                &Operation::SipStatus {
+                    conversation_id: self.cid.clone(),
+                    sip_leg_id: id.to_owned(),
+                },
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        leg
+    }
+}
+#[test]
+fn mounted_sip_append_budget_and_exact_end_generation() {
+    let f = Fixture::new();
+    let s = &f.store;
+    let leg = measure(s, "sip.dial", (1, 0), || f.invoke());
+    assert_eq!(measure(s, "sip.dial.replay", (0, 0), || f.invoke()), leg);
+    assert_eq!(measure(s, "sip.status", (0, 0), || f.status(&leg.id)), leg);
+    let start = measure(s, "sip.claim.start", (1, 0), || {
+        s.claim_sip_leg_job().unwrap().unwrap()
+    });
+    let mut crossed = start.clone();
+    crossed.credential_id = f.peer.clone();
+    assert!(s.prepare_sip_leg(&crossed, "crossed").is_err());
+    assert!(!s.sip_dispatch_allowed(&crossed).unwrap());
+    measure(s, "sip.prepare", (0, 0), || {
+        s.prepare_sip_leg(&start, "wire").unwrap()
+    });
+    assert!(measure(s, "sip.dispatch", (0, 0), || s
+        .sip_dispatch_allowed(&start)
+        .unwrap()));
+    assert!(!s.sip_dispatch_allowed(&start).unwrap());
+    measure(s, "sip.active", (1, 0), || {
+        s.finish_sip_leg_job(&start, "active", None).unwrap()
+    });
+    let first = f.end(&leg.id, "end-first");
+    let end = measure(s, "sip.end", (1, 0), || {
+        s.execute(&f.caller, &first).unwrap()
+    });
+    assert_eq!(
+        measure(s, "sip.end.replay", (0, 0), || s
+            .execute(&f.caller, &first)
+            .unwrap()),
+        end
+    );
+    let previous = s.claim_sip_leg_job().unwrap().unwrap();
+    s.execute(&f.peer, &f.end(&leg.id, "end-second")).unwrap();
+    assert!(!s.sip_dispatch_allowed(&previous).unwrap());
+    let current = measure(s, "sip.claim.end", (1, 0), || {
+        s.claim_sip_leg_job().unwrap().unwrap()
+    });
+    assert_ne!(previous.end_intent_id, current.end_intent_id);
+    assert_eq!(current.credential_id, f.peer);
+    assert!(measure(s, "sip.bye", (0, 0), || s
+        .sip_dispatch_allowed(&current)
+        .unwrap()));
+    assert!(!s.sip_dispatch_allowed(&current).unwrap());
+    assert_eq!(
+        s.execute(&f.caller, &f.end(&leg.id, "end-third"))
+            .unwrap_err()
+            .code,
+        "provider-uncertain"
+    );
+    measure(s, "sip.ended", (1, 0), || {
+        s.finish_sip_leg_job(&current, "ended", Some("local-hangup"))
+            .unwrap()
+    });
+    measure(s, "sip.late", (0, 0), || {
+        s.finish_sip_connection("wire", true, "late").unwrap()
+    });
+    assert_eq!(f.status(&leg.id).state, "ended");
+    assert_eq!(f.invoke(), leg);
+    let c = s.connection().unwrap();
+    let writes: i64 = c.query_row("SELECT (SELECT count(*) FROM main.sip_legs)
+        + (SELECT count(*) FROM main.resource_audiences WHERE kind='sip_leg')
+        + (SELECT count(*) FROM main.audience_resources WHERE kind='sip_leg')
+        + (SELECT count(*) FROM main.operations WHERE operation_id IN ('dial','end-first','end-second','end-third'))
+        + (SELECT count(*) FROM main.operation_control_receipts)
+        + (SELECT count(*) FROM main.media_end_intents)
+        + (SELECT count(*) FROM main.media_start_admissions)",[],|r|r.get(0)).unwrap();
+    assert_eq!(writes, 0);
+    assert!(!c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM durable_journal_facts WHERE instr(body,'private-name')>0)",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+}
+
+#[test]
+fn mounted_sip_restart_preserves_original_without_reauthorizing_a_claim() {
+    let mut f = Fixture::new();
+    let original = f.invoke();
+    let job = f.store.claim_sip_leg_job().unwrap().unwrap();
+    f.store.prepare_sip_leg(&job, "temporary").unwrap();
+    assert!(f.store.sip_dispatch_allowed(&job).unwrap());
+    let db = f.store.path().to_owned();
+    drop(f.store);
+    f.store = Store::open(&db, Limits::default()).unwrap();
+    f.store.telephone_fixture().unwrap();
+    assert!(!f.store.sip_dispatch_allowed(&job).unwrap());
+    assert!(f.store.claim_sip_leg_job().unwrap().is_none());
+    assert_eq!(
+        measure(&f.store, "sip.restart", (1, 0), || f
+            .store
+            .recover_sip_legs()
+            .unwrap()),
+        1
+    );
+    assert_eq!(f.status(&original.id).state, "uncertain");
+    assert_eq!(f.invoke(), original);
+    assert_eq!(f.store.recover_sip_legs().unwrap(), 0);
+    assert!(f.store.claim_sip_leg_job().unwrap().is_none());
+}
+
+#[test]
+fn mounted_sip_failed_append_cannot_publish_work_and_tampering_stops_replay() {
+    let f = Fixture::new();
+    let db = f.store.path().to_owned();
+    {
+        let c = f.store.connection().unwrap();
+        c.execute_batch(
+            "CREATE TEMP TRIGGER fail_sip BEFORE INSERT ON main.durable_journal_facts
+            WHEN NEW.subject_kind=50 BEGIN SELECT RAISE(ABORT,'fixture'); END",
+        )
+        .unwrap();
+    }
+    assert!(f.store.execute(&f.caller, &f.dial).is_err());
+    assert!(f.store.claim_sip_leg_job().unwrap().is_none());
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER temp.fail_sip")
+        .unwrap();
+    f.invoke();
+    drop(f.store);
+    let c = Connection::open(&db).unwrap();
+    assert_eq!(
+        c.execute(
+            "UPDATE durable_journal_facts SET body=zeroblob(length(body)) WHERE subject_kind=50",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    drop(c);
+    if let Ok(store) = Store::open(&db, Limits::default()) {
+        assert!(store.telephone_fixture().is_err());
+    }
+}
+
+#[test]
+fn mounted_sip_cancellation_is_sticky_and_specific_to_one_start_claim() {
+    let mut f = Fixture::new();
+    let first = f.invoke();
+    let first_job = f.store.claim_sip_leg_job().unwrap().unwrap();
+    f.store.prepare_sip_leg(&first_job, "first-wire").unwrap();
+    assert!(f.store.sip_dispatch_allowed(&first_job).unwrap());
+    let index = f.store.telephone().unwrap().sip.clone();
+    let token = |id: &str| {
+        index
+            .read()
+            .unwrap()
+            .originating
+            .get(id)
+            .map(|a| a.cancelled.clone())
+    };
+    let first_cancel = token(&first.id).unwrap();
+
+    // Use the very same Conversation, Session, destination and issuer.
+    let Operation::SipDial { request_id, .. } = &mut f.dial else {
+        panic!()
+    };
+    *request_id = "second-dial".into();
+    let second = f.invoke();
+    let second_job = f.store.claim_sip_leg_job().unwrap().unwrap();
+    f.store.prepare_sip_leg(&second_job, "second-wire").unwrap();
+    assert!(f.store.sip_dispatch_allowed(&second_job).unwrap());
+    let second_cancel = token(&second.id).unwrap();
+    assert!(!first_cancel.is_cancelled());
+    f.store
+        .execute(&f.caller, &f.end(&second.id, "second-end"))
+        .unwrap();
+    assert!(second_cancel.is_cancelled());
+    assert!(token(&second.id).is_none());
+    assert!(!first_cancel.is_cancelled());
+    f.store
+        .finish_sip_leg_job(&second_job, "cancelled", None)
+        .unwrap();
+    assert!(!first_cancel.is_cancelled());
+    f.store
+        .execute(&f.caller, &f.end(&first.id, "first-end"))
+        .unwrap();
+    assert!(first_cancel.is_cancelled());
+    assert!(token(&first.id).is_none());
+}
+
+#[test]
+fn mounted_sip_late_authoritative_end_resolves_uncertain_start_even_after_restart() {
+    for (restart, failed) in [(false, false), (true, false), (true, true)] {
+        let mut f = Fixture::new();
+        let leg = f.invoke();
+        let start = f.store.claim_sip_leg_job().unwrap().unwrap();
+        f.store.prepare_sip_leg(&start, "uncertain-wire").unwrap();
+        assert!(f.store.sip_dispatch_allowed(&start).unwrap());
+        f.store
+            .execute(&f.caller, &f.end(&leg.id, "request-end"))
+            .unwrap();
+        measure(&f.store, "sip.cleanup.uncertain", (1, 0), || {
+            f.store
+                .finish_sip_leg_job(&start, "uncertain", Some("cleanup-failed"))
+                .unwrap()
+        });
+        if restart {
+            let db = f.store.path().to_owned();
+            drop(f.store);
+            f.store = Store::open(&db, Limits::default()).unwrap();
+            f.store.telephone_fixture().unwrap();
+            assert_eq!(f.store.recover_sip_legs().unwrap(), 0);
+        }
+        let uncertain = f.status(&leg.id);
+        assert_eq!(uncertain.state, "uncertain");
+        assert_eq!(uncertain.connection_id.as_deref(), Some("uncertain-wire"));
+        assert!(!f.store.sip_dispatch_allowed(&start).unwrap());
+        assert!(f.store.claim_sip_leg_job().unwrap().is_none());
+        measure(&f.store, "sip.cleanup.non_authoritative", (0, 0), || {
+            f.store
+                .finish_sip_connection("other-wire", failed, "crossed")
+                .unwrap();
+            f.store
+                .observe_sip_connection_end(
+                    "uncertain-wire",
+                    SipConnectionEnd::Cancelled,
+                    "cleanup",
+                )
+                .unwrap();
+        });
+        assert_eq!(f.status(&leg.id), uncertain);
+        measure(&f.store, "sip.cleanup.observed", (1, 0), || {
+            f.store
+                .finish_sip_connection("uncertain-wire", failed, "remote-end")
+                .unwrap()
+        });
+        let terminal = f.status(&leg.id);
+        assert_eq!(terminal.state, if failed { "failed" } else { "ended" });
+        assert_eq!(terminal.ended_reason.as_deref(), Some("remote-end"));
+        measure(&f.store, "sip.cleanup.late", (0, 0), || {
+            f.store
+                .finish_sip_connection("uncertain-wire", !failed, "duplicate")
+                .unwrap()
+        });
+        assert_eq!(f.status(&leg.id), terminal);
+    }
+}
+
+impl Store {
+    /// Snapshot the exact unclaimed end and its immutable predecessor for
+    /// rollback tests without projecting private identities through SQL.
+    pub(crate) fn pending_sip_end_for_test(&self, id: &str) -> (String, i64, [u8; 32]) {
+        let index = required(&self.connection().unwrap()).unwrap();
+        let rows = index.read().unwrap();
+        let row = rows.legs.get(id).unwrap();
+        assert!(row.ready() && row.leg.end_requested);
+        assert!(rows.pending.contains(&(row.order, id.to_owned())));
+        assert!(!rows.dispatched.contains_key(id));
+        (row.end.as_ref().unwrap().id.clone(), row.order, row.digest)
+    }
+}

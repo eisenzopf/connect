@@ -330,8 +330,14 @@ impl Writer {
                                     deadline: u64::MAX,
                                     pending: None,
                                 };
-                                let Stage::Append(_, stamp, mut regenerated, data, intent) =
-                                    turn.stage(scratch, admission.clone(), body.request, None)?
+                                let Stage::Append(_, stamp, mut regenerated, data, intent) = turn
+                                    .stage_bound(
+                                    scratch,
+                                    admission.clone(),
+                                    body.request,
+                                    None,
+                                    body.task_intent,
+                                )?
                                 else {
                                     return Err(Refusal::Conflict);
                                 };

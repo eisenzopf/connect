@@ -84,16 +84,14 @@ fn public_pending_sip_intent_and_replay_preserve_existing_session_read() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 0);
     let expected = crate::audience::session_runtime(&c)
         .unwrap()
         .memberships
         .original_epochs(&p.cid, &session.id)
         .unwrap();
-    let actual = c.prepare(
-        "SELECT participant_id,membership_epoch FROM resource_audiences WHERE kind='sip_leg' AND id=?1 ORDER BY participant_id,membership_epoch",
-    ).unwrap().query_map([&leg.id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,u64>(1)?)))
-        .unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+    let (_, actual, _) = crate::sip_legs::evidence(&c, &leg.id).unwrap();
+    assert_eq!(actual.len(), 2);
     assert_eq!(actual, expected);
     let legacy: i64 = c
         .query_row(
@@ -103,12 +101,15 @@ fn public_pending_sip_intent_and_replay_preserve_existing_session_read() {
         )
         .unwrap();
     assert_eq!(legacy, 0);
-    assert!(c
-        .execute(
+    assert_eq!(
+        c.execute(
             "DELETE FROM resource_audiences WHERE kind='sip_leg' AND id=?1",
             [&leg.id]
         )
-        .is_err());
+        .unwrap(),
+        0
+    );
+    assert_eq!(crate::sip_legs::evidence(&c, &leg.id).unwrap().1, expected);
 }
 
 #[test]
@@ -336,28 +337,9 @@ fn sip_dial_and_end_bind_the_journal_issuer_and_original_appearances() {
     );
     {
         let c = store.connection().unwrap();
-        let owner: (String, String) = c
-            .query_row(
-                "SELECT a.owner_id, l.credential_id FROM audience_resources a JOIN sip_legs l
-             ON l.id=a.id AND l.conversation_id=a.conversation_id
-             WHERE a.kind='sip_leg' AND a.id=?1 AND a.conversation_id=?2",
-                rusqlite::params![leg.id, room.id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap();
+        let (owner, actual, intent) = crate::sip_legs::evidence(&c, &leg.id).unwrap();
         assert_eq!(owner, (caller.clone(), caller_key.clone()));
-        let actual = c
-            .prepare(
-                "SELECT participant_id,membership_epoch FROM resource_audiences
-             WHERE kind='sip_leg' AND id=?1 ORDER BY participant_id,membership_epoch",
-            )
-            .unwrap()
-            .query_map([&leg.id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?))
-            })
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
+        assert!(intent.is_none());
         let original = crate::audience::session_runtime(&c)
             .unwrap()
             .memberships
@@ -384,12 +366,15 @@ fn sip_dial_and_end_bind_the_journal_issuer_and_original_appearances() {
         Outcome::SipLeg(ended)
     );
     let c = store.connection().unwrap();
-    let issuer: String = c.query_row(
-        "SELECT credential_id FROM media_end_intents
-         WHERE resource_id=?1 AND kind='sip_end' AND wire_request_id='end-journal' AND state='fulfilled'",
-        [&leg.id], |r| r.get(0),
-    ).unwrap();
-    assert_eq!(issuer, caller_key);
+    let intent = crate::sip_legs::evidence(&c, &leg.id).unwrap().2.unwrap();
+    assert_eq!(intent, (caller_key, "end-journal".to_owned()));
+    let legacy:i64 = c.query_row("SELECT (SELECT count(*) FROM main.sip_legs)
+        + (SELECT count(*) FROM main.media_end_intents)
+        + (SELECT count(*) FROM main.media_start_admissions)
+        + (SELECT count(*) FROM main.resource_audiences WHERE kind='sip_leg')
+        + (SELECT count(*) FROM main.audience_resources WHERE kind='sip_leg')
+        + (SELECT count(*) FROM main.operations WHERE operation_id IN ('dial-journal','end-journal'))",[],|r|r.get(0)).unwrap();
+    assert_eq!(legacy, 0);
     assert_eq!(
         c.query_row("SELECT count(*) FROM main.identities", [], |r| r
             .get::<_, i64>(0))

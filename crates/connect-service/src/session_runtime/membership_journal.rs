@@ -238,6 +238,8 @@ pub(crate) struct Admission {
 #[serde(deny_unknown_fields)]
 struct Body {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_intent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     end_witness: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     codec: Option<crate::canonical_session_codecs::aggregate::Plan>,
@@ -477,231 +479,285 @@ fn recipients(dir: &Directory, stamp: &MembershipStamp) -> Result<Vec<Delivery>,
 impl Writer {
     /// The precommit predicate is a single nonblocking comparison against the
     /// retained admission. The callback may only enqueue effects for this slot.
-    pub async fn execute(
+    pub fn execute(
         &self,
         admission: Admission,
         request: Request,
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl FnOnce(SlotRef, Decision) + Send + 'static,
-    ) -> Result<Outcome, Refusal> {
+    ) -> crate::back_reference::Work<'_, Result<Outcome, Refusal>> {
         self.execute_ordered(admission, request, current, move |slot, decision, _| {
             publish(slot, decision)
         })
-        .await
     }
 
-    pub(crate) async fn execute_ordered(
+    pub(crate) fn execute_ordered(
         &self,
         admission: Admission,
         request: Request,
         current: impl Fn() -> bool + Send + Sync + 'static,
         publish: impl FnOnce(SlotRef, Decision, i64) + Send + 'static,
-    ) -> Result<Outcome, Refusal> {
-        let deadline = admission.deadline;
-        let directory = admission.directory.clone();
-        let generation = directory.generation.load(MemoryOrder::Acquire);
-        if directory.withdrawing.load(MemoryOrder::Acquire) != 0
-            || directory.propagation_failed.load(MemoryOrder::Acquire)
-        {
-            return Err(Refusal::Unavailable);
-        }
-        // A second invitation decision must observe either the published
-        // revision or a rollback. Wait before taking the directory read guard
-        // so priority withdrawals never queue behind an invitation waiter.
-        let (invitation_turn, in_flight) = match self.views.invitation_turn(&admission, &request)? {
-            Some(turn) => {
-                let expires = self
-                    .clock
-                    .checked_add(std::time::Duration::from_millis(deadline))
-                    .ok_or(Refusal::Unavailable)?;
-                let turn = tokio::time::timeout_at(expires, turn.lock_owned())
-                    .await
-                    .map_err(|_| Refusal::Unavailable)?;
-                // The previous decision wakes a lifecycle writer before it
-                // releases this turn. Let that writer finish under the same
-                // absolute cutoff. A withdrawal invalidates the waiter even
-                // if its exclusive publication finishes before we resume.
-                let valid =
-                    || tick(self.clock) < deadline && directory.publication_current(generation);
-                if !valid() {
-                    return Err(Refusal::Unavailable);
-                }
-                let permit =
-                    tokio::time::timeout_at(expires, directory.receipts.clone().read_owned())
+    ) -> crate::back_reference::Work<'_, Result<Outcome, Refusal>> {
+        self.execute_with_task(admission, request, None, current, publish)
+    }
+
+    pub(crate) fn execute_with_task(
+        &self,
+        admission: Admission,
+        request: Request,
+        mut task: Option<Box<connect_store::RuntimeTaskSession>>,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+        publish: impl FnOnce(SlotRef, Decision, i64) + Send + 'static,
+    ) -> crate::back_reference::Work<'_, Result<Outcome, Refusal>> {
+        Box::pin(async move {
+            let deadline = admission.deadline;
+            let directory = admission.directory.clone();
+            let generation = directory.generation.load(MemoryOrder::Acquire);
+            if directory.withdrawing.load(MemoryOrder::Acquire) != 0
+                || directory.propagation_failed.load(MemoryOrder::Acquire)
+            {
+                return Err(Refusal::Unavailable);
+            }
+            // A second invitation decision must observe either the published
+            // revision or a rollback. Wait before taking the directory read guard
+            // so priority withdrawals never queue behind an invitation waiter.
+            let (invitation_turn, in_flight) = match self
+                .views
+                .invitation_turn(&admission, &request)?
+            {
+                Some(turn) => {
+                    let expires = self
+                        .clock
+                        .checked_add(std::time::Duration::from_millis(deadline))
+                        .ok_or(Refusal::Unavailable)?;
+                    let turn = tokio::time::timeout_at(expires, turn.lock_owned())
                         .await
                         .map_err(|_| Refusal::Unavailable)?;
-                if !valid() {
-                    return Err(Refusal::Unavailable);
-                }
-                (Some(turn), permit)
-            }
-            None => (
-                None,
-                directory
-                    .receipts
-                    .clone()
-                    .try_read_owned()
-                    .map_err(|_| Refusal::Unavailable)?,
-            ),
-        };
-        if admission.closing.is_none()
-            && self
-                .host
-                .closure(directory.conversation.as_str())
-                .map_err(|_| Refusal::Unavailable)?
-                .is_some()
-        {
-            return Err(Refusal::WrongState);
-        }
-        directory.live_actor(&admission, &request)?;
-        let address = SessionId::new(&request.session_id).map_err(|_| Refusal::InvalidRequest)?;
-        self.activate_if_cold(&admission, &address, generation)
-            .await?;
-        let retained = admission.clone();
-        let admitted = directory.clone();
-        let current = move || current() && admitted.publication_current(generation);
-        let stage = match self
-            .turn()
-            .stage(&self.runtime, admission, request, Some(self))
-        {
-            Ok(stage) => stage,
-            Err(error) => {
-                // A conflict can disclose a saved original or the outcome of
-                // a competing decision. A revoked admission may observe neither.
-                if error.code() == "conflict" && !current() {
-                    return Err(Refusal::Forbidden);
-                }
-                return Err(error);
-            }
-        };
-        match stage {
-            Stage::Replay(slot, revision) => {
-                self.host.retire_if_complete(slot);
-                if !current() {
-                    return Err(Refusal::Forbidden);
-                }
-                if tick(self.clock) >= deadline {
-                    return Err(Refusal::Unavailable);
-                }
-                Ok(Outcome::Replay { revision })
-            }
-            Stage::Append(slot, stamp, mut fact, body, intent) => {
-                let mut retained = retained;
-                if let Some((_, at, _)) = stamp.end_issue() {
-                    retained.occurred_ms = at;
-                }
-                let (proposal, aggregate) = self
-                    .views
-                    .stage(&retained, &body.request, &intent)
-                    .and_then(|proposal| {
-                        check_policy(&proposal, &body.request, &intent)?;
-                        let aggregate = body
-                            .codec
-                            .as_ref()
-                            .map(|plan| {
-                                if !plan.matches(&body.request, &body.issuer.identity, &fact) {
-                                    return Err(Refusal::WrongScope);
-                                }
-                                plan.admission().map_err(|_| Refusal::Unavailable)
-                            })
-                            .transpose()?;
-                        Ok((proposal, aggregate))
-                    })
-                    .inspect_err(|_| {
-                        let _ = self.runtime.finish_membership(
-                            &stamp,
-                            tick(self.clock),
-                            MembershipWrite::RolledBack,
-                        );
-                    })?;
-                let introduced = grants::introduced(intent.fact);
-                let views = self.views.clone();
-                let delivery = self.delivery.clone();
-                let host = self.host.clone();
-                let session_k = retained.session_k;
-                let held = grants::Grants::acquire(&directory, &address, &introduced).inspect_err(
-                    |_| {
-                        let _ = self.runtime.finish_membership(
-                            &stamp,
-                            tick(self.clock),
-                            MembershipWrite::RolledBack,
-                        );
-                    },
-                )?;
-                let mut issue_cost = Cost::default();
-                let current: Box<dyn Fn() -> bool + Send> =
-                    if host.installed() && matches!(body.request.action, Action::End { .. }) {
-                        let pin = Arc::new(current);
-                        fact.deliveries.sort_unstable_by_key(|d| d.recipient_k);
-                        issue_cost = host
-                            .join_end(
-                                slot,
-                                &stamp,
-                                &retained,
-                                &body.request,
-                                self.clock,
-                                &self.journal,
-                                &mut fact,
-                                pin.clone(),
-                            )
-                            .await
-                            .inspect_err(|_| {
-                                let _ = self.runtime.finish_membership(
-                                    &stamp,
-                                    tick(self.clock),
-                                    MembershipWrite::RolledBack,
-                                );
-                            })?;
-                        Box::new(move || pin())
-                    } else {
-                        Box::new(current)
-                    };
-                let occurred_ms = fact.occurred_ms;
-                let confirmed = stamp.clone();
-                receipt::submit(
-                    self,
-                    slot,
-                    stamp,
-                    fact,
-                    aggregate,
-                    current,
-                    move |slot, decision, seq| {
-                        // The receipt owns this turn even if its caller disconnects.
-                        let _invitation_turn = invitation_turn;
-                        held.committed(&decision.releases);
-                        let result = (|| {
-                            views.commit(proposal, seq, &confirmed)?;
-                            host.publish(&views, &directory, session_k)?;
-                            delivery.apply(&directory, &body, &decision, &views, occurred_ms)?;
-                            Ok(())
-                        })();
-                        if result.is_err() {
-                            directory
-                                .propagation_failed
-                                .store(true, MemoryOrder::Release);
-                        }
-                        drop(in_flight);
-                        drop(host.publication());
-                        if result.is_ok() {
-                            publish(slot, decision, seq);
-                        } else {
-                            host.dispatch(slot, decision);
-                        }
-                        if body.terminal && result.is_ok() {
-                            host.retire_if_complete(slot);
-                        }
-                        result
-                    },
-                )
-                .await
-                .map(|mut outcome| {
-                    if let Outcome::Applied { cost, .. } = &mut outcome {
-                        *cost = *cost + issue_cost;
+                    // The previous decision wakes a lifecycle writer before it
+                    // releases this turn. Let that writer finish under the same
+                    // absolute cutoff. A withdrawal invalidates the waiter even
+                    // if its exclusive publication finishes before we resume.
+                    let valid =
+                        || tick(self.clock) < deadline && directory.publication_current(generation);
+                    if !valid() {
+                        return Err(Refusal::Unavailable);
                     }
-                    outcome
-                })
+                    let permit =
+                        tokio::time::timeout_at(expires, directory.receipts.clone().read_owned())
+                            .await
+                            .map_err(|_| Refusal::Unavailable)?;
+                    if !valid() {
+                        return Err(Refusal::Unavailable);
+                    }
+                    (Some(turn), permit)
+                }
+                None => (
+                    None,
+                    directory
+                        .receipts
+                        .clone()
+                        .try_read_owned()
+                        .map_err(|_| Refusal::Unavailable)?,
+                ),
+            };
+            if admission.closing.is_none()
+                && self
+                    .host
+                    .closure(directory.conversation.as_str())
+                    .map_err(|_| Refusal::Unavailable)?
+                    .is_some()
+            {
+                return Err(Refusal::WrongState);
             }
-        }
+            directory.live_actor(&admission, &request)?;
+            let address =
+                SessionId::new(&request.session_id).map_err(|_| Refusal::InvalidRequest)?;
+            self.activate_if_cold(&admission, &address, generation)
+                .await?;
+            let retained = admission.clone();
+            let admitted = directory.clone();
+            let current = move || current() && admitted.publication_current(generation);
+            let stage = match self.turn().stage_bound(
+                &self.runtime,
+                admission,
+                request,
+                Some(self),
+                task.as_ref().map(|t| t.intent().to_owned()),
+            ) {
+                Ok(stage) => stage,
+                Err(error) => {
+                    // A conflict can disclose a saved original or the outcome of
+                    // a competing decision. A revoked admission may observe neither.
+                    if error.code() == "conflict" && !current() {
+                        return Err(Refusal::Forbidden);
+                    }
+                    if matches!(error.code(), "conflict" | "invalid-request") {
+                        if let Some(task) = task {
+                            task.refused().map_err(|_| Refusal::Forbidden)?;
+                        }
+                    }
+                    return Err(error);
+                }
+            };
+            match stage {
+                Stage::Replay(slot, revision) => {
+                    self.host.retire_if_complete(slot);
+                    // The Store already resolved exact task replays. A Session
+                    // original alone cannot supply missing task provenance.
+                    if task.is_some() {
+                        return Err(Refusal::Conflict);
+                    }
+                    if !current() {
+                        return Err(Refusal::Forbidden);
+                    }
+                    if tick(self.clock) >= deadline {
+                        return Err(Refusal::Unavailable);
+                    }
+                    Ok(Outcome::Replay { revision })
+                }
+                Stage::Append(slot, stamp, mut fact, body, intent) => {
+                    let mut retained = retained;
+                    if let Some((_, at, _)) = stamp.end_issue() {
+                        retained.occurred_ms = at;
+                    }
+                    let (proposal, aggregate) = self
+                        .views
+                        .stage(&retained, &body.request, &intent)
+                        .and_then(|proposal| {
+                            check_policy(&proposal, &body.request, &intent)?;
+                            let aggregate = body
+                                .codec
+                                .as_ref()
+                                .map(|plan| {
+                                    if !plan.matches(&body.request, &body.issuer.identity, &fact) {
+                                        return Err(Refusal::WrongScope);
+                                    }
+                                    plan.admission().map_err(|_| Refusal::Unavailable)
+                                })
+                                .transpose()?;
+                            Ok((proposal, aggregate))
+                        })
+                        .inspect_err(|_| {
+                            let _ = self.runtime.finish_membership(
+                                &stamp,
+                                tick(self.clock),
+                                MembershipWrite::RolledBack,
+                            );
+                        })?;
+                    let introduced = grants::introduced(intent.fact);
+                    let views = self.views.clone();
+                    let delivery = self.delivery.clone();
+                    let host = self.host.clone();
+                    let session_k = retained.session_k;
+                    let held = grants::Grants::acquire(&directory, &address, &introduced)
+                        .inspect_err(|_| {
+                            let _ = self.runtime.finish_membership(
+                                &stamp,
+                                tick(self.clock),
+                                MembershipWrite::RolledBack,
+                            );
+                        })?;
+                    let mut issue_cost = Cost::default();
+                    let current: Box<dyn Fn() -> bool + Send> =
+                        if host.installed() && matches!(body.request.action, Action::End { .. }) {
+                            let pin = Arc::new(current);
+                            fact.deliveries.sort_unstable_by_key(|d| d.recipient_k);
+                            issue_cost = host
+                                .join_end(
+                                    slot,
+                                    &stamp,
+                                    &retained,
+                                    &body.request,
+                                    self.clock,
+                                    &self.journal,
+                                    &mut fact,
+                                    pin.clone(),
+                                )
+                                .await
+                                .inspect_err(|_| {
+                                    let _ = self.runtime.finish_membership(
+                                        &stamp,
+                                        tick(self.clock),
+                                        MembershipWrite::RolledBack,
+                                    );
+                                })?;
+                            Box::new(move || pin())
+                        } else {
+                            Box::new(current)
+                        };
+                    let aggregate = if let Some(task) = &mut task {
+                        let staged = if aggregate.is_some() {
+                            Err(Refusal::WrongScope)
+                        } else {
+                            task.stage(&self.journal, &fact, proposal.session_view())
+                                .map_err(|_| Refusal::Unavailable)
+                        };
+                        Some(staged.inspect_err(|_| {
+                            let _ = self.runtime.finish_membership(
+                                &stamp,
+                                tick(self.clock),
+                                MembershipWrite::RolledBack,
+                            );
+                        })?)
+                    } else {
+                        aggregate
+                    };
+                    let occurred_ms = fact.occurred_ms;
+                    let confirmed = stamp.clone();
+                    receipt::submit(
+                        self,
+                        slot,
+                        stamp,
+                        fact,
+                        aggregate,
+                        current,
+                        move |slot, decision, seq| {
+                            // The receipt owns this turn even if its caller disconnects.
+                            let _invitation_turn = invitation_turn;
+                            held.committed(&decision.releases);
+                            let result = (|| {
+                                if let Some(task) = task {
+                                    task.publish(seq).map_err(|_| Refusal::Unavailable)?;
+                                }
+                                views.commit(proposal, seq, &confirmed)?;
+                                host.publish(&views, &directory, session_k)?;
+                                delivery.apply(
+                                    &directory,
+                                    &body,
+                                    &decision,
+                                    &views,
+                                    occurred_ms,
+                                )?;
+                                Ok(())
+                            })();
+                            if result.is_err() {
+                                directory
+                                    .propagation_failed
+                                    .store(true, MemoryOrder::Release);
+                            }
+                            drop(in_flight);
+                            drop(host.publication());
+                            if result.is_ok() {
+                                publish(slot, decision, seq);
+                            } else {
+                                host.dispatch(slot, decision);
+                            }
+                            if body.terminal && result.is_ok() {
+                                host.retire_if_complete(slot);
+                            }
+                            result
+                        },
+                    )
+                    .await
+                    .map(|mut outcome| {
+                        if let Outcome::Applied { cost, .. } = &mut outcome {
+                            *cost = *cost + issue_cost;
+                        }
+                        outcome
+                    })
+                }
+            }
+        })
     }
 
     fn turn(&self) -> Turn {
@@ -714,12 +770,24 @@ impl Writer {
 }
 
 impl Turn {
+    #[cfg(test)]
     fn stage(
+        &self,
+        runtime: &Runtime,
+        admission: Admission,
+        request: Request,
+        writer: Option<&Writer>,
+    ) -> Result<Stage, Refusal> {
+        self.stage_bound(runtime, admission, request, writer, None)
+    }
+
+    fn stage_bound(
         &self,
         runtime: &Runtime,
         admission: Admission,
         mut request: Request,
         writer: Option<&Writer>,
+        task_intent: Option<String>,
     ) -> Result<Stage, Refusal> {
         if tick(self.clock) >= admission.deadline {
             return Err(Refusal::Unavailable);
@@ -787,7 +855,17 @@ impl Turn {
             admission.session_k,
         ))
         .map_err(|_| Refusal::InvalidRequest)?;
-        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        // Keep ordinary digests stable. A public original cannot impersonate
+        // an authenticated task attempt even when its wire name is known.
+        let digest: [u8; 32] = match &task_intent {
+            Some(intent) => Sha256::new()
+                .chain_update(b"task-session/v1")
+                .chain_update(intent.as_bytes())
+                .chain_update(bytes)
+                .finalize()
+                .into(),
+            None => Sha256::digest(bytes).into(),
+        };
         let draft = MembershipRequest {
             actor: admission.actor.clone(),
             expected: request.expected_revision,
@@ -840,6 +918,7 @@ impl Turn {
                 shared.push(reader.clone());
             }
             let data = Box::new(Body {
+                task_intent,
                 end_witness: None,
                 codec: admission.codec.as_deref().cloned(),
                 shared,

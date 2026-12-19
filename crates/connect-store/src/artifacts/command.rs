@@ -159,6 +159,11 @@ impl<'s, 'c> Transaction<'s, 'c> {
         .then(|| self.store.reserve_application_receipt(&tx))
         .transpose()?;
         let debit = self.store.reserve_journal_deliveries(&tx, charge)?;
+        let opening = crate::membership::journal::opening_rule::admit(
+            &group,
+            owner.current() && now() < deadline,
+            receipt.is_some(),
+        )?;
         writer
             .append_application_group(&tx, &group)
             .map_err(|e| match e {
@@ -190,6 +195,9 @@ impl<'s, 'c> Transaction<'s, 'c> {
         };
         let pending = match pending {
             Some(Pending::Application { apply, .. }) => {
+                if let Some(opening) = opening {
+                    opening.commit(&group, seq)?;
+                }
                 apply(seq)?;
                 return bound.recall.committed(seq, &group);
             }
@@ -235,14 +243,35 @@ fn addresses(
     resources: &[String],
     identity: &str,
 ) -> Result<(i64, i64, String, Recipient, Vec<Recipient>)> {
-    let rows=crate::authority_facts::all(c,
+    let rows = if crate::membership::journal::index(c).is_some() {
+        let room = crate::membership::journal::room(c, cid)?;
+        let mut rows = Vec::with_capacity(resources.len());
+        for id in resources {
+            let member = crate::audience::member(c, id, cid, true)?;
+            let (tenant, key) = crate::identity::directory::keys(c, id, &room.tenant)?;
+            rows.push((
+                tenant,
+                room.key,
+                room.tenant.clone(),
+                Recipient {
+                    identity: id.clone(),
+                    key,
+                    participant: member.participant_id,
+                    epoch: member.membership_epoch,
+                },
+            ));
+        }
+        rows
+    } else {
+        crate::authority_facts::all(c,
         "SELECT i.durable_tenant_k,v.conversation_k,i.durable_principal_k,p.participant_id,p.membership_epoch,i.id,i.tenant_id
          FROM json_each(?2) r JOIN participants p ON p.conversation_id=?1 AND p.identity_id=r.value
          JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id
          JOIN conversations v ON v.id=p.conversation_id AND v.tenant_id=p.tenant_id
          WHERE p.active=1 AND i.revoked=0 ORDER BY r.key",
         params![cid,serde_json::to_string(resources).map_err(io)?],|r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(6)?,
-            Recipient{identity:r.get(5)?,key:r.get(2)?,participant:r.get(3)?,epoch:r.get(4)?})))?;
+            Recipient{identity:r.get(5)?,key:r.get(2)?,participant:r.get(3)?,epoch:r.get(4)?})))?
+    };
     if rows.len() != resources.len() {
         return Err(Error::forbidden());
     }

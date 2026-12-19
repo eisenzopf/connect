@@ -233,10 +233,10 @@ impl Routes {
         }
     }
     fn prepare(&self, program: Arc<Program>) -> ControlResult<()> {
-        let mut slots = self
-            .0
-            .try_lock()
-            .map_err(|_| StreamControlError::MetadataBusy)?;
+        let mut slots = self.0.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => StreamControlError::MetadataBusy,
+            std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
+        })?;
         if slots
             .prepared
             .as_ref()

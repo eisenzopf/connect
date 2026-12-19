@@ -131,6 +131,16 @@ impl RouteView {
             .and_then(|map| map.get(attempt).cloned())
     }
 
+    /// Final admission under Core's publication guards. A previously loaded
+    /// table can outlive a withdrawal. Check the live map without retaining
+    /// that snapshot, reacquiring the Session or allocating on this path.
+    pub fn cut_pending(&self, attempt: &CutAttempt) -> bool {
+        self.pending
+            .load()
+            .as_ref()
+            .is_some_and(|map| map.contains_key(attempt))
+    }
+
     pub fn admits(&self, source: &ConnectionId, receiver: &ConnectionId, track: &TrackId) -> bool {
         self.current.load().admits(source, receiver, track)
     }

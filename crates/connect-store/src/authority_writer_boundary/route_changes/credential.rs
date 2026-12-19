@@ -69,7 +69,7 @@ fn operation_loss(old: &str, new: &str) -> Option<&'static str> {
     classify(&old, &new)
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn changed_operations(old: &[String], new: &[String]) -> Option<&'static str> {
     classify(
         &old.iter().cloned().collect(),

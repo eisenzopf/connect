@@ -482,9 +482,16 @@ impl Session {
             .iter()
             .filter_map(|original| self.moves.get(original))
             .filter(|m| {
+                // A detached participant still owns its in-flight attempt for
+                // reconciliation. It can no longer enter a physical cut.
+                let incumbent = m.request.variant.incumbent();
+                let successor = m.request.variant.successor();
                 matches!(m.flow.phase(), MovePhase::CutInFlight { .. })
                     && m.deferred.is_empty()
-                    && self.connection_authorized(m.request.variant.successor())
+                    && !self.pending_detach.contains(incumbent)
+                    && !self.pending_detach.contains(successor)
+                    && self.connection_authorized(incumbent)
+                    && self.connection_authorized(successor)
             })
             .filter_map(|m| {
                 let plan = m.plan.as_ref()?;

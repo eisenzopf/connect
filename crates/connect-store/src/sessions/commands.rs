@@ -8,7 +8,7 @@ fn capabilities() -> serde_json::Value {
     serde_json::json!({"audio":["opus","g.711-mu","g.711-a"],"video":["vp8"],"data":["reliable-ordered"]})
 }
 
-fn translate(op: &Operation, identity: &str) -> Result<Request> {
+pub(crate) fn translate(op: &Operation, identity: &str) -> Result<Request> {
     let (cid, sid, action) = match op {
         Operation::SessionInvite {
             request_id,

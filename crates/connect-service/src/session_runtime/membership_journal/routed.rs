@@ -1,5 +1,5 @@
 //! Bridge authenticated transport adapters to the canonical Session host.
-//! No Store connection or authority fence crosses the asynchronous call.
+//! Task admissions retain their revocation pins. No SQLite handle crosses the call.
 use crate::canonical_runtime::Runtime;
 use connect_protocol::{session_control::Action, Error, Result};
 use std::sync::Arc;
@@ -7,6 +7,55 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 
 impl Runtime {
     pub(super) fn install_routed_adapter(self: &Arc<Self>) -> Result<()> {
+        let weak = Arc::downgrade(self);
+        let handle = Handle::current();
+        self.media
+            .store
+            .install_runtime_task_sessions(move |task| {
+                let runtime = weak
+                    .upgrade()
+                    .filter(|r| !r.stop.is_cancelled())
+                    .ok_or_else(Error::forbidden)?;
+                let run = || {
+                    handle.block_on(async move {
+                        runtime.activate_memberships().await?;
+                        let mut request = task.request().clone();
+                        if !matches!(request.action, Action::Invite { .. }) {
+                            request.expected_revision = Some(
+                                runtime
+                                    .membership_writer()?
+                                    .views
+                                    .session(&request.session_id)
+                                    .ok_or_else(Error::forbidden)?
+                                    .topology_revision,
+                            );
+                        }
+                        request.normalize()?;
+                        let proof = task.admission().clone();
+                        runtime
+                            .run_admitted_member_command(
+                                proof,
+                                request,
+                                false,
+                                None,
+                                || true,
+                                Some(Box::new(task)),
+                            )
+                            .await?;
+                        Ok(())
+                    })
+                };
+                match Handle::try_current() {
+                    Ok(current) if current.runtime_flavor() == RuntimeFlavor::MultiThread => {
+                        tokio::task::block_in_place(run)
+                    }
+                    Ok(_) => Err(Error::new(
+                        "authority-busy",
+                        "Synchronous Session adapter requires a worker",
+                    )),
+                    Err(_) => run(),
+                }
+            })?;
         let weak = Arc::downgrade(self);
         let handle = Handle::current();
         self.media.store.install_runtime_session_commands(

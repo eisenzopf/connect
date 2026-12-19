@@ -6,6 +6,7 @@ mod observations;
 pub use observations::TaskObservationBinding;
 mod provider;
 mod rows;
+pub(in crate::tasks) use journal::session;
 pub(crate) use provider::{
     context as provider_task_context, reply as provider_task_reply, Context as ProviderTaskContext,
 };
@@ -222,66 +223,3 @@ pub(super) fn get(
 }
 
 pub(crate) use dispatch::{authorize_effect, effect_deadline};
-
-/// Store-only setup for context tests. Invoke the installed command owner
-/// outside the Store transaction, then record the actual admitted result
-/// through the signed task-effect reducer. This does not exercise a Service
-/// task dispatch or make the ordinary SQL mutation path a Session host.
-#[cfg(test)]
-pub(crate) fn invite_for_media_test(
-    store: &Store,
-    credential: &str,
-    request: &TaskRequest,
-) -> Result<()> {
-    use connect_protocol::{tasks::EffectState, Operation, Outcome};
-    let TaskCommand::Invoke {
-        operation, task_id, ..
-    } = &request.command
-    else {
-        return Err(Error::forbidden());
-    };
-    if !matches!(operation.as_ref(), Operation::SessionInvite { .. }) {
-        return Err(Error::forbidden());
-    }
-    let authorized = |c: &Connection| {
-        let actor = crate::identity::actor_from_connection(c, credential)?;
-        let task = authority::task(c, &actor, task_id)?;
-        authority::continuation(c, &task, crate::now(), false)?;
-        authority::operation(c, &actor, &task.record, operation)?;
-        Ok::<_, Error>((actor, task.record))
-    };
-    authorized(&*store.connection()?)?;
-    let wire = rows::namespaced(operation, &rows::wire_request_id(request)?)?;
-    let Outcome::Session(session) = store.execute(credential, &wire)? else {
-        return Err(Error::storage());
-    };
-    let mut connection = store.connection()?;
-    let tx = connection
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_| Error::storage())?;
-    let tx = crate::artifacts::Transaction::new(store, tx);
-    let (actor, task) = authorized(&tx)?;
-    let now = crate::now();
-    let mut saved = rows::prepare(&tx, &actor, request, None, now, store)?;
-    let result = Outcome::Session(session);
-    saved.effect.outcome = Some(Box::new(result.clone()));
-    saved.result = Some(Ok(result));
-    state::change(
-        &tx,
-        &actor,
-        &task,
-        &mut saved.effect,
-        EffectState::Dispatched,
-        now,
-        store,
-    )?;
-    state::reconcile(&tx, &actor, &task, &mut saved, now, store)?;
-    let transitions = vec![lifecycle::advance(
-        task.clone(),
-        TaskState::Running,
-        None,
-        now,
-    )?];
-    journal::stage_at(&tx, &actor, &task, now, store, &saved, true, transitions)?;
-    tx.commit()
-}

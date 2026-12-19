@@ -258,7 +258,9 @@ impl ParticipantReplacementLease for Invocation {
         if !self.matches_role(scope, start) {
             return Err(refuse());
         }
-        let owner = self.owner(&self.root.candidate).map_err(|_| refuse())?;
+        // Preserve a transient metadata refusal until the caller holding the
+        // unconsumed token can register for the exact release notification.
+        let owner = self.owner(&self.root.candidate)?;
         Ok(ParticipantReplacementAuthority {
             actor: current_member(controller, &self.root.source.original_view.session)
                 .map_err(|_| refuse())?,

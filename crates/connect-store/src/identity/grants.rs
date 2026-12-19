@@ -553,7 +553,7 @@ pub(crate) fn failed_attempt(
     }
     .commit(store, tx, until)
 }
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn change_scope(
     store: &Store,
     tx: rusqlite::Transaction<'_>,
@@ -575,7 +575,7 @@ pub(super) fn change_scope(
     .commit(store, tx, until)
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn change_bootstrap_scope(
     store: &Store,
     tx: rusqlite::Transaction<'_>,

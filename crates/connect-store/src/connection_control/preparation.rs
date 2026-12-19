@@ -505,12 +505,18 @@ pub(crate) fn stage(
     let originals = crate::operations::application::installed(c).ok_or_else(Error::storage)?;
     let r = &request.intent;
     let member = own(c, actor, request)?;
-    let (installation, sequence, tenant, tenant_k, actor_k, room): (String,i64,String,i64,i64,i64) = c.query_row_cached(
-        "SELECT (SELECT id FROM installation WHERE singleton=1),(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts),
-               i.tenant_id,i.durable_tenant_k,i.durable_principal_k,v.conversation_k FROM identities i
-               JOIN conversations v ON i.tenant_id=v.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-        params![actor.identity_id, r.conversation_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))
-    ).map_err(io)?;
+    let info = crate::membership::journal::room(c, &r.conversation_id)?;
+    let tenant = info.tenant;
+    let room = info.key;
+    let (tenant_k, actor_k) = crate::identity::directory::keys(c, &actor.identity_id, &tenant)?;
+    let installation = originals.identities.installation()?;
+    let sequence: i64 = c
+        .query_row_cached(
+            "SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(io)?;
     let mut recipients = Vec::new();
     let (session_revision, runtime_connection_id, problem) = match validate(
         c, actor, request, store,

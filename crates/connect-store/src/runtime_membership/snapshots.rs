@@ -353,6 +353,24 @@ impl Index {
             .flatten())
     }
 
+    /// Freeze identities and original membership epochs in one roster read.
+    pub(crate) fn sip_members(&self, cid: &str, sid: &str) -> Result<Vec<(String, String, u64)>> {
+        self.inspect(sid, |live| {
+            if live.view.session.conversation_id != cid {
+                return Err(Error::forbidden());
+            }
+            let mut audience: Vec<_> = live
+                .original
+                .iter()
+                .filter(|(_, m)| m.active)
+                .map(|(pid, m)| (m.identity.clone(), pid.clone(), m.epoch))
+                .collect();
+            audience.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+            Ok(audience)
+        })?
+        .ok_or_else(Error::forbidden)
+    }
+
     pub(crate) fn original_epochs(&self, cid: &str, sid: &str) -> Result<Vec<(String, u64)>> {
         self.inspect(sid, |live| {
             if live.view.session.conversation_id != cid {

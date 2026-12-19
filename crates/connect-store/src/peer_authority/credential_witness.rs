@@ -266,12 +266,31 @@ pub(crate) fn session_http(
     owner: &Arc<InstallationOwnership>,
     metadata: &CredentialMetadata,
 ) -> Result<RuntimeCredentialWitness> {
+    session_task(owner, metadata, None)
+}
+
+/// A renewed owner credential may operate a Task only while the original
+/// delegation is live. Keep both sets of revocation pins through commit.
+pub(crate) fn session_task(
+    owner: &Arc<InstallationOwnership>,
+    metadata: &CredentialMetadata,
+    issuer: Option<&CredentialMetadata>,
+) -> Result<RuntimeCredentialWitness> {
     let mut sources = Sources::default();
     sources.include(metadata);
     sources.exact_metadata(&metadata.actor);
-    sources
-        .pin(owner, metadata.actor.expires_at)?
-        .ok_or_else(Error::forbidden)
+    let mut until = metadata.actor.expires_at;
+    if let Some(issuer) = issuer {
+        if issuer.actor.identity_id != metadata.actor.identity_id
+            || issuer.tenant_id != metadata.tenant_id
+        {
+            return Err(Error::forbidden());
+        }
+        sources.include(issuer);
+        sources.exact_metadata(&issuer.actor);
+        until = until.min(issuer.actor.expires_at);
+    }
+    sources.pin(owner, until)?.ok_or_else(Error::forbidden)
 }
 
 pub(crate) fn gateway(

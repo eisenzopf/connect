@@ -305,7 +305,7 @@ pub(crate) fn restore_names(
            NULL AS recipient, NULL AS epoch, NULL AS projection
          FROM (
            SELECT b.*, CASE WHEN b.subject_kind IN (?1,19)
-               OR (b.subject_kind IN ({SUBJECT_RECORD},{SUBJECT_ROUTING}) AND b.actor_k=0)
+               OR (b.subject_kind IN ({SUBJECT_RECORD},{SUBJECT_ROUTING},{SUBJECT_MEMBERSHIP}) AND b.actor_k=0)
                THEN 1 ELSE {disjoint} END AS owns
            FROM ({READ}) b
          ) f
@@ -487,6 +487,23 @@ impl Fact {
             && self.deliveries.is_empty()
     }
 
+    /// The installation owns exactly one expiry address per Conversation.
+    /// A user operation can never name this principal, or claim the expiry.
+    pub fn is_idle_close(&self) -> bool {
+        self.subject_kind == SUBJECT_MEMBERSHIP
+            && self.actor_k == 0
+            && self.conversation_k == Some(self.subject_k)
+            && self.subject_k > 0
+            && self.session_k.is_none()
+            && self.revision.is_some_and(|v| v > 0)
+            && self
+                .deliveries
+                .iter()
+                .all(|d| d.projection == 1 && d.membership_epoch.is_some())
+            && matches!(&self.phase,Phase::Immediate{mutation_id,digest}
+                if mutation_id==&format!("idle_close_{}",self.subject_k)
+                && <[u8;32]>::from(<sha2::Sha256 as sha2::Digest>::digest(&self.body))==*digest)
+    }
     pub fn is_record_policy(&self) -> bool {
         self.subject_kind == SUBJECT_RECORD
             && self.tenant_k == i64::MAX
@@ -530,6 +547,7 @@ impl Fact {
             || (self.actor_k <= 0
                 && !(self.actor_k == 0 && self.subject_kind == SUBJECT_DIRECTORY)
                 && !self.is_record_policy()
+                && !self.is_idle_close()
                 && !self.is_system_route())
             || self.subject_k <= 0
             || self.subject_kind <= 0
@@ -745,6 +763,108 @@ fn execute(c: &Connection, sql: &str, args: impl Params, expected: usize) -> Res
         return Err(Error::Conflict("unmatched Session fact"));
     }
     Ok(())
+}
+
+/// A Session task and its private receipt are one mutation. This is the
+/// only exception to the reserved task subject on the Session worker.
+/// Task policy and the installation witness live in the Store reducer.
+fn task_session_charge(tx: &Tx<'_>, facts: &[Fact]) -> Result<u64> {
+    use sha2::{Digest, Sha256};
+    #[derive(serde::Deserialize)]
+    struct Parent {
+        task_intent: String,
+        request: Request,
+    }
+    #[derive(serde::Deserialize)]
+    struct Request {
+        operation_id: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Signed {
+        decision: serde_json::Value,
+        witness: [u8; 32],
+    }
+    #[derive(serde::Deserialize)]
+    struct Decision {
+        intent: String,
+        paired: (i64, i64, [u8; 32]),
+        original: Original,
+        events: Vec<serde::de::IgnoredAny>,
+        lifecycle: Vec<serde::de::IgnoredAny>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Original {
+        wire_request_id: String,
+    }
+    let invalid = || Error::Invalid("unmatched Session task receipt");
+    let [parent, effect] = facts else {
+        return Err(invalid());
+    };
+    if parent.subject_kind != 7
+        || parent.session_k != Some(parent.subject_k)
+        || parent.conversation_k.is_none()
+        || parent.tenant_k != effect.tenant_k
+        || parent.actor_k != effect.actor_k
+        || parent.conversation_k != effect.conversation_k
+        || effect.session_k.is_some()
+        || effect.subject_kind != SUBJECT_TASK_EFFECT
+        || effect.revision != Some(1)
+        || effect.subject_k != parent.subject_k
+        || effect.occurred_ms != parent.occurred_ms
+        || !effect.deliveries.is_empty()
+        || !matches!(&effect.phase, Phase::Immediate { mutation_id, .. } if mutation_id.starts_with("task_effect_"))
+    {
+        return Err(invalid());
+    }
+    let p: Parent = serde_json::from_slice(&parent.body).map_err(|_| invalid())?;
+    let signed: Signed = serde_json::from_slice(&effect.body).map_err(|_| invalid())?;
+    let mut decision = signed.decision;
+    decision.sort_all_objects();
+    let canonical =
+        serde_json::to_vec(&("delegated-effect/v1", &decision)).map_err(|_| invalid())?;
+    let ids = tx.live.moves.ids.as_ref().ok_or(Error::Storage)?;
+    if !ids.verify_close_witness(tx.installation, &canonical, &signed.witness) {
+        return Err(invalid());
+    }
+    let d: Decision = serde_json::from_value(decision).map_err(|_| invalid())?;
+    let wire = d.original.wire_request_id;
+    if !wire.starts_with("task-")
+        || p.request.operation_id != wire
+        || p.task_intent != d.intent
+        || d.paired
+            != (
+                parent.subject_k,
+                parent.occurred_ms,
+                Sha256::digest(&parent.body).into(),
+            )
+        || d.events.len() != 3
+        || d.lifecycle.len() > 1
+        || match &parent.phase {
+            Phase::Immediate { mutation_id, .. } => mutation_id != &wire,
+            Phase::Settlement { terminal: true, .. } => false,
+            _ => true,
+        }
+    {
+        return Err(invalid());
+    }
+    Ok((d.events.len() + d.lifecycle.len()) as u64)
+}
+
+impl Tx<'_> {
+    /// Append the Session and signed task side effect in one fact INSERT,
+    /// with at most one additional INSERT for the addressed Session audience.
+    pub fn append_task_session(&mut self, facts: &[Fact]) -> Result<Vec<i64>> {
+        if std::mem::replace(&mut self.session_appended, true) {
+            return self.poison(Error::Conflict("one Session journal batch per job"));
+        }
+        match task_session_charge(self, facts)
+            .and_then(|count| self.charge_task_events(count))
+            .and_then(|()| self.append_session_batch(facts))
+        {
+            Ok(sequences) => Ok(sequences),
+            Err(error) => self.poison(error),
+        }
+    }
 }
 
 impl Tx<'_> {
@@ -963,6 +1083,7 @@ pub(crate) fn append(
         && rows.iter().any(|row| {
             row.mutation.is_some()
                 && !row.fact.is_record_policy()
+                && !row.fact.is_idle_close()
                 && !row.fact.is_system_route()
                 && !matches!(row.fact.subject_kind, SUBJECT_RETENTION | SUBJECT_DIRECTORY)
         });

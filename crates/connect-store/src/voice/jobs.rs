@@ -227,7 +227,7 @@ impl Index {
     }
 }
 impl Store {
-    pub(in crate::voice) fn telephone(&self) -> Result<Arc<Index>> {
+    pub(crate) fn telephone(&self) -> Result<Arc<Index>> {
         let owner = self.require_runtime_owner()?;
         let writer = owner
             .session_writer

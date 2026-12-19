@@ -30,6 +30,20 @@ pub(super) struct Rotations {
     pending: HashMap<String, String>,
 }
 impl Rotations {
+    /// Attribution reads borrow only the applied identity. Never clone stream
+    /// snapshots or silently substitute the original during an uncertain switch.
+    pub(super) fn settled(&self, parent: &str) -> Result<Option<&Epoch>> {
+        if let Some(id) = self.pending.get(parent) {
+            if self.by_id.get(id).is_none_or(|next| next.started) {
+                return Err(Error::forbidden());
+            }
+        }
+        self.current
+            .get(parent)
+            .map(|id| self.by_id.get(id).ok_or_else(Error::storage))
+            .transpose()
+    }
+
     fn validate(&self, next: &Epoch, cmd: &Command) -> Result<()> {
         if next.epoch == 0
             || next.epoch >= 9_007_199_254_740_991

@@ -25,14 +25,11 @@ impl Fixture {
         let store = Arc::new(
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
         );
+        store.telephone_fixture().unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let expiry = chrono::Utc::now().timestamp() + 3600;
         let key = store.issue(&owner, Scope::operator(), expiry).unwrap().id;
-        let peer_key = store
-            .issue(&peer, Scope::communications(vec![owner]), expiry)
-            .unwrap()
-            .id;
         let Outcome::Conversation(cid) = store
             .execute(
                 &key,
@@ -47,29 +44,8 @@ impl Fixture {
         else {
             panic!("conversation")
         };
-        let Outcome::Session(session) = store
-            .execute(
-                &key,
-                &Operation::SessionInvite {
-                    request_id: "invite".into(),
-                    conversation_id: cid.id.clone(),
-                    participant_id: peer,
-                    media: vec!["audio".into()],
-                },
-            )
-            .unwrap()
-        else {
-            panic!("session")
-        };
-        store
-            .execute(
-                &peer_key,
-                &Operation::SessionAccept {
-                    request_id: "accept".into(),
-                    conversation_id: cid.id.clone(),
-                    session_id: session.id.clone(),
-                },
-            )
+        let session = store
+            .sip_session_fixture(&key, &peer, &cid.id, "sip-worker-fixture", false)
             .unwrap();
         store
             .execute(
@@ -228,6 +204,94 @@ async fn stalled_cancellation_cleanup_is_bounded_and_does_not_detach_activation(
     assert_eq!(f.state(), "uncertain");
     assert!(dropped.load(Ordering::SeqCst));
     assert!(cleanup_dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn a_revoked_sip_permit_preempts_an_immediately_ready_answer() {
+    let mut f = Fixture::new();
+    let actor = f.store.revalidate(&f.key).unwrap();
+    let replacement = f
+        .store
+        .issue(
+            &actor.identity_id,
+            Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    f.store.revoke(&actor, &f.key).unwrap();
+    f.key = replacement.id;
+    let submitted = AtomicBool::new(false);
+    let cleaned = AtomicBool::new(false);
+    let result = activation::wait(
+        async {
+            submitted.store(true, Ordering::SeqCst);
+            rvoip_core::Result::<()>::Ok(())
+        },
+        f.store.clone(),
+        f.job.clone(),
+        CancellationToken::new(),
+        || async {
+            cleaned.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+    )
+    .await;
+    assert!(!submitted.load(Ordering::SeqCst));
+    assert!(cleaned.load(Ordering::SeqCst));
+    assert_eq!(result.as_ref().unwrap(), &OriginationOutcome::Cancelled);
+    finish_origination(&f.store, &f.job, result).unwrap();
+    assert_eq!(f.state(), "cancelled");
+    assert!(f.store.claim_sip_leg_job().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn sip_permit_is_checked_again_when_the_answer_and_revocation_arrive_together() {
+    let mut f = Fixture::new();
+    let actor = f.store.revalidate(&f.key).unwrap();
+    let replacement = f
+        .store
+        .issue(
+            &actor.identity_id,
+            Scope::operator(),
+            chrono::Utc::now().timestamp() + 600,
+        )
+        .unwrap();
+    let result = activation::wait(
+        async {
+            f.store.revoke(&actor, &f.key).unwrap();
+            rvoip_core::Result::<()>::Ok(())
+        },
+        f.store.clone(),
+        f.job.clone(),
+        CancellationToken::new(),
+        || async { Ok(()) },
+    )
+    .await;
+    assert_eq!(result.as_ref().unwrap(), &OriginationOutcome::Cancelled);
+    f.key = replacement.id;
+    finish_origination(&f.store, &f.job, result).unwrap();
+    assert_eq!(f.state(), "cancelled");
+}
+
+#[tokio::test]
+async fn a_current_sip_permit_accepts_a_ready_answer_without_cleanup() {
+    let f = Fixture::new();
+    let cleaned = AtomicBool::new(false);
+    let result = activation::wait(
+        std::future::ready(rvoip_core::Result::<()>::Ok(())),
+        f.store.clone(),
+        f.job.clone(),
+        CancellationToken::new(),
+        || async {
+            cleaned.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+    )
+    .await;
+    assert!(!cleaned.load(Ordering::SeqCst));
+    assert_eq!(result.as_ref().unwrap(), &OriginationOutcome::Active);
+    finish_origination(&f.store, &f.job, result).unwrap();
+    assert_eq!(f.state(), "active");
 }
 
 #[tokio::test]

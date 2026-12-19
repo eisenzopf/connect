@@ -11,7 +11,6 @@ pub(super) fn apply(
     store: &Store,
     create_id: Option<&str>,
 ) -> Result<Outcome> {
-    let credential_id = actor.credential_id.as_str();
     let request_id = operation
         .request_id()
         .ok_or_else(|| invalid("Logical request ID is required"))?;
@@ -59,9 +58,10 @@ pub(super) fn apply(
         Operation::ContactPairingRevoke { pairing_id, .. } => {
             crate::contacts::revoke(c, actor, pairing_id)
         }
-        Operation::CallStart { .. } | Operation::CallEnd { .. } => {
-            Err(connect_protocol::Error::storage())
-        }
+        Operation::SipDial { .. }
+        | Operation::SipEnd { .. }
+        | Operation::CallStart { .. }
+        | Operation::CallEnd { .. } => Err(connect_protocol::Error::storage()),
         Operation::SessionInvite { .. }
         | Operation::SessionAccept { .. }
         | Operation::SessionReject { .. }
@@ -70,27 +70,6 @@ pub(super) fn apply(
             "unsupported-feature",
             "Session commands require the runtime command host",
         )),
-        Operation::SipDial {
-            conversation_id,
-            session_id,
-            destination,
-            ..
-        } => crate::sip_legs::dial(
-            c,
-            actor,
-            credential_id,
-            conversation_id,
-            session_id,
-            destination,
-            store,
-        )
-        .map(Outcome::SipLeg),
-        Operation::SipEnd {
-            conversation_id,
-            sip_leg_id,
-            ..
-        } => crate::sip_legs::end(c, actor, conversation_id, sip_leg_id, request_id)
-            .map(Outcome::SipLeg),
         Operation::AvailabilitySet {
             state,
             preferred_route,

@@ -151,9 +151,9 @@ fn resource_reauthorization_observes_current_revocation_task_and_parent_state() 
                     .unwrap()
             }
             "grant-expiry" => {
-                m.f.change_fixture()
-                    .execute("UPDATE task_grants SET expires_at=0", [])
-                    .unwrap();
+                crate::tasks::grants::journal::index(&m.f.store.connection().unwrap())
+                    .unwrap()
+                    .expire_for_test(task_grant_id(&subject).unwrap());
             }
             "task" => {
                 m.f.run(&TaskRequest::new(TaskCommand::Cancel {
@@ -164,20 +164,28 @@ fn resource_reauthorization_observes_current_revocation_task_and_parent_state() 
                 .unwrap();
             }
             "parent" => {
-                m.f.change_fixture().execute("UPDATE credentials SET operations='[\"task_grant\",\"session_get\"]' WHERE id=?1", [&m.f.key.id]).unwrap();
-            }
-            "membership" => {
-                m.f.change_fixture()
-                    .execute(
-                        "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
-                        rusqlite::params![m.f.cid, m.f.owner],
+                let admin = m.f.store.revalidate(&m.f.key.id).unwrap();
+                m.f.store
+                    .set_credential_operations_for_test(
+                        &admin,
+                        &m.f.owner,
+                        &m.f.key.id,
+                        &["task_grant".into(), "session_get".into()],
                     )
                     .unwrap();
             }
+            "membership" => {
+                crate::membership::journal::withdraw_for_test(
+                    &m.f.store.connection().unwrap(),
+                    &m.f.cid,
+                    &m.f.owner,
+                );
+            }
             "conversation" => {
-                m.f.change_fixture()
-                    .execute("UPDATE conversations SET closed=1 WHERE id=?1", [&m.f.cid])
-                    .unwrap();
+                crate::membership::journal::close_for_test(
+                    &m.f.store.connection().unwrap(),
+                    &m.f.cid,
+                );
             }
             _ => unreachable!(),
         }

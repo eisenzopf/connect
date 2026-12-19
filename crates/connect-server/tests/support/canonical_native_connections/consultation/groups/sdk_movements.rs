@@ -548,24 +548,7 @@ pub(super) async fn replacement_stopped(
 #[tokio::test]
 async fn production_public_rust_sdk_handoff_scopes_and_dispositions_keep_actual_remote_audio() {
     for algorithm in ["EdDSA", "ES256"] {
-        for (outgoing, scope) in [
-            (
-                connect_protocol::transitions::OutgoingDisposition::Observe,
-                connect_protocol::transitions::RoleScope::Session,
-            ),
-            (
-                connect_protocol::transitions::OutgoingDisposition::Leave,
-                connect_protocol::transitions::RoleScope::Session,
-            ),
-            (
-                connect_protocol::transitions::OutgoingDisposition::Observe,
-                connect_protocol::transitions::RoleScope::Conversation,
-            ),
-            (
-                connect_protocol::transitions::OutgoingDisposition::Leave,
-                connect_protocol::transitions::RoleScope::Conversation,
-            ),
-        ] {
+        for (outgoing, scope) in super::handoff::transfer_cases() {
             super::handoff::handoff_case_with_sdk(outgoing, scope, false, Some(algorithm)).await;
         }
     }

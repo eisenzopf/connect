@@ -206,6 +206,7 @@ impl Store {
                     &task_grants,
                     &voice,
                 )?;
+                effects.bootstrap_events(&c)?;
                 records.vault.check_files(self)?;
                 originals
                     .signing

@@ -156,6 +156,8 @@ HOOKS = {
     'connect_handoff_records_v1': (56, 'Locate the handoff controls in the current installation.'),
     'connect_is_task_job': (48, 'Classify jobs already owned by a delegated effect.'),
     'connect_observed_stream_v1': (50, 'Resolve the confirmed receiver revision for the same generation.'),
+    'connect_openings_v1': (36, 'Enumerate signed Conversation addresses for historical joins.'),
+    'connect_room_column_v1': (36, 'Read one opening or policy field from the mounted Conversation directory.'),
     'connect_participant_binding_v161': (36, 'Verify the participant identity, room and epoch for stored parent references.'),
     'connect_private_execution_v1': (55, 'Read the selected committed private attempt or the issuing transaction’s own stage.'),
     'connect_signing_bindings_v161': (45, 'Resolve the authenticated credential bindings for one public signing key.'),
@@ -215,7 +217,7 @@ EMITTERS = {
     38:'messages/journal/command',
     40:'artifacts/command',
     42:'tasks/journal',
-    43:'membership/journal/command membership/journal/opening',
+    43:'membership/journal/command membership/journal/opening membership/journal/idle',
     45:'provisioning/journal enrollment/journal',
     46:'records/mutations/journal records/retention/policy',
     49:'records/objects/write',
@@ -234,7 +236,7 @@ EMITTERS = {
     62:'assistant_lifecycle assistant_lifecycle/session_context',
     63:'transitions/native_command/writes',
     65:'participant_routes/bindings/journal',
-    66:'voice/journal voice/journal/commands',
+    66:'voice/journal voice/journal/commands sip_legs/journal',
     3:('runtime_journal runtime_journal/ends S/session_runtime/durable_open events/journal journal_append journal_append/bound '
        'D/transition D/worker_ending S/session_runtime/durable_binding S/session_runtime/ending '
        'S/session_runtime/ending/dispatch S/session_runtime/replace_recovery '
@@ -521,7 +523,7 @@ def participant_schema(store, binding, digest):
                 require(re.fullmatch(r'\w+',name),f'Invalid schema name {name}')
                 db.execute(f'DROP {kind} main."{name}"')
                 db.execute(changed)
-        require(db.execute('PRAGMA main.user_version').fetchone()==(161,), 'Unexpected participant schema version')
+        require(db.execute('PRAGMA main.user_version').fetchone()==(162,), 'Unexpected participant schema version')
         # Record the runtime-generated guards distinctly from migration SQL.
         # Their registration and query boundaries are audited under WR-036.
         def reference(target, name, marker):
@@ -657,10 +659,13 @@ def map_writes(scan, tables):
             all(w['action'] in ('INSERT','DELETE') for w in journal), 'Ordinary journal writer changed')
     tables['tenants']['writes'].append(dict(action='SEED',symbol='default tenant',
         source='crates/connect-store/migrations/019_gate6.sql:7'))
+    return temporary
+
+def retired_writers(tables):
     empty = {k for k,v in tables.items() if not v['writes']}
-    # Historical signal, ICE and private-lifetime tables remain at schema
-    # 161. Their installed replacements own journal facts. Reintroducing a
-    # writer or losing one elsewhere requires a new ownership review.
+    # Historical declarations remain in schema 162. Their replacements own
+    # journal facts. Reintroducing a writer or losing one elsewhere requires
+    # a new ownership review.
     retired_signals = {'native_dtmf_recipients','native_dtmf_gateways',
                        'native_dtmf_established_gateways','native_dtmf_sources'}
     retired_media = {'native_private_lifetimes','native_webrtc_ice_operations','native_webrtc_ice_state',
@@ -668,12 +673,13 @@ def map_writes(scan, tables):
     retired_contacts = {'incoming_contact_receipts','incoming_contact_resources','incoming_contact_holds',
                         'incoming_contact_deliveries','incoming_contact_audit','incoming_contact_rejections'}
     retired_voice = {'voice_ingress','connector_voice_observations','provider_voice_ingress'}
-    # The legacy table still has one self-trigger. No Rust path can restart it.
-    require([(r.get('trigger_on'),r['symbol'],r['action']) for r in tables['voice_calls']['writes']]
-            == [('voice_calls','call_state_revision','UPDATE')], 'Ordinary voice-call writer returned')
-    require(empty == retired_signals | retired_media | retired_contacts | retired_voice | {'identity_subjects'},
-            f'Review tables lacking a direct SQL write site {sorted(empty)}')
-    return temporary
+    retired_admissions = {'media_end_intents', 'media_start_admissions', 'vapi_session_setups'}
+    # Each old call table still has one self-trigger. No Rust path can restart it.
+    for table, trigger in [('voice_calls', 'call_state_revision'), ('sip_legs', 'sip_state_revision')]:
+        require([(r.get('trigger_on'),r['symbol'],r['action']) for r in tables[table]['writes']]
+                == [(table,trigger,'UPDATE')], f'Unexpected historical writer for {table}')
+    retired = retired_signals | retired_media | retired_contacts | retired_voice | retired_admissions | {'identity_subjects'}
+    require(empty == retired, f'Review changed SQL writer coverage {sorted(empty ^ retired)}')
 
 def historical():
     # Positions do not establish coverage. Bind each original identity explicitly.
@@ -752,11 +758,22 @@ def resolve(owners, symbols):
             row['subject'] = subjects[row['subject']]
     return transactions
 
+EXACT_APPEND_PATHS = {
+    (4, 'append_task_session', 'append_session_batch'): ['D/session_journal'],
+    (6, 'submit', 'append_task_session'): ['S/session_runtime/membership_journal/receipt'],
+    (6, 'submit', 'append_session_facts'): ['S/session_runtime/membership_journal/receipt'],
+    (43, 'commit', 'append_application'): ['membership/journal/idle'],
+    (55, 'commit_if', 'append_application'): ['transitions/private_execution', 'transitions/private_execution/sip'],
+    (66, 'commit', 'append_application'): ['voice/journal', 'sip_legs/journal'],
+    (66, 'stage', 'stage_application'): ['voice/journal/commands', 'sip_legs/journal'],
+}
+
 def validate(data):
     owners = data['owners']
     tables = data['tables']
     assignments = [t for o in owners.values() for t in o['tables']]
     require(sorted(assignments)==sorted(tables),'Each schema table needs exactly one owner group')
+    retired_writers(tables)
     for group,owner in owners.items():
         require(owner['owners'] and owner['readers'], f'Unbound writer or reader on {group}')
         for t in owner['tables']:
@@ -809,6 +826,7 @@ def validate(data):
         (42, 'stage', 'stage_application'),
         (43, 'stage', 'stage_application'),
         (43, 'open', 'stage_application'),
+        (43, 'commit', 'append_application'),
         (45, 'register', 'append_application'),
         (45, 'append', 'append_application'),
         (45, 'commit', 'append_application_group'),
@@ -835,17 +853,25 @@ def validate(data):
         (65, 'stage_availability', 'stage_application'),
         (66, 'commit', 'append_application'),
         (66, 'stage', 'stage_application'),
+        (6, 'submit', 'append_session_facts'),
+        (6, 'submit', 'append_task_session'),
+        (4, 'append_task_session', 'append_session_batch'),
         (4, 'append_session_facts', 'append_session_batch'),
         (4, 'append_session_batch', 'write_batch'),
         (4, 'write_batch', 'append'),
     ]:
-        if group==55 and caller=='commit_if':
-            paths={site['source'].split(':')[0] for site in data['emitters'] if site['group']==code(group)
-                   and site['symbol'].split('::')[-1]==caller and site['method']==method}
-            require(calls[code(group),caller,method]==2 and paths=={rust('transitions/private_execution'),rust('transitions/private_execution/sip')},'Review private and SIP commits')
-            continue
-        require(calls[code(group), caller, method] == 1,
-                f'Expected one {code(group)} call from {caller} to {method}')
+        # The voice and SIP writers share a subject but require distinct
+        # paths. Two occurrences in one file cannot replace the other writer.
+        expected = EXACT_APPEND_PATHS.get((group, caller, method))
+        if expected:
+            paths = [site['source'].split(':')[0] for site in data['emitters']
+                     if site['group'] == code(group) and site['symbol'].split('::')[-1] == caller
+                     and site['method'] == method]
+            require(sorted(paths) == sorted(map(rust, expected)),
+                    f'Review {code(group)} paths from {caller} to {method}: {paths}')
+        else:
+            require(calls[code(group), caller, method] == 1,
+                    f'Expected one {code(group)} call from {caller} to {method}')
     require({c['name'] for c in data['callbacks']}==set(HOOKS), 'Unmapped callback')
     require(sorted((c.get('arity',0), c['group']) for c in data['callbacks']
                    if c['name']=='connect_store_parent_birth_v1')==[(3,code(14)),(5,code(22))],
@@ -972,12 +998,13 @@ def main():
     data=build()
     if args.self_test:
         import copy
-        def remove_call(method, caller=None, group=None):
+        def remove_call(method, caller=None, group=None, path=None):
             def remove(data):
                 sites = data['emitters']
                 sites.remove(next(s for s in sites if s['method'] == method
                                   and (caller is None or s['symbol'].split('::')[-1] == caller)
-                                  and (group is None or s['group'] == code(group))))
+                                  and (group is None or s['group'] == code(group))
+                                  and (path is None or s['source'].split(':')[0] == rust(path))))
             return remove
         for remove in [lambda d:d['owners']['WR-005']['readers'].clear(),
                        lambda d:d['tables'].pop('journal'),
@@ -991,14 +1018,17 @@ def main():
                        remove_call('append_application','register',45),
                        remove_call('append_application','commit',65),
                        remove_call('stage_application','stage_availability',65),
-                       remove_call('append_application','commit',66),
-                       remove_call('stage_application','stage',66),
+                       *(remove_call(method, caller, group, path)
+                         for (group, caller, method), paths in EXACT_APPEND_PATHS.items()
+                         for path in paths),
+                       *(lambda d, t=t: d['tables'][t]['writes'].append(dict(action='INSERT',symbol='unreviewed'))
+                         for t in ('voice_calls','sip_legs','media_end_intents','media_start_admissions','vapi_session_setups')),
                        remove_call('append_application_group','commit',58),
                        remove_call('stage_application','open'),
                        remove_call('stage_directory_fact','invitation_turn'),
                        remove_call('append_application','commit_if'),
                        remove_call('append_application_group','append_application'),
-                       remove_call('append_session_batch'),
+                       remove_call('append_session_batch','append_session_facts',4),
                        remove_call('append', 'write_batch'),
                        remove_call('append', 'append_new'),
                        remove_call('append_transition_journal', 'finish_session_end'),

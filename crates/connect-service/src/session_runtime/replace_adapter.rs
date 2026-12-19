@@ -37,10 +37,17 @@ impl ServiceReplacer {
             .runtime
             .spawn_blocking(move || {
                 if fresh && !authority.still_authorized(&credential) {
+                    tracing::warn!(stage = "fresh-authority", "Replacement cut refused");
                     return None;
                 }
-                current.current().ok()?;
-                sink.begin_external(&accepted, &attempt).ok()?;
+                if current.current().is_err() {
+                    tracing::warn!(stage = "live-grants", "Replacement cut refused");
+                    return None;
+                }
+                if sink.begin_external(&accepted, &attempt).is_err() {
+                    tracing::warn!(stage = "durable-begin", "Replacement cut refused");
+                    return None;
+                }
                 sink.announce_replacement(
                     &accepted,
                     connect_protocol::transitions::OperationState::Committing,

@@ -116,25 +116,52 @@ impl EffectIndex {
         }
         Ok(Some(id.clone()))
     }
-    /// The nth new event anchored at ordinary position k has rank k+n.
-    /// An ordinary event precedes all effect events anchored at its position.
+    /// Run once under exclusive startup custody, after journal replay. An
+    /// ordinary event precedes all journal events anchored at its position.
+    /// Preserve holes in the old sequence, including those in other inboxes.
+    pub(crate) fn bootstrap_events(&self, c: &Connection) -> Result<()> {
+        let mut state = self.0.write().map_err(err)?;
+        if state.ordinary_high.is_some() {
+            return Err(Error::storage());
+        }
+        let mut q = c.prepare(
+            "SELECT sequence,id,task_id,actor_id,created_at,data_json FROM main.task_events ORDER BY sequence",
+        ).map_err(err)?;
+        let mut rows = q.query([]).map_err(err)?;
+        let mut high = 0;
+        while let Some(row) = rows.next().map_err(err)? {
+            let mut event = crate::tasks::inbox::historical(row)?;
+            let sequence = i64::try_from(event.sequence).map_err(err)?;
+            if sequence <= high {
+                return Err(Error::storage());
+            }
+            high = sequence;
+            let earlier = state.anchors.partition_point(|a| *a < sequence);
+            let rank = sequence.checked_add(earlier as i64).ok_or_else(Error::storage)?;
+            event.sequence = rank as u64;
+            if state.inbox.entry(event.task_id.clone()).or_default().insert(rank, event).is_some() {
+                return Err(Error::storage());
+            }
+        }
+        if state.anchors.last().is_some_and(|a| *a > high)
+            || high.checked_add(state.anchors.len() as i64).is_none()
+        {
+            return Err(Error::storage());
+        }
+        state.ordinary_high = Some(high);
+        Ok(())
+    }
+    pub(crate) fn anchor(&self) -> Result<i64> {
+        self.0.read().map_err(err)?.ordinary_high.ok_or_else(Error::storage)
+    }
     pub(crate) fn page(
         &self,
         task: &str,
         after: i64,
         limit: u32,
-        ordinary: i64,
-    ) -> Result<(i64, i64, Vec<TaskEvent>)> {
+    ) -> Result<(i64, Vec<TaskEvent>)> {
         let s = self.0.read().map_err(err)?;
-        let (mut lo, mut hi) = (0, s.anchors.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if s.anchors[mid] + (mid as i64) < after {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
+        let ordinary = s.ordinary_high.ok_or_else(Error::storage)?;
         let events = s
             .inbox
             .get(task)
@@ -149,18 +176,8 @@ impl EffectIndex {
             ordinary
                 .checked_add(s.anchors.len() as i64)
                 .ok_or_else(Error::storage)?,
-            after - lo as i64,
             events,
         ))
-    }
-    pub(crate) fn rank(&self, ordinary: i64) -> Result<i64> {
-        let n = self
-            .0
-            .read()
-            .map_err(err)?
-            .anchors
-            .partition_point(|a| *a < ordinary);
-        ordinary.checked_add(n as i64).ok_or_else(Error::storage)
     }
 }
 pub(crate) fn operation(c: &Connection, effect: &str, task: &str) -> Result<Operation> {

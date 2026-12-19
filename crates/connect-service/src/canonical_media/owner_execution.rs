@@ -46,9 +46,11 @@ impl Completion {
     async fn run(mut self) {
         let root = &self.root;
         let Ok(prepared) = root.prepare_cut(&self.plan).await else {
+            tracing::warn!(stage = "private-preparation", "Replacement cut refused");
             return;
         };
         let Ok(successor) = prepared.successor() else {
+            tracing::warn!(stage = "successor", "Replacement cut refused");
             return;
         };
         let runtime = prepared.runtime.clone();
@@ -56,9 +58,11 @@ impl Completion {
         // Core may close OLD inside commit. Protect only its Session
         // entry until we project the answer, never its physical route.
         let Some(_projection) = root.source.physical_retirement.before_projection() else {
+            tracing::warn!(stage = "incumbent-retirement", "Replacement cut refused");
             return;
         };
         let Some((accepted, external)) = self.owner.begin_native(root, attempt).await else {
+            tracing::warn!(stage = "external-attempt", "Replacement cut refused");
             return;
         };
         self.possible = true;
@@ -73,7 +77,12 @@ impl Completion {
         let published = match outcome {
             Ok(Outcome::Moved(moved)) => moved,
             Ok(Outcome::Uncertain) => return,
-            Ok(Outcome::Unpublished) | Err(_) => {
+            Ok(Outcome::Unpublished) => {
+                self.possible = false;
+                return;
+            }
+            Err(_) => {
+                tracing::warn!(stage = "pre-publication", "Replacement cut refused");
                 self.possible = false;
                 return;
             }
@@ -83,8 +92,13 @@ impl Completion {
             // Physical publication is irreversible. Withhold a success
             // receipt if we cannot prove installed devices and programme.
             runtime.retirement_failed.store(true, Ordering::Release);
+            tracing::warn!(
+                stage = "installation",
+                "Replacement published without an observation"
+            );
             self.owner
-                .complete_cut(root.slot, attempt, CutOutcome::Published);
+                .unobserved_publication(root.slot, &self.plan, &successor.id);
+            root.retire_source();
             self.answered = true;
             return;
         };
@@ -106,9 +120,17 @@ impl Completion {
             });
         self.answered = true;
         if !installed {
+            tracing::warn!(
+                stage = "projection",
+                "Replacement publication could not be sealed"
+            );
             runtime.retirement_failed.store(true, Ordering::Release);
+            // A lost carrier can prevent entry to the projection turn. The
+            // exact attempt guard makes this a no-op if already consumed.
+            self.owner
+                .unobserved_publication(root.slot, &self.plan, &successor.id);
         }
-        if retire {
+        if retire || !installed {
             root.retire_source();
         }
     }

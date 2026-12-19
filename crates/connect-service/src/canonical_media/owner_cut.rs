@@ -42,12 +42,9 @@ impl NativeMove {
             || !matches!(issued.fence_senders.as_slice(), [id] if id.as_str() == old)
             || !exact(&issued.switch_sources, old, remote, self.publishes_video())
             || !exact(&issued.add_receivers, remote, new, self.receives_video())
-            || !issued.remove.iter().all(|edge| {
-                edge.source.as_str() == remote
-                    && edge.receiver.as_str() == old
-                    && (edge.track.as_str() == "audio"
-                        || (self.receives_video() && edge.track.as_str() == "video"))
-            })
+            // The public pair retires both old directions. Any negotiated
+            // receive-only overlap is a separate bounded physical drain.
+            || !exact(&issued.remove, remote, old, self.receives_video())
             || !self.video_selected()
             || !self.edges.remote_current()
             || !self.edges.local_current()
@@ -146,6 +143,10 @@ impl NativeMove {
         refused: metadata_release::Refused,
     ) -> Result<()> {
         if refused.is_empty() {
+            tracing::warn!(
+                stage = "metadata-release",
+                "Missing replacement release signal"
+            );
             return Err(Error::new(
                 "authority-busy",
                 "No release signal for the busy resource",

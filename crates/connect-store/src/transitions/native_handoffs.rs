@@ -1,5 +1,6 @@
 //! Exactly one native handoff attempt; captured results only authorize recording.
 use super::*;
+mod confirmation;
 mod owned_journal;
 use crate::runtime_membership::topology::attempts::{
     self, Binding as AttemptBinding, Step as AttemptStep,
@@ -476,6 +477,7 @@ impl Store {
                 && observed.as_ref() == Some(&receipt.observation))
             .then(|| (b.plan.clone(), b.selection.clone()))
         } else {
+            super::private_execution::require_standalone(&tx)?;
             tx.query_row("SELECT n.plan_json,n.selection_json FROM issued_native_handoffs n JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND n.plan_digest=?4 AND n.runtime_epoch=?5 AND n.started=1 AND n.applied_json=?6",params![receipt.record,receipt.attempt,receipt.effect,receipt.hash,receipt.runtime,receipt.observation],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?
         };
         let (plan, selected) = saved.ok_or_else(Error::forbidden)?;
@@ -540,7 +542,8 @@ impl Store {
             if active.session.topology_revision != request.expected_revision {
                 return Ok(None);
             }
-            if let Some(a)=native_control::admission(&tx,&receipt.record)? {
+            let basis = native_control::admission(&tx, &receipt.record)?;
+            if let Some(a) = &basis {
                 for (participant,(identity,epoch)) in &a.members {
                     match crate::audience::member(&tx,identity,&request.conversation_id,true){
                         Ok(m) if m.active && m.participant_id==*participant && m.membership_epoch==*epoch=>(),
@@ -548,7 +551,9 @@ impl Store {
                         _=>return Ok(None),
                     }
                 }
-            }else if !tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN connect_current_participants_v161 p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?1 AND p.participant_id IS NULL)",params![receipt.record],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())? {
+            } else if attempts::installed(&tx) {
+                return Ok(None);
+            } else if !tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM operation_members m LEFT JOIN connect_current_participants_v161 p ON p.participant_id=m.participant_id AND p.identity_id=m.identity_id AND p.membership_epoch=m.membership_epoch AND p.active=1 WHERE m.operation_record_id=?1 AND p.participant_id IS NULL)",params![receipt.record],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())? {
                 return Ok(None);
             }
             for (pid, epoch) in [
@@ -584,42 +589,27 @@ impl Store {
                 let id = source["connection_id"]
                     .as_str()
                     .ok_or_else(Error::storage)?;
-                let exact:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections c JOIN current_native_offers o ON o.connection_id=c.id WHERE c.id=?1 AND c.generation=?2 AND c.participant_id=?3 AND c.membership_epoch=?4 AND c.observed_runtime_id=?5 AND o.runtime_connection_id=?6 AND (?7=0 OR (c.state IN ('ready','active') AND EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=c.id AND l.generation=c.generation AND l.runtime_epoch=c.observed_runtime_id AND l.retired=0))))",params![id,source["generation"].as_u64().ok_or_else(Error::storage)?,source["participant_id"].as_str().ok_or_else(Error::storage)?,source["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,source["runtime_connection_id"].as_str().ok_or_else(Error::storage)?,source["participant_id"]!=*source_participant || *outgoing==OutgoingDisposition::Observe],|r|r.get(0)).map_err(|_|Error::storage())?;
-                // Core leave closes the outgoing physical port before the Store
-                // can project its captured role fact. Its exact native retirement
-                // may therefore win this race and advance the tombstone generation.
-                // This is recording-only evidence, never permission for another IO
-                // attempt or a reason to adopt a newer/healthy physical generation.
-                let retired_source = if !exact
-                    && source["participant_id"] == *source_participant
-                    && *outgoing == OutgoingDisposition::Leave
-                {
-                    tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections c
-                    JOIN current_native_offers m ON m.connection_id=c.id
-                    JOIN current_native_lifetimes l ON l.connection_id=c.id AND l.generation=?2 AND l.runtime_epoch=?5 AND l.retired=1
-                    JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id AND n.generation=l.generation AND n.attempt_runtime=l.runtime_epoch
-                    JOIN current_native_operations original ON original.record_id=n.operation_record_id AND original.state='completed'
-                    JOIN current_native_effects e ON e.id=n.effect_id AND e.state='confirmed'
-                    WHERE c.id=?1 AND c.generation=?2+1 AND c.participant_id=?3 AND c.membership_epoch=?4
-                      AND m.runtime_connection_id=?6 AND c.state='retired' AND c.observed_runtime_id IS NULL AND c.readiness_json IS NULL
-                      AND c.endpoint_id=?7 AND n.credential_id=?8 AND n.key_id=?9 AND n.device_id=?10)",
-                    params![id, source["generation"].as_u64().ok_or_else(Error::storage)?, source["participant_id"].as_str().ok_or_else(Error::storage)?,
-                        source["membership_epoch"].as_u64().ok_or_else(Error::storage)?, receipt.runtime,
-                        source["runtime_connection_id"].as_str().ok_or_else(Error::storage)?, source["endpoint_id"].as_str().ok_or_else(Error::storage)?,
-                        source["credential_id"].as_str().ok_or_else(Error::storage)?, source["key_id"].as_str().ok_or_else(Error::storage)?,
-                        source["device_id"].as_str().ok_or_else(Error::storage)?], |r| r.get::<_,bool>(0)).map_err(|_|Error::storage())?
+                let leaving = source["participant_id"] == *source_participant
+                    && *outgoing == OutgoingDisposition::Leave;
+                let confirmed = if let Some(basis) = &basis {
+                    native_command::confirms_handoff_leg(
+                        &tx,
+                        basis,
+                        &request,
+                        &receipt.runtime,
+                        source,
+                        leaving,
+                    )?
                 } else {
-                    false
+                    confirmation::standalone_leg(&tx, &receipt.runtime, source, id, leaving)?
                 };
-                if !exact && !retired_source {
+                if !confirmed {
                     return Ok(None);
                 }
                 if source["runtime_connection_id"] == plan["handoff"]["incoming"] {
                     admitted = Some(id.to_owned());
                 }
-                if source["participant_id"] == *source_participant
-                    && *outgoing == OutgoingDisposition::Leave
-                {
+                if leaving {
                     retired.push(id.to_owned());
                 }
             }

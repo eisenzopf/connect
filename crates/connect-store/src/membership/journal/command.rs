@@ -14,6 +14,27 @@ pub(super) fn roster(c: &Connection, cid: &str) -> Result<Vec<Address>> {
         .collect())
 }
 pub(super) fn appearance(c: &Connection, cid: &str, pid: &str) -> Result<Appearance> {
+    if let Some(index) = index(c) {
+        let (who, joined) = {
+            let state = index.0.read().map_err(storage)?;
+            let (_, who) = state
+                .participants
+                .get(pid)
+                .filter(|(id, _)| id == cid)
+                .ok_or_else(Error::forbidden)?;
+            let member = state
+                .rooms
+                .get(cid)
+                .and_then(|r| r.members.get(who))
+                .ok_or_else(Error::forbidden)?;
+            (who.clone(), member.joined)
+        };
+        return Ok(Appearance {
+            member: audience::member(c, &who, cid, true)?,
+            joined,
+            removed: None,
+        });
+    }
     let (identity,joined):(String,i64)=c.query_row(
         "SELECT identity_id,joined_at FROM participants WHERE conversation_id=?1 AND participant_id=?2 AND active=1",
         params![cid,pid],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(storage)?.ok_or_else(Error::forbidden)?;
@@ -46,23 +67,31 @@ fn admit(
             "Conversation participant capacity exceeded",
         ));
     }
-    let existing: Option<(String, u64, bool)> = c
-        .query_row(
-            "SELECT participant_id,membership_epoch,active FROM participants
-        WHERE conversation_id=?1 AND identity_id=?2",
-            params![cid, who],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()
-        .map_err(storage)?;
+    let grants = index(c).ok_or_else(Error::storage)?;
+    let existing = grants
+        .0
+        .read()
+        .map_err(storage)?
+        .rooms
+        .get(cid)
+        .and_then(|r| r.members.get(who))
+        .map(|a| {
+            (
+                a.member.participant_id.clone(),
+                a.member.membership_epoch,
+                a.member.active,
+            )
+        });
     let (participant, epoch) = match existing {
         Some((pid, epoch, false)) if epoch < 9_007_199_254_740_991 => (pid, epoch + 1),
         Some(_) => return Err(conflict()),
         None => (format!("part_{}", uuid::Uuid::new_v4()), 1),
     };
-    let principal:i64=c.query_row("SELECT i.durable_principal_k FROM identities i
-        JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND i.revoked=0 AND i.kind=?2 AND v.id=?3",
-        params![who,kind.as_str(),cid],|row|row.get(0)).optional().map_err(storage)?.ok_or_else(Error::forbidden)?;
+    let person = crate::identity::directory::lookup(c, who)?;
+    if person.kind != kind.as_str() || person.revoked || person.tenant_id != room(c, cid)?.tenant {
+        return Err(Error::forbidden());
+    }
+    let principal = person.keys.ok_or_else(Error::storage)?.1;
     addresses.push(Address {
         principal,
         identity: who.into(),
@@ -115,13 +144,7 @@ fn decide(
         .checked_add(1)
         .filter(|n| *n <= 9_007_199_254_740_991)
         .ok_or_else(conflict)?;
-    let closed: bool = c
-        .query_row(
-            "SELECT closed FROM conversations WHERE id=?1",
-            [cid],
-            |row| row.get(0),
-        )
-        .map_err(storage)?;
+    let closed = room(c, cid)?.closed;
     if (closed || crate::session_media::conversation_close(c, cid)?.is_some())
         && !matches!(
             &r.change,
@@ -397,9 +420,10 @@ pub(crate) fn stage(
         .and_then(|s| s.durable.upgrade())
         .ok_or_else(Error::storage)?;
     let at = now();
-    let (tenant,conversation,principal,tenant_id)=c.query_row("SELECT i.durable_tenant_k,v.conversation_k,i.durable_principal_k,i.tenant_id
-        FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND i.revoked=0 AND v.id=?2",
-        params![actor.identity_id,r.conversation_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).map_err(storage)?;
+    let info = room(c, &r.conversation_id)?;
+    let tenant_id = info.tenant;
+    let conversation = info.key;
+    let (tenant, principal) = crate::identity::directory::keys(c, &actor.identity_id, &tenant_id)?;
     let (result, delta, addresses) = match decide(c, store, &index, actor, r, at) {
         Ok((mut answer, delta, addresses)) => {
             if context.is_none() {

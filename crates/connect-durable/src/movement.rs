@@ -436,6 +436,13 @@ impl Durable {
             fact.actor_k,
             mutation_id.as_bytes(),
         )];
+        if fact.is_idle_close() {
+            if !notices.is_empty() {
+                return Err(Error::Invalid("idle close must stand alone"));
+            }
+            // Seat the private actor-zero name like every other original.
+            // The sequence owner advances once per name, including system work.
+        }
         let progress = notices
             .iter()
             .take_while(|f| f.subject_kind == SUBJECT_TOPOLOGY_PROGRESS)

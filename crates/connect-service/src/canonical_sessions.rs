@@ -867,7 +867,6 @@ impl crate::canonical_runtime::Runtime {
         request.normalize()?;
         let runtime = self;
         runtime.activate_memberships().await?;
-        let writer = runtime.membership_writer()?;
         let store = self.media.store.clone();
         let signed = authority.is_some();
         let checked = request.clone();
@@ -882,123 +881,144 @@ impl crate::canonical_runtime::Runtime {
         })
         .await
         .map_err(|_| Error::storage())??;
-        let directory = writer.activate(runtime, proof.directory()).await?;
-        let pending = if signed
-            && pending.is_none()
-            && matches!(
-                request.action,
-                Action::Accept { .. } | Action::Reject { .. }
-            )
-            && writer
-                .views
-                .operation(&proof.actor.identity_id, &request.operation_id)
-                .is_none()
-        {
-            Some(
-                writer
-                    .delivery
-                    .pending(writer, &request.session_id, &proof.actor.identity_id, None)
-                    .map_err(host::refused)?,
-            )
-        } else {
-            pending
-        };
-        let resolved = proof.resolved_request(&request)?;
-        let original_request = (resolved != request).then_some(request);
-        let request = resolved;
-        let mut admission = writer.admission(
-            directory.clone(),
-            &proof,
-            &request,
-            pending,
-            self.media.store.limits().request_timeout_ms,
-        )?;
-        admission.original_request = original_request;
-        let session_k = admission.session_k;
-        let actor = admission.actor.clone();
-        if !writer
-            .views
-            .allows(&directory, session_k, &proof.actor, &request)
-        {
-            return Err(Error::forbidden());
-        }
-        writer.views.validate_media(&admission, &request)?;
-        let operation = request.operation_id.clone();
-        let check = proof.clone();
-        let host = writer.host.clone();
-        let stop = runtime.stop.clone();
-        let policy = if matches!(request.action, Action::Renegotiate { .. })
-            && writer
-                .views
-                .operation(&proof.actor.identity_id, &operation)
-                .is_none()
-        {
-            let scheduled = runtime.reserve_codec_jobs(
-                proof.clone(),
+        self.run_admitted_member_command(proof, request, signed, pending, current, None)
+            .await
+    }
+
+    pub(crate) fn run_admitted_member_command(
+        self: &Arc<Self>,
+        proof: Arc<connect_store::RuntimeSessionAdmission>,
+        request: Request,
+        signed: bool,
+        pending: Option<PendingInvitation>,
+        current: impl Fn() -> bool + Send + Sync + 'static,
+        task: Option<Box<connect_store::RuntimeTaskSession>>,
+    ) -> crate::back_reference::Work<
+        '_,
+        Result<(OperationRecord, connect_store::PeerSessionProjection)>,
+    > {
+        Box::pin(async move {
+            let runtime = self;
+            let writer = runtime.membership_writer()?;
+            let directory = writer.activate(runtime, proof.directory()).await?;
+            let pending = if signed
+                && pending.is_none()
+                && matches!(
+                    request.action,
+                    Action::Accept { .. } | Action::Reject { .. }
+                )
+                && writer
+                    .views
+                    .operation(&proof.actor.identity_id, &request.operation_id)
+                    .is_none()
+            {
+                Some(
+                    writer
+                        .delivery
+                        .pending(writer, &request.session_id, &proof.actor.identity_id, None)
+                        .map_err(host::refused)?,
+                )
+            } else {
+                pending
+            };
+            let resolved = proof.resolved_request(&request)?;
+            let original_request = (resolved != request).then_some(request);
+            let request = resolved;
+            let mut admission = writer.admission(
+                directory.clone(),
+                &proof,
                 &request,
-                session_k,
-                admission.occurred_ms,
+                pending,
+                self.media.store.limits().request_timeout_ms,
             )?;
-            admission.codec = scheduled.as_ref().map(|work| work.plan.clone());
-            scheduled.map(|work| (Arc::downgrade(runtime), work))
-        } else {
-            None
-        };
-        let ending = matches!(request.action, Action::End { .. });
-        let current = Arc::new(current);
-        let disclosure = ending.then(|| current.clone());
-        let deadline = writer
-            .clock
-            .checked_add(std::time::Duration::from_millis(admission.deadline))
-            .ok_or_else(Error::storage)?;
-        let owned = runtime.clone();
-        let apply = async move {
-            let writer = owned.membership_writer()?;
-            writer
-                .execute_ordered(
-                    admission,
-                    request,
-                    move || !stop.is_cancelled() && check.current() && current(),
-                    move |slot, decision, seq| {
-                        host.dispatch(slot, decision);
-                        if let Some((runtime, scheduled)) = policy {
-                            if let Some(runtime) = runtime.upgrade() {
-                                if let Err(error) = runtime.issue_codec_jobs(scheduled, seq) {
-                                    tracing::error!(code=%error.code, "Codec aggregate publication failed");
-                                    runtime.stop.cancel();
+            admission.original_request = original_request;
+            let session_k = admission.session_k;
+            let actor = admission.actor.clone();
+            if !writer
+                .views
+                .allows(&directory, session_k, &proof.actor, &request)
+            {
+                return Err(Error::forbidden());
+            }
+            writer.views.validate_media(&admission, &request)?;
+            let operation = request.operation_id.clone();
+            let check = proof.clone();
+            let host = writer.host.clone();
+            let stop = runtime.stop.clone();
+            let policy = if matches!(request.action, Action::Renegotiate { .. })
+                && writer
+                    .views
+                    .operation(&proof.actor.identity_id, &operation)
+                    .is_none()
+            {
+                let scheduled = runtime.reserve_codec_jobs(
+                    proof.clone(),
+                    &request,
+                    session_k,
+                    admission.occurred_ms,
+                )?;
+                admission.codec = scheduled.as_ref().map(|work| work.plan.clone());
+                scheduled.map(|work| (Arc::downgrade(runtime), work))
+            } else {
+                None
+            };
+            let ending = matches!(request.action, Action::End { .. });
+            let current = Arc::new(current);
+            let disclosure = ending.then(|| current.clone());
+            let deadline = writer
+                .clock
+                .checked_add(std::time::Duration::from_millis(admission.deadline))
+                .ok_or_else(Error::storage)?;
+            let owned = runtime.clone();
+            let apply = async move {
+                let writer = owned.membership_writer()?;
+                writer
+                    .execute_with_task(
+                        admission,
+                        request,
+                        task,
+                        move || !stop.is_cancelled() && check.current() && current(),
+                        move |slot, decision, seq| {
+                            host.dispatch(slot, decision);
+                            if let Some((runtime, scheduled)) = policy {
+                                if let Some(runtime) = runtime.upgrade() {
+                                    if let Err(error) = runtime.issue_codec_jobs(scheduled, seq) {
+                                        tracing::error!(code=%error.code, "Codec aggregate publication failed");
+                                        runtime.stop.cancel();
+                                    }
                                 }
                             }
-                        }
-                    },
-                )
-                .await
-                .map_err(host::refused)
-        };
-        if ending {
-            // A dropped HTTP or peer waiter must not abandon a fenced owner.
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            runtime.spawn_native_control(async move {
-                let _ = tx.send(apply.await);
-            })?;
-            tokio::time::timeout_at(deadline, rx)
-                .await
-                .map_err(|_| Error::new("unavailable", "Session shutdown is still pending"))?
-                .map_err(|_| Error::storage())??;
-        } else {
-            apply.await?;
-        }
-        let result = writer
-            .views
-            .result(&directory, session_k, &actor, &operation)
-            .map_err(host::refused)?;
-        // Publishing a receipt never extends the caller's right to see it.
-        // Reuse only the original in-memory revocation and expiry pins.
-        if runtime.stop.is_cancelled()
-            || !proof.current()
-            || disclosure.is_some_and(|valid| !valid())
-        {
-            return Err(Error::forbidden());
-        }
-        Ok(result)
+                        },
+                    )
+                    .await
+                    .map_err(host::refused)
+            };
+            if ending {
+                // A dropped HTTP or peer waiter must not abandon a fenced owner.
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                runtime.spawn_native_control(async move {
+                    let _ = tx.send(apply.await);
+                })?;
+                tokio::time::timeout_at(deadline, rx)
+                    .await
+                    .map_err(|_| Error::new("unavailable", "Session shutdown is still pending"))?
+                    .map_err(|_| Error::storage())??;
+            } else {
+                apply.await?;
+            }
+            let result = writer
+                .views
+                .result(&directory, session_k, &actor, &operation)
+                .map_err(host::refused)?;
+            // Publishing a receipt never extends the caller's right to see it.
+            // Reuse only the original in-memory revocation and expiry pins.
+            if runtime.stop.is_cancelled()
+                || !proof.current()
+                || disclosure.is_some_and(|valid| !valid())
+            {
+                return Err(Error::forbidden());
+            }
+            Ok(result)
+        })
     }
 }

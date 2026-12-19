@@ -51,6 +51,9 @@ pub(super) struct Ledger {
     handoffs: u64,
     native: (u64, u64),
     current: Option<(u64, u64, u64)>,
+    // The ordered durable writer has no Store connection owner. An epoch
+    // refresh on that writer must still protect mounted task cancellation.
+    work: Option<Weak<crate::tasks::journal::Work>>,
 }
 
 /// An issuer notice is an addressed delivery, including when it shares
@@ -262,8 +265,20 @@ impl Book {
             return Err(Error::storage());
         }
         let epoch = crate::authority_facts::unowned_writes();
-        let (events, receipts) = crate::tasks::budget::restore(c)?;
+        let (mut events, mut receipts) = crate::tasks::budget::restore(c)?;
+        let installed = crate::tasks::journal::installed(c);
+        if installed.is_none() {
+            let work = self.2.lock().map_err(|_| Error::storage())?.work.clone();
+            if let Some(work) = work {
+                let work = work.upgrade().ok_or_else(Error::forbidden)?;
+                events = work.adjust_usage(events)?;
+                receipts = work.adjust_usage(receipts)?;
+            }
+        }
         let mut ledger = self.2.lock().map_err(|_| Error::storage())?;
+        if let Some(work) = installed {
+            ledger.work = Some(Arc::downgrade(&work));
+        }
         ledger.active = true;
         ledger.current = Some((events, receipts, epoch));
         ledger.effective(events, receipts)

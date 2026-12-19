@@ -6,7 +6,7 @@ use rusqlite::{params, Connection};
 pub(super) fn register(
     c: &Connection,
     effect: &str,
-    operation: &Operation,
+    _operation: &Operation,
     outcome: &Outcome,
 ) -> Result<()> {
     if super::journal::installed(c).is_some() {
@@ -14,46 +14,12 @@ pub(super) fn register(
     }
     let (kind, id) = match outcome {
         Outcome::Accepted { message_id, .. } => ("message", message_id.as_str()),
-        Outcome::Call(call) => (
-            if matches!(operation, Operation::CallEnd { .. }) {
-                "call_end"
-            } else {
-                "call"
-            },
-            call.id.as_str(),
-        ),
-        Outcome::SipLeg(leg) => (
-            if matches!(operation, Operation::SipEnd { .. }) {
-                "sip_end"
-            } else {
-                "sip_leg"
-            },
-            leg.id.as_str(),
-        ),
+        // Telephone work is always owned by the mounted effect journal.
+        Outcome::Call(_) | Outcome::SipLeg(_) => return Err(Error::storage()),
         Outcome::Session(session) => ("session", session.id.as_str()),
         _ => return Ok(()),
     };
     link(c, effect, kind, id)?;
-    let end = match kind {
-        "call_end" => Some(crate::media_end::Kind::Call),
-        "sip_end" => Some(crate::media_end::Kind::Sip),
-        _ => None,
-    };
-    if let Some(end) = end {
-        let fulfilled = match outcome {
-            Outcome::Call(v) => matches!(v.state.as_str(), "ended" | "cancelled"),
-            Outcome::SipLeg(v) => matches!(v.state.as_str(), "ended" | "cancelled"),
-            _ => false,
-        };
-        crate::media_end::protect(
-            c,
-            end,
-            id,
-            operation.request_id().ok_or_else(Error::storage)?,
-            effect,
-            fulfilled,
-        )?;
-    }
     if kind == "message" {
         let mut statement = c
             .prepare("SELECT id FROM provider_jobs WHERE message_id=?1")
@@ -197,58 +163,21 @@ pub(super) fn state(
             .ok_or_else(Error::storage)?
             .effect(id, wire, call);
     }
-    if kind == "sip_end" {
-        if super::journal::installed(c).is_some() {
-            let state:Option<String>=c.query_row("SELECT state FROM media_end_intents WHERE kind=?1 AND resource_id=?2 AND wire_request_id=?3",
-                params![kind,id,saved.wire_request_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-            match state.as_deref() {
-                Some("blocked" | "superseded") => return Ok(EffectState::Failed),
-                Some("fulfilled") => return Ok(EffectState::Succeeded),
-                Some("pending" | "claimed" | "dispatching") => (),
-                _ => {
-                    let done = match saved.effect.outcome.as_deref() {
-                        Some(Outcome::Call(v)) => matches!(v.state.as_str(), "ended" | "cancelled"),
-                        Some(Outcome::SipLeg(v)) => {
-                            matches!(v.state.as_str(), "ended" | "cancelled")
-                        }
-                        _ => false,
-                    };
-                    return Ok(if done {
-                        EffectState::Succeeded
-                    } else {
-                        EffectState::Uncertain
-                    });
-                }
-            }
-        } else if let Some(state) = crate::media_end::observation(c, &saved.effect.id)? {
-            return Ok(state);
-        }
-        let sql = "SELECT state FROM sip_legs WHERE id=?1";
-        let state: String = c
-            .query_row(sql, [id], |r| r.get(0))
-            .map_err(|_| Error::storage())?;
-        return Ok(match state.as_str() {
-            "ended" | "cancelled" => EffectState::Succeeded,
-            "failed" | "forbidden" => EffectState::Failed,
-            "uncertain" => EffectState::Uncertain,
-            _ => EffectState::Dispatched,
-        });
-    }
-    let (state, connection): (String, Option<String>) = c
-        .query_row(
-            "SELECT state,connection_id FROM sip_legs WHERE id=?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+    let Some(Outcome::SipLeg(leg)) = saved.effect.outcome.as_deref() else {
+        return Err(Error::storage());
+    };
+    let wire = if kind == "sip_end" {
+        Some(
+            saved
+                .wire_request_id
+                .as_deref()
+                .ok_or_else(Error::storage)?,
         )
-        .map_err(|_| Error::storage())?;
-    Ok(if connection.is_some() {
-        EffectState::Succeeded
-    } else if matches!(state.as_str(), "failed" | "cancelled" | "ended") {
-        EffectState::Failed
-    } else if state == "uncertain" {
-        EffectState::Uncertain
     } else {
-        EffectState::Dispatched
-    })
+        None
+    };
+    crate::voice::journal::installed(c)
+        .ok_or_else(Error::storage)?
+        .sip
+        .effect(leg, wire)
 }
-use rusqlite::OptionalExtension;

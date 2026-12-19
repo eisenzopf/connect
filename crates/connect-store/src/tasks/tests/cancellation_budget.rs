@@ -240,3 +240,68 @@ fn lowering_configured_capacity_cannot_falsely_ack_cancellation_and_recovery_kee
     );
     assert_eq!(counts(&f), (3, 3));
 }
+
+#[test]
+fn mounted_task_session_debits_private_events_without_spending_the_last_cancel_slot() {
+    use super::{native_resource_fixture::MediaFixture, replies};
+    use crate::session_control::ending::budget::pending;
+    use std::sync::Arc;
+
+    // The first effect costs four private events (including Ready -> Running).
+    // Three spare slots fit the effect alone but cannot consume that transition
+    // or the reserved cancellation. At four, the exact request and replay fit.
+    for spare in [0, 3, 4] {
+        let (mut f, _, peer) = replies::setup();
+        let base = crate::tasks::budget::restore(&f.store.connection().unwrap()).unwrap();
+        f.store.limits.journal_events = base.0 + 2 + spare;
+        f.store.limits.operation_receipts = base.1 + 2;
+        let journal = f.store.session_capacity(crate::runtime_transition_journal()).unwrap();
+        let writer = Arc::new(connect_durable::Durable::open(f.store.path(), connect_durable::Config {
+            installation_id: [4; 16],
+            id_secret: [3; 32],
+            transition_journal: Some(journal),
+            ..Default::default()
+        }).unwrap());
+        f.store.own_connector_journal(writer).unwrap();
+        let _host = f.store.task_media_host_for_test();
+        let task = MediaFixture::create_task(&f, &peer, "bounded");
+        let invite = |id: &str| TaskRequest::new(TaskCommand::Invoke {
+            request_id: id.into(),
+            task_id: task.id.clone(),
+            step_id: "session".into(),
+            operation: Box::new(Operation::SessionInvite {
+                request_id: id.into(),
+                conversation_id: f.cid.clone(),
+                participant_id: peer.clone(),
+                media: vec!["audio".into()],
+            }),
+            reply_to: None,
+            wait_for_reply: false,
+        });
+        let counts = || {
+            let c = f.store.connection().unwrap();
+            let facts: u64 = c.query_row("SELECT COUNT(*) FROM durable_journal_facts", [], |r|r.get(0)).unwrap();
+            (facts, pending(&c))
+        };
+        let before = counts();
+        assert_eq!(before.1, (1,1));
+        if spare == 3 {
+            // Force the ordered worker (no Store connection owner) to rebuild
+            // occupancy without losing this journal-created task's promise.
+            f.store.require_runtime_owner().unwrap().facts().session_budget().invalidate_occupancy();
+        }
+        if spare == 4 {
+            let result = f.run(&invite("accepted")).unwrap();
+            assert_eq!(f.run(&invite("accepted")).unwrap(), result);
+            assert_eq!(counts(), (before.0 + 2, (5,1)));
+        }
+        let full = counts();
+        assert_eq!(f.run(&invite("denied")).unwrap_err().code, "capacity-exceeded");
+        assert_eq!(counts(), full);
+        let request = cancel(&task, "cancel-bounded");
+        let result = f.run(&request).unwrap();
+        assert_eq!(Fixture::record(result.clone()).state, TaskState::Cancelled);
+        assert_eq!(f.run(&request).unwrap(), result);
+        assert_eq!(counts(), (full.0 + 1, (full.1.0 + 1,2)));
+    }
+}

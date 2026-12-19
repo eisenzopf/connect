@@ -413,7 +413,7 @@ impl Store {
         actor_from_connection(&connection, credential_id)
     }
     /// Exercise a live permission change on one existing credential in local fixtures.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
     pub fn set_credential_operations_for_test(
         &self,

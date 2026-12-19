@@ -4,31 +4,11 @@ use connect_protocol::{tasks::*, Operation};
 // Establish a real accepted roster before testing the context boundary.
 // A task-origin fixture also retains the authenticated invite effect.
 fn accepted(m: &MediaFixture, id: &str, task: bool) -> connect_protocol::Session {
-    let _host = m.f.store.task_media_host_for_test();
-    if task {
-        let request = TaskRequest::new(TaskCommand::Invoke {
-            request_id: id.into(),
-            task_id: m.task.id.clone(),
-            step_id: "session".into(),
-            operation: Box::new(Operation::SessionInvite {
-                request_id: id.into(),
-                conversation_id: m.f.cid.clone(),
-                participant_id: m.peer_id.clone(),
-                media: vec!["audio".into()],
-            }),
-            reply_to: None,
-            wait_for_reply: false,
-        });
-        crate::tasks::effects::invite_for_media_test(&m.f.store, &m.f.key.id, &request).unwrap();
-    }
-    // Resolve the original under current task authority and then accept
-    // through the independently authenticated peer's command host.
     m.accepted_outbound(id, task)
 }
 
 fn setup() -> MediaFixture {
     let mut m = MediaFixture::new();
-    m.f.store.telephone_fixture().unwrap();
     let mut create = m.f.create();
     let TaskCommand::Create {
         request_id,

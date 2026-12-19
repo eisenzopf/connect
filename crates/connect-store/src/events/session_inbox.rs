@@ -7,12 +7,12 @@ use connect_protocol::membership::{ContentKind, MemberView};
 // outcome additionally requires its operation actor to be the addressee.
 pub(super) const DELIVERY_QUERY: &str = concat!(
     device_inbox::addressed!(),
-    "AND d.seq>?4 AND d.seq<=?5
-       AND ((d.projection=1 AND ((?8 AND f.subject_kind=6) OR (?6 AND f.subject_kind IN (7,8,41,42,44))
+    "AND d.seq>?5 AND d.seq<=?6
+       AND ((d.projection=1 AND ((?9 AND f.subject_kind=6) OR (?7 AND f.subject_kind IN (7,8,41,42,44))
              OR f.subject_kind IN (21,22,23,26,27,29,30,33,35,46,50)
-             OR (?7 AND f.subject_kind=12 AND f.actor_k=d.recipient_k)
-             OR (?9 AND f.subject_kind IN (13,17,34,39,40,41,47) AND f.actor_k=d.recipient_k)))
-            OR (?6 AND d.projection=2 AND f.subject_kind IN (7,13)))
+             OR (?8 AND f.subject_kind=12 AND f.actor_k=d.recipient_k)
+             OR (?10 AND f.subject_kind IN (13,17,34,39,40,41,47) AND f.actor_k=d.recipient_k)))
+            OR (?7 AND d.projection=2 AND f.subject_kind IN (7,13)))
      ORDER BY d.seq"
 );
 
@@ -41,14 +41,16 @@ pub(super) fn events(
     if member.membership_epoch != epoch {
         return Err(Error::forbidden());
     }
+    let (principal, room, tenant) = crate::events::delivery_address(c, &actor.identity_id, cid)?;
     let mut q = c
         .prepare_cached(DELIVERY_QUERY)
         .map_err(|_| Error::storage())?;
     let mut rows = q
         .query(params![
-            actor.identity_id,
-            cid,
+            principal,
+            room,
             epoch,
+            tenant,
             after,
             maximum,
             actor.permits("session_get"),

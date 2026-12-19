@@ -17,13 +17,11 @@ fn read(
     member: &MemberView,
     previous: i64,
 ) -> Result<Vec<ConnectionState>> {
+    let (principal, room, tenant) =
+        crate::events::delivery_address(c, &member.identity_id, &member.conversation_id)?;
     let mut q = c.prepare_cached(HISTORY).map_err(|_| Error::storage())?;
     let mut rows = q
-        .query(params![
-            member.identity_id,
-            member.conversation_id,
-            member.membership_epoch,
-        ])
+        .query(params![principal, room, member.membership_epoch, tenant,])
         .map_err(|_| Error::storage())?;
     let mut ids = HashSet::new();
     let mut result = Vec::new();
@@ -95,7 +93,7 @@ fn history_is_one_scoped_index_search_without_a_journal_scan_or_sort() {
     ).unwrap();
     let mut q = c.prepare(&format!("EXPLAIN QUERY PLAN {HISTORY}")).unwrap();
     let plan = q
-        .query_map(params!["reader", "conv", 1], |row| row.get::<_, String>(3))
+        .query_map(params![2, 3, 1, 1], |row| row.get::<_, String>(3))
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();

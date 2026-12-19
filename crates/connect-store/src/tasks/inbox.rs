@@ -18,18 +18,10 @@ pub(super) fn read(
     page_limit(limit, store.limits.page_size)?;
     let resource = format!("task-inbox:{}", task.id);
     let position = cursor::decode(c, &actor.identity_id, &resource, after)?;
-    let maximum: i64 = c
-        .query_row(
-            "SELECT COALESCE(MAX(sequence),0) FROM task_events",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let index = super::effect_journal::installed(c);
-    let (maximum, legacy, mut merged) = if let Some(index) = &index {
-        index.page(&task.id, position, limit, maximum)?
+    let (maximum, page) = if let Some(index) = super::effect_journal::installed(c) {
+        index.page(&task.id, position, limit)?
     } else {
-        (maximum, position, Vec::new())
+        unmounted_page(c, &task.id, position, limit)?
     };
     if position > maximum {
         return Err(Error::new(
@@ -37,53 +29,64 @@ pub(super) fn read(
             "Cursor is newer than this task snapshot",
         ));
     }
-    let mut statement = c.prepare("SELECT sequence,id,actor_id,created_at,data_json FROM task_events WHERE task_id=?1 AND sequence>?2 ORDER BY sequence LIMIT ?3").map_err(|_| Error::storage())?;
-    let rows = statement
-        .query_map(params![task.id, legacy, limit], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, String>(4)?,
-            ))
-        })
-        .map_err(|_| Error::storage())?;
     let mut events = Vec::new();
     let mut next = after.map(str::to_owned);
     let mut bytes = 0;
-    for row in rows {
-        let (sequence, id, actor_id, created_at, data) = row.map_err(|_| Error::storage())?;
-        let sequence = match &index {
-            Some(index) => index.rank(sequence)?,
-            None => sequence,
-        };
-        let mut data: TaskEventData = serde_json::from_str(&data).map_err(|_| Error::storage())?;
-        // Inbox projects effect metadata. The explicitly authorized effect read
-        // retrieves outcomes; large artifact chunks cannot stall catch-up here.
-        if let TaskEventData::Effect(effect) = &mut data {
-            effect.outcome = None;
-        }
-        let event = TaskEvent {
-            id,
-            task_id: task.id.clone(),
-            actor_id,
-            sequence: sequence.try_into().map_err(|_| Error::storage())?,
-            created_at,
-            data,
-        };
-        merged.push(event);
-    }
-    merged.sort_unstable_by_key(|event| event.sequence);
-    for event in merged.into_iter().take(limit as usize) {
-        let sequence = i64::try_from(event.sequence).map_err(|_| Error::storage())?;
+    for event in page {
         let length = storage::json(&event)?.len();
         if bytes + length > TASK_CONTEXT_BYTES {
             break;
         }
         bytes += length;
-        next = Some(cursor::encode(c, &actor.identity_id, &resource, sequence)?);
         events.push(event);
     }
+    if let Some(last) = events.last() {
+        let sequence = i64::try_from(last.sequence).map_err(|_| Error::storage())?;
+        next = Some(cursor::encode(c, &actor.identity_id, &resource, sequence)?);
+    }
     Ok(TaskOutcome::Inbox { events, next })
+}
+
+pub(super) fn historical(row: &rusqlite::Row<'_>) -> Result<TaskEvent> {
+    let err = |_| Error::storage();
+    let sequence: i64 = row.get(0).map_err(err)?;
+    let data: String = row.get(5).map_err(err)?;
+    let mut data: TaskEventData = serde_json::from_str(&data).map_err(|_| Error::storage())?;
+    // Inbox projects effect metadata. Only authorized effect reads return
+    // outcomes, including artifact payloads that exceed the inbox budget.
+    if let TaskEventData::Effect(effect) = &mut data {
+        effect.outcome = None;
+    }
+    Ok(TaskEvent {
+        id: row.get(1).map_err(err)?,
+        task_id: row.get(2).map_err(err)?,
+        actor_id: row.get(3).map_err(err)?,
+        sequence: sequence.try_into().map_err(|_| Error::storage())?,
+        created_at: row.get(4).map_err(err)?,
+        data,
+    })
+}
+
+fn unmounted_page(
+    c: &Connection,
+    task: &str,
+    position: i64,
+    limit: u32,
+) -> Result<(i64, Vec<TaskEvent>)> {
+    let err = |_| Error::storage();
+    let maximum = c.query_row(
+        "SELECT COALESCE(MAX(sequence),0) FROM task_events",
+        [],
+        |row| row.get(0),
+    ).map_err(err)?;
+    let mut statement = c.prepare(
+        "SELECT sequence,id,task_id,actor_id,created_at,data_json FROM task_events
+         WHERE task_id=?1 AND sequence>?2 ORDER BY sequence LIMIT ?3",
+    ).map_err(err)?;
+    let mut rows = statement.query(params![task, position, limit]).map_err(err)?;
+    let mut events = Vec::new();
+    while let Some(row) = rows.next().map_err(err)? {
+        events.push(historical(row)?);
+    }
+    Ok((maximum, events))
 }

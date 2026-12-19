@@ -9,11 +9,6 @@ use std::{collections::BTreeSet, sync::Arc};
 pub(crate) const PROVIDER_JOB: &str = "SELECT r.conversation_id FROM provider_jobs j JOIN connector_routes r ON r.id=j.route_id WHERE j.id=?1";
 pub(crate) const ROUTE: &str = "SELECT conversation_id FROM connector_routes WHERE id=?1";
 pub(crate) const VOICE_ROUTE: &str = "SELECT conversation_id FROM voice_routes WHERE id=?1";
-pub(crate) const SIP_LEG: &str = "SELECT conversation_id FROM sip_legs WHERE id=?1";
-pub(crate) const SIP_PENDING: &str = "SELECT conversation_id FROM sip_legs WHERE state='pending' OR (state='active' AND end_requested=1) ORDER BY sequence LIMIT 1";
-pub(crate) const SIP_RECOVERY: &str =
-    "SELECT DISTINCT conversation_id FROM sip_legs WHERE state IN ('starting','active','ending')";
-pub(crate) const SIP_CONNECTION: &str = "SELECT DISTINCT conversation_id FROM sip_legs WHERE connection_id=?1 AND state NOT IN ('ended','failed','cancelled')";
 pub(crate) const SMS_GRANTS: &str = "SELECT DISTINCT conversation_id FROM sms_grants";
 pub(crate) const SMS_PHONE: &str = "SELECT conversation_id FROM sms_grants WHERE phone=?1 UNION SELECT conversation_id FROM connector_routes WHERE target=?1";
 
