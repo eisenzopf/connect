@@ -1031,6 +1031,9 @@ impl crate::RuntimeSessionMedia for HostedSessions {
 }
 
 /// The installed test Session host: its joined reader and its owners.
+/// A stopped host's Session owners, as a durable journal restore gives them.
+pub(crate) struct SavedSessions(std::collections::HashMap<String, Owner>);
+
 pub(crate) struct TaskSessionHost {
     pub(crate) reader: Arc<Store>,
     owners: Arc<HostedSessions>,
@@ -1087,9 +1090,49 @@ impl Store {
     /// The same host as `task_media_host_for_test`, keeping its Session
     /// owners so a fixture can play the Conversation owner's republication.
     pub(crate) fn task_session_host_for_test(&self) -> TaskSessionHost {
+        self.session_host_seeded(Default::default())
+    }
+
+    /// Restart the Session host on a successor installation of the same
+    /// database. The successor loads the installation's memberships first,
+    /// as service startup does before native recovery. The saved owners keep
+    /// what a durable journal restore gives the runtime (roster, revision,
+    /// invitation and acceptances); a fresh runtime has observed no physical
+    /// flow, so routes and engagement start empty. Each restored roster is
+    /// republished against the successor's member directory, which refuses
+    /// a changed epoch or an inactive member: nothing is granted anew.
+    pub(crate) fn restored_session_host_for_test(
+        &self,
+        saved: SavedSessions,
+        credential: &str,
+    ) -> TaskSessionHost {
+        self.load_runtime_memberships().unwrap();
+        let sessions: Vec<_> = saved
+            .0
+            .values()
+            .map(|o| {
+                (
+                    o.roster.conversation().as_str().to_owned(),
+                    o.roster.session().as_str().to_owned(),
+                )
+            })
+            .collect();
+        let host = self.session_host_seeded(saved.0);
+        let media: Arc<dyn crate::RuntimeSessionMedia> = host.owners.clone();
+        self.install_runtime_media(Arc::downgrade(&media)).unwrap();
+        for (cid, sid) in sessions {
+            host.republish(credential, &cid, &sid).unwrap();
+        }
+        host
+    }
+
+    fn session_host_seeded(
+        &self,
+        seed: std::collections::HashMap<String, Owner>,
+    ) -> TaskSessionHost {
         let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
         let weak = Arc::downgrade(&reader);
-        let owners = Arc::new(HostedSessions(Mutex::new(Default::default())));
+        let owners = Arc::new(HostedSessions(Mutex::new(seed)));
         let host = TaskSessionHost {
             reader: reader.clone(),
             owners: owners.clone(),
@@ -1176,6 +1219,19 @@ impl TaskSessionHost {
     /// the fresh member directory. Do the same for this fixture's owner. It
     /// changes no membership or presence, and refuses a changed epoch or an
     /// inactive member exactly as the owner's projection does.
+    /// Stop this host for a restart, keeping its Session owners as their
+    /// durable restore. Drop the serving Store first.
+    pub(crate) fn stop_for_restart(self) -> SavedSessions {
+        let mut owners = std::mem::take(&mut *self.owners.0.lock().unwrap());
+        for owner in owners.values_mut() {
+            owner.routes = Session::new(8);
+            owner.engaged = false;
+            owner.phone = None;
+            owner._directory = None;
+        }
+        SavedSessions(owners)
+    }
+
     pub(crate) fn republish(&self, credential: &str, cid: &str, sid: &str) -> Result<()> {
         let claim = crate::PeerOperationClaim {
             action: connect_protocol::transitions::OperationAction::Get {

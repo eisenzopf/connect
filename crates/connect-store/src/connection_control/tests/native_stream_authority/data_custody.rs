@@ -446,9 +446,11 @@ fn native_data_successor_preserves_uncertainty_message_and_original_effect_witho
     let credential = f.keys[0].clone();
     drop(proof);
     drop(f.store);
-    // The test Session host's reader also holds this installation.
-    drop(f._session_host);
+    // The test Session host's reader also holds this installation. Its
+    // Sessions survive the restart as a durable journal restore.
+    let saved = f._session_host.unwrap().stop_for_restart();
     let successor = Store::open(&path, Limits::default()).unwrap();
+    let _host = successor.restored_session_host_for_test(saved, &credential);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
     let proof = successor
         .admit_peer_authority(&request, &AuthorityWait::new(Duration::from_secs(1)))
