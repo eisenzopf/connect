@@ -1374,7 +1374,12 @@ impl Store {
                 .ok_or_else(Error::forbidden)?;
             let held = self.try_acquire_authority(scopes)?;
             let c = self.snapshot_reader.take_for_handoff_cut(Some(&wait))?;
+            // The same installation-scoped Rust projections as the cut
+            // reader below: the original's current check reads them.
+            let owner = self.require_runtime_owner()?;
+            let facts = crate::authority_facts::Interval::begin(&c, Some(&owner));
             attempt.require_unpublished(self, &c)?;
+            drop(facts);
             drop(c);
             let mut read =
                 reservation

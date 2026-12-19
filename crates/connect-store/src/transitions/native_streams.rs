@@ -412,6 +412,10 @@ impl Store {
         }
         let owner = self.runtime_ownership.permit(&self.path)?;
         let mut reader = self.native_data_reader.take(None)?;
+        // Bind the reader to this installation's Rust projections: the
+        // Session projection and audience checks read them.
+        let installed = self.require_runtime_owner()?;
+        let _facts = crate::authority_facts::Interval::begin(&reader, Some(&installed));
         let snapshot = reader.transaction().map_err(|_| Error::storage())?;
         let record = self.native_stream_record_at(&snapshot, credential, proof)?;
         if let Some(owner) = &owner {
