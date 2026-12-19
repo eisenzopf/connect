@@ -5,6 +5,12 @@ mod roster;
 use crate::{AuthorityMode, AuthorityScope, Scope};
 use connect_protocol::{membership::*, messages::*, Limits, Operation, Outcome};
 struct Fixture {
+    // The runtime test Session host, started by a test that sends Session
+    // commands. Session commands run there.
+    session_host: std::sync::OnceLock<(
+        std::sync::Arc<Store>,
+        std::sync::Arc<dyn crate::RuntimeSessionMedia>,
+    )>,
     dir: tempfile::TempDir,
     store: Store,
     ids: Vec<String>,
@@ -50,6 +56,7 @@ impl Fixture {
         // in-memory directory a running service has before its first opening.
         store.load_runtime_memberships().unwrap();
         Self {
+            session_host: Default::default(),
             dir,
             store,
             ids,
@@ -774,6 +781,8 @@ impl Fixture {
 
 impl Fixture {
     fn live_source(&self) -> (String, String) {
+        self.session_host
+            .get_or_init(|| self.store.session_host_for_test());
         let Outcome::Session(session) = self
             .store
             .execute(
@@ -800,16 +809,14 @@ impl Fixture {
             )
             .unwrap();
         let alice = self.participant(0);
-        let bob = self.participant(1);
         let scopes = [
             AuthorityScope::conversation(&self.cid, AuthorityMode::Write).unwrap(),
             AuthorityScope::identity(&self.ids[0], AuthorityMode::Write).unwrap(),
         ];
         let writer = self.store.try_acquire_authority(&scopes).unwrap();
         let c = self.store.connection_with_authority(&writer).unwrap();
-        for pid in [&alice, &bob] {
-            c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default',?3,1,'participant','present') ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET role=excluded.role,state=excluded.state",params![session.id,self.cid,pid]).unwrap();
-        }
+        // Alice invited and Bob accepted: both are present in the runtime
+        // host's Session roster.
         // Trusted adapter rows, not a claim of physical media readiness.
         c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('source-device',?1,'tnt_default','fixture','fixture')",[&self.ids[0]]).unwrap();
         c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES('source-endpoint',?1,'tnt_default','source-device','fixture','fixture://source','[\"audio\"]','verified','fixture',?2)",params![self.ids[0],crate::now()]).unwrap();

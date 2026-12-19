@@ -6,6 +6,8 @@ use serde_json::json;
 mod incoming_custody;
 mod incoming_resolution;
 struct Fixture {
+    // The runtime test Session host of an outbound fixture.
+    _session_host: Option<(Arc<Store>, Arc<dyn crate::RuntimeSessionMedia>)>,
     _dir: tempfile::TempDir,
     store: Arc<Store>,
     _mounted: Option<Arc<connect_durable::Durable>>,
@@ -112,6 +114,8 @@ impl Fixture {
                 capabilities: json!({"audio":["g.711-mu"]}),
             },
         };
+        // Outbound Session commands run in the runtime test host.
+        let session_host = (!incoming).then(|| store.session_host_for_test());
         if !incoming {
             store
                 .execute(
@@ -186,6 +190,7 @@ impl Fixture {
             incoming_resolution::installed::host::install(&store)
         });
         Self {
+            _session_host: session_host,
             _mounted: mounted,
             invitations,
             _dir: dir,

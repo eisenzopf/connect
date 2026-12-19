@@ -309,19 +309,33 @@ fn setup_installed_offer(kind: RoomKind, original_sdp: Option<&str>) -> Setup {
 }
 
 pub(in crate::connection_control::tests) fn provision_keys(f: &Fixture) {
+    let identities = f
+        .keys
+        .iter()
+        .map(|key| f.store.revalidate(key).unwrap().identity_id)
+        .collect::<Vec<_>>();
+    provision_identities(&f.store, f.signal_writer.as_ref().unwrap(), &identities);
+}
+
+/// Record each identity's durable tenant and principal, provisioning them
+/// through `writer` when absent, as an installation does on activation.
+fn provision_identities(store: &Store, writer: &connect_durable::Durable, identities: &[String]) {
     // Async tests build their fixture on a runtime thread, where a nested
     // runtime cannot block. Drive the same durable writes on a scoped thread.
     if tokio::runtime::Handle::try_current().is_ok() {
-        return std::thread::scope(|scope| scope.spawn(|| provision_keys(f)).join().unwrap());
+        return std::thread::scope(|scope| {
+            scope
+                .spawn(|| provision_identities(store, writer, identities))
+                .join()
+                .unwrap()
+        });
     }
-    let writer = f.signal_writer.as_ref().unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    for key in &f.keys {
-        let id = f.store.revalidate(key).unwrap().identity_id;
-        let known = f.store.identity_durable_keys(&id).unwrap();
+    for id in identities {
+        let known = store.identity_durable_keys(id).unwrap();
         if known.keys.is_some() {
             continue;
         }
@@ -339,9 +353,35 @@ pub(in crate::connection_control::tests) fn provision_keys(f: &Fixture) {
             }))
             .unwrap()
             .value;
-        f.store
-            .record_identity_durable_keys(&id, owner.tenant().get(), owner.get())
+        store
+            .record_identity_durable_keys(id, owner.tenant().get(), owner.get())
             .unwrap();
+    }
+}
+
+impl Store {
+    /// Start the Store-level test Session host as the connection-control
+    /// fixture does: provision every credentialed identity's durable keys
+    /// through the installation's journal writer, release that writer (a
+    /// test may bind its own), load the runtime memberships and install the
+    /// host as the Session command and media owner. Hold both returned
+    /// values while the fixture serves Session commands.
+    pub(crate) fn session_host_for_test(
+        &self,
+    ) -> (Arc<Store>, Arc<dyn crate::RuntimeSessionMedia>) {
+        let identities = {
+            let c = self.connection().unwrap();
+            let mut q = c
+                .prepare("SELECT DISTINCT identity_id FROM credentials ORDER BY identity_id")
+                .unwrap();
+            let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        let writer = super::open_signal_writer(self);
+        provision_identities(self, &writer, &identities);
+        drop(writer);
+        self.load_runtime_memberships().unwrap();
+        self.task_media_host_observed_for_test()
     }
 }
 

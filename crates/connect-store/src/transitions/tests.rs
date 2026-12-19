@@ -9,6 +9,8 @@ use crate::{Scope, Store};
 use connect_protocol::{Limits, Operation, Outcome};
 use std::sync::Arc;
 struct Fixture {
+    // The runtime test Session host; Session commands run there.
+    _session_host: Option<(Arc<Store>, Arc<dyn crate::RuntimeSessionMedia>)>,
     dir: tempfile::TempDir,
     store: Arc<Store>,
     ids: Vec<String>,
@@ -16,6 +18,8 @@ struct Fixture {
     parts: Vec<String>,
     cid: String,
     sid: String,
+    // The Session's topology revision after the fixture's accepts.
+    rev: u64,
 }
 // Exact fixture state edits retain the real installation and row fences.
 fn fixture_write<'a>(
@@ -81,30 +85,52 @@ impl Fixture {
                     .participant_id
             })
             .collect::<Vec<_>>();
-        let Outcome::Session(session) = store
-            .execute(
-                &keys[0],
-                &Operation::SessionInvite {
-                    request_id: "invite".into(),
-                    conversation_id: conv.id.clone(),
-                    participant_id: ids[1].clone(),
-                    media: vec!["audio".into()],
-                },
-            )
-            .unwrap()
-        else {
-            panic!()
+        // Session commands run in the runtime host, which owns the Session
+        // roster: Bob and Carol are invited and accept, so both are present.
+        let session_host = store.session_host_for_test();
+        let control = |key: &str, id: &str, expected, action| {
+            let Outcome::SessionControl(outcome) = store
+                .execute(
+                    key,
+                    &Operation::SessionControl {
+                        request: connect_protocol::session_control::Request {
+                            operation_id: id.into(),
+                            conversation_id: conv.id.clone(),
+                            session_id: "session".into(),
+                            by_participant: None,
+                            expected_revision: expected,
+                            action,
+                        },
+                    },
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            outcome.session
         };
-        store
-            .execute(
-                &keys[1],
-                &Operation::SessionAccept {
-                    request_id: "accept".into(),
-                    conversation_id: conv.id.clone(),
-                    session_id: session.id.clone(),
+        use connect_protocol::session_control::Action;
+        let mut session = control(
+            &keys[0],
+            "invite",
+            None,
+            Action::Invite {
+                participants: parts[1..].to_vec(),
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: serde_json::json!({"audio":["opus"]}),
+            },
+        );
+        for n in 1..3 {
+            session = control(
+                &keys[n],
+                &format!("accept-{n}"),
+                Some(n as u64 - 1),
+                Action::Accept {
+                    capabilities: serde_json::json!({"audio":["opus"]}),
                 },
-            )
-            .unwrap();
+            );
+        }
         // Trusted, isolated adapter rows. These qualify store fencing/transactions,
         // not physical media readiness; no network or provider is contacted.
         {
@@ -130,11 +156,11 @@ impl Fixture {
                 let connection = ["conn-alice", "conn-bob", "conn-carol"][n];
                 c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES(?1,?2,'tnt_default','fixture','fixture')",params![device,ids[n]]).unwrap();
                 c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES(?1,?2,'tnt_default',?3,'webrtc',?4,'[\"audio\"]','verified','fixture-proof',?5)",params![ep,ids[n],device,format!("https://fixture.invalid/{n}"),crate::now()]).unwrap();
-                c.execute("INSERT INTO session_participants(session_id,conversation_id,tenant_id,participant_id,membership_epoch,role,state) VALUES(?1,?2,'tnt_default',?3,1,'participant','present') ON CONFLICT(session_id,participant_id,membership_epoch) DO UPDATE SET role=excluded.role,state=excluded.state",params![session.id,conv.id,parts[n]]).unwrap();
                 c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES(?1,?2,?3,1,?4,'tnt_default',?5,1,?6,?7,?8,'{\"ingress\":true,\"egress\":true}')",params![connection,session.id,parts[n],ids[n],ep,if n==2{"ready"}else{"active"},store.runtime_epoch(),crate::now()]).unwrap();
             }
         }
         Self {
+            _session_host: Some(session_host),
             dir,
             store,
             ids,
@@ -142,6 +168,7 @@ impl Fixture {
             parts,
             cid: conv.id,
             sid: session.id,
+            rev: session.topology_revision,
         }
     }
     fn request(&self, id: &str) -> TransitionRequest {
@@ -151,7 +178,7 @@ impl Fixture {
             conversation_id: self.cid.clone(),
             session_id: self.sid.clone(),
             connection_id: None,
-            expected_revision: 0,
+            expected_revision: self.rev,
             expires_at: crate::now() + 300,
             intent: TransitionIntent::Consult {
                 retained_connid: "conn-bob".into(),
