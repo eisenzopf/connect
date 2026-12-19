@@ -681,7 +681,14 @@ impl Writer {
                                         MembershipWrite::RolledBack,
                                     );
                                 })?;
-                            Box::new(move || pin())
+                            // The end is physically released and its attempt
+                            // settled: the public Settlement commits without the
+                            // caller's pin (OPS-006, ALIGN-008), so a revoked
+                            // caller cannot leave the Session ended but unread.
+                            // Disclosure stays gated by the public caller's own
+                            // check after the outcome (RTEST-319).
+                            drop(pin);
+                            Box::new(|| true)
                         } else {
                             Box::new(current)
                         };

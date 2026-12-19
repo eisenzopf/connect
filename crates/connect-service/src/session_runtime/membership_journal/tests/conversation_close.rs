@@ -798,24 +798,25 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         close
     };
     let mut denied = close();
-    // Reserve and admit the close, enter and reserve the child, approve
-    // its private issue, then deny receipt precommit. Physical release of a
-    // committed attempt takes no further authorization check (OPS-006).
+    // Reserve and admit the close, enter and reserve the child, approve its
+    // private issue, then lose the pin. The issue commit was the end's one
+    // authorization (OPS-006): physical release and the child's Settlement
+    // take no further check, so the Session reads ended at once and only
+    // the close's own record is left for an authorized retry (ALIGN-008).
     let checks = AtomicUsize::new(0);
     denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 5);
     assert!(matches!(
         writer.close_explicit(denied).await,
         Err(Refusal::Forbidden)
     ));
-    let key = SessionKey {
-        tenant: dir.tenant.clone(),
-        session: SessionId::new("call").unwrap(),
-    };
-    let slot = writer.runtime.resolve(&key).unwrap();
-    assert!(writer
-        .runtime
-        .read(slot, |s| s.awaiting_terminal_commit())
-        .unwrap());
+    assert_eq!(
+        writer
+            .views
+            .session("call")
+            .map(|v| v.state.clone())
+            .as_deref(),
+        Some("ended")
+    );
     let issued = writer
         .journal
         .read(|r| r.session_recovery(0, 16))
@@ -823,8 +824,12 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         .unwrap()
         .value;
     let issued = TestStore::after_assignments(&issued);
-    assert_eq!(issued.len(), 4);
-    assert_eq!(verified_close_entries(writer, issued).len(), 2);
+    assert_eq!(issued.len(), 5);
+    assert!(matches!(
+        issued[4].fact.phase,
+        Phase::Settlement { terminal: true, .. }
+    ));
+    let entries = verified_close_entries(writer, issued).len();
     assert!(matches!(
         writer.close_explicit(close()).await,
         Ok(Close::Closed { sequence: 8, .. })
@@ -836,9 +841,10 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
         .unwrap()
         .value;
     let settled = TestStore::after_assignments(&settled);
+    // The retry re-issues nothing: it appends only the close's Final.
     assert_eq!(settled.len(), 6);
-    assert_eq!(&settled[..4], issued);
-    assert_eq!(verified_close_entries(writer, settled).len(), 4);
+    assert_eq!(&settled[..5], issued);
+    assert_eq!(verified_close_entries(writer, settled).len(), entries + 1);
     service.drain_canonical_runtime().await.unwrap();
 }
 
