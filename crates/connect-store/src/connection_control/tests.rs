@@ -43,6 +43,9 @@ struct Fixture {
     signal_history: SignalHistory,
     signal_writer: Option<std::sync::Arc<connect_durable::Durable>>,
     packet_scope: Option<crate::PacketObserverScope>,
+    // The installed test Session host's reader (Session commands run in the
+    // Rust runtime host; Store routes them there).
+    _session_host: Option<std::sync::Arc<Store>>,
     _dir: tempfile::TempDir,
     admin: String,
     store: Store,
@@ -259,6 +262,7 @@ impl Fixture {
             store.load_runtime_memberships().unwrap();
             return Self {
                 packet_scope: Some(store.retain_packet_observers().unwrap()),
+                _session_host: None,
                 signal_history: Default::default(),
                 signal_writer: None,
                 _dir: dir,
@@ -270,18 +274,38 @@ impl Fixture {
                 cid: room.id,
             };
         }
-        store
+        // Session commands run in the Rust runtime host. Set up as the
+        // signal fixture does: the durable journal writer, durable keys, the
+        // runtime memberships, then the test host over the same reducer.
+        let mut f = Self {
+            _session_host: None,
+            signal_history: Default::default(),
+            signal_writer: None,
+            packet_scope: None,
+            _dir: dir,
+            admin,
+            store,
+            keys,
+            pids,
+            endpoints,
+            cid: room.id,
+        };
+        f.signal_writer = Some(native_stream_authority::open_signal_writer(&f.store));
+        native_stream_authority::provision_keys(&f);
+        f.store.load_runtime_memberships().unwrap();
+        f._session_host = Some(f.store.task_media_host_for_test());
+        f.store
             .execute(
-                &keys[0],
+                &f.keys[0],
                 &Operation::SessionControl {
                     request: Request {
                         operation_id: "invite".into(),
-                        conversation_id: room.id.clone(),
+                        conversation_id: f.cid.clone(),
                         session_id: "session".into(),
                         by_participant: None,
                         expected_revision: None,
                         action: Action::Invite {
-                            participants: pids[1..].to_vec(),
+                            participants: f.pids[1..].to_vec(),
                             medium: "voice".into(),
                             intent: "conference".into(),
                             capabilities: json!({"audio":["opus"],"video":["vp8"]}),
@@ -291,13 +315,13 @@ impl Fixture {
             )
             .unwrap();
         for index in 1..4 {
-            store
+            f.store
                 .execute(
-                    &keys[index],
+                    &f.keys[index],
                     &Operation::SessionControl {
                         request: Request {
                             operation_id: format!("accept-{index}"),
-                            conversation_id: room.id.clone(),
+                            conversation_id: f.cid.clone(),
                             session_id: "session".into(),
                             by_participant: None,
                             expected_revision: Some(index as u64 - 1),
@@ -309,19 +333,8 @@ impl Fixture {
                 )
                 .unwrap();
         }
-        let packet_scope = Some(store.retain_packet_observers().unwrap());
-        Self {
-            signal_history: Default::default(),
-            signal_writer: None,
-            packet_scope,
-            _dir: dir,
-            admin,
-            store,
-            keys,
-            pids,
-            endpoints,
-            cid: room.id,
-        }
+        f.packet_scope = Some(f.store.retain_packet_observers().unwrap());
+        f
     }
     fn request(&self, actor: usize, id: &str) -> PrepareRequest {
         PrepareRequest::new(

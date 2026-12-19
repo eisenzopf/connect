@@ -11,6 +11,7 @@ mod media_clock;
 mod media_snapshot;
 mod received_dtmf;
 mod signal_fixture;
+pub(super) use signal_fixture::provision_keys;
 mod sip_signal;
 mod subscription_bookkeeping;
 
@@ -251,7 +252,7 @@ fn signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
     writer
 }
 
-fn open_signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
+pub(super) fn open_signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
     crate::identity::test_installation(store.path());
     std::sync::Arc::new(
         connect_durable::Durable::open(

@@ -308,7 +308,7 @@ fn setup_installed_offer(kind: RoomKind, original_sdp: Option<&str>) -> Setup {
     }
 }
 
-fn provision_keys(f: &Fixture) {
+pub(in crate::connection_control::tests) fn provision_keys(f: &Fixture) {
     let writer = f.signal_writer.as_ref().unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -874,7 +874,13 @@ impl Store {
             }
             request.normalize()?;
             let proof = store.admit_runtime_session(&credential, &request, None)?;
-            if implicit.as_deref() != Some(proof.member.identity_id.as_str()) {
+            // An explicit SessionControl names no implicit issuer, as on the
+            // signal fixture's host. A converted legacy command must be the
+            // admitted member's own.
+            if implicit
+                .as_deref()
+                .is_some_and(|issuer| issuer != proof.member.identity_id)
+            {
                 return Err(Error::forbidden());
             }
             owners

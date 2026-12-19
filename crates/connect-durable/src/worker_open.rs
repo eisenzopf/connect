@@ -379,6 +379,10 @@ impl Durable {
             .map_err(|_| Error::Storage)?;
         let ((open_cost, tenant_rebuild_cost), writer) =
             opened.recv().map_err(|_| Error::Storage)??;
+        // The file now exists. Name it as the Store names its own database
+        // (resolved, so a symlinked directory such as macOS /var is one file),
+        // once at open: journals_to is then an in-memory comparison.
+        let journal_database = journal_database.map(|p| std::fs::canonicalize(&p).unwrap_or(p));
         Ok(Self {
             journal_database,
             writer,
