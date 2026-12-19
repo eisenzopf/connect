@@ -15,6 +15,8 @@ fn native_reconciliation_successor_keeps_unknown_custody_and_refuses_old_origins
     let key = f.keys[0].clone();
     drop(source);
     drop(f.store);
+    // The test Session host's reader also holds this installation.
+    drop(f._session_host);
     let successor = Store::open(&path, Limits::default()).unwrap();
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 0);

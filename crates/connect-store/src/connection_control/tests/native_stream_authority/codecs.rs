@@ -178,6 +178,8 @@ fn native_codec_restart_retains_unknown_original_effect_and_rejects_old_captured
     let path = f.store.path().to_owned();
     let key = f.keys[0].clone();
     drop(f.store);
+    // The test Session host's reader also holds this installation.
+    drop(f._session_host);
     let next = Store::open(&path, Limits::default()).unwrap();
     assert_eq!(next.recover_native_streams(256).unwrap(), 1);
     assert!(next.complete_native_stream(&receipt).is_err());
