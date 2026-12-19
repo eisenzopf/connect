@@ -331,26 +331,48 @@ fn a_runtime_entry_commits_or_rolls_back_with_the_foreign_transaction() {
 }
 
 /// The guard registered on the foreign connection admits only the
-/// journal append: any other guarded Store write through it is refused,
-/// and a journal INSERT that is not the append is refused too.
+/// journal append. Adversarial review W3: each refusal is the guard's own
+/// (its message), on tables whose triggers call nothing but the guard,
+/// so a guard that admitted every write would fail here. Counter: the
+/// append itself goes through the same connection.
 #[test]
 fn the_foreign_guard_admits_only_the_journal_append() {
+    const GUARD: &str = "Only the runtime journal append writes through this connection";
     let (_dir, store, owner, _key, cid) = fixture();
-    let c = foreign(&store);
-    assert!(
-        c.execute(
-            "UPDATE conversations SET revision=revision+1 WHERE id=?1",
-            [&cid]
-        )
-        .is_err(),
-        "an ordinary Store write is refused"
-    );
-    assert!(c
+    let mut c = foreign(&store);
+    let _unit = store.runtime_journal_unit().unwrap();
+    let tx = c.transaction().unwrap();
+    for table in [
+        "installation",
+        "journal_retention",
+        "record_retention_settings",
+        "session_reconnect_policy",
+    ] {
+        let present: i64 = tx
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert!(present > 0, "{table} has a row to refuse");
+        let refused = tx
+            .execute(&format!("DELETE FROM {table}"), [])
+            .expect_err(table)
+            .to_string();
+        assert!(refused.contains(GUARD), "{table}: {refused}");
+        let after: i64 = tx
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(after, present, "{table} unchanged");
+    }
+    assert!(tx
         .execute(
             "INSERT INTO journal(id,recipient,conversation_id,kind,observed_at,resource_revision) VALUES('rt-raw',?1,?2,'operation_updated',1,1)",
             params![owner, cid],
         )
         .is_err(), "a raw journal insert is refused");
+    assert_eq!(
+        append_runtime_journal_in(&tx, &[entry("rt-g-0", &owner, &cid)]).unwrap(),
+        1
+    );
+    tx.rollback().unwrap();
 }
 
 /// Coordinator ruling 2: the foreign connection enforces the Store's
