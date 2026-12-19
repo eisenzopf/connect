@@ -799,9 +799,10 @@ async fn joined_child_retries_only_the_receipt_after_precommit_denial() {
     };
     let mut denied = close();
     // Reserve and admit the close, enter and reserve the child, approve
-    // its private issue and physical release, then deny receipt precommit.
+    // its private issue, then deny receipt precommit. Physical release of a
+    // committed attempt takes no further authorization check (OPS-006).
     let checks = AtomicUsize::new(0);
-    denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 6);
+    denied.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 5);
     assert!(matches!(
         writer.close_explicit(denied).await,
         Err(Refusal::Forbidden)
@@ -993,9 +994,16 @@ async fn validator_a_pin_lost_at_any_check_never_strands_the_close() {
             .unwrap();
         let writer = runtime.membership_writer().unwrap();
         let dir = writer.activate(runtime, provision).await.unwrap();
+        // The same caller the service builds from this credential, so the
+        // first attempt and its Store-authorized retry are one original.
+        let caller = world.store.revalidate(&world.key).unwrap();
         let close = || {
             let mut close = command(&dir);
-            close.actor = Actor::member(dir.owner_identity.clone());
+            close.actor = Actor {
+                identity: dir.owner_identity.clone(),
+                admin: caller.permits("admin"),
+                manage_sessions: caller.permits("session.manage"),
+            };
             close.epoch = dir.member(&world.owner).unwrap().epoch;
             close.options.expected_revision = Some(dir.revision());
             close
@@ -1041,29 +1049,14 @@ async fn validator_a_pin_lost_at_any_check_never_strands_the_close() {
             checks.load(Ordering::SeqCst),
             matches!(&outcome, Ok(connect_protocol::Outcome::Conversation(view)) if view.closed)
         );
-        // A journaled end attempt that never settled was issued: only its own
-        // owner may resolve it, and a retry never re-issues it (OPS-004,
-        // RTEST-473). It stays refused here; whether it may be resolved in
-        // process is an open review question. Every other loss point, before
-        // the attempt or after its terminal settlement, must let a fresh
-        // Store-authorized retry finish the close.
-        let phases = rows
-            .iter()
-            .map(|r| format!("{:?}", r.fact.phase))
-            .collect::<Vec<_>>();
-        let attempted = phases.iter().any(|p| p.starts_with("Attempt"));
-        let settled = phases.iter().any(|p| p.starts_with("Settlement"));
-        if attempted && !settled {
-            assert!(
-                outcome.is_err(),
-                "lose_after={lose_after}: an unsettled issued end was re-issued: {outcome:?}"
-            );
-        } else {
-            assert!(
-                matches!(&outcome, Ok(connect_protocol::Outcome::Conversation(view)) if view.closed),
-                "lose_after={lose_after}: first={first:?} retry={outcome:?}"
-            );
-        }
+        // Whatever point the pin is lost, nothing is stranded: before the
+        // child's end attempt the unissued tail resumes, and a committed
+        // attempt is dispatched and settled once without a third
+        // authorization check (OPS-006), so a fresh retry finishes the close.
+        assert!(
+            matches!(&outcome, Ok(connect_protocol::Outcome::Conversation(view)) if view.closed),
+            "lose_after={lose_after}: first={first:?} retry={outcome:?}"
+        );
         service.drain_canonical_runtime().await.unwrap();
     }
 }
