@@ -10,6 +10,9 @@ pub struct CredentialMetadata {
     pub installation_id: String,
     pub issued_at: i64,
     pub user_authorization: Option<crate::UserAuthorization>,
+    /// connect-durable `(tenant_k, principal_k)` of the credential's
+    /// identity, recorded at provisioning (migration 146); `None` until then.
+    pub durable_keys: Option<(i64, i64)>,
 }
 impl std::fmt::Debug for CredentialMetadata {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -112,9 +115,16 @@ pub(crate) fn credential_metadata(
 ) -> Result<CredentialMetadata> {
     let actor = actor_from_connection(c, credential_id)?;
     crate::enrollment::credential_binding(c, credential_id)?;
-    let (issued_at, tenant_id, installation_id): (i64, String, String) =
+    type Issue = (i64, String, String, Option<(i64, i64)>);
+    let (issued_at, tenant_id, installation_id, durable_keys): Issue =
         crate::authority_facts::read(c, "credential-issue", &[credential_id], || {
-            c.prepare_cached("SELECT c.issued_at,i.tenant_id,n.id FROM credentials c JOIN identities i ON i.id=c.identity_id CROSS JOIN installation n WHERE c.id=?1 AND n.singleton=1").map_err(|_|Error::storage())?.query_row([credential_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())
+            c.prepare_cached("SELECT c.issued_at,i.tenant_id,n.id,i.durable_tenant_k,i.durable_principal_k FROM credentials c JOIN identities i ON i.id=c.identity_id CROSS JOIN installation n WHERE c.id=?1 AND n.singleton=1").map_err(|_|Error::storage())?.query_row([credential_id],|r|{
+                let keys = match (r.get::<_, Option<i64>>(3)?, r.get::<_, Option<i64>>(4)?) {
+                    (Some(t), Some(p)) => Some((t, p)),
+                    _ => None,
+                };
+                Ok((r.get(0)?,r.get(1)?,r.get(2)?,keys))
+            }).map_err(|_|Error::storage())
         })?;
     if issued_at <= 0 || issued_at > now() || issued_at >= actor.expires_at {
         return Err(Error::unauthorized());
@@ -125,6 +135,7 @@ pub(crate) fn credential_metadata(
         tenant_id,
         installation_id,
         issued_at,
+        durable_keys,
     })
 }
 

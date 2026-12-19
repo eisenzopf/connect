@@ -69,6 +69,78 @@ async fn cost<R: Send + 'static>(
     (done.value, done.cost)
 }
 
+/// The runtime-owned replace whose journal is connect-store's (boundary
+/// entry 6): the accept INSERT carries the conversation the Session owner
+/// named (still 1 statement, no lookup, no interning), and the finish is the
+/// one UPDATE. Nothing is owed and nothing is cleared afterwards: the
+/// service appends the journal entries inside the finish's own transaction
+/// ([`Tx::transition_journal`]), so the only addition to the finish is that
+/// append (measured in connect-service, where connect-store's writer runs).
+#[tokio::test]
+async fn runtime_replace_accept_carries_its_conversation_and_finish_owes_nothing() {
+    let path = db("budget-conversation");
+    // The key references connect-store's conversations.conversation_key: a
+    // stand-in parent row for key 41 in the stand-in table (common::db).
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("INSERT INTO conversations VALUES(41);")
+        .unwrap();
+    let durable = open(&path);
+    let fx = fixture(&durable).await;
+    let mut measured = (Cost::default(), Cost::default());
+    for round in 0..3 {
+        let id = format!("op-{round}").into_bytes();
+        let (handle, accept) = cost(&durable, move |tx| {
+            let mut intent = intent(fx, &id);
+            intent.journal = Some(41);
+            tx.accept(intent).map(accepted)
+        })
+        .await;
+        let (record, finish) = cost(&durable, move |tx| {
+            tx.finish_kept(&handle, Outcome::Cancelled(None))
+        })
+        .await;
+        assert_eq!(record.journal, Some(41));
+        measured = (accept, finish);
+    }
+    exact(
+        "replace.accept (with conversation key)",
+        measured.0,
+        1,
+        steps::REPLACE_ACCEPT,
+    );
+    exact("replace.finish (runtime)", measured.1, 1, steps::FINISH);
+    // Counter: a key that cannot be a rowid is refused before any
+    // statement.
+    let refused = durable
+        .write(move |tx| {
+            let mut intent = intent(fx, b"op-zero");
+            intent.journal = Some(0);
+            tx.accept(intent).map(|_| ())
+        })
+        .await;
+    assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    // Counter: a key that names no conversation is refused by the foreign
+    // key, and nothing is accepted.
+    let missing = durable
+        .write(move |tx| {
+            let mut intent = intent(fx, b"op-missing");
+            intent.journal = Some(42);
+            tx.accept(intent).map(|_| ())
+        })
+        .await;
+    assert!(missing.is_err(), "{missing:?}");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let kept: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM durable_operations WHERE journal_conversation_k=42",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
 /// A native connection.replace: accept (1 statement), then finish with its
 /// journal fact (1 + 2). Four data statements in two transactions.
 #[tokio::test]

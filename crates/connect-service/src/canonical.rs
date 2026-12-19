@@ -113,8 +113,15 @@ impl CanonicalHandler {
         let authority = authorized
             .authority::<crate::StoreInvocationAuthority>()
             .ok_or_else(Error::forbidden)?;
-        self.execute_command(request, credential, Some(authority), Some(authorized))
-            .await
+        let binding = authority.binding().clone();
+        self.execute_command(
+            request,
+            credential,
+            Some(authority),
+            Some(authorized),
+            Some(&binding),
+        )
+        .await
     }
 
     pub(crate) async fn execute_command(
@@ -123,7 +130,11 @@ impl CanonicalHandler {
         credential: String,
         authority: Option<&crate::StoreInvocationAuthority>,
         authorized: Option<&AuthorizedEnvelope>,
+        binding: Option<&crate::StoreCredentialBinding>,
     ) -> connect_protocol::Result<Vec<Envelope>> {
+        // Switched commands authorize from the caller's binding, in memory.
+        let caller =
+            binding.map(|b| crate::session_runtime::replace_submit::Caller::of(&credential, b));
         if crate::canonical_sessions::correlated_cancel(request) && authorized.is_none() {
             return Err(Error::forbidden());
         }
@@ -174,6 +185,7 @@ impl CanonicalHandler {
                 .service
                 .canonical_operation_held(
                     credential,
+                    caller.clone(),
                     connect_store::PeerOperationClaim {
                         action,
                         conversation_id: request.scope(Scope::Conversation).map(str::to_owned),
@@ -266,7 +278,12 @@ impl CanonicalHandler {
         if let Some(command) = crate::canonical_transitions::command(request)? {
             let record = self
                 .service
-                .canonical_transition_held(credential, command, authority.map(|a| a.retained()))
+                .canonical_transition_held(
+                    credential,
+                    command,
+                    authority.map(|a| a.retained()),
+                    caller.clone(),
+                )
                 .await?;
             let mut payload = json!({"operation_id":record.operation_id,"record_id":record.record_id,"command_type":record.command_type,"expected_revision":record.expected_revision,"state":record.state,"revision":record.revision});
             if let Some(result) = record.result {

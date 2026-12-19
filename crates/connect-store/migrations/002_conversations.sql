@@ -1,5 +1,10 @@
+-- conversation_key is an explicit rowid alias: a durable runtime record
+-- stores it (connect-durable's journal_conversation_k references it), so it
+-- is a column copied with the row by a table rebuild or VACUUM, never the
+-- implicit rowid.
 CREATE TABLE conversations (
-    id TEXT PRIMARY KEY,
+    conversation_key INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
     closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0,1))
 );
 CREATE TABLE participants (

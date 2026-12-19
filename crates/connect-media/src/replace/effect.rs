@@ -449,6 +449,48 @@ pub enum OwnerEvent {
         signal: EndpointSignal,
         on: bool,
     },
+    /// The durable begin record of a dial or cut ended. The path sends the
+    /// INVITE or the cut only after `recorded` is true; when false nothing
+    /// is sent and the step is not begun again (the owner never sends what a
+    /// restart could not find).
+    BeginRecorded {
+        original: String,
+        begun: Begun,
+        recorded: bool,
+    },
+}
+
+/// The step a durable begin record names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Begun {
+    Dial { revision: u64, call_id: String },
+    Cut { revision: u64 },
+}
+
+impl Begun {
+    /// The begin a durable effect asks for, if it is one.
+    pub fn of(effect: &MediaEffect) -> Option<(&str, Begun)> {
+        match effect {
+            MediaEffect::DialBegun {
+                original,
+                revision,
+                call_id,
+            } => Some((
+                original,
+                Begun::Dial {
+                    revision: *revision,
+                    call_id: call_id.clone(),
+                },
+            )),
+            MediaEffect::CutBegun { original, revision } => Some((
+                original,
+                Begun::Cut {
+                    revision: *revision,
+                },
+            )),
+            _ => None,
+        }
+    }
 }
 
 /// What the endpoint under preparation reported.
@@ -476,7 +518,8 @@ impl OwnerEvent {
             | OwnerEvent::CoreAvailable { original }
             | OwnerEvent::Deadline { original }
             | OwnerEvent::RouteRevoked { original, .. }
-            | OwnerEvent::EndpointMedia { original, .. } => original,
+            | OwnerEvent::EndpointMedia { original, .. }
+            | OwnerEvent::BeginRecorded { original, .. } => original,
         }
     }
 }
@@ -490,6 +533,41 @@ pub trait OwnerEvents: Send + Sync + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_begin_record_names_only_dial_and_cut_begins() {
+        let dial = MediaEffect::DialBegun {
+            original: "op-1".into(),
+            revision: 3,
+            call_id: "call-1".into(),
+        };
+        assert_eq!(
+            Begun::of(&dial),
+            Some((
+                "op-1",
+                Begun::Dial {
+                    revision: 3,
+                    call_id: "call-1".into()
+                }
+            ))
+        );
+        let cut = MediaEffect::CutBegun {
+            original: "op-1".into(),
+            revision: 4,
+        };
+        assert_eq!(Begun::of(&cut), Some(("op-1", Begun::Cut { revision: 4 })));
+        let finished = MediaEffect::Finished {
+            original: "op-1".into(),
+            outcome: FinishOutcome::Cancelled,
+        };
+        assert_eq!(Begun::of(&finished), None);
+        let event = OwnerEvent::BeginRecorded {
+            original: "op-1".into(),
+            begun: Begun::Cut { revision: 4 },
+            recorded: false,
+        };
+        assert_eq!(event.original(), "op-1");
+    }
 
     #[test]
     fn only_dial_begin_cut_begin_and_finish_are_durable() {

@@ -91,9 +91,23 @@ impl Service {
     pub(crate) async fn canonical_operation_held(
         &self,
         credential: String,
+        caller: Option<crate::session_runtime::replace_submit::Caller>,
         claim: connect_store::PeerOperationClaim,
         authority: Option<StoreInvocationAuthority>,
     ) -> Result<OperationObservation> {
+        // One dispatch: a replace is answered by its live owner or its
+        // connect-durable record; other operations by their Store path.
+        if let Some(caller) = &caller {
+            if let Some(record) = self.replace_operation(caller, &claim.action).await? {
+                self.notify_changed();
+                return Ok(OperationObservation {
+                    record,
+                    intent: None,
+                    phase: None,
+                    bridge: None,
+                });
+            }
+        }
         let store = self.store.clone();
         let result = tokio::task::spawn_blocking(move || {
             let peer = authority
@@ -143,5 +157,95 @@ impl Service {
             self.notify_changed();
         }
         result
+    }
+}
+
+impl Service {
+    /// Get or cancel of a `connection.replace` operation: `Replacer::status`
+    /// or `Replacer::cancel` while live, else the stored durable record.
+    /// None when the operation is not a replace this caller owns.
+    async fn replace_operation(
+        &self,
+        caller: &crate::session_runtime::replace_submit::Caller,
+        action: &OperationAction,
+    ) -> Result<Option<OperationRecord>> {
+        use crate::session_runtime::replace_submit as submit;
+        let (target, cancel) = match action {
+            OperationAction::Get { operation_id } => (operation_id, None),
+            OperationAction::Cancel {
+                operation_id,
+                target_operation_id,
+                ..
+            } => (target_operation_id, Some(operation_id)),
+            OperationAction::Reconcile { .. } => return Ok(None),
+        };
+        let Some(replacer) = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.replacer.get())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if let Some((original, slot, named)) = replacer.find(&caller.identity, target) {
+            let Some(view) = replacer.view(slot, &original) else {
+                return Ok(None);
+            };
+            let status = match cancel {
+                Some(_) => replacer.cancel(slot, &original),
+                None => replacer.status(slot, &original),
+            };
+            let record = submit::live_record(target, &named, &view, &status);
+            return Ok(Some(match cancel {
+                Some(cancel) => {
+                    submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp())
+                }
+                None => record,
+            }));
+        }
+        let Ok(key) = caller.key(target) else {
+            return Ok(None);
+        };
+        let stored = tokio::task::spawn_blocking(move || replacer.stored(&key))
+            .await
+            .map_err(|_| Error::storage())?
+            .map_err(|_| Error::storage())?;
+        Ok(stored.map(|record| {
+            let record = submit::stored_record(target, &record);
+            match cancel {
+                // Not live: nothing is left to cancel; the stored finish is
+                // the outcome. The reply still only says requested.
+                Some(cancel) => {
+                    submit::cancel_reply(cancel, &record, chrono::Utc::now().timestamp())
+                }
+                None => record,
+            }
+        }))
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Service {
+    /// Fixture observation through the one operation dispatch: the runtime
+    /// replace path (live, else connect-durable) for `credential_id`, with
+    /// the caller built from the credential metadata admission reads. `None`
+    /// when the operation is not a runtime replace.
+    pub async fn replace_operation_for_test(
+        &self,
+        credential_id: &str,
+        action: OperationAction,
+    ) -> Result<Option<OperationRecord>> {
+        let meta = self.store.credential_metadata(credential_id)?;
+        let caller = crate::session_runtime::replace_submit::Caller {
+            credential: credential_id.to_owned(),
+            identity: meta.actor.identity_id.clone(),
+            tenant: meta.tenant_id.clone(),
+            may_replace: meta.actor.permits("connection.replace"),
+            keys: meta.durable_keys.map(|(tenant, principal)| {
+                connect_session_runtime::binding::DurableKeys { tenant, principal }
+            }),
+            expires_at: Some(meta.actor.expires_at),
+        };
+        self.replace_operation(&caller, &action).await
     }
 }

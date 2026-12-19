@@ -75,6 +75,10 @@ pub struct AcceptIntent<'a> {
     pub terminal_reserve: Option<u16>,
     /// Wall-clock deadline in Unix milliseconds, if the command has one.
     pub expires_at: Option<i64>,
+    /// The integer key of the connect-store conversation its journal
+    /// entries go to, from the Session owner (transition, boundary entries 3
+    /// and 6). Stored by the accept INSERT; no lookup.
+    pub journal: Option<i64>,
 }
 
 /// Proof that this process accepted an operation and has not finished it.
@@ -238,6 +242,9 @@ pub struct OperationRecord {
     pub expires_at: Option<i64>,
     pub accepted_at: i64,
     pub finished_at: Option<i64>,
+    /// The key of the connect-store conversation its journal entries are
+    /// addressed to.
+    pub journal: Option<i64>,
     /// The stored answer, when the outcome had one.
     pub outcome: Option<Vec<u8>>,
 }
@@ -271,8 +278,8 @@ pub struct PurgeReport {
     pub cost: crate::Cost,
 }
 
-const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at";
-const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at";
+const COLUMNS: &str = "o.op_k,o.owner_k,o.tenant_k,o.operation_id,o.command,o.digest,o.session_k,o.state,o.code,o.revision,o.owner_epoch,o.terminal_reserve,o.expires_at,o.accepted_at,o.finished_at,o.journal_conversation_k";
+const RETURNING: &str = "op_k,owner_k,tenant_k,operation_id,command,digest,session_k,state,code,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,finished_at,journal_conversation_k";
 
 fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
     Ok(OperationRecord {
@@ -293,13 +300,14 @@ fn record(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
         expires_at: r.get(12)?,
         accepted_at: r.get(13)?,
         finished_at: r.get(14)?,
+        journal: r.get(15)?,
         outcome: None,
     })
 }
 
 fn with_outcome(r: &Row<'_>) -> rusqlite::Result<OperationRecord> {
     let mut found = record(r)?;
-    found.outcome = r.get(15)?;
+    found.outcome = r.get(16)?;
     Ok(found)
 }
 
@@ -396,11 +404,14 @@ impl Tx<'_> {
         if let Some(at) = intent.expires_at {
             check::time(at, "expires_at")?;
         }
+        if intent.journal.is_some_and(|key| key <= 0) {
+            return Err(Error::Invalid("journal conversation key"));
+        }
         let now = now_ms();
         let op = self.keys.op + 1;
         let inserted = self
             .sql
-            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11) ON CONFLICT(operation_id,owner_k) DO NOTHING")
+            .prepare_cached("INSERT INTO durable_operations(op_k,tenant_k,owner_k,operation_id,command,digest,session_k,state,revision,owner_epoch,terminal_reserve,expires_at,accepted_at,journal_conversation_k) VALUES(?1,?2,?3,?4,?5,?6,?7,1,1,?8,?9,?10,?11,?12) ON CONFLICT(operation_id,owner_k) DO NOTHING")
             .map_err(storage)?
             .execute(params![
                 op,
@@ -413,7 +424,8 @@ impl Tx<'_> {
                 self.epoch,
                 intent.terminal_reserve,
                 intent.expires_at,
-                now
+                now,
+                intent.journal
             ])
             .map_err(storage)?;
         if inserted == 1 {
@@ -465,6 +477,19 @@ impl Tx<'_> {
     /// Committing; a handle of another epoch is refused before any
     /// statement. `Interrupted` stays reserved for restart close-out.
     pub fn finish(&mut self, accepted: Accepted, outcome: Outcome<'_>) -> Result<OperationRecord> {
+        self.finish_kept(&accepted, outcome)
+    }
+
+    /// [`Tx::finish`] that leaves the handle with the caller, so a finish
+    /// whose job or transaction failed can be retried with the same handle.
+    /// The write is the same conditional UPDATE: once a finish has committed,
+    /// the kept handle names an old revision and every later finish with it
+    /// is refused as a conflict.
+    pub fn finish_kept(
+        &mut self,
+        accepted: &Accepted,
+        outcome: Outcome<'_>,
+    ) -> Result<OperationRecord> {
         let (state, code, payload) = outcome.parts();
         if code == Some(FailureCode::Interrupted) {
             return Err(Error::Invalid("failure code is reserved for close-out"));

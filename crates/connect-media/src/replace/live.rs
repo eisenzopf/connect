@@ -54,6 +54,84 @@ pub struct ReplaceContext {
     pub target_route_owner_id: String,
 }
 
+/// One connection of a replace as the Session owner holds it: the public ID
+/// the registry projected and the attachment's current generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerConnection {
+    pub connection_id: String,
+    pub runtime_connection_id: String,
+    pub generation: u64,
+}
+
+/// The owner-held half of [`ReplaceContext`]: the moving participant, its
+/// current membership and the source and retained attachments, read from
+/// the Session owner at snapshot time. Never taken from a request or from a
+/// Store replacement row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerScope {
+    pub operation_record_id: String,
+    pub conversation_id: String,
+    pub session_id: String,
+    pub participant_id: String,
+    pub identity_id: String,
+    pub membership_epoch: u64,
+    /// The presence role the participant holds now.
+    pub role: String,
+    pub source: OwnerConnection,
+    pub retained: OwnerConnection,
+    pub candidate_connection_id: Option<String>,
+}
+
+/// The target endpoint half of [`ReplaceContext`]: what the signed target
+/// device proved about itself when it allocated (its own authenticated
+/// endpoint binding). The owner records it once; until then the context is
+/// absent and every path that needs it answers `Missing`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetEndpoint {
+    pub endpoint_id: String,
+    pub endpoint_revision: u64,
+    pub device_id: String,
+    pub device_kind: String,
+    pub device_platform: String,
+    pub transport: EndpointTransport,
+    pub address: String,
+    pub capabilities: Vec<String>,
+    pub secret_ref: Option<String>,
+    pub route_owner_id: String,
+}
+
+impl ReplaceContext {
+    /// The context from the owner's scope and the bound target endpoint.
+    pub fn of(scope: &OwnerScope, target: &TargetEndpoint) -> Self {
+        Self {
+            operation_record_id: scope.operation_record_id.clone(),
+            conversation_id: scope.conversation_id.clone(),
+            session_id: scope.session_id.clone(),
+            participant_id: scope.participant_id.clone(),
+            identity_id: scope.identity_id.clone(),
+            membership_epoch: scope.membership_epoch,
+            role: scope.role.clone(),
+            source_connection_id: scope.source.connection_id.clone(),
+            source_runtime_connection_id: scope.source.runtime_connection_id.clone(),
+            source_generation: scope.source.generation,
+            retained_connection_id: scope.retained.connection_id.clone(),
+            retained_runtime_connection_id: scope.retained.runtime_connection_id.clone(),
+            retained_generation: scope.retained.generation,
+            candidate_connection_id: scope.candidate_connection_id.clone(),
+            target_endpoint_id: target.endpoint_id.clone(),
+            target_endpoint_revision: target.endpoint_revision,
+            target_device_id: target.device_id.clone(),
+            target_device_kind: target.device_kind.clone(),
+            target_device_platform: target.device_platform.clone(),
+            target_transport: target.transport.clone(),
+            target_address: target.address.clone(),
+            target_capabilities: target.capabilities.clone(),
+            target_secret_ref: target.secret_ref.clone(),
+            target_route_owner_id: target.route_owner_id.clone(),
+        }
+    }
+}
+
 /// Was `NativeReplacementCandidate`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {

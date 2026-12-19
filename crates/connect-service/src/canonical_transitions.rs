@@ -99,7 +99,18 @@ impl Service {
         credential: String,
         command: TransitionCommand,
         authority: Option<StoreInvocationAuthority>,
+        caller: Option<crate::session_runtime::replace_submit::Caller>,
     ) -> Result<OperationRecord> {
+        // connection.replace runs on the Session runtime and connect-durable
+        // only; the Store path is not entered for it.
+        if matches!(command.intent, TransitionIntent::Replace { .. }) {
+            let caller = caller.ok_or_else(Error::forbidden)?;
+            let result = self.submit_replace(&caller, &command).await;
+            if result.is_ok() {
+                self.notify_changed();
+            }
+            return result;
+        }
         #[cfg(feature = "test-support")]
         if crate::canonical_handoff::session_observe(&command) {
             connect_store::native_handoff_pilot_for_test::mark("signed_ingress");
@@ -117,7 +128,6 @@ impl Service {
             TransitionIntent::Consult { .. }
                 | TransitionIntent::ConsultReturn { .. }
                 | TransitionIntent::Handoff { .. }
-                | TransitionIntent::Replace { .. }
         )
         .then(|| command.clone());
         let (result, queue_credential) = tokio::task::spawn_blocking(move || {
@@ -141,17 +151,13 @@ impl Service {
                 .filter(|r| {
                     matches!(
                         r.command_type.as_str(),
-                        "session.consult"
-                            | "session.consult.return"
-                            | "session.handoff"
-                            | "connection.replace"
+                        "session.consult" | "session.consult.return" | "session.handoff"
                     )
                 })
                 .filter(|r| {
                     initialize_accepted
                         || (r.command_type == "session.consult.return"
                             || r.command_type == "session.handoff"
-                            || r.command_type == "connection.replace"
                             || matches!(
                                 r.state,
                                 OperationState::Preparing | OperationState::Unknown
@@ -172,14 +178,7 @@ impl Service {
             queue_credential,
             &result,
         ) {
-            if matches!(command.intent, TransitionIntent::Replace { .. }) {
-                if matches!(
-                    record.state,
-                    OperationState::Accepted | OperationState::Preparing | OperationState::Unknown
-                ) {
-                    runtime.queue_replacement(key, command, record.record_id.clone());
-                }
-            } else if matches!(command.intent, TransitionIntent::Handoff { .. }) {
+            if matches!(command.intent, TransitionIntent::Handoff { .. }) {
                 if matches!(
                     record.state,
                     OperationState::Accepted | OperationState::Preparing | OperationState::Unknown
@@ -204,5 +203,45 @@ impl Service {
             self.notify_changed();
         }
         result
+    }
+}
+
+impl Service {
+    /// Step D: submit to the runtime owner from memory, then answer with the
+    /// accepted record once its one durable write ended.
+    async fn submit_replace(
+        &self,
+        caller: &crate::session_runtime::replace_submit::Caller,
+        command: &TransitionCommand,
+    ) -> Result<OperationRecord> {
+        use crate::session_runtime::replace_submit as submit;
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::storage)?;
+        let replacer = runtime.replacer.get().ok_or_else(Error::forbidden)?.clone();
+        let admission = submit::admission(replacer.owner(), caller, command)?;
+        let original = connect_session_runtime::OriginalId::new(&command.operation_id)
+            .map_err(|_| Error::new("invalid-request", "Invalid operation ID"))?;
+        let slot = admission.slot;
+        let status = replacer
+            .submit(slot, &admission.grant, admission.submit)
+            .map_err(submit::refusal)?;
+        let view = match replacer.accepted(slot, &original).await {
+            Ok(view) => view,
+            Err(refused) => {
+                return Err(submit::refusal(
+                    replacer.accept_refused(&original).unwrap_or(refused),
+                ))
+            }
+        };
+        let status = match status {
+            // The accepted record answers; read the status it now has.
+            crate::session_runtime::replace::ReplaceStatus::Finished(_) => status,
+            _ => replacer.status(slot, &original),
+        };
+        Ok(submit::live_record(
+            &command.operation_id,
+            &submit::Named::of(command),
+            &view,
+            &status,
+        ))
     }
 }

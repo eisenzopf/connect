@@ -238,16 +238,25 @@ impl NativeRequestPolicy for Policy {
     }
 }
 impl Runtime {
-    /// Start the observation-only Session owner once, on the current tokio
-    /// runtime, and point the media registry's projection at it.
+    /// Start the Session owner once, on the current tokio runtime, with the
+    /// runtime-owned replace path routed in (re-holds from start-up recovery
+    /// applied first), and point the media registry's projection at it.
     pub(crate) fn ensure_session_owner(self: &Arc<Self>) {
         let owner = self.session_owner.get_or_init(|| {
-            crate::session_runtime::SessionRuntime::start(
-                32,
-                1024,
-                Arc::new(crate::session_runtime::ShadowCarriers::default()),
+            let rehold = std::mem::take(
+                &mut *self
+                    .replace_rehold
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()),
+            );
+            let (owner, replacer) = crate::session_runtime::replace_wiring::start_owner(
+                self.media.store.clone(),
+                self.durable.clone(),
+                &rehold,
                 self.stop.child_token(),
-            )
+            );
+            let _ = self.replacer.set(replacer);
+            owner
         });
         let _ = self.media.session_owner.set(Arc::downgrade(owner));
     }

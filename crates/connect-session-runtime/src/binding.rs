@@ -59,9 +59,9 @@ mod properties;
 mod tests;
 
 pub use types::{
-    BindError, Binding, CredentialId, DeviceId, Fence, FenceCause, IdentityId, KeyId, MemberNotice,
-    PreparationId, Refresh, Refusal, ResourceId, Resources, Revocation, Subject, SubjectKind,
-    MAX_RESOURCES,
+    BindError, Binding, CredentialId, DeviceId, DurableKeys, Fence, FenceCause, IdentityId, KeyId,
+    MemberNotice, PreparationId, Refresh, Refusal, ResourceId, Resources, Revocation, Subject,
+    SubjectKind, MAX_RESOURCES,
 };
 
 use std::collections::{BTreeSet, HashMap};

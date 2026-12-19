@@ -59,6 +59,8 @@ New entries take the next free number. A number is never reused, so earlier brie
 
     The connect-durable ID secret is generated once when the installation is created (`connect_service::provision_id_secret`, called by `init`, canonical `init` and the ephemeral bootstrap). It is stored as `durable-id.secret` (32 bytes, mode 0600) beside the installation's private keys, never in the database or logs, and loaded at every open. A missing, short, group- or other-readable, or all-zero secret refuses the open, so IDs issued before a restart decode after it (test `an_id_issued_before_reopen_decodes_after_reopen`). Installations created before this change have no secret and refuse the durable open until one is provisioned. This is acceptable pre-alpha because only the runtime telephony path opens it.
 
+13. **Durable journal reference to `conversations`** (transition until the journal and conversations move to connect-durable; December 18, 2026). `durable_operations.journal_conversation_k` is a foreign key to `conversations.conversation_key`, an explicit `INTEGER PRIMARY KEY` that connect-store owns in the same database file. Foreign keys are on for every durable connection, so a finish cannot journal against a missing conversation, and the explicit key survives VACUUM and table rebuilds. connect-durable's own tests create a stand-in `conversations` table. Entry 12 is the provisioned endpoint read; entry 14 is the SIP leg read admission.
+
 ## Rulings
 
 **No run-time reads of durable state** (December 13, 2026). The runtime's `InspectReservation` is removed. The ordered writer's completion report says how `RecordIntent` ended, and a crash is covered by recovery.

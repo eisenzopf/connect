@@ -115,9 +115,29 @@ pub(crate) fn append(c: &Connection, row: JournalRow<'_>) -> Result<()> {
 
 /// Append rows in order, one statement for each batch.
 pub(crate) fn append_all(c: &Connection, rows: &[JournalRow<'_>]) -> Result<()> {
-    let mut insert = c
-        .prepare_cached(&format!("{APPEND_SQL}{RETURNING}"))
-        .map_err(|_| Error::storage())?;
+    write(c, rows, false).map(|_| ())
+}
+
+/// [`append_all`] that skips rows whose ID is already in the journal, in
+/// the same statement (no read first). Returns how many were written.
+pub(crate) fn append_new(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usize> {
+    write(c, rows, true)
+}
+
+fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<usize> {
+    let sql = if skip_present {
+        format!(
+            "{}{SKIP_PRESENT}{RETURNING}",
+            APPEND_SQL.replace(
+                " FROM d ORDER BY position",
+                " FROM d WHERE true ORDER BY position"
+            )
+        )
+    } else {
+        format!("{APPEND_SQL}{RETURNING}")
+    };
+    let mut insert = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
+    let mut written = 0;
     for batch in rows.chunks(JOURNAL_WRITE_BATCH) {
         let envelope = serde_json::to_string(batch).map_err(|_| Error::storage())?;
         let inserted = {
@@ -137,9 +157,15 @@ pub(crate) fn append_all(c: &Connection, rows: &[JournalRow<'_>]) -> Result<()> 
         let mut sequences: Vec<_> = inserted.iter().map(|row| row.0).collect();
         sequences.sort_unstable();
         sequences.dedup();
-        if inserted.len() != batch.len() || sequences.len() != batch.len() {
+        let expected = if skip_present {
+            inserted.len() <= batch.len()
+        } else {
+            inserted.len() == batch.len()
+        };
+        if !expected || sequences.len() != inserted.len() {
             return Err(Error::storage());
         }
+        written += inserted.len();
         // What the operation-name trigger reported for every other table.
         for (_, names) in inserted {
             let names = names.into_iter().flatten().map(String::into_boxed_str);
@@ -148,8 +174,11 @@ pub(crate) fn append_all(c: &Connection, rows: &[JournalRow<'_>]) -> Result<()> 
             }
         }
     }
-    Ok(())
+    Ok(written)
 }
+
+/// Rows whose ID the journal already holds are left as they are.
+const SKIP_PRESENT: &str = " ON CONFLICT(id) DO NOTHING";
 
 /// The names an operation's events are found by, and the assigned sequence.
 const RETURNING: &str = " RETURNING sequence,operation_record_id,json_extract(data_json,'$.decision_record_id'),json_extract(data_json,'$.operation_id')";
@@ -172,6 +201,11 @@ impl Drop for Appending {
     fn drop(&mut self) {
         APPENDING.set(self.0);
     }
+}
+
+/// Whether this thread is running the append statement.
+pub(crate) fn appending() -> bool {
+    APPENDING.get()
 }
 
 /// Every writable Store connection answers whether the append is running.

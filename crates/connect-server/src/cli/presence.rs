@@ -28,8 +28,10 @@ pub fn initialize(
     let store = Store::open_administration(&server.database, server.limits)?;
     let operator = ClientConfig::load(&directory.join("operator.toml"))?;
     let authority = store.authenticate(&operator.credential)?;
-    let human = store.create_identity("human")?;
-    let assistant = store.create_identity("assistant")?;
+    // The installation was initialized just above; no server holds it, so
+    // keys are provisioned at creation like every set-up identity.
+    let human = crate::cli::init::identity(&store, "human")?;
+    let assistant = crate::cli::init::identity(&store, "assistant")?;
     let expiry = chrono::Utc::now().timestamp() + 30 * 86400;
     let human_key = store.issue_as(
         &authority,

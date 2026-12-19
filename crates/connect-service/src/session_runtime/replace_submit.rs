@@ -1,0 +1,393 @@
+//! Replace steps D and F: a signed `connection.replace` command becomes a
+//! [`Replacer::submit`] from memory, and an operation get or cancel for it
+//! is answered by one dispatch: the live replace when the owner holds it,
+//! otherwise the connect-durable record.
+//!
+//! Every fact comes from the service's memory: the caller from its
+//! credential binding (identity, scopes, durable keys), the connections from
+//! the registry's projection into the Session owner (public ID -> runtime
+//! attachment, identity, Session). Nothing here reads or writes the Store.
+use super::durable_sink::{DurableKeys, DurableRecord, DurableState, Finish, OperationKey};
+use super::replace::{
+    AcceptView, ReplaceGrant, ReplaceRefusal, ReplaceScope, ReplaceStatus, ReplaceSubmit,
+};
+use super::SessionRuntime;
+use connect_protocol::transitions::{
+    OperationRecord, OperationState, TransitionCommand, TransitionIntent, MAX_OPERATION_TTL,
+};
+use connect_protocol::{Error, Result};
+use connect_session_runtime::{ConnectionId, Direction, SlotRef, TrackId, TrackKey};
+use sha2::{Digest, Sha256};
+
+pub(crate) const COMMAND_TYPE: &str = "connection.replace";
+
+/// What the service holds about the authenticated caller.
+#[derive(Clone, Debug)]
+pub(crate) struct Caller {
+    /// The credential the fresh check at the switch revalidates.
+    pub(crate) credential: String,
+    pub(crate) identity: String,
+    pub(crate) tenant: String,
+    pub(crate) may_replace: bool,
+    /// Assigned at provisioning; an unprovisioned identity cannot submit.
+    pub(crate) keys: Option<DurableKeys>,
+    /// Unix seconds at which the credential lapses.
+    pub(crate) expires_at: Option<i64>,
+}
+
+impl Caller {
+    pub(crate) fn of(credential: &str, binding: &crate::StoreCredentialBinding) -> Self {
+        let principal = binding.principal();
+        Self {
+            credential: credential.to_owned(),
+            identity: principal.subject.clone(),
+            tenant: binding.tenant_id.clone(),
+            may_replace: binding.may_replace,
+            keys: binding.durable_keys,
+            expires_at: principal.expires_at.map(|at| at.timestamp()),
+        }
+    }
+
+    pub(crate) fn key(&self, operation: &str) -> Result<OperationKey> {
+        Ok(OperationKey {
+            tenant: self.tenant.clone(),
+            owner: self.identity.clone(),
+            operation: operation.to_owned(),
+            keys: self.keys.ok_or_else(Error::forbidden)?,
+        })
+    }
+}
+
+/// One admission, built from memory.
+#[derive(Clone, Debug)]
+pub(crate) struct Admission {
+    pub(crate) slot: SlotRef,
+    pub(crate) grant: ReplaceGrant,
+    pub(crate) submit: ReplaceSubmit,
+}
+
+/// SHA-256 (hex) of the command's canonical JSON: the replay key's digest.
+pub(crate) fn digest(command: &TransitionCommand) -> Result<String> {
+    // serde_json maps are ordered by key, so this is canonical.
+    let value = serde_json::to_value(command).map_err(|_| Error::storage())?;
+    let json = serde_json::to_string(&value).map_err(|_| Error::storage())?;
+    Ok(hex::encode(Sha256::digest(json.as_bytes())))
+}
+
+/// The runtime ID of a target that is not attached yet (endpoint replace):
+/// stable for the same caller and operation, so a retry names the same one.
+fn target_id(identity: &str, operation: &str) -> Result<ConnectionId> {
+    let digest = Sha256::digest(format!("{identity}\n{operation}").as_bytes());
+    ConnectionId::new(format!("replace-target-{}", hex::encode(&digest[..16])))
+        .map_err(|_| Error::new("invalid-request", "Invalid replacement target"))
+}
+
+fn tracks(video: bool) -> Result<Vec<TrackKey>> {
+    let mut names = vec!["audio"];
+    if video {
+        names.push("video");
+    }
+    let mut required = Vec::new();
+    for name in names {
+        let track = TrackId::new(name).map_err(|_| Error::storage())?;
+        for direction in [Direction::Receive, Direction::Send] {
+            required.push(TrackKey {
+                track: track.clone(),
+                direction,
+            });
+        }
+    }
+    Ok(required)
+}
+
+/// Build the submit from the command and the owner's projection. The source
+/// and retained connections must be attached in the same Session to two
+/// different participants; the participant and identities are the owner's.
+pub(crate) fn admission(
+    owner: &SessionRuntime,
+    caller: &Caller,
+    command: &TransitionCommand,
+) -> Result<Admission> {
+    let TransitionIntent::Replace {
+        retained_connid,
+        candidate_connid,
+        video,
+        ..
+    } = &command.intent
+    else {
+        return Err(Error::new("invalid-request", "Not a replacement"));
+    };
+    let source = command
+        .connection_id
+        .as_deref()
+        .ok_or_else(|| Error::new("invalid-request", "Missing replacement source"))?;
+    let old = owner.attached(source).ok_or_else(Error::forbidden)?;
+    // The conversation and its key are the owner's: the source's Session
+    // belongs to it. A request naming another conversation is refused.
+    let (conversation, conversation_k) = owner
+        .session_conversation(old.slot)
+        .ok_or_else(Error::forbidden)?;
+    if *old.conversation != *command.conversation_id || *conversation != *command.conversation_id {
+        return Err(Error::forbidden());
+    }
+    let retained = owner
+        .attached(retained_connid)
+        .ok_or_else(Error::forbidden)?;
+    if retained.slot != old.slot {
+        return Err(Error::forbidden());
+    }
+    let (participant, peer) = owner
+        .read(old.slot, |s| {
+            (
+                s.attachment(&old.runtime).map(|a| a.participant.clone()),
+                s.attachment(&retained.runtime)
+                    .map(|a| a.participant.clone()),
+            )
+        })
+        .map_err(|_| Error::forbidden())?;
+    let (Some(participant), Some(peer)) = (participant, peer) else {
+        return Err(Error::forbidden());
+    };
+    if participant == peer {
+        return Err(Error::forbidden());
+    }
+    let (new, target_identity) = match candidate_connid.as_deref() {
+        Some(candidate) => {
+            let attached = owner.attached(candidate).ok_or_else(Error::forbidden)?;
+            if attached.slot != old.slot {
+                return Err(Error::forbidden());
+            }
+            (attached.runtime, attached.identity.to_string())
+        }
+        // The endpoint's owner is proven when the target device allocates
+        // with its own credential for this identity.
+        None => (
+            target_id(&caller.identity, &command.operation_id)?,
+            caller.identity.clone(),
+        ),
+    };
+    if new == old.runtime {
+        return Err(Error::new(
+            "invalid-request",
+            "Replacement requires a distinct target",
+        ));
+    }
+    let within = u64::try_from(MAX_OPERATION_TTL)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(1000);
+    Ok(Admission {
+        slot: old.slot,
+        grant: ReplaceGrant {
+            credential: caller.credential.clone(),
+            identity: caller.identity.clone(),
+            may_replace: caller.may_replace,
+            participant_identity: old.identity.to_string(),
+            target_identity,
+            // The fresh check at the switch always runs while credentials
+            // still live in the shared Store.
+            revocable_elsewhere: true,
+            keys: caller.keys.ok_or_else(Error::forbidden)?,
+            credential_expires_at: caller.expires_at,
+        },
+        submit: ReplaceSubmit {
+            key: caller.key(&command.operation_id)?,
+            digest: digest(command)?,
+            conversation: conversation.to_string(),
+            conversation_k,
+            session: command.session_id.clone(),
+            participant,
+            old: old.runtime,
+            new,
+            required: tracks(video.is_some())?,
+            within,
+            // Operation updates go to the submitter only.
+            recipients: vec![caller.identity.clone()],
+            named: Named::of(command),
+            scope: ReplaceScope {
+                request: Some(command.with_expiry(expires_at(within))),
+                retained: Some(retained.runtime),
+                candidate: candidate_connid.clone(),
+            },
+        },
+    })
+}
+
+/// The operation's Unix-second expiry, `within` milliseconds from now.
+fn expires_at(within: u64) -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    i64::try_from(now.saturating_add(within / 1000)).unwrap_or(i64::MAX)
+}
+
+pub(crate) fn refusal(refused: ReplaceRefusal) -> Error {
+    match refused {
+        ReplaceRefusal::Forbidden => Error::forbidden(),
+        ReplaceRefusal::Conflict => Error::new(
+            "conflict",
+            "Operation intent, revision or execution reservation conflicts",
+        ),
+        ReplaceRefusal::Busy => Error::new("busy", "Another move holds this connection"),
+        ReplaceRefusal::Invalid => Error::new("invalid-request", "Invalid replacement"),
+        ReplaceRefusal::Stopped => Error::storage(),
+        ReplaceRefusal::Capacity => Error::new(
+            "capacity-exceeded",
+            "Durable operation receipt capacity exceeded",
+        ),
+    }
+}
+
+fn finish_fields(
+    outcome: Option<&Finish>,
+) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
+    match outcome {
+        Some(Finish::Completed { result_json }) => (serde_json::from_str(result_json).ok(), None),
+        Some(
+            finish @ (Finish::Failed { .. } | Finish::ExpiredAfterTeardown | Finish::Interrupted),
+        ) => (None, Some(serde_json::json!({ "code": finish.code() }))),
+        _ => (None, None),
+    }
+}
+
+fn state_of(state: &DurableState) -> OperationState {
+    match state {
+        DurableState::Accepted => OperationState::Accepted,
+        DurableState::Committing => OperationState::Committing,
+        DurableState::Completed => OperationState::Completed,
+        DurableState::Failed => OperationState::Failed,
+        DurableState::Cancelled => OperationState::Cancelled,
+        DurableState::Unknown => OperationState::Unknown,
+    }
+}
+
+/// Revisions advance with each state the client can see.
+fn revision_of(state: OperationState) -> u64 {
+    match state {
+        OperationState::Accepted => 1,
+        OperationState::Preparing | OperationState::Ready => 2,
+        OperationState::Committing => 3,
+        _ => 4,
+    }
+}
+
+/// The scope fields a record names, from the live command or the caller.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Named {
+    pub(crate) conversation_id: Option<String>,
+    pub(crate) session_id: Option<String>,
+    pub(crate) connection_id: Option<String>,
+    pub(crate) expected_revision: Option<u64>,
+}
+
+impl Named {
+    pub(crate) fn of(command: &TransitionCommand) -> Self {
+        Self {
+            conversation_id: Some(command.conversation_id.clone()),
+            session_id: Some(command.session_id.clone()),
+            connection_id: command.connection_id.clone(),
+            expected_revision: Some(command.expected_revision),
+        }
+    }
+}
+
+/// The client's view of a live replace.
+pub(crate) fn live_record(
+    operation: &str,
+    named: &Named,
+    view: &AcceptView,
+    status: &ReplaceStatus,
+) -> OperationRecord {
+    let (state, cancel_requested, result, problem) = match status {
+        ReplaceStatus::Accepted => (OperationState::Accepted, false, None, None),
+        ReplaceStatus::Preparing => (OperationState::Preparing, false, None, None),
+        ReplaceStatus::Committing => (OperationState::Committing, false, None, None),
+        // Pending: the original's own state is unchanged until its finish.
+        ReplaceStatus::CancelRequested => (view.underlying, true, None, None),
+        ReplaceStatus::Finished(done) => {
+            let (result, problem) = finish_fields(done.outcome.as_ref());
+            (state_of(&done.state), false, result, problem)
+        }
+    };
+    OperationRecord {
+        operation_id: operation.to_owned(),
+        record_id: view.record_id.clone(),
+        command_type: COMMAND_TYPE.into(),
+        conversation_id: named.conversation_id.clone(),
+        session_id: named.session_id.clone(),
+        connection_id: named.connection_id.clone(),
+        expected_revision: named.expected_revision,
+        subscription_record_id: None,
+        state,
+        revision: revision_of(state),
+        expires_at: view.expires_at,
+        created_at: view.created_at,
+        updated_at: view.created_at,
+        cancel_requested,
+        result,
+        problem,
+        effects: Vec::new(),
+        causal_event_ids: Vec::new(),
+        events_omitted: 0,
+    }
+}
+
+/// The client's view of a stored (not live) replace.
+pub(crate) fn stored_record(operation: &str, record: &DurableRecord) -> OperationRecord {
+    let state = state_of(&record.state);
+    let (result, problem) = finish_fields(record.outcome.as_ref());
+    OperationRecord {
+        operation_id: operation.to_owned(),
+        record_id: record.accepted.record_id.clone(),
+        command_type: COMMAND_TYPE.into(),
+        conversation_id: None,
+        session_id: None,
+        connection_id: None,
+        expected_revision: None,
+        subscription_record_id: None,
+        state,
+        revision: revision_of(state),
+        expires_at: None,
+        created_at: 0,
+        updated_at: 0,
+        cancel_requested: false,
+        result,
+        problem,
+        effects: Vec::new(),
+        causal_event_ids: Vec::new(),
+        events_omitted: 0,
+    }
+}
+
+/// The reply to a cancel of a replace: only that the cancel was requested
+/// (strict gate 2). The original's outcome comes from its finish record.
+pub(crate) fn cancel_reply(
+    cancel_operation: &str,
+    target: &OperationRecord,
+    now: i64,
+) -> OperationRecord {
+    OperationRecord {
+        operation_id: cancel_operation.to_owned(),
+        record_id: target.record_id.clone(),
+        command_type: "operation.cancel".into(),
+        conversation_id: target.conversation_id.clone(),
+        session_id: target.session_id.clone(),
+        connection_id: target.connection_id.clone(),
+        expected_revision: None,
+        subscription_record_id: None,
+        state: OperationState::Completed,
+        revision: 1,
+        expires_at: None,
+        created_at: now,
+        updated_at: now,
+        cancel_requested: false,
+        result: Some(serde_json::json!({ "disposition": "cancel_requested" })),
+        problem: None,
+        effects: Vec::new(),
+        causal_event_ids: Vec::new(),
+        events_omitted: 0,
+    }
+}
+
+#[cfg(test)]
+#[path = "replace_submit_tests.rs"]
+mod tests;

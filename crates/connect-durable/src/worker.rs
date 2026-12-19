@@ -87,6 +87,23 @@ pub struct Config {
     /// This installation's secret for [`IdCodec`]. Never stored in the
     /// database and never logged. All zero is refused.
     pub id_secret: [u8; 32],
+    /// Run once on the write connection after it is opened and migrated:
+    /// the transition journal writer registers its SQL functions here
+    /// ([`Tx::transition_journal`]). None registers nothing.
+    pub transition_journal: Option<TransitionJournal>,
+}
+
+/// The connection set-up of connect-store's journal writer during the
+/// transition (boundary entry 6): it registers the SQL functions the
+/// journal table's insert check calls, so that writer can append inside a
+/// job's transaction. False refuses the open.
+#[derive(Clone)]
+pub struct TransitionJournal(pub Arc<dyn Fn(&Connection) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for TransitionJournal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TransitionJournal")
+    }
 }
 
 impl Default for Config {
@@ -104,6 +121,7 @@ impl Default for Config {
             period_rows: 0,
             installation_id: [0; 16],
             id_secret: [0; 32],
+            transition_journal: None,
         }
     }
 }
@@ -306,6 +324,19 @@ impl Tx<'_> {
         });
     }
 
+    /// The job's connection inside its savepoint, for connect-store's journal
+    /// writer only, during the transition (boundary entry 6): a runtime
+    /// operation's client journal entries are appended in the same
+    /// transaction as the finish or close-out that produced them, so both
+    /// commit or neither does. Nothing else may use it; this crate's own
+    /// tables keep their one writer module each. A failed append fails the
+    /// job, and its savepoint rolls back the finish with it. The worker
+    /// meters its statements like any other.
+    pub fn transition_journal(&mut self) -> &Connection {
+        self.bytes += 512;
+        self.sql
+    }
+
     /// Test fault: abort the whole transaction from inside a job, as an I/O
     /// error would. Every job of the group fails and every counter the group
     /// moved is restored.
@@ -417,11 +448,16 @@ fn open_connection(path: &Path, config: &Config) -> Result<Connection> {
     // does, off the write path.
     connection
         .execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;",
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; PRAGMA foreign_keys=ON;",
         )
         .map_err(storage)?;
     connection.set_prepared_statement_cache_capacity(256);
     schema::migrate(&mut connection)?;
+    if let Some(setup) = &config.transition_journal {
+        if !(setup.0)(&connection) {
+            return Err(Error::Storage);
+        }
+    }
     if config.meter {
         meter::install(&mut connection);
     }

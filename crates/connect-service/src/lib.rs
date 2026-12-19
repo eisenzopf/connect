@@ -74,6 +74,7 @@ pub(crate) mod orchestration_owner;
 // Observation-only projection (RT-6 step 2); the decision moves in step 4.
 #[allow(dead_code)]
 mod session_runtime;
+pub use session_runtime::durable_keys::provision_identity_durable_keys_offline;
 #[cfg(test)]
 mod canonical_session_decisions;
 mod canonical_sessions;

@@ -140,6 +140,54 @@ pub(crate) struct SessionRuntime {
     /// RT-6 step 4a: owner versus Store decisions on followed replacements.
     pub(crate) agreement: shadow_replace::Agreement,
     pub(crate) status: shadow_status::StatusShadow,
+    /// The authenticated identity behind each attached connection, projected
+    /// with the attachment so a switched command authorizes from memory, and
+    /// the public connection ID each runtime attachment answers to.
+    owners: std::sync::Mutex<Projections>,
+}
+
+/// One attached connection as the registry projected it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Attached {
+    pub(crate) runtime: ConnectionId,
+    pub(crate) identity: Arc<str>,
+    pub(crate) slot: SlotRef,
+    /// The conversation the attachment's Session belongs to, as the
+    /// registry projected it: a switched command's durable record and
+    /// journal entries are addressed by this, never by the request.
+    pub(crate) conversation: Arc<str>,
+}
+
+/// One projected attachment: identity, public connection ID, Session and
+/// its conversation.
+struct Projected {
+    identity: Arc<str>,
+    public: Arc<str>,
+    slot: SlotRef,
+    conversation: Arc<str>,
+}
+
+#[derive(Default)]
+struct Projections {
+    by_runtime: std::collections::HashMap<ConnectionId, Projected>,
+    by_public: std::collections::HashMap<Arc<str>, ConnectionId>,
+    /// Each projected Session's conversation and its integer key, read once
+    /// when the Session opened (boundary entry 3's transition), dropped
+    /// with the Session's last projected attachment.
+    sessions: std::collections::HashMap<SlotRef, (Arc<str>, i64)>,
+}
+
+impl Projections {
+    fn remove(&mut self, connection: &ConnectionId) {
+        if let Some(Projected { public, slot, .. }) = self.by_runtime.remove(connection) {
+            if self.by_public.get(&public) == Some(connection) {
+                self.by_public.remove(&public);
+            }
+            if !self.by_runtime.values().any(|p| p.slot == slot) {
+                self.sessions.remove(&slot);
+            }
+        }
+    }
 }
 
 impl SessionRuntime {
@@ -169,6 +217,7 @@ impl SessionRuntime {
             stop: stop.clone(),
             agreement: Default::default(),
             status: Default::default(),
+            owners: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
         let mut handles = Vec::with_capacity(5);
@@ -294,12 +343,106 @@ impl SessionRuntime {
         })
     }
 
+    /// Projection: the identity that authenticated `connection`, the public
+    /// connection ID it answers to, the Session it is attached in and that
+    /// Session's conversation.
+    pub(crate) fn project_owner(
+        &self,
+        connection: ConnectionId,
+        public: &str,
+        identity: &str,
+        slot: SlotRef,
+        conversation: &str,
+    ) {
+        let mut projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+        // A re-projection into the same Session keeps its loaded key, even
+        // when this connection was its last projected attachment.
+        let kept = projections.sessions.get(&slot).cloned();
+        projections.remove(&connection);
+        if let Some(kept) = kept {
+            projections.sessions.entry(slot).or_insert(kept);
+        }
+        let public: Arc<str> = public.into();
+        projections
+            .by_public
+            .insert(public.clone(), connection.clone());
+        projections.by_runtime.insert(
+            connection,
+            Projected {
+                identity: identity.into(),
+                public,
+                slot,
+                conversation: conversation.into(),
+            },
+        );
+    }
+
+    /// The Session's conversation and its integer key, if loaded.
+    pub(crate) fn session_conversation(&self, slot: SlotRef) -> Option<(Arc<str>, i64)> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .sessions
+            .get(&slot)
+            .cloned()
+    }
+
+    /// Projection: the Session's conversation key, loaded once when the
+    /// Session opened. A later projection for the same Session keeps the
+    /// first.
+    pub(crate) fn project_session_conversation(&self, slot: SlotRef, conversation: &str, key: i64) {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .sessions
+            .entry(slot)
+            .or_insert_with(|| (conversation.into(), key));
+    }
+
+    /// The identity behind an attached connection, from memory.
+    pub(crate) fn owner_of(&self, connection: &ConnectionId) -> Option<Arc<str>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .by_runtime
+            .get(connection)
+            .map(|projected| projected.identity.clone())
+    }
+
+    /// The public connection ID an attached runtime connection answers to,
+    /// from memory.
+    pub(crate) fn public_of(&self, connection: &ConnectionId) -> Option<Arc<str>> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .by_runtime
+            .get(connection)
+            .map(|projected| projected.public.clone())
+    }
+
+    /// The runtime attachment a public connection ID names, from memory.
+    pub(crate) fn attached(&self, public: &str) -> Option<Attached> {
+        let projections = self.owners.lock().unwrap_or_else(|p| p.into_inner());
+        let runtime = projections.by_public.get(public)?;
+        let projected = projections.by_runtime.get(runtime)?;
+        Some(Attached {
+            runtime: runtime.clone(),
+            identity: projected.identity.clone(),
+            slot: projected.slot,
+            conversation: projected.conversation.clone(),
+        })
+    }
+
     /// Projection: the attachment's connection ended.
     pub(crate) fn project_detach(
         &self,
         slot: SlotRef,
         connection: &ConnectionId,
     ) -> Result<(), RuntimeError> {
+        self.owners
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(connection);
         self.turn(slot, |s| ((), s.detach(connection)))
     }
 
@@ -601,8 +744,17 @@ pub(crate) fn session_key(tenant: Option<&str>, session: &str) -> Option<Session
     })
 }
 
+pub(crate) mod durable_binding;
+pub(crate) mod durable_keys;
+pub(crate) mod durable_open;
+pub(crate) mod durable_sink;
+pub(crate) mod replace;
 pub(crate) mod replace_finish;
 pub(crate) mod replace_media_adapter;
+pub(crate) mod replace_recovery;
+pub(crate) mod replace_submit;
+pub(crate) mod replace_wiring;
+pub(crate) mod routed_carriers;
 pub(crate) mod shadow_replace;
 pub(crate) mod shadow_status;
 

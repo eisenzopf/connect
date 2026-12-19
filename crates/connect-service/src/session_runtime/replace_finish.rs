@@ -16,10 +16,6 @@
 //! them (`Close::Interrupted`, `Close::Unknown`). A live deadline is a
 //! finish with durable `Expired`, from Accepted or Committing.
 
-// Consumed by the replace durable binding; until it is wired on this
-// branch, only the tests below call it.
-#![allow(dead_code)]
-
 use connect_durable as durable;
 use connect_media::replace::{FinishOutcome, FinishProblem, StoredFailure};
 
@@ -189,6 +185,7 @@ mod tests {
             session: None,
             terminal_reserve: Some(2),
             expires_at: None,
+            journal: None,
         }
     }
 
@@ -200,6 +197,8 @@ mod tests {
     async fn every_problem_survives_restart_read_and_replay() {
         let dir = tempfile::tempdir().expect("scratch dir");
         let path = dir.path().join("replace-finish.sqlite");
+        // The Store's file: durable_operations references its conversations.
+        let _world = crate::session_runtime::durable_open::TestStore::create(&path);
         let first = durable::Durable::open(&path, config(1)).expect("open");
         let owner = first
             .write(|tx| {

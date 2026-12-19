@@ -889,6 +889,7 @@
     },
     "conversations": {
       "columns": [
+        "conversation_key",
         "id",
         "closed",
         "tenant_id",
@@ -991,7 +992,9 @@
         "kind",
         "display_name",
         "revoked",
-        "revision"
+        "revision",
+        "durable_tenant_k",
+        "durable_principal_k"
       ]
     },
     "identity_subjects": {

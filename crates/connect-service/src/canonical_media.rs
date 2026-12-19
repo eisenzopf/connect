@@ -106,8 +106,12 @@ pub(crate) struct Policy {
     entries: Published<BTreeMap<ConnectionId, Arc<Connection>>>,
     credential_rtp: Published<BTreeMap<ConnectionId, Arc<credential_refresh::RtpCredentialOwner>>>,
     private_rtp: established_native::private_rtp::Groups,
-    replacement_targets:
-        Published<BTreeMap<ConnectionId, crate::back_reference::BackRef<crate::canonical_replacement::TargetPolicy>>>,
+    replacement_targets: Published<
+        BTreeMap<
+            ConnectionId,
+            crate::back_reference::BackRef<crate::canonical_replacement::TargetPolicy>,
+        >,
+    >,
     telephone_targets:
         Published<BTreeMap<ConnectionId, Weak<crate::telephone_replacement::media::Policy>>>,
     initial_targets: Published<BTreeMap<ConnectionId, Weak<crate::initial_telephone::policy::Leg>>>,
@@ -1036,8 +1040,28 @@ impl Policy {
         ) else {
             return;
         };
-        match owner.project_attach(key, id, participant, origin.membership_epoch()) {
+        match owner.project_attach(key, id.clone(), participant, origin.membership_epoch()) {
             Ok(slot) => {
+                // The Session's conversation key: one read when the Session
+                // opens, then held by the owner (boundary entry 3).
+                if owner.session_conversation(slot).is_none() {
+                    match self.store.conversation_key(origin.conversation_id()) {
+                        Ok(Some(conversation_k)) => owner.project_session_conversation(
+                            slot,
+                            origin.conversation_id(),
+                            conversation_k,
+                        ),
+                        _ => tracing::warn!(target: "connect_service::session_runtime",
+                            "Session conversation key unavailable"),
+                    }
+                }
+                owner.project_owner(
+                    id,
+                    origin.connection_id(),
+                    &connection.principal.subject,
+                    slot,
+                    origin.conversation_id(),
+                );
                 if let Ok(view) = owner.route_view(slot) {
                     let _ = connection.owner_view.set(view);
                 }
@@ -1354,7 +1378,10 @@ impl MediaPolicy for Policy {
         {
             return Err(StreamControlError::Authority);
         }
-        Ok(matches!(invocation.read, consultation::AudienceRead::Consult(_, Some(_))))
+        Ok(matches!(
+            invocation.read,
+            consultation::AudienceRead::Consult(_, Some(_))
+        ))
     }
 
     fn needs_private_restore_rtp(&self, held: &(dyn Any + Send + Sync)) -> ControlResult<bool> {
