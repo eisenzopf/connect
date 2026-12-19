@@ -596,97 +596,49 @@ impl Writer {
                 tenant: command.directory.tenant.clone(),
                 session: child.session.clone(),
             };
-            let slot = self
-                .runtime
-                .resolve(&key)
-                .map_err(|_| Refusal::Unavailable)?;
-            if slot != reserved_slot {
-                return Ok(Next::Pending);
-            }
-            if let Some(original) = work.resumed {
-                // Neither missing slots nor a later incarnation prove release.
-                if original != slot
-                    || self.runtime.read(slot, |s| s.awaiting_terminal_commit()) != Ok(true)
-                {
-                    return Ok(Next::Pending);
+            // Never drop the continuation on a return that makes no progress
+            // (independent review, ALIGN-004): a child whose own end already
+            // committed joins from the journal, and anything else is parked
+            // again for the next authorized retry.
+            let seq = 'child: {
+                let slot = match self.runtime.resolve(&key) {
+                    Ok(slot) => slot,
+                    Err(_) => match self.committed_release(&work, &child).await? {
+                        Some(seq) => break 'child seq,
+                        None => {
+                            self.park(command, work)?;
+                            return Err(Refusal::Unavailable);
+                        }
+                    },
+                };
+                if slot != reserved_slot {
+                    if let Some(seq) = self.committed_release(&work, &child).await? {
+                        break 'child seq;
+                    }
+                    // The same unissued Session re-materialized in a new slot:
+                    // adopt it only under the original cut's exact address.
+                    if work.resumed.is_some() || !self.adopt(command, &child, &request, slot)? {
+                        self.park(command, work)?;
+                        return Ok(Next::Pending);
+                    }
+                    work.requests[index].2 = slot;
                 }
-            } else if !guard() {
-                // No attempt was started. Retain the exact, still-unissued
-                // tail only while its original provisioned cut is live.
-                // Never enter this path after handing a child to the owner.
-                if work.same_cut(&command.directory) {
-                    let mut closes = self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
-                    let record = closes
-                        .get_mut(command.directory.conversation.as_str())
-                        .filter(|r| {
-                            r.scope == work.ticket.plan().scope
-                                && matches!(
-                                    r.status,
-                                    connect_store::RuntimeConversationClose::Closing
-                                )
-                                && r.finalize.is_none()
-                        })
-                        .ok_or(Refusal::WrongScope)?;
-                    record.finalize = Some(installed::Resume::Unissued(Box::new(work)));
-                }
-                return Err(Refusal::Forbidden);
-            }
-            let proof = Admission {
-                actor: command.actor.clone(),
-                directory: command.directory.clone(),
-                closing: Some(work.ticket.clone()),
-                record_retention: Some(command.retention.clone()),
-                session_k: child
-                    .generation
-                    .try_into()
-                    .map_err(|_| Refusal::WrongScope)?,
-                occurred_ms: chrono::Utc::now().timestamp_millis(),
-                deadline: command.deadline,
-                initial: false,
-                original_request: None,
-                gateway_digest: None,
-                pending: None,
-                codec: None,
-            };
-            let pinned = guard.clone();
-            let host = self.host.clone();
-            let result = self
-                .execute_ordered(
-                    proof,
-                    request,
-                    move || pinned(),
-                    move |slot, decision, _| host.dispatch(slot, decision),
-                )
-                .await;
-            let seq = match result {
-                Ok(Outcome::Applied { seq, .. }) => seq,
-                Ok(_) => return Err(Refusal::Conflict),
-                Err(error) => {
-                    // The Session owner alone decides whether this exact original
-                    // has a confirmed join and a rolled-back receipt. An unknown
-                    // or still submitted proposal cannot be issued by a retry.
-                    if self.runtime.read(slot, |s| s.awaiting_terminal_commit()) == Ok(true) {
-                        work.resumed = Some(slot);
-                        let mut closes =
-                            self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
-                        let record = closes
-                            .get_mut(command.directory.conversation.as_str())
-                            .filter(|r| r.scope == work.ticket.plan().scope && r.finalize.is_none())
-                            .ok_or(Refusal::WrongScope)?;
-                        record.finalize = Some(installed::Resume::Child(Box::new(work)));
-                    } else if error == Refusal::Forbidden
-                        && self.runtime.read(slot, |s| s.fenced_for_end()) == Ok(false)
-                        && !i64::try_from(child.generation)
-                            .is_ok_and(|key| self.end_unresolved(command.directory.tenant_k, key))
-                        && work.same_cut(&command.directory)
+                if let Some(original) = work.resumed {
+                    // Neither missing slots nor a later incarnation prove release.
+                    if original != slot
+                        || self.runtime.read(slot, |s| s.awaiting_terminal_commit()) != Ok(true)
                     {
-                        // A definite refusal at the child's own precommit check
-                        // (the caller's pin lost after the loop's check): the
-                        // owner never ended this Session and no end attempt is
-                        // open, so nothing was issued. Retain the exact unissued
-                        // tail for a fresh Store-authorized retry, as the
-                        // `!guard()` path does; release evidence is owed only
-                        // for issued work (independent review, ALIGN-004).
+                        if let Some(seq) = self.committed_release(&work, &child).await? {
+                            break 'child seq;
+                        }
+                        self.park(command, work)?;
+                        return Ok(Next::Pending);
+                    }
+                } else if !guard() {
+                    // No attempt was started. Retain the exact, still-unissued
+                    // tail only while its original provisioned cut is live.
+                    // Never enter this path after handing a child to the owner.
+                    if work.same_cut(&command.directory) {
                         let mut closes =
                             self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
                         let record = closes
@@ -702,18 +654,112 @@ impl Writer {
                             .ok_or(Refusal::WrongScope)?;
                         record.finalize = Some(installed::Resume::Unissued(Box::new(work)));
                     }
-                    return Err(error);
+                    return Err(Refusal::Forbidden);
+                }
+                let proof = Admission {
+                    actor: command.actor.clone(),
+                    directory: command.directory.clone(),
+                    closing: Some(work.ticket.clone()),
+                    record_retention: Some(command.retention.clone()),
+                    session_k: child
+                        .generation
+                        .try_into()
+                        .map_err(|_| Refusal::WrongScope)?,
+                    occurred_ms: chrono::Utc::now().timestamp_millis(),
+                    deadline: command.deadline,
+                    initial: false,
+                    original_request: None,
+                    gateway_digest: None,
+                    pending: None,
+                    codec: None,
+                };
+                let pinned = guard.clone();
+                let host = self.host.clone();
+                let result = self
+                    .execute_ordered(
+                        proof,
+                        request,
+                        move || pinned(),
+                        move |slot, decision, _| host.dispatch(slot, decision),
+                    )
+                    .await;
+                match result {
+                    Ok(Outcome::Applied { seq, .. }) => seq,
+                    // A replay of this exact child end: its release is in the
+                    // journal, so it joins (a restart between the child's
+                    // Settlement and the close Final reaches this).
+                    Ok(_) => match self.committed_release(&work, &child).await? {
+                        Some(seq) => seq,
+                        None => {
+                            self.park(command, work)?;
+                            return Err(Refusal::Conflict);
+                        }
+                    },
+                    Err(error) => {
+                        // The Session owner alone decides whether this exact original
+                        // has a confirmed join and a rolled-back receipt. An unknown
+                        // or still submitted proposal cannot be issued by a retry.
+                        if self.runtime.read(slot, |s| s.awaiting_terminal_commit()) == Ok(true) {
+                            work.resumed = Some(slot);
+                            let mut closes =
+                                self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
+                            let record = closes
+                                .get_mut(command.directory.conversation.as_str())
+                                .filter(|r| {
+                                    r.scope == work.ticket.plan().scope && r.finalize.is_none()
+                                })
+                                .ok_or(Refusal::WrongScope)?;
+                            record.finalize = Some(installed::Resume::Child(Box::new(work)));
+                        } else if error == Refusal::Forbidden
+                            && self.runtime.read(slot, |s| s.fenced_for_end()) == Ok(false)
+                            && !i64::try_from(child.generation).is_ok_and(|key| {
+                                self.end_unresolved(command.directory.tenant_k, key)
+                            })
+                            && work.same_cut(&command.directory)
+                        {
+                            // A definite refusal at the child's own precommit check
+                            // (the caller's pin lost after the loop's check): the
+                            // owner never ended this Session and no end attempt is
+                            // open, so nothing was issued. Retain the exact unissued
+                            // tail for a fresh Store-authorized retry, as the
+                            // `!guard()` path does; release evidence is owed only
+                            // for issued work (independent review, ALIGN-004).
+                            let mut closes =
+                                self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
+                            let record = closes
+                                .get_mut(command.directory.conversation.as_str())
+                                .filter(|r| {
+                                    r.scope == work.ticket.plan().scope
+                                        && matches!(
+                                            r.status,
+                                            connect_store::RuntimeConversationClose::Closing
+                                        )
+                                        && r.finalize.is_none()
+                                })
+                                .ok_or(Refusal::WrongScope)?;
+                            record.finalize = Some(installed::Resume::Unissued(Box::new(work)));
+                        }
+                        return Err(error);
+                    }
                 }
             };
             work.resumed = None;
             work.releases.push(seq);
-            let action = command.observe(
+            let action = match command.observe(
                 &work.ticket,
                 Observation::Joined {
                     child,
                     release_sequence: seq,
                 },
-            )?;
+            ) {
+                Ok(action) => action,
+                Err(error) => {
+                    // No live path reaches this (closing fences membership
+                    // changes); keep the joined continuation regardless.
+                    self.park(command, work)?;
+                    return Err(error);
+                }
+            };
             match (work.releases.len() == total, action) {
                 (false, Next::Pending) | (true, Next::Append(_)) => {}
                 _ => return Err(Refusal::WrongState),
@@ -730,6 +776,99 @@ impl Writer {
             .append_joined_close(&work.ticket, &command.directory.owner, terminal, guard)
             .await?;
         self.publish_terminal(command, &work.ticket, sequence, occurred)
+    }
+
+    /// The verified release of a child whose own end already committed
+    /// under this close's exact original, read from the journal (the same
+    /// proof ordered recovery folds). `None` when it has not committed.
+    async fn committed_release(
+        &self,
+        work: &Children,
+        child: &Child,
+    ) -> Result<Option<i64>, Refusal> {
+        let (tenant, actor) = (work.first.fact.tenant_k, work.first.fact.actor_k);
+        let id = child.operation.as_str().to_owned();
+        let rows = self
+            .journal
+            .read(move |r| {
+                let Some(original) = r.session_original(tenant, actor, &id)? else {
+                    return Ok(None);
+                };
+                let attempt = r.session_recovery(original.seq, 1)?.pop();
+                let result = r.session_result(tenant, actor, &id)?;
+                Ok(Some((original, attempt, result)))
+            })
+            .await
+            .map_err(|_| Refusal::Unavailable)?
+            .value;
+        let Some((original, attempt, result)) = rows else {
+            return Ok(None);
+        };
+        let entry = match original.fact.phase {
+            Phase::Immediate { .. } => original,
+            Phase::Admission { .. } => {
+                let (Some(mut attempt), Some(mut settled)) = (attempt, result) else {
+                    return Ok(None);
+                };
+                if !matches!(settled.fact.phase, Phase::Settlement { terminal: true, .. }) {
+                    return Ok(None);
+                }
+                let mut admission = original;
+                let mut fold = end_attempt::Fold::default();
+                let installation = self.journal.installation_id();
+                for entry in [&mut admission, &mut attempt, &mut settled] {
+                    fold.observe(entry, self.journal.ids(), &installation)
+                        .map_err(|_| Refusal::WrongScope)?;
+                }
+                fold.complete().map_err(|_| Refusal::WrongScope)?;
+                settled
+            }
+            _ => return Ok(None),
+        };
+        if work.reservation.release(&work.first.fact, &entry.fact)? != *child {
+            return Err(Refusal::WrongScope);
+        }
+        Ok(Some(entry.seq))
+    }
+
+    /// An unissued child re-materialized in another slot is still the same
+    /// Session only under the original cut's exact address and revision.
+    fn adopt(
+        &self,
+        command: &Command,
+        child: &Child,
+        request: &Request,
+        slot: SlotRef,
+    ) -> Result<bool, Refusal> {
+        let dir = &command.directory;
+        let key = i64::try_from(child.generation).map_err(|_| Refusal::WrongScope)?;
+        if self.end_unresolved(dir.tenant_k, key) {
+            return Ok(false);
+        }
+        let Some(view) = self.views.session(child.session.as_str()) else {
+            return Ok(false);
+        };
+        Ok(view.conversation_id == dir.conversation.as_str()
+            && !crate::canonical_sessions::terminal(&view.state)
+            && request.expected_revision == Some(view.topology_revision)
+            && self.runtime.membership_address(slot, &dir.owner)?
+                == [dir.tenant_k, dir.conversation_k, key])
+    }
+
+    /// Keep the continuation for the next authorized retry: a resumed child
+    /// stays resumed, anything else stays an unissued tail.
+    fn park(&self, command: &Command, work: Children) -> Result<(), Refusal> {
+        let mut closes = self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
+        let record = closes
+            .get_mut(command.directory.conversation.as_str())
+            .filter(|r| r.scope == work.ticket.plan().scope && r.finalize.is_none())
+            .ok_or(Refusal::WrongScope)?;
+        record.finalize = Some(if work.resumed.is_some() {
+            installed::Resume::Child(Box::new(work))
+        } else {
+            installed::Resume::Unissued(Box::new(work))
+        });
+        Ok(())
     }
 
     fn publish_terminal(
