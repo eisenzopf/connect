@@ -1417,16 +1417,7 @@ fn settled_handoff_replacement(extra_operations: &[&str]) -> Movement {
     ];
     let endpoint = endpoint(&f, vec!["audio".into()], "replacement");
     let key = key(&f);
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let revision = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "device-after-public-handoff".into(),
         conversation_id: f.cid.clone(),

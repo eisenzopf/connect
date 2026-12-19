@@ -966,14 +966,7 @@ fn replacement_established_projection_keeps_target_generation_and_survives_old_k
             .is_err());
         assert_eq!(m.f.count("connections"), 2);
         assert_eq!(m.f.count("native_replacement_lifetimes"), 0);
-        let topology: u64 =
-            m.f.change_fixture()
-                .query_row(
-                    "SELECT topology_revision FROM sessions WHERE id='session'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
+        let topology: u64 = m.f.topology_revision("session");
         assert_eq!(topology, 3);
         m.f.change_fixture()
             .execute_batch("DROP TRIGGER fixture_projection_failure")

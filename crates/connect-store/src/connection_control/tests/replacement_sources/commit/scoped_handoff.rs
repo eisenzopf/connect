@@ -180,6 +180,8 @@ fn setup_options_with_source_ttl(
         sources.push(origin);
         leases.push(lease);
     }
+    // Replacement begins only in active engagement (ORCH-REPLACE).
+    f.engage_session();
     // Same four identities across4+2 real Connections/two Sessions. The AV pair
     // belongs to actors1/2; their existing native-key1/2 are reused exactly.
     let sid = "isolation-av";
@@ -258,16 +260,7 @@ fn setup_options_with_source_ttl(
     } else {
         super::super::key(&f)
     };
-    let topology = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "isolation-move-0".into(),
         conversation_id: f.cid.clone(),
@@ -360,16 +353,7 @@ fn prepare(kind: Kind) -> (Setup, Call, Arc<NativeMediaOrigin>) {
             let f = first_m.f;
             let endpoint = return_endpoint(&f);
             let key = super::super::key(&f);
-            let topology = f
-                .store
-                .connection()
-                .unwrap()
-                .query_row(
-                    "SELECT topology_revision FROM sessions WHERE id='session'",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
+            let topology = f.topology_revision("session");
             let command = TransitionCommand {
                 operation_id: "isolation-return-0".into(),
                 conversation_id: f.cid.clone(),

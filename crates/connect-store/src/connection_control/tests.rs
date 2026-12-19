@@ -380,6 +380,15 @@ impl Fixture {
         f.packet_scope = Some(f.store.retain_packet_observers().unwrap());
         f
     }
+    /// Mark the fixture Session in active engagement through its host.
+    fn engage_session(&self) {
+        self._session_host.as_ref().unwrap().engage(
+            &self.store,
+            &self.keys[0],
+            &self.cid,
+            "session",
+        );
+    }
     fn request(&self, actor: usize, id: &str) -> PrepareRequest {
         PrepareRequest::new(
             OfferIntent {

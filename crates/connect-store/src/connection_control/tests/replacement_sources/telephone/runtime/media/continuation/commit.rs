@@ -834,16 +834,7 @@ fn telephone_source_native_replacement_uses_independent_current_origin_and_gener
         vec!["audio".into()],
         "telephone-return",
     );
-    let topology: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology: u64 = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "telephone-return-native".into(),
         conversation_id: f.cid.clone(),
