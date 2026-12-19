@@ -109,12 +109,13 @@ pub fn append_runtime_journal_in(c: &Connection, entries: &[RuntimeJournalEntry]
     append_new(c, &rows)
 }
 
-/// The conversation's integer key: its rowid in this Store, stable for the
-/// life of the row (the Store never VACUUMs). The Session owner reads it
+/// The conversation's integer key: its `conversation_key` column, an
+/// explicit rowid alias, so a table rebuild or VACUUM copies it with the row
+/// and cannot renumber it. The Session owner reads it
 /// once, when the Session opens (boundary entry 3's transition), and a
 /// runtime operation's durable record carries it.
 pub fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Option<i64>> {
-    c.prepare_cached("SELECT rowid FROM conversations WHERE id=?1")
+    c.prepare_cached("SELECT conversation_key FROM conversations WHERE id=?1")
         .and_then(|mut s| {
             rusqlite::OptionalExtension::optional(s.query_row([conversation_id], |r| r.get(0)))
         })
@@ -124,7 +125,7 @@ pub fn conversation_key_in(c: &Connection, conversation_id: &str) -> Result<Opti
 /// The conversation ID a key names (start-up close-outs, which journal from
 /// the durable row alone).
 pub fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<String>> {
-    c.prepare_cached("SELECT id FROM conversations WHERE rowid=?1")
+    c.prepare_cached("SELECT id FROM conversations WHERE conversation_key=?1")
         .and_then(|mut s| rusqlite::OptionalExtension::optional(s.query_row([key], |r| r.get(0))))
         .map_err(|_| Error::storage())
 }
@@ -564,8 +565,8 @@ mod tests {
         assert!(append_runtime_journal_in(&c2, &[entry("rt-m-1", "idn_missing", &cid2)]).is_err());
     }
 
-    /// Coordinator ruling 1: the conversation's integer key is its rowid,
-    /// and names the conversation back.
+    /// Coordinator ruling 1: the conversation's integer key is its
+    /// `conversation_key` column, and names the conversation back.
     #[test]
     fn a_conversation_key_names_the_conversation() {
         let (_dir, store, _owner, _key, cid) = fixture();
@@ -577,5 +578,103 @@ mod tests {
         );
         assert_eq!(store.conversation_key("cnv_missing").unwrap(), None);
         assert_eq!(conversation_id_in(&c, key + 1000).unwrap(), None);
+    }
+
+    /// Independent validator (06b): the key a durable record stores must name
+    /// the same conversation, and so the same tenant, after the conversations
+    /// table is rebuilt (rows copied in another order) and the file
+    /// VACUUMed. An implicit rowid is renumbered by the rebuild; the key
+    /// column is a rowid alias, copied with the row.
+    #[test]
+    fn a_conversation_key_survives_a_table_rebuild_and_vacuum() {
+        let (_dir, store, owner, key, first) = fixture();
+        let peer = store.create_identity("third").unwrap().id;
+        let mut conversations = vec![first];
+        for n in 0..2 {
+            let Outcome::Conversation(conversation) = store
+                .execute(
+                    &key,
+                    &Operation::Create {
+                        request_id: format!("create-{n}"),
+                        request: connect_protocol::conversations::CreateRequest::persistent(vec![
+                            peer.clone(),
+                        ]),
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("conversation")
+            };
+            conversations.push(conversation.id);
+        }
+        let c = foreign(&store);
+        let tenant = |cid: &str| -> String {
+            c.query_row(
+                "SELECT tenant_id FROM conversations WHERE id=?1",
+                [cid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        // What the Session owner loaded and the durable record stores, and the
+        // entry appended for each.
+        let keyed: Vec<(i64, String, String)> = conversations
+            .iter()
+            .map(|cid| {
+                (
+                    store.conversation_key(cid).unwrap().unwrap(),
+                    cid.clone(),
+                    tenant(cid),
+                )
+            })
+            .collect();
+        for (n, (_, cid, _)) in keyed.iter().enumerate() {
+            let appended = store
+                .append_runtime_journal(&[entry(&format!("rt-v-{n}"), &owner, cid)])
+                .unwrap();
+            assert_eq!(appended, 1);
+        }
+        drop(c);
+        // A table rebuild (rows copied in reverse order), then VACUUM.
+        {
+            let raw = rusqlite::Connection::open(store.path()).unwrap();
+            raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+            let sql: String = raw
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='conversations'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let rebuilt = sql.replacen(
+                "CREATE TABLE conversations",
+                "CREATE TABLE conversations_rebuilt",
+                1,
+            );
+            raw.execute_batch(&format!(
+                "PRAGMA foreign_keys=OFF; PRAGMA legacy_alter_table=ON; BEGIN; {rebuilt};
+                 INSERT INTO conversations_rebuilt SELECT * FROM conversations ORDER BY rowid DESC;
+                 DROP TABLE conversations;
+                 ALTER TABLE conversations_rebuilt RENAME TO conversations;
+                 COMMIT; VACUUM;"
+            ))
+            .unwrap();
+        }
+        let c = foreign(&store);
+        for (n, (key, cid, tenant_id)) in keyed.iter().enumerate() {
+            assert_eq!(
+                conversation_id_in(&c, *key).unwrap().as_deref(),
+                Some(cid.as_str()),
+                "key {key} names its own conversation after the rebuild"
+            );
+            let (resolved, resolved_tenant): (String, String) = c
+                .query_row(
+                    "SELECT j.conversation_id,v.tenant_id FROM journal j JOIN conversations v ON v.id=j.conversation_id WHERE j.id=?1",
+                    [format!("rt-v-{n}")],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!((&resolved, &resolved_tenant), (cid, tenant_id));
+        }
     }
 }

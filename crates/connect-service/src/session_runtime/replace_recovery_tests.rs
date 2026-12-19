@@ -53,8 +53,21 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> AcceptedRef {
-    accept_in(sink, operation, expires_at, "cnv", 7)
+/// The durable record's conversation key references the Store's
+/// conversations.conversation_key, so the operation names a real one.
+fn accept(
+    sink: &DurableBinding,
+    world: &crate::session_runtime::durable_open::TestStore,
+    operation: &str,
+    expires_at: Option<i64>,
+) -> AcceptedRef {
+    accept_in(
+        sink,
+        operation,
+        expires_at,
+        &world.conversation,
+        world.conversation_k,
+    )
 }
 
 fn accept_in(
@@ -98,6 +111,7 @@ fn state(
 fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
+    let world = crate::session_runtime::durable_open::TestStore::create(&path);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -113,8 +127,8 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
             Arc::new(NoJournal),
             runtime.handle().clone(),
         );
-        accept(&sink, "op-preparing", None);
-        let sent = accept(&sink, "op-sent", None);
+        accept(&sink, &world, "op-preparing", None);
+        let sent = accept(&sink, &world, "op-sent", None);
         sink.begin_external(
             &sent,
             &ExternalAttempt {
@@ -124,7 +138,7 @@ fn a_restart_closes_unfinished_replaces_and_reholds_their_capacity_first() {
             },
         )
         .unwrap();
-        accept(&sink, "op-late", Some(1));
+        accept(&sink, &world, "op-late", Some(1));
         drop(sink);
         Arc::try_unwrap(durable).ok().unwrap().close();
     }
@@ -199,14 +213,16 @@ fn recovery_leaves_the_current_process_alone() {
         .enable_all()
         .build()
         .unwrap();
-    let durable = open(&dir.path().join("state.sqlite"), 4);
+    let path = dir.path().join("state.sqlite");
+    let world = crate::session_runtime::durable_open::TestStore::create(&path);
+    let durable = open(&path, 4);
     crate::session_runtime::durable_open::test_provision(&durable, &runtime);
     let sink = DurableBinding::new(
         durable.clone(),
         Arc::new(NoJournal),
         runtime.handle().clone(),
     );
-    accept(&sink, "op-live", None);
+    accept(&sink, &world, "op-live", None);
     let recovered = runtime
         .block_on(recover_unfinished(&durable, Arc::new(NoJournal), now_ms()))
         .unwrap();

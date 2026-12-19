@@ -78,7 +78,14 @@ async fn cost<R: Send + 'static>(
 /// append (measured in connect-service, where connect-store's writer runs).
 #[tokio::test]
 async fn runtime_replace_accept_carries_its_conversation_and_finish_owes_nothing() {
-    let durable = open(&db("budget-conversation"));
+    let path = db("budget-conversation");
+    // The key references connect-store's conversations.conversation_key: a
+    // stand-in parent row for key 41 in the stand-in table (common::db).
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("INSERT INTO conversations VALUES(41);")
+        .unwrap();
+    let durable = open(&path);
     let fx = fixture(&durable).await;
     let mut measured = (Cost::default(), Cost::default());
     for round in 0..3 {
@@ -113,6 +120,25 @@ async fn runtime_replace_accept_carries_its_conversation_and_finish_owes_nothing
         })
         .await;
     assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
+    // Counter: a key that names no conversation is refused by the foreign
+    // key, and nothing is accepted.
+    let missing = durable
+        .write(move |tx| {
+            let mut intent = intent(fx, b"op-missing");
+            intent.journal = Some(42);
+            tx.accept(intent).map(|_| ())
+        })
+        .await;
+    assert!(missing.is_err(), "{missing:?}");
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let kept: i64 = raw
+        .query_row(
+            "SELECT count(*) FROM durable_operations WHERE journal_conversation_k=42",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 0);
 }
 
 /// A native connection.replace: accept (1 statement), then finish with its

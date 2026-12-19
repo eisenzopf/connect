@@ -5,4 +5,8 @@
 -- no lookup table and no name-to-key map. Transition only (boundary entries
 -- 3 and 6): it goes when the conversation owner assigns conversation_k and
 -- the journal moves to connect-durable.
-ALTER TABLE durable_operations ADD COLUMN journal_conversation_k INTEGER;
+-- It references connect-store's explicit conversations.conversation_key (a
+-- rowid alias copied with the row), so a missing or renumbered key is
+-- refused, and the conversation cannot be removed under an open record.
+ALTER TABLE durable_operations ADD COLUMN journal_conversation_k INTEGER
+    REFERENCES conversations(conversation_key);

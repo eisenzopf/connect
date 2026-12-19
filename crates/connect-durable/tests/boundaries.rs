@@ -253,6 +253,8 @@ async fn sharing_the_file_leaves_other_tables_and_user_version_alone() {
         .expect("rows");
     let mut expected: Vec<String> = TABLES.iter().map(|t| t.to_string()).collect();
     expected.extend(PERIOD_TABLES.iter().map(|p| format!("{p}1")));
+    // The stand-in conversations table (common::db) and the foreign journal.
+    expected.push("conversations".into());
     expected.push("journal".into());
     expected.sort();
     assert_eq!(tables, expected);

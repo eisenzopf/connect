@@ -889,6 +889,7 @@
     },
     "conversations": {
       "columns": [
+        "conversation_key",
         "id",
         "closed",
         "tenant_id",

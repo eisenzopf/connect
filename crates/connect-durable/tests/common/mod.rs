@@ -19,6 +19,15 @@ pub fn db(name: &str) -> PathBuf {
     for suffix in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
     }
+    // In production the file is the Store's, and an operation's journal
+    // conversation key references its conversations.conversation_key; the
+    // durable schema cannot prepare a write to durable_operations without
+    // that parent table. A stand-in with the same key column, no rows.
+    rusqlite::Connection::open(&path)
+        .and_then(|c| {
+            c.execute_batch("CREATE TABLE conversations(conversation_key INTEGER PRIMARY KEY);")
+        })
+        .expect("stand-in conversations table");
     path
 }
 
