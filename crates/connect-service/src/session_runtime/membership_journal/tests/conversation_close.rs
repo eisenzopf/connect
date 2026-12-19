@@ -954,3 +954,116 @@ async fn unissued_child_needs_fresh_same_scope_authority_on_the_live_cut() {
     ));
     service.drain_canonical_runtime().await.unwrap();
 }
+
+/// Independent review (ALIGN-004): lose the caller's pin at each later
+/// guard check, not only before the first child. Whatever point the pin is
+/// lost, a fresh Store-authorized retry of the same close must still be able
+/// to finish the never-issued tail (or report the close as closed), never
+/// stay Pending for the life of the process.
+#[tokio::test]
+async fn validator_a_pin_lost_at_any_check_never_strands_the_close() {
+    use crate::{session_runtime::durable_open::TestStore, Service};
+    for lose_after in 2..12usize {
+        let tmp = tempfile::tempdir().unwrap();
+        let world = TestStore::create(&tmp.path().join("child-strand.sqlite"));
+        let service = Service::new(world.store.clone());
+        service.install_canonical_runtime().unwrap();
+        let runtime = service.canonical_runtime.get().unwrap();
+        service.activate_session_journal().await.unwrap();
+        let provision = world
+            .store
+            .runtime_session_directory(&world.conversation)
+            .unwrap();
+        let peer = provision
+            .members
+            .iter()
+            .find(|m| m.member.identity_id != world.owner)
+            .unwrap()
+            .member
+            .identity_id
+            .clone();
+        let mut open = req("open", None, invite(&[&peer]));
+        open.conversation_id = world.conversation.clone();
+        service
+            .execute(
+                world.key.clone(),
+                connect_protocol::Operation::SessionControl { request: open },
+            )
+            .await
+            .unwrap();
+        let writer = runtime.membership_writer().unwrap();
+        let dir = writer.activate(runtime, provision).await.unwrap();
+        let close = || {
+            let mut close = command(&dir);
+            close.actor = Actor::member(dir.owner_identity.clone());
+            close.epoch = dir.member(&world.owner).unwrap().epoch;
+            close.options.expected_revision = Some(dir.revision());
+            close
+        };
+        let mut denied = close();
+        let checks = Arc::new(AtomicUsize::new(0));
+        let counted = checks.clone();
+        denied.current = Arc::new(move || counted.fetch_add(1, Ordering::SeqCst) < lose_after);
+        let first = writer.close_explicit(denied).await;
+        let rows = writer
+            .journal
+            .read(|r| r.session_recovery(0, 32))
+            .await
+            .unwrap()
+            .value;
+        for r in &rows {
+            eprintln!(
+                "VALIDATOR   seq={} kind={} phase={:?} deliveries={}",
+                r.seq,
+                r.fact.subject_kind,
+                r.fact.phase,
+                r.fact.deliveries.len()
+            );
+        }
+        eprintln!(
+            "VALIDATOR   session_state={} fenced={}",
+            writer
+                .views
+                .session("call")
+                .map(|v| v.state.clone())
+                .unwrap_or_default(),
+            dir.owner.lock().unwrap().is_fenced()
+        );
+        let cut = close();
+        let retry = connect_protocol::Operation::Close {
+            conversation_id: world.conversation.clone(),
+            request_id: cut.operation.clone(),
+            options: cut.options.clone(),
+        };
+        let outcome = service.execute(world.key.clone(), retry).await;
+        eprintln!(
+            "VALIDATOR lose_after={lose_after} checks={} first={first:?} retry_closed={}",
+            checks.load(Ordering::SeqCst),
+            matches!(&outcome, Ok(connect_protocol::Outcome::Conversation(view)) if view.closed)
+        );
+        // A journaled end attempt that never settled was issued: only its own
+        // owner may resolve it, and a retry never re-issues it (OPS-004,
+        // RTEST-473). It stays refused here; whether it may be resolved in
+        // process is an open review question. Every other loss point, before
+        // the attempt or after its terminal settlement, must let a fresh
+        // Store-authorized retry finish the close.
+        let phases = rows
+            .iter()
+            .map(|r| format!("{:?}", r.fact.phase))
+            .collect::<Vec<_>>();
+        let attempted = phases.iter().any(|p| p.starts_with("Attempt"));
+        let settled = phases.iter().any(|p| p.starts_with("Settlement"));
+        if attempted && !settled {
+            assert!(
+                outcome.is_err(),
+                "lose_after={lose_after}: an unsettled issued end was re-issued: {outcome:?}"
+            );
+        } else {
+            assert!(
+                matches!(&outcome, Ok(connect_protocol::Outcome::Conversation(view)) if view.closed),
+                "lose_after={lose_after}: first={first:?} retry={outcome:?}"
+            );
+        }
+        service.drain_canonical_runtime().await.unwrap();
+    }
+}
