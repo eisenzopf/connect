@@ -585,6 +585,21 @@ impl Writer {
         let previous = total
             .checked_sub(work.requests.len())
             .ok_or(Refusal::WrongScope)?;
+        // A temporary failure (a journal read, a runtime lookup) parks the
+        // continuation before propagating; only a crossed proof fails closed.
+        macro_rules! parked {
+            ($e:expr) => {
+                match $e {
+                    Ok(value) => value,
+                    Err(error) => {
+                        if error != Refusal::WrongScope {
+                            self.park(command, work)?;
+                        }
+                        return Err(error);
+                    }
+                }
+            };
+        }
         while work.releases.len() < total {
             let index = work
                 .releases
@@ -603,7 +618,7 @@ impl Writer {
             let seq = 'child: {
                 let slot = match self.runtime.resolve(&key) {
                     Ok(slot) => slot,
-                    Err(_) => match self.committed_release(&work, &child).await? {
+                    Err(_) => match parked!(self.committed_release(&work, &child).await) {
                         Some(seq) => break 'child seq,
                         None => {
                             self.park(command, work)?;
@@ -612,12 +627,14 @@ impl Writer {
                     },
                 };
                 if slot != reserved_slot {
-                    if let Some(seq) = self.committed_release(&work, &child).await? {
+                    if let Some(seq) = parked!(self.committed_release(&work, &child).await) {
                         break 'child seq;
                     }
                     // The same unissued Session re-materialized in a new slot:
                     // adopt it only under the original cut's exact address.
-                    if work.resumed.is_some() || !self.adopt(command, &child, &request, slot)? {
+                    if work.resumed.is_some()
+                        || !parked!(self.adopt(command, &child, &request, slot))
+                    {
                         self.park(command, work)?;
                         return Ok(Next::Pending);
                     }
@@ -628,7 +645,7 @@ impl Writer {
                     if original != slot
                         || self.runtime.read(slot, |s| s.awaiting_terminal_commit()) != Ok(true)
                     {
-                        if let Some(seq) = self.committed_release(&work, &child).await? {
+                        if let Some(seq) = parked!(self.committed_release(&work, &child).await) {
                             break 'child seq;
                         }
                         self.park(command, work)?;
@@ -688,7 +705,7 @@ impl Writer {
                     // A replay of this exact child end: its release is in the
                     // journal, so it joins (a restart between the child's
                     // Settlement and the close Final reaches this).
-                    Ok(_) => match self.committed_release(&work, &child).await? {
+                    Ok(_) => match parked!(self.committed_release(&work, &child).await) {
                         Some(seq) => seq,
                         None => {
                             self.park(command, work)?;
