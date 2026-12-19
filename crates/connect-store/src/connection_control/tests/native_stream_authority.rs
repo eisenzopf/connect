@@ -11,7 +11,8 @@ mod media_clock;
 mod media_snapshot;
 mod received_dtmf;
 mod signal_fixture;
-pub(super) use signal_fixture::{provision_keys, TaskSessionHost};
+pub(super) use signal_fixture::provision_keys;
+pub(crate) use signal_fixture::TaskSessionHost;
 mod sip_signal;
 mod subscription_bookkeeping;
 
@@ -105,10 +106,22 @@ fn parent_permissions_origin_filtered_media(
     String,
     std::sync::Arc<crate::NativeMediaOrigin>,
 ) {
+    // Controlled source metadata, like the controlled readiness below; no
+    // production Session negotiation or native port is claimed here. The
+    // runtime host owns the Session media and capabilities, so a Data Session
+    // is invited and accepted with them. No medium names exactly Audio and
+    // Data; a mixed Session offers only those two capabilities.
     let mut f = if audio_data {
-        Fixture::with_endpoint_capabilities(vec!["audio".into(), "data".into()])
+        let caps = json!({"audio":["opus"],"data":["reliable-ordered"]});
+        Fixture::with_session(
+            vec!["audio".into(), "data".into()],
+            "mixed",
+            caps.clone(),
+            caps,
+        )
     } else if data {
-        Fixture::with_endpoint_capabilities(vec!["data".into()])
+        let caps = json!({"data":["reliable-ordered"]});
+        Fixture::with_session(vec!["data".into()], "text-chat", caps.clone(), caps)
     } else {
         Fixture::new()
     };
@@ -142,32 +155,6 @@ fn parent_permissions_origin_filtered_media(
     }
     let mut request = f.native_request(600);
     if data {
-        // Controlled source metadata, like the controlled readiness below;
-        // no production Session negotiation or native port is claimed here.
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE sessions SET media=?1 WHERE id='session'",
-            [if audio_data {
-                json!(["audio", "data"])
-            } else {
-                json!(["data"])
-            }
-            .to_string()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE session_control SET capabilities_json=?1 WHERE session_id='session'",
-            [if audio_data {
-                json!({"audio":["opus"],"data":["reliable-ordered"]})
-            } else {
-                json!({"data":["reliable-ordered"]})
-            }
-            .to_string()],
-        )
-        .unwrap();
-        c.execute("UPDATE session_presence_capabilities SET capabilities_json=?1 WHERE session_id='session'",[if audio_data { json!({"audio":["opus"],"data":["reliable-ordered"]}) } else { json!({"data":["reliable-ordered"]}) }.to_string()]).unwrap();
-
         let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
             panic!()
         };
@@ -789,7 +776,11 @@ fn native_stream_successor_preserves_unknown_attempt_without_resubmission() {
     let credential = f.keys[0].clone();
     drop(proof);
     drop(f.store);
+    // The test Session host's reader also holds this installation. Its
+    // Sessions survive the restart as a durable journal restore.
+    let saved = f._session_host.unwrap().stop_for_restart();
     let successor = Store::open(&path, Limits::default()).unwrap();
+    let _host = successor.restored_session_host_for_test(saved, &credential);
     assert_ne!(successor.runtime_epoch(), epoch);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
     let status = successor
@@ -1500,10 +1491,8 @@ fn native_data_source_all_audience_is_current_present_epochs_and_refuses_a_left_
         .unwrap();
     assert_eq!(all.recipients.len(), 4);
     drop(proof);
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",[&f.pids[1]]).unwrap();
-    }
+    // Session presence belongs to the runtime host.
+    f.leave_session(1);
     let proof = admit(&f, &request).unwrap();
     assert_eq!(
         f.store

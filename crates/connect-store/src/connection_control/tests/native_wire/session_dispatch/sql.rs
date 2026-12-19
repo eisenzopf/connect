@@ -21,13 +21,7 @@ fn ordinary_offer_reads_during_admission_and_not_during_media_or_publication() {
         .enable_all()
         .build()
         .unwrap();
-    let owner = rt
-        .block_on(writer.write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        }))
-        .unwrap()
-        .value;
+    let owner = rt.block_on(f.durable_principal(&writer, 1));
     let guest = store.revalidate(&f.keys[1]).unwrap().identity_id;
     store
         .record_identity_durable_keys(&guest, owner.tenant().get(), owner.get())

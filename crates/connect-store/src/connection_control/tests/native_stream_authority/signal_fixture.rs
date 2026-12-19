@@ -309,50 +309,77 @@ fn setup_installed_offer(kind: RoomKind, original_sdp: Option<&str>) -> Setup {
 }
 
 pub(in crate::connection_control::tests) fn provision_keys(f: &Fixture) {
-    let writer = f.signal_writer.as_ref().unwrap();
-    let mut pending = Vec::new();
-    for key in &f.keys {
-        let id = f.store.revalidate(key).unwrap().identity_id;
-        let known = f.store.identity_durable_keys(&id).unwrap();
-        if known.keys.is_none() {
-            pending.push((id, known.tenant_id));
-        }
+    let identities = f
+        .keys
+        .iter()
+        .map(|key| f.store.revalidate(key).unwrap().identity_id)
+        .collect::<Vec<_>>();
+    provision_identities(&f.store, f.signal_writer.as_ref().unwrap(), &identities);
+}
+
+/// Record each identity's durable tenant and principal, provisioning them
+/// through `writer` when absent, as an installation does on activation.
+fn provision_identities(store: &Store, writer: &connect_durable::Durable, identities: &[String]) {
+    // Async tests build their fixture on a runtime thread, where a nested
+    // runtime cannot block. Drive the same durable writes on a scoped thread.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return std::thread::scope(|scope| {
+            scope
+                .spawn(|| provision_identities(store, writer, identities))
+                .join()
+                .unwrap()
+        });
     }
-    // A caller can itself be driving an async test. Provision on a scoped
-    // thread so this setup never blocks inside the caller's executor.
-    let owners = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                pending
-                    .iter()
-                    .map(|(principal, tenant_id)| {
-                        let (principal, tenant_id) = (principal.clone(), tenant_id.clone());
-                        rt.block_on(writer.write(move |tx| {
-                            let tenant = match tx.reads().tenant_by_id(&tenant_id)? {
-                                Some(tenant) => tenant,
-                                None => tx.provision_tenant(&tenant_id)?,
-                            };
-                            match tx.reads().principal_by_id(tenant, &principal)? {
-                                Some(owner) => Ok(owner),
-                                None => tx.provision_principal(tenant, &principal),
-                            }
-                        }))
-                        .unwrap()
-                        .value
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .join()
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for id in identities {
+        let known = store.identity_durable_keys(id).unwrap();
+        if known.keys.is_some() {
+            continue;
+        }
+        let principal = id.clone();
+        let owner = rt
+            .block_on(writer.write(move |tx| {
+                let tenant = match tx.reads().tenant_by_id(&known.tenant_id)? {
+                    Some(tenant) => tenant,
+                    None => tx.provision_tenant(&known.tenant_id)?,
+                };
+                match tx.reads().principal_by_id(tenant, &principal)? {
+                    Some(owner) => Ok(owner),
+                    None => tx.provision_principal(tenant, &principal),
+                }
+            }))
             .unwrap()
-    });
-    for ((id, _), owner) in pending.iter().zip(owners) {
-        f.store
+            .value;
+        store
             .record_identity_durable_keys(id, owner.tenant().get(), owner.get())
             .unwrap();
+    }
+}
+
+impl Store {
+    /// Start the Store-level test Session host as the connection-control
+    /// fixture does: provision every credentialed identity's durable keys
+    /// through the installation's journal writer, release that writer (a
+    /// test may bind its own), load the runtime memberships and install the
+    /// host as the Session command and media owner. Hold both returned
+    /// values while the fixture serves Session commands.
+    pub(crate) fn session_host_for_test(&self) -> TaskSessionHost {
+        let identities = {
+            let c = self.connection().unwrap();
+            let mut q = c
+                .prepare("SELECT DISTINCT identity_id FROM credentials ORDER BY identity_id")
+                .unwrap();
+            let rows = q.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+        };
+        let writer = super::open_signal_writer(self);
+        provision_identities(self, &writer, &identities);
+        drop(writer);
+        self.load_runtime_memberships().unwrap();
+        self.task_media_host_observed_for_test()
     }
 }
 
@@ -417,6 +444,24 @@ struct Owner {
     accepted: std::collections::BTreeMap<String, Value>,
     created: i64,
     phone: Option<crate::RuntimeTelephoneFlow>,
+}
+
+// This fixture has no physical edges. A membership change whose decision
+// would withdraw an actual route is refused, never claimed as joined.
+fn unobserved(answer: &membership::Answer) -> Result<()> {
+    let decision = answer.decision().ok_or_else(Error::forbidden)?;
+    // Revision hints are notifications, not physical withdrawal.
+    if decision.effects.iter().all(|effect| match effect {
+        connect_session_runtime::Effect::FenceRoutes {
+            removed, senders, ..
+        } => removed.is_empty() && senders.is_empty(),
+        connect_session_runtime::Effect::Hint { .. } => true,
+        _ => false,
+    }) {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
+    }
 }
 
 impl Owner {
@@ -567,6 +612,40 @@ impl Owner {
                 self.roster
                     .end_joined(&mut self.routes, &ticket, true)
                     .map_err(|_| Error::forbidden())?;
+                None
+            }
+            Action::Leave { participant_id } if self.phone.is_none() => {
+                let target = ParticipantId::new(participant_id).map_err(|_| Error::forbidden())?;
+                let answer = self
+                    .roster
+                    .leave(
+                        &mut self.routes,
+                        &original,
+                        &membership::Actor::member(grant.identity),
+                        request.expected_revision,
+                        &target,
+                    )
+                    .map_err(|_| Error::forbidden())?;
+                unobserved(&answer)?;
+                None
+            }
+            Action::Role {
+                participant_id,
+                role,
+            } if self.phone.is_none() => {
+                let target = ParticipantId::new(participant_id).map_err(|_| Error::forbidden())?;
+                let answer = self
+                    .roster
+                    .set_role(
+                        &mut self.routes,
+                        &original,
+                        &membership::Actor::member(grant.identity),
+                        request.expected_revision,
+                        &target,
+                        Role::new(role).map_err(|_| Error::forbidden())?,
+                    )
+                    .map_err(|_| Error::forbidden())?;
+                unobserved(&answer)?;
                 None
             }
             _ => return Err(Error::forbidden()),
@@ -785,52 +864,61 @@ fn observe(store: &Store, owner: &Arc<Mutex<Owner>>) {
     store.install_runtime_media(Arc::downgrade(&media)).unwrap();
 }
 
-// Observe exactly one bound SIP leg. No unrelated Session history, native
-// flow or lifecycle fact is supplied by this component fixture.
-impl crate::RuntimeSessionMedia for Mutex<Owner> {
-    fn connected(&self, sid: &str, flow: crate::RuntimeTelephoneFlow) -> Result<()> {
-        let mut owner = self.lock().unwrap();
+impl Owner {
+    fn media_connected(&mut self, sid: &str, flow: crate::RuntimeTelephoneFlow) -> Result<()> {
         let pid =
             ParticipantId::new(&flow.connection.participant_id).map_err(|_| Error::forbidden())?;
-        if owner.roster.session().as_str() != sid
-            || owner.phone.is_some()
+        if self.roster.session().as_str() != sid
+            || self.phone.is_some()
             || flow.connection.transport != "sip-interop"
             || flow.generation != 1
             || flow.replaces.is_some()
             || flow.runtime_connection_id.is_empty()
             || flow.connection.connid.is_empty()
             || flow.expires <= crate::now()
-            || !owner.roster.presence(&pid).is_some_and(|p| {
+            || !self.roster.presence(&pid).is_some_and(|p| {
                 p.epoch == flow.membership_epoch && p.state == PresenceState::Accepted
             })
         {
             return Err(Error::forbidden());
         }
-        owner.phone = Some(flow);
+        self.phone = Some(flow);
         Ok(())
     }
-    fn retired(&self, sid: &str, runtime: &str, generation: u64) {
-        let mut owner = self.lock().unwrap();
-        if owner.roster.session().as_str() == sid
-            && owner
+    fn media_retired(&mut self, sid: &str, runtime: &str, generation: u64) {
+        if self.roster.session().as_str() == sid
+            && self
                 .phone
                 .as_ref()
                 .is_some_and(|f| f.runtime_connection_id == runtime && f.generation == generation)
         {
-            owner.phone = None;
+            self.phone = None;
         }
     }
-    fn status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
-        let owner = self.lock().unwrap();
-        (owner.roster.session().as_str() == sid).then(|| crate::RuntimeSessionStatus {
-            conversation: owner.roster.conversation().as_str().into(),
-            connected: owner
+    fn media_status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
+        (self.roster.session().as_str() == sid).then(|| crate::RuntimeSessionStatus {
+            conversation: self.roster.conversation().as_str().into(),
+            connected: self
                 .phone
                 .as_ref()
                 .is_some_and(|f| f.expires > crate::now()),
-            terminal: matches!(owner.roster.phase(), membership::Phase::Ended(_)),
+            terminal: matches!(self.roster.phase(), membership::Phase::Ended(_)),
             deadline: None,
         })
+    }
+}
+
+// Observe exactly one bound SIP leg. No unrelated Session history, native
+// flow or lifecycle fact is supplied by this component fixture.
+impl crate::RuntimeSessionMedia for Mutex<Owner> {
+    fn connected(&self, sid: &str, flow: crate::RuntimeTelephoneFlow) -> Result<()> {
+        self.lock().unwrap().media_connected(sid, flow)
+    }
+    fn retired(&self, sid: &str, runtime: &str, generation: u64) {
+        self.lock().unwrap().media_retired(sid, runtime, generation)
+    }
+    fn status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
+        self.lock().unwrap().media_status(sid)
     }
     fn subjects(&self, after: &str, limit: usize) -> Vec<String> {
         let owner = self.lock().unwrap();
@@ -874,10 +962,81 @@ impl crate::RuntimeSessionMedia for Mutex<Owner> {
     }
 }
 
+/// The Store-level test host's Sessions, observed as the service host's
+/// media owner. Each command publishes its roster before it returns, so no
+/// committed Session entry is ever pending publication. It decodes no
+/// Session journal original and supplies no physical flow.
+pub(crate) struct HostedSessions(Mutex<std::collections::HashMap<String, Owner>>);
+
+impl crate::RuntimeSessionMedia for HostedSessions {
+    fn connected(&self, sid: &str, flow: crate::RuntimeTelephoneFlow) -> Result<()> {
+        let mut owners = self.0.lock().unwrap();
+        owners
+            .get_mut(sid)
+            .ok_or_else(Error::forbidden)?
+            .media_connected(sid, flow)
+    }
+    fn retired(&self, sid: &str, runtime: &str, generation: u64) {
+        if let Some(owner) = self.0.lock().unwrap().get_mut(sid) {
+            owner.media_retired(sid, runtime, generation);
+        }
+    }
+    fn status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
+        self.0.lock().unwrap().get(sid)?.media_status(sid)
+    }
+    fn subjects(&self, after: &str, limit: usize) -> Vec<String> {
+        let mut sids: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|sid| sid.as_str() > after)
+            .cloned()
+            .collect();
+        sids.sort_unstable();
+        sids.truncate(limit);
+        sids
+    }
+    fn wake(&self, _: &str) {}
+    fn joined(&self, _: &str, _: &str, _: u64) -> bool {
+        false
+    }
+    fn snapshot_ready(&self, _: &str) -> bool {
+        true
+    }
+    fn journal(
+        &self,
+        _: i64,
+        _: i64,
+        _: &[u8],
+        _: &crate::Actor,
+        _: &str,
+        _: u64,
+    ) -> Result<
+        Option<(
+            String,
+            connect_protocol::events::JournalData,
+            Option<String>,
+        )>,
+    > {
+        Err(Error::forbidden())
+    }
+    fn event(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Option<(connect_protocol::events::JournalData, Vec<MemberView>)> {
+        None
+    }
+}
+
 /// The installed test Session host: its joined reader and its owners.
+/// A stopped host's Session owners, as a durable journal restore gives them.
+pub(crate) struct SavedSessions(std::collections::HashMap<String, Owner>);
+
 pub(crate) struct TaskSessionHost {
     pub(crate) reader: Arc<Store>,
-    owners: Arc<Mutex<std::collections::HashMap<String, Owner>>>,
+    owners: Arc<HostedSessions>,
 }
 
 impl TaskSessionHost {
@@ -887,7 +1046,7 @@ impl TaskSessionHost {
     /// controlled `UPDATE sessions SET state='active'` fixture step. The
     /// roster, revision and topology revision are unchanged.
     pub(crate) fn engage(&self, store: &Store, credential: &str, cid: &str, sid: &str) {
-        let mut owners = self.owners.lock().unwrap();
+        let mut owners = self.owners.0.lock().unwrap();
         let owner = owners.get_mut(sid).unwrap();
         assert!(matches!(owner.roster.phase(), membership::Phase::Accepted));
         assert!(owner
@@ -919,12 +1078,61 @@ impl Store {
         self.task_session_host_for_test().reader
     }
 
+    /// The same host, also installed as the Session media owner as the
+    /// service host is. Retain the returned host while the Store serves.
+    pub(crate) fn task_media_host_observed_for_test(&self) -> TaskSessionHost {
+        let host = self.task_session_host_for_test();
+        let media: Arc<dyn crate::RuntimeSessionMedia> = host.owners.clone();
+        self.install_runtime_media(Arc::downgrade(&media)).unwrap();
+        host
+    }
+
     /// The same host as `task_media_host_for_test`, keeping its Session
     /// owners so a fixture can play the Conversation owner's republication.
     pub(crate) fn task_session_host_for_test(&self) -> TaskSessionHost {
+        self.session_host_seeded(Default::default())
+    }
+
+    /// Restart the Session host on a successor installation of the same
+    /// database. The successor loads the installation's memberships first,
+    /// as service startup does before native recovery. The saved owners keep
+    /// what a durable journal restore gives the runtime (roster, revision,
+    /// invitation and acceptances); a fresh runtime has observed no physical
+    /// flow, so routes and engagement start empty. Each restored roster is
+    /// republished against the successor's member directory, which refuses
+    /// a changed epoch or an inactive member: nothing is granted anew.
+    pub(crate) fn restored_session_host_for_test(
+        &self,
+        saved: SavedSessions,
+        credential: &str,
+    ) -> TaskSessionHost {
+        self.load_runtime_memberships().unwrap();
+        let sessions: Vec<_> = saved
+            .0
+            .values()
+            .map(|o| {
+                (
+                    o.roster.conversation().as_str().to_owned(),
+                    o.roster.session().as_str().to_owned(),
+                )
+            })
+            .collect();
+        let host = self.session_host_seeded(saved.0);
+        let media: Arc<dyn crate::RuntimeSessionMedia> = host.owners.clone();
+        self.install_runtime_media(Arc::downgrade(&media)).unwrap();
+        for (cid, sid) in sessions {
+            host.republish(credential, &cid, &sid).unwrap();
+        }
+        host
+    }
+
+    fn session_host_seeded(
+        &self,
+        seed: std::collections::HashMap<String, Owner>,
+    ) -> TaskSessionHost {
         let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
         let weak = Arc::downgrade(&reader);
-        let owners = Arc::new(Mutex::new(std::collections::HashMap::<String, Owner>::new()));
+        let owners = Arc::new(HostedSessions(Mutex::new(seed)));
         let host = TaskSessionHost {
             reader: reader.clone(),
             owners: owners.clone(),
@@ -932,7 +1140,7 @@ impl Store {
         let peers = owners.clone();
         self.install_runtime_session_commands(move |credential, mut request, implicit| {
             let store = weak.upgrade().ok_or_else(Error::storage)?;
-            let mut owners = peers.lock().map_err(|_| Error::storage())?;
+            let mut owners = peers.0.lock().map_err(|_| Error::storage())?;
             if implicit.is_some() && !matches!(request.action, Action::Invite { .. }) {
                 request.expected_revision = Some(
                     owners
@@ -966,9 +1174,10 @@ impl Store {
         })
         .unwrap();
         let weak = Arc::downgrade(&reader);
+        let tasks = owners.clone();
         self.install_runtime_task_sessions(move |task| {
             let store = weak.upgrade().ok_or_else(Error::storage)?;
-            let mut owners = owners.lock().map_err(|_| Error::storage())?;
+            let mut owners = tasks.0.lock().map_err(|_| Error::storage())?;
             let proof = task.admission().clone();
             let mut request = task.request().clone();
             let initial = matches!(request.action, Action::Invite { .. });
@@ -1010,6 +1219,19 @@ impl TaskSessionHost {
     /// the fresh member directory. Do the same for this fixture's owner. It
     /// changes no membership or presence, and refuses a changed epoch or an
     /// inactive member exactly as the owner's projection does.
+    /// Stop this host for a restart, keeping its Session owners as their
+    /// durable restore. Drop the serving Store first.
+    pub(crate) fn stop_for_restart(self) -> SavedSessions {
+        let mut owners = std::mem::take(&mut *self.owners.0.lock().unwrap());
+        for owner in owners.values_mut() {
+            owner.routes = Session::new(8);
+            owner.engaged = false;
+            owner.phone = None;
+            owner._directory = None;
+        }
+        SavedSessions(owners)
+    }
+
     pub(crate) fn republish(&self, credential: &str, cid: &str, sid: &str) -> Result<()> {
         let claim = crate::PeerOperationClaim {
             action: connect_protocol::transitions::OperationAction::Get {
@@ -1022,7 +1244,7 @@ impl TaskSessionHost {
         let proof = self
             .reader
             .runtime_session_get_member(credential, &claim, cid, sid, None)?;
-        let mut owners = self.owners.lock().map_err(|_| Error::storage())?;
+        let mut owners = self.owners.0.lock().map_err(|_| Error::storage())?;
         let owner = owners.get_mut(sid).ok_or_else(Error::forbidden)?;
         let roster = owner.projection(&proof, crate::now())?;
         self.reader.publish_runtime_roster(roster)?;

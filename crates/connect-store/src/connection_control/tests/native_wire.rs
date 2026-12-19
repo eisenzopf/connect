@@ -12,6 +12,30 @@ mod webrtc_ice;
 use crate::{AuthorityWait, PeerAuthorityGuard, PeerAuthorityRequest};
 use connect_protocol::transitions::{OperationAction, OperationRecord, OperationState};
 use std::time::Duration;
+impl Fixture {
+    /// The fixture provisions each member's durable principal for its
+    /// Session host. A signed native writer uses that exact principal.
+    pub(in crate::connection_control::tests) async fn durable_principal(
+        &self,
+        writer: &connect_durable::Durable,
+        idx: usize,
+    ) -> connect_durable::PrincipalKey {
+        let identity = self.store.revalidate(&self.keys[idx]).unwrap().identity_id;
+        let known = self.store.identity_durable_keys(&identity).unwrap();
+        let keys = known.keys.unwrap();
+        let principal = writer
+            .write(move |tx| match tx.reads().tenant_by_id(&known.tenant_id)? {
+                Some(tenant) => tx.reads().principal_by_id(tenant, &identity),
+                None => Ok(None),
+            })
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        assert_eq!((principal.tenant().get(), principal.get()), keys);
+        principal
+    }
+}
 fn prepared(f: &Fixture, seconds: i64) -> (PeerAuthorityRequest, PeerAuthorityGuard) {
     let request = f.native_request(seconds);
     let proof = f.admit(&request);
@@ -1533,7 +1557,9 @@ fn verify_web_rtc(f: &Fixture, endpoint: &str) {
 }
 #[test]
 fn web_rtc_preparation_requires_verified_exact_device_transport_and_never_reports_media() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    // Protected WebRTC offers are held by the bound Session writer's vault.
+    f.install_signal_writer();
     let request = web_rtc_request(&f);
     let endpoint = extra_endpoint_for_transport(&f, EndpointTransport::Webrtc);
     let proof = f.admit(&request);
@@ -1601,7 +1627,9 @@ fn web_rtc_preparation_requires_verified_exact_device_transport_and_never_report
 }
 #[test]
 fn web_rtc_original_sdp_replay_cannot_select_new_intent_or_revoked_endpoint() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    // Protected WebRTC offers are held by the bound Session writer's vault.
+    f.install_signal_writer();
     let request = web_rtc_request(&f);
     let endpoint = extra_endpoint_for_transport(&f, EndpointTransport::Webrtc);
     verify_web_rtc(&f, &endpoint);

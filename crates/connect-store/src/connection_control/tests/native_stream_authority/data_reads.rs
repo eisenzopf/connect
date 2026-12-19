@@ -193,6 +193,12 @@ fn native_data_read_current_target_permission_presence_and_data_floor_are_indepe
         let (_, proof) = d.begin();
         drop(proof);
         assert!(d.fresh().is_ok());
+        if mode == 1 {
+            // Session presence belongs to the runtime host.
+            d.f.leave_session(1);
+            assert!(d.fresh().is_err(), "case {mode}");
+            continue;
+        }
         let c = d.f.change_fixture();
         match mode {
             0 => {
@@ -201,9 +207,6 @@ fn native_data_read_current_target_permission_presence_and_data_floor_are_indepe
                     [&d.f.keys[1]],
                 )
                 .unwrap();
-            }
-            1 => {
-                c.execute("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",[&d.f.pids[1]]).unwrap();
             }
             2 => {
                 c.execute("UPDATE session_presence_capabilities SET capabilities_json='{}' WHERE session_id='session' AND participant_id=?1",[&d.f.pids[1]]).unwrap();

@@ -85,7 +85,7 @@ async fn reserve(
     let source = d::OperationSource {
         conversation_id: f.cid.clone(),
         session_id: f.sid.clone(),
-        expected_revision: Some(0),
+        expected_revision: Some(f.rev),
         connection_id,
         authority: Some(authority),
     };

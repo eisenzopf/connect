@@ -1,6 +1,7 @@
 //! Signed Session signals are scheduling hints. A wait must neither retain
 //! a Store grant nor let an unrelated device wake the original custodian.
 use super::*;
+use connect_protocol::session_control::Action;
 use std::time::Duration;
 use tokio::time::timeout;
 
@@ -17,9 +18,22 @@ impl Change {
     fn apply(self, f: &Fixture, lease: &crate::SessionOfferLease) {
         let (sql, key) = match self {
             Self::Retirement => return lease.retire(),
-            Self::Member => ("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1", &f.pids[1]),
-            Self::OtherRole => ("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1", &f.pids[2]),
-            Self::Endpoint => ("UPDATE endpoints SET verification_state='revoked' WHERE id=?1", &f.endpoints[1]),
+            // Session membership is owned by the runtime host.
+            Self::Member => return f.leave_session(1),
+            Self::OtherRole => {
+                let participant_id = f.pids[2].clone();
+                let role = "observer".into();
+                let action = Action::Role {
+                    participant_id,
+                    role,
+                };
+                f.session_control(0, "other-role", 3, action).unwrap();
+                return;
+            }
+            Self::Endpoint => (
+                "UPDATE endpoints SET verification_state='revoked' WHERE id=?1",
+                &f.endpoints[1],
+            ),
             Self::Credential => ("UPDATE credentials SET revoked=1 WHERE id=?1", &f.keys[1]),
         };
         let c = f.change_fixture();
@@ -39,14 +53,7 @@ async fn sign(
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    let owner = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let owner = f.durable_principal(&writer, 1).await;
     f.store
         .record_identity_durable_keys(&guest, owner.tenant().get(), owner.get())
         .unwrap();

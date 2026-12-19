@@ -297,6 +297,10 @@ impl Store {
             // primary writer and the real-time packet observers.
             let owner = self.runtime_ownership.permit(&self.path)?;
             let mut reader = self.native_data_reader.take(None)?;
+            // Bind the reader to this installation's Rust projections: the
+            // Session projection and audience checks read them.
+            let installed = self.require_runtime_owner()?;
+            let _facts = crate::authority_facts::Interval::begin(&reader, Some(&installed));
             let projection =
                 self.project_native_data_at(&mut reader, credential, proof, intent, message)?;
             if let Some(owner) = &owner {

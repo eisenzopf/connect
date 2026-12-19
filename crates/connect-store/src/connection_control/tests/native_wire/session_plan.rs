@@ -9,21 +9,22 @@ fn signed_plan_uses_the_actual_admission_without_a_preparation_transaction() {
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    f.store.record_identity_durable_keys(&guest, 2, 7).unwrap();
+    // The fixture recorded the guest's durable keys for its Session host.
+    let keys = f.store.identity_durable_keys(&guest).unwrap().keys.unwrap();
     let request = f.native_request_for(1, 600, "plan");
     let mut proof = f.admit(&request);
     let second = f.admit(&request);
     // Caller-editable diagnostic fields must never become admission input.
     proof.metadata.actor.identity_id = "other".into();
     proof.metadata.tenant_id = "other".into();
-    proof.metadata.durable_keys = Some((2, 9));
+    proof.metadata.durable_keys = Some((keys.0, keys.1 + 1));
     proof.key.device_id = "other".into();
     proof.key.public_key.clear();
     let plan = {
         let _held = f.store.connection().unwrap();
         assert!(f.store.plan_session_offer(&f.keys[0], &proof).is_err());
         let plan = f.store.plan_session_offer(&f.keys[1], &proof).unwrap();
-        assert_eq!(plan.keys(), Some((2, 7)));
+        assert_eq!(plan.keys(), Some(keys));
         assert_eq!(plan.view().connection.endpoint_id, f.endpoints[1]);
         assert_eq!(plan.view().session.actor.identity_id, guest);
         assert_eq!(plan.recipients().len(), 4);
