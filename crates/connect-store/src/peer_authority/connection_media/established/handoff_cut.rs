@@ -353,6 +353,10 @@ impl Store {
         // The exact cut Writer is already held. Use one committed control
         // snapshot for the original and every staged route. Do not wait here.
         let mut reader = self.snapshot_reader.take_for_handoff_cut(None)?;
+        // Bind the cut reader to this installation's Rust projections: the
+        // seal and route projection read Session membership through them.
+        let owner = self.require_runtime_owner()?;
+        let _facts = crate::authority_facts::Interval::begin(&reader, Some(&owner));
         let c = reader.transaction().map_err(|_| Error::storage())?;
         let handoff = Arc::new(attempt.installed_seal(self, &c)?);
         let projection = if use_projection {

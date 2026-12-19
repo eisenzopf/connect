@@ -124,9 +124,38 @@ impl Host {
                 )
             })
             .map_err(|_| Refusal::Unavailable)??;
+        // Record what physically holds this Session in the signed attempt, so
+        // a restart settles it only by the rule of the row it settles.
+        let release = {
+            let mut legs = Vec::new();
+            if let Some(room) = &core {
+                let s = room.try_read().map_err(|_| Refusal::Unavailable)?;
+                for id in s.connections.keys() {
+                    use rvoip_core::Transport;
+                    let owner = match runtime.core.connection_transport(id) {
+                        Ok(Transport::Sip) => "sip",
+                        Ok(Transport::AmazonConnect) => "amazon_connect",
+                        Ok(Transport::Vapi) => "vapi",
+                        Ok(_) => continue,
+                        // An unknown holder can never be proven absent.
+                        Err(_) => "unknown",
+                    };
+                    legs.push(end_attempt::Leg {
+                        owner: owner.into(),
+                        id: id.to_string(),
+                    });
+                }
+            }
+            legs.sort_unstable_by(|a, b| (&a.owner, &a.id).cmp(&(&b.owner, &b.id)));
+            if legs.is_empty() {
+                end_attempt::Release::Core
+            } else {
+                end_attempt::Release::Legs(legs)
+            }
+        };
         let at_commit = current.clone();
         let issue_cost =
-            end_attempt::issue(journal, fact, stamp, clock, move || at_commit()).await?;
+            end_attempt::issue(journal, fact, stamp, clock, release, move || at_commit()).await?;
         // Keep the incarnation fenced even if withdrawal wins immediately
         // after COMMIT. A fresh authorization cannot issue this attempt again.
         let release = owner

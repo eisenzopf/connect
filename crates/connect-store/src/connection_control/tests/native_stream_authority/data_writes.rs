@@ -398,6 +398,8 @@ fn native_data_writer_successor_marks_only_pending_original_writes_unknown_and_r
     let before = f.count("journal");
     assert_eq!(f.store.recover_native_data_writes(256).unwrap(), 0);
     drop(f.store);
+    // The test Session host's reader also holds this installation.
+    drop(f._session_host);
     let successor = Store::open(&path, Limits::default()).unwrap();
     assert_eq!(
         successor

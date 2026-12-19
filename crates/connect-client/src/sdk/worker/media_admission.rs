@@ -1,5 +1,7 @@
 //! One encoded original across definite local queue exclusion, never a new send.
 use super::*;
+use std::future::Future;
+use std::task::{Context, Poll};
 pub(super) struct Encoded {
     bytes: Vec<u8>,
     sequence: u32,
@@ -23,66 +25,103 @@ impl Encoded {
         })
     }
 }
-pub(super) struct Pending {
-    command: MediaCommand,
-    next_retry_at: tokio::time::Instant,
+/// A local transport submission that the transport itself wakes when queue
+/// capacity returns or the connection ends. Pending leaves nothing enqueued.
+pub(super) trait Submission {
+    fn poll_submit(&mut self, cx: &mut Context<'_>) -> Poll<crate::Result<()>>;
 }
-impl Pending {
+impl Submission for crate::canonical::NativeSubmission<'_> {
+    fn poll_submit(&mut self, cx: &mut Context<'_>) -> Poll<crate::Result<()>> {
+        crate::canonical::NativeSubmission::poll_submit(self, cx)
+    }
+}
+/// One encoded original waiting for definite local admission. Its bytes and
+/// datagram sequence were fixed at capture; a wait never re-encodes them.
+pub(super) struct Pending<S> {
+    command: MediaCommand,
+    capacity: Option<S>,
+}
+fn require_current(command: &MediaCommand, stop: &CancellationToken) -> Result<()> {
+    if command.reply.is_closed() || command.signal.is_cancelled() || stop.is_cancelled() {
+        return Err(Error::media(ErrorKind::Cancelled, false));
+    }
+    if tokio::time::Instant::now() >= command.expires {
+        return Err(Error::media(ErrorKind::Deadline, false));
+    }
+    Ok(())
+}
+fn refused(error: crate::ClientError) -> Error {
+    Error::media(Error::transport(error, None).kind, false)
+}
+impl<S: Submission> Pending<S> {
     pub(super) fn new(command: MediaCommand) -> Self {
-        let next_retry_at = command.expires;
         Self {
             command,
-            next_retry_at,
+            capacity: None,
         }
     }
-    pub(super) fn wakeup(&self) -> tokio::time::Instant {
-        self.next_retry_at
-    }
-    fn require_current(&self, stop: &CancellationToken) -> Result<()> {
-        if self.command.reply.is_closed()
-            || self.command.signal.is_cancelled()
-            || stop.is_cancelled()
-        {
-            return Err(Error::media(ErrorKind::Cancelled, false));
-        }
-        if tokio::time::Instant::now() >= self.command.expires {
-            return Err(Error::media(ErrorKind::Deadline, false));
-        }
-        Ok(())
-    }
-    pub(super) fn try_send(
+    /// One attempt under the route's delivery guard. Opening the submission
+    /// arms the transport's capacity listener before its first enqueue try.
+    fn poll_admit(
         &mut self,
-        peer: &crate::canonical::OwnedNativeIo,
+        cx: &mut Context<'_>,
         stop: &CancellationToken,
-    ) -> Result<Option<LocalMediaSubmission>> {
-        self.try_send_with(stop, |bytes| peer.send(bytes))
+        open: &mut impl FnMut(&[u8]) -> crate::Result<S>,
+    ) -> Poll<Result<LocalMediaSubmission>> {
+        let Self { command, capacity } = self;
+        if let Err(error) = require_current(command, stop) {
+            return Poll::Ready(Err(error));
+        }
+        let MediaSend::Packet(encoded) = &command.packet else {
+            return Poll::Ready(Err(Error::media(ErrorKind::Protocol, false)));
+        };
+        let result = encoded.route.deliver(|| {
+            require_current(command, stop)?;
+            let submission = match capacity {
+                Some(submission) => submission,
+                None => capacity.insert(open(&encoded.bytes).map_err(refused)?),
+            };
+            match submission.poll_submit(cx) {
+                Poll::Ready(Ok(())) => Ok(Some(LocalMediaSubmission {
+                    datagram_sequence: encoded.sequence,
+                })),
+                Poll::Ready(Err(error)) => Err(refused(error)),
+                Poll::Pending => Ok(None),
+            }
+        });
+        match result {
+            Ok(Some(value)) => Poll::Ready(Ok(value)),
+            Ok(None) => Poll::Pending,
+            Err(error) => Poll::Ready(Err(error)),
+        }
     }
-    fn try_send_with(
+    /// Park until the transport reports capacity, the route retires, the
+    /// caller cancels or abandons its reply, the media child stops, or the
+    /// original deadline passes. Every wake source is armed before the first
+    /// attempt, so a change during an attempt resumes immediately.
+    pub(super) async fn admit(
         &mut self,
         stop: &CancellationToken,
-        send: impl FnOnce(&[u8]) -> crate::Result<()>,
-    ) -> Result<Option<LocalMediaSubmission>> {
-        self.require_current(stop)?;
+        mut open: impl FnMut(&[u8]) -> crate::Result<S>,
+    ) -> Result<LocalMediaSubmission> {
         let MediaSend::Packet(encoded) = &self.command.packet else {
             return Err(Error::media(ErrorKind::Protocol, false));
         };
-        let result = encoded.route.deliver(|| {
-            self.require_current(stop)?;
-            match send(&encoded.bytes) {
-                Ok(()) => Ok(Some(LocalMediaSubmission {
-                    datagram_sequence: encoded.sequence,
-                })),
-                Err(crate::ClientError::MediaBackpressure) => Ok(None),
-                Err(error) => Err(Error::media(Error::transport(error, None).kind, false)),
+        let mut retired = std::pin::pin!(encoded.route.retirement());
+        let mut cancelled = std::pin::pin!(self.command.signal.clone().cancelled_owned());
+        let mut stopped = std::pin::pin!(stop.clone().cancelled_owned());
+        let mut expired = std::pin::pin!(tokio::time::sleep_until(self.command.expires));
+        std::future::poll_fn(|cx| {
+            let _ = retired.as_mut().poll(cx);
+            let _ = cancelled.as_mut().poll(cx);
+            let _ = stopped.as_mut().poll(cx);
+            let _ = self.command.reply.poll_closed(cx);
+            if expired.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Err(Error::media(ErrorKind::Deadline, false)));
             }
-        });
-        if matches!(result, Ok(None)) {
-            self.next_retry_at = self
-                .command
-                .expires
-                .min(tokio::time::Instant::now() + Duration::from_millis(1));
-        }
-        result
+            self.poll_admit(cx, stop, &mut open)
+        })
+        .await
     }
     pub(super) fn finish(self, result: Result<LocalMediaSubmission>) {
         let _ = self.command.reply.send(result);
@@ -146,11 +185,87 @@ mod tests {
             inbox,
         )
     }
-    fn pending(
+    /// A submission with one fixed outcome; `None` stays blocked forever.
+    struct Fixed(Option<crate::Result<()>>);
+    impl Submission for Fixed {
+        fn poll_submit(&mut self, _: &mut Context<'_>) -> Poll<crate::Result<()>> {
+            self.0.take().map_or(Poll::Pending, Poll::Ready)
+        }
+    }
+    /// A transport queue that is full until `release`, which wakes exactly the
+    /// registered waiter, like the transport's own capacity notice.
+    #[derive(Clone, Default)]
+    struct Queue(Arc<Mutex<QueueState>>);
+    #[derive(Default)]
+    struct QueueState {
+        open: bool,
+        attempts: usize,
+        opened: usize,
+        waker: Option<std::task::Waker>,
+        submitted: Vec<Vec<u8>>,
+    }
+    struct Blocked {
+        queue: Queue,
+        bytes: Vec<u8>,
+        during_attempt: Option<Box<dyn FnOnce() + Send>>,
+    }
+    impl Submission for Blocked {
+        fn poll_submit(&mut self, cx: &mut Context<'_>) -> Poll<crate::Result<()>> {
+            let mut state = self.queue.0.lock().unwrap();
+            state.attempts += 1;
+            if state.open {
+                state.submitted.push(self.bytes.clone());
+                return Poll::Ready(Ok(()));
+            }
+            state.waker = Some(cx.waker().clone());
+            drop(state);
+            if let Some(change) = self.during_attempt.take() {
+                change();
+            }
+            Poll::Pending
+        }
+    }
+    impl Queue {
+        fn open(&self, bytes: &[u8]) -> crate::Result<Blocked> {
+            self.0.lock().unwrap().opened += 1;
+            Ok(Blocked {
+                queue: self.clone(),
+                bytes: bytes.to_vec(),
+                during_attempt: None,
+            })
+        }
+        fn release(&self) {
+            let waker = {
+                let mut state = self.0.lock().unwrap();
+                state.open = true;
+                state.waker.take()
+            };
+            if let Some(waker) = waker {
+                waker.wake();
+            }
+        }
+        fn counts(&self) -> (usize, usize, usize) {
+            let state = self.0.lock().unwrap();
+            (state.opened, state.attempts, state.submitted.len())
+        }
+    }
+    /// One attempt without a wake registration, as a synchronous probe.
+    fn once<S: Submission>(
+        pending: &mut Pending<S>,
+        stop: &CancellationToken,
+        mut open: impl FnMut(&[u8]) -> crate::Result<S>,
+    ) -> Result<Option<LocalMediaSubmission>> {
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        match pending.poll_admit(&mut cx, stop, &mut open) {
+            Poll::Ready(result) => result.map(Some),
+            Poll::Pending => Ok(None),
+        }
+    }
+    fn pending<S: Submission>(
         key: &streams::StreamKey,
         routes: &media_routes::Routes,
         until: tokio::time::Instant,
-    ) -> (Pending, oneshot::Receiver<Result<LocalMediaSubmission>>) {
+    ) -> (Pending<S>, oneshot::Receiver<Result<LocalMediaSubmission>>) {
         let mut raw = vec![0x80, 111, 0, 42];
         raw.extend_from_slice(&960u32.to_be_bytes());
         raw.extend_from_slice(&41u32.to_be_bytes());
@@ -168,62 +283,145 @@ mod tests {
             response,
         )
     }
-    #[tokio::test]
-    async fn deferred_sdk_original_retains_one_encoding_sequence_and_reply_owner() {
+    #[tokio::test(start_paused = true)]
+    async fn parked_original_wakes_on_transport_capacity_without_a_retry_timer() {
         let (key, cache, inbox) = fixture();
         let stop = CancellationToken::new();
-        let (mut pending, response) = pending(
-            &key,
-            &inbox.routes,
-            tokio::time::Instant::now() + Duration::from_secs(1),
-        );
+        let began = tokio::time::Instant::now();
+        let (mut pending, response) = pending(&key, &inbox.routes, began + Duration::from_secs(1));
         let MediaSend::Packet(encoded) = &pending.command.packet else {
             unreachable!()
         };
         let original = encoded.bytes.clone();
-        let pointer = encoded.bytes.as_ptr();
+        let pointer = encoded.bytes.as_ptr() as usize;
         let sequence = encoded.sequence;
-        let calls = AtomicUsize::new(0);
-        for _ in 0..2 {
+        let queue = Queue::default();
+        let opener = queue.clone();
+        let admission = tokio::spawn(async move {
             let result = pending
-                .try_send_with(&stop, |bytes| {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    assert_eq!(bytes, original);
-                    assert_eq!(bytes.as_ptr(), pointer);
-                    Err(crate::ClientError::MediaBackpressure)
+                .admit(&stop, |bytes| {
+                    // The encoded original itself reaches the transport.
+                    assert_eq!(bytes.as_ptr() as usize, pointer);
+                    opener.open(bytes)
                 })
-                .unwrap();
-            assert!(result.is_none());
-            assert!(
-                cache.try_lock().is_ok(),
-                "no metadata lock may survive local capacity wait"
-            );
-            let fixed_wakeup = pending.wakeup();
-            // Model independent receive/control turns while queue capacity may
-            // recover. They must not push the pending original's wakeup out.
-            for _ in 0..3 {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                assert_eq!(
-                    pending.wakeup(),
-                    fixed_wakeup,
-                    "unrelated activity starved original retry"
-                );
-            }
-            assert!(tokio::time::Instant::now() >= fixed_wakeup);
-        }
-        let done = pending
-            .try_send_with(&stop, |bytes| {
-                calls.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(bytes, original);
-                assert_eq!(bytes.as_ptr(), pointer);
-                Ok(())
-            })
-            .unwrap()
-            .unwrap();
+                .await;
+            (pending, result)
+        });
+        // Paused time auto-advances whenever every task is idle. A parked
+        // original must make no further attempt across that idle interval.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(queue.counts(), (1, 1, 0), "idle wake retried the original");
+        assert!(
+            cache.try_lock().is_ok(),
+            "no metadata lock may survive local capacity wait"
+        );
+        let released = tokio::time::Instant::now();
+        queue.release();
+        let (pending, result) = admission.await.unwrap();
+        let done = result.unwrap();
+        assert_eq!(
+            tokio::time::Instant::now(),
+            released,
+            "capacity wake was delayed"
+        );
         assert_eq!(done.datagram_sequence, sequence);
+        assert_eq!(queue.counts(), (1, 2, 1));
+        assert_eq!(queue.0.lock().unwrap().submitted[0], original);
         pending.finish(Ok(done)); // Consumes the original; no submitted retry.
         assert_eq!(response.await.unwrap().unwrap().datagram_sequence, 99);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn route_retirement_wakes_a_parked_original_with_a_definite_refusal() {
+        let (key, cache, inbox) = fixture();
+        let stop = CancellationToken::new();
+        let began = tokio::time::Instant::now();
+        let (mut pending, _response) = pending(&key, &inbox.routes, began + Duration::from_secs(1));
+        let queue = Queue::default();
+        let opener = queue.clone();
+        let inbox = Arc::new(inbox);
+        let admission =
+            tokio::spawn(async move { pending.admit(&stop, |bytes| opener.open(bytes)).await });
+        tokio::task::yield_now().await;
+        assert_eq!(queue.counts(), (1, 1, 0));
+        let retired = tokio::time::Instant::now();
+        {
+            let mut entries = cache.lock().unwrap();
+            let entry = entries.get_mut(&key.connection_id).unwrap();
+            entry.ended = true;
+            inbox.routes.publish(&key.connection_id, entry);
+        }
+        let error = admission.await.unwrap().unwrap_err();
+        assert_eq!(
+            tokio::time::Instant::now(),
+            retired,
+            "retirement wake was delayed"
+        );
+        assert_eq!(error.kind, ErrorKind::ResyncRequired);
+        assert_eq!(error.certainty, Certainty::NotSubmitted);
+        assert_eq!(queue.counts(), (1, 1, 0), "retired route reached enqueue");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_abandonment_stop_and_deadline_end_a_parked_original() {
+        for case in 0..4 {
+            let (key, _cache, inbox) = fixture();
+            let stop = CancellationToken::new();
+            let began = tokio::time::Instant::now();
+            let (mut pending, response) =
+                pending(&key, &inbox.routes, began + Duration::from_secs(1));
+            let signal = pending.command.signal.clone();
+            let queue = Queue::default();
+            let opener = queue.clone();
+            let child = stop.clone();
+            let admission =
+                tokio::spawn(
+                    async move { pending.admit(&child, |bytes| opener.open(bytes)).await },
+                );
+            tokio::task::yield_now().await;
+            let changed = tokio::time::Instant::now();
+            match case {
+                0 => signal.cancel(),
+                1 => drop(response),
+                2 => stop.cancel(),
+                _ => {}
+            }
+            let error = admission.await.unwrap().unwrap_err();
+            if case == 3 {
+                assert_eq!(error.kind, ErrorKind::Deadline);
+                assert_eq!(tokio::time::Instant::now(), began + Duration::from_secs(1));
+            } else {
+                assert_eq!(error.kind, ErrorKind::Cancelled);
+                assert_eq!(
+                    tokio::time::Instant::now(),
+                    changed,
+                    "case {case} wake delayed"
+                );
+            }
+            assert_eq!(error.certainty, Certainty::NotSubmitted);
+            assert_eq!(queue.counts(), (1, 1, 0), "case {case} retried or enqueued");
+        }
+    }
+    #[tokio::test(start_paused = true)]
+    async fn a_change_during_the_blocked_attempt_is_not_lost_before_parking() {
+        let (key, _cache, inbox) = fixture();
+        let stop = CancellationToken::new();
+        let began = tokio::time::Instant::now();
+        let (mut pending, _response) = pending(&key, &inbox.routes, began + Duration::from_secs(1));
+        let signal = pending.command.signal.clone();
+        let queue = Queue::default();
+        let opener = queue.clone();
+        let error = pending
+            .admit(&stop, move |bytes| {
+                let mut blocked = opener.open(bytes)?;
+                // Cancelled after the refused attempt, before the waiter parks.
+                let signal = signal.clone();
+                blocked.during_attempt = Some(Box::new(move || signal.cancel()));
+                Ok(blocked)
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Cancelled);
+        assert_eq!(tokio::time::Instant::now(), began, "armed change was lost");
+        assert_eq!(queue.counts(), (1, 1, 0));
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn node_helper_sends_and_receives_rtp_while_control_writers_are_held() {
@@ -289,13 +487,12 @@ mod tests {
         entered.recv_timeout(Duration::from_secs(1)).unwrap();
         let transport = tokio::spawn(async move {
             let mut original = Pending::new(media_rx.recv().await.unwrap());
-            let result = original
-                .try_send_with(&CancellationToken::new(), |bytes| {
-                    assert_eq!(wire.send_to(bytes, destination).unwrap(), bytes.len());
-                    Ok(())
-                })
-                .unwrap()
-                .unwrap();
+            let result = once(&mut original, &CancellationToken::new(), |bytes| {
+                assert_eq!(wire.send_to(bytes, destination).unwrap(), bytes.len());
+                Ok(Fixed(Some(Ok(()))))
+            })
+            .unwrap()
+            .unwrap();
             original.finish(Ok(result));
             let mut bytes = [0; 256];
             let count = peer.recv(&mut bytes).unwrap();
@@ -351,16 +548,15 @@ mod tests {
             } else {
                 now
             };
-            let (mut original, _reply) = pending(&key, &inbox.routes, deadline);
+            let (mut original, _reply) = pending::<Fixed>(&key, &inbox.routes, deadline);
             if cancel {
                 original.command.signal.cancel();
             }
-            let error = original
-                .try_send_with(&CancellationToken::new(), |_| {
-                    panic!("expired/cancelled original reached enqueue")
-                })
-                .err()
-                .unwrap();
+            let error = once(&mut original, &CancellationToken::new(), |_| {
+                panic!("expired/cancelled original reached enqueue")
+            })
+            .err()
+            .unwrap();
             assert_eq!(
                 error.kind,
                 if cancel {
@@ -411,8 +607,9 @@ mod tests {
                 let error = inbox.routes.get_for_receive(&unknown).err().unwrap();
                 assert_eq!(error.kind, ErrorKind::Unsupported);
             }
-            let result =
-                pending.try_send_with(&stop, |_| panic!("changed binding reached local enqueue"));
+            let result = once::<Fixed>(&mut pending, &stop, |_| {
+                panic!("changed binding reached local enqueue")
+            });
             let error = result.err().unwrap();
             if changed == 0 {
                 // An encoded send pending across connection end is refused
@@ -487,10 +684,11 @@ mod tests {
                     "newer actual gate stamp never reached fixture"
                 );
             }
-            let error = pending
-                .try_send_with(&stop, |_| panic!("hold/resume revived old pending media"))
-                .err()
-                .unwrap();
+            let error = once::<Fixed>(&mut pending, &stop, |_| {
+                panic!("hold/resume revived old pending media")
+            })
+            .err()
+            .unwrap();
             assert_eq!(error.kind, ErrorKind::Conflict);
             assert_eq!(error.certainty, Certainty::NotSubmitted);
         }
@@ -502,9 +700,9 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_secs(1),
         );
         let calls = AtomicUsize::new(0);
-        let result = pending.try_send_with(&stop, |_| {
+        let result = once(&mut pending, &stop, |_| {
             calls.fetch_add(1, Ordering::SeqCst);
-            Err(crate::ClientError::Transport)
+            Ok(Fixed(Some(Err(crate::ClientError::Transport))))
         });
         let error = result.err().unwrap();
         assert_eq!(error.kind, ErrorKind::TransportUncertain);

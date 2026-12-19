@@ -91,6 +91,12 @@ pub enum Action {
         reader_id: OperationId,
         conversation_id: ConversationId,
     },
+    /// End only the reader's current parked wait. The reader stays open and
+    /// an unacknowledged fact stays charged for its next wait.
+    EventsCancel {
+        reader_id: OperationId,
+        conversation_id: ConversationId,
+    },
     #[serde(rename = "incoming_poll")]
     IncomingWait {
         reader_id: OperationId,
@@ -99,6 +105,10 @@ pub enum Action {
     IncomingClose {
         reader_id: OperationId,
         acknowledged: Option<OperationId>,
+    },
+    /// End only the current parked invitation wait; the pending hint stays.
+    IncomingCancel {
+        reader_id: OperationId,
     },
     RawRequest {
         envelope: Value,
@@ -264,8 +274,10 @@ pub async fn execute(client: &Client, request: Request) -> Result<Value> {
         | Action::MediaDetach {}
         | Action::IncomingWait { .. }
         | Action::IncomingClose { .. }
+        | Action::IncomingCancel { .. }
         | Action::EventsWait { .. }
-        | Action::EventsClose { .. } => Err(Error::request(ErrorKind::Unsupported, None, false)),
+        | Action::EventsClose { .. }
+        | Action::EventsCancel { .. } => Err(Error::request(ErrorKind::Unsupported, None, false)),
         Action::RawRequest { envelope } => {
             let raw = client.raw();
             let checked = raw.validate(envelope)?;

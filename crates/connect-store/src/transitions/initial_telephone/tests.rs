@@ -8,6 +8,8 @@ mod packet_observers;
 mod signal;
 struct Fixture {
     packet_scope: Option<crate::PacketObserverScope>,
+    // The runtime test Session host; Session commands run there.
+    _session_host: crate::connection_control::TaskSessionHost,
     _dir: tempfile::TempDir,
     store: Store,
     ids: Vec<String>,
@@ -88,6 +90,7 @@ impl Fixture {
                     .clone()
             })
             .collect();
+        let session_host = store.session_host_for_test();
         let request = session_control::Request {
             operation_id: "initial-invitation".into(),
             conversation_id: room.id.clone(),
@@ -143,6 +146,7 @@ impl Fixture {
         let packet_scope = Some(store.retain_packet_observers().unwrap());
         Self {
             packet_scope,
+            _session_host: session_host,
             _dir: dir,
             store,
             ids,
@@ -974,14 +978,24 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
     // Inject a second mutation inside the same transaction. The receipt
     // only authorizes advancing the observed media revision. A physical
     // generation change must reject and roll back the entire operation.
-    f.store.connection().unwrap().execute_batch(
-        "CREATE TRIGGER stray_initial_generation AFTER UPDATE OF readiness_json ON connections
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stray_initial_generation AFTER UPDATE OF readiness_json ON connections
          WHEN json_extract(NEW.readiness_json,'$.stream_revision')=2
          BEGIN UPDATE connections SET generation=generation+1 WHERE id=NEW.id; END;",
-    ).unwrap();
-    assert!(f.store.record_initial_telephone_receive_projection(
-        media.clone(), &f.parts[0], 1, &ReadyFixture(value.clone()),
-    ).is_err());
+        )
+        .unwrap();
+    assert!(f
+        .store
+        .record_initial_telephone_receive_projection(
+            media.clone(),
+            &f.parts[0],
+            1,
+            &ReadyFixture(value.clone()),
+        )
+        .is_err());
     {
         let c = f.store.connection().unwrap();
         let unchanged: (u64, u64, u64) = c.query_row(
@@ -992,7 +1006,8 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
         ).unwrap();
         assert_eq!(unchanged, (1, 1, 0));
-        c.execute_batch("DROP TRIGGER stray_initial_generation").unwrap();
+        c.execute_batch("DROP TRIGGER stray_initial_generation")
+            .unwrap();
     }
     f.store
         .record_initial_telephone_receive_projection(

@@ -178,6 +178,44 @@ impl Fixture {
         kinds: [IdentityKind; 3],
         signal_transport: Option<EndpointTransport>,
     ) -> Self {
+        Self::provisioned_session(
+            capabilities,
+            kinds,
+            signal_transport,
+            "voice",
+            json!({"audio":["opus"],"video":["vp8"]}),
+            json!({"audio":["opus"]}),
+        )
+    }
+    // The Session's media and capabilities are owned by the runtime host:
+    // they come from the original invitation and each acceptance.
+    fn with_session(
+        capabilities: Vec<String>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
+    ) -> Self {
+        Self::provisioned_session(
+            capabilities,
+            [
+                IdentityKind::Ai,
+                IdentityKind::External,
+                IdentityKind::System,
+            ],
+            None,
+            medium,
+            offer,
+            accept,
+        )
+    }
+    fn provisioned_session(
+        capabilities: Vec<String>,
+        kinds: [IdentityKind; 3],
+        signal_transport: Option<EndpointTransport>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
@@ -337,7 +375,7 @@ impl Fixture {
         f.signal_writer = Some(native_stream_authority::open_signal_writer(&f.store));
         native_stream_authority::provision_keys(&f);
         f.store.load_runtime_memberships().unwrap();
-        f._session_host = Some(f.store.task_session_host_for_test());
+        f._session_host = Some(f.store.task_media_host_observed_for_test());
         f.store
             .execute(
                 &f.keys[0],
@@ -350,9 +388,9 @@ impl Fixture {
                         expected_revision: None,
                         action: Action::Invite {
                             participants: f.pids[1..].to_vec(),
-                            medium: "voice".into(),
+                            medium: medium.into(),
                             intent: "conference".into(),
-                            capabilities: json!({"audio":["opus"],"video":["vp8"]}),
+                            capabilities: offer,
                         },
                     },
                 },
@@ -370,15 +408,52 @@ impl Fixture {
                             by_participant: None,
                             expected_revision: Some(index as u64 - 1),
                             action: Action::Accept {
-                                capabilities: json!({"audio":["opus"]}),
+                                capabilities: accept.clone(),
                             },
                         },
                     },
                 )
                 .unwrap();
         }
+        // The writer only provisioned durable keys. Release it, so a test
+        // opens and binds its own Session writer as an installation would.
+        f.signal_writer = None;
         f.packet_scope = Some(f.store.retain_packet_observers().unwrap());
         f
+    }
+    /// Session membership belongs to the runtime host. Change it with the
+    /// Session command the member or manager would send.
+    fn session_control(
+        &self,
+        actor: usize,
+        operation_id: &str,
+        expected_revision: u64,
+        action: Action,
+    ) -> Result<Outcome> {
+        self.store.execute(
+            &self.keys[actor],
+            &Operation::SessionControl {
+                request: Request {
+                    operation_id: operation_id.into(),
+                    conversation_id: self.cid.clone(),
+                    session_id: "session".into(),
+                    by_participant: None,
+                    expected_revision: Some(expected_revision),
+                    action,
+                },
+            },
+        )
+    }
+    /// The participant `actor` leaves the fixture's accepted Session.
+    fn leave_session(&self, actor: usize) {
+        let participant_id = self.pids[actor].clone();
+        self.session_control(
+            actor,
+            &format!("leave-{actor}"),
+            3,
+            Action::Leave { participant_id },
+        )
+        .unwrap();
     }
     /// Mark the fixture Session in active engagement through its host.
     fn engage_session(&self) {
@@ -1025,3 +1100,4 @@ mod native_wire;
 
 mod native_rejection;
 mod native_stream_authority;
+pub(crate) use native_stream_authority::TaskSessionHost;

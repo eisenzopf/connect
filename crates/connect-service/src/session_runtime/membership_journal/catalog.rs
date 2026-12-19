@@ -67,9 +67,35 @@ impl Catalog {
         journal: &Arc<Durable>,
         receipt_capacity: u64,
     ) -> connect_durable::Result<Self> {
+        // No adapter proves an external leg absent at startup yet, so those
+        // interrupted ends stay fenced and are reported for reconciliation.
+        Self::load_installed_with(journal, receipt_capacity, &|_| false).await
+    }
+
+    /// Settle interrupted ends whose release a restart proves before any
+    /// Session is recovered, then load the catalog that includes them.
+    pub(crate) async fn load_installed_with(
+        journal: &Arc<Durable>,
+        receipt_capacity: u64,
+        absent: &dyn Fn(&[end_attempt::Leg]) -> bool,
+    ) -> connect_durable::Result<Self> {
         let capacity = usize::try_from(receipt_capacity)
             .map_err(|_| Storage::Invalid("Conversation close capacity"))?;
-        let (catalog, closes) = Self::load_registered(journal, capacity).await?;
+        let (mut catalog, mut closes) = Self::load_registered(journal, capacity).await?;
+        let (settled, fenced) = catalog.ends.recovered_settlements(journal, absent)?;
+        if fenced > 0 {
+            tracing::warn!(
+                target: "connect_service::session_end",
+                fenced,
+                "Interrupted Session ends stay fenced: reconciliation required"
+            );
+        }
+        if !settled.is_empty() {
+            journal
+                .write(move |tx| tx.append_session_facts(&settled))
+                .await?;
+            (catalog, closes) = Self::load_registered(journal, capacity).await?;
+        }
         if closes.requires_history() {
             closes
                 .verify_archives(journal)

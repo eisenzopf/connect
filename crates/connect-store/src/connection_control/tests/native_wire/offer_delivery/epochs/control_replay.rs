@@ -33,8 +33,12 @@ fn cold_selection_reads_and_events_require_all_original_epoch_pairs() {
     hex::decode_to_slice(&hash, &mut raw).unwrap();
     let owner = member(&f, 0);
     let publisher = member(&f, 1);
-    f.store
-        .record_identity_durable_keys(&owner.identity_id, 3, 5)
+    // The fixture recorded the owner's durable keys for its Session host.
+    let keys = f
+        .store
+        .identity_durable_keys(&owner.identity_id)
+        .unwrap()
+        .keys
         .unwrap();
     let metadata = f.store.credential_metadata(&f.admin).unwrap();
     let cursor = f
@@ -85,7 +89,7 @@ fn cold_selection_reads_and_events_require_all_original_epoch_pairs() {
         command: RuntimeConnectionCommand::Subscribe(seal),
         tenant: metadata.tenant_id.clone(),
         owner: owner.identity_id.clone(),
-        durable_keys: (3, 5),
+        durable_keys: keys,
         operation: "selected".into(),
         record: "confirmed".into(),
         conversation: f.cid.clone(),

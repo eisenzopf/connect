@@ -120,17 +120,17 @@ pub(super) async fn dispatch_to(
 
 pub(super) fn writer(f: &Fixture) -> Arc<d::Durable> {
     let config = d::Config {
-        installation_id: [9; 16],
-        id_secret: [8; 32],
+        // The fixture's Session host already journals to this installation.
+        installation_id: [4; 16],
+        id_secret: [3; 32],
         meter: true,
-        transition_journal: Some(d::TransitionJournal::new(
-            crate::register_runtime_journal_writer,
-            |c, k| crate::conversation_id_in(c, k).map_err(|_| d::Error::Storage),
-            |c, entries| {
-                crate::append_runtime_journal_in(c, entries).map_err(|_| d::Error::Storage)
-            },
-            RuntimeJournalEntry::bound_bytes,
-        )),
+        // As an installation opens it: the journal writer registers the
+        // participant directory its journal triggers check.
+        transition_journal: Some(
+            f.store
+                .session_capacity(crate::runtime_transition_journal())
+                .unwrap(),
+        ),
         ..Default::default()
     };
     let db = Arc::new(d::Durable::open(f.store.path(), config).unwrap());

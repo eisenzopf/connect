@@ -186,6 +186,8 @@ fn gate_historical_completion_cannot_revive_retired_or_successor_runtime() {
     drop(c);
     let path = f.store.path().to_owned();
     drop(f.store);
+    // The test Session host's reader also holds this installation.
+    drop(f._session_host);
     let next = Store::open(&path, Limits::default()).unwrap();
     assert!(next.complete_native_stream(&receipt).is_err());
 }

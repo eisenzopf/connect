@@ -29,14 +29,7 @@ async fn signed_controls_keep_their_origin_after_unrelated_credential_reads_and_
     store.bind_session_writer(&writer).unwrap();
     store.load_runtime_memberships().unwrap();
     store.endpoint_directory().unwrap();
-    let owner = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let owner = f.durable_principal(&writer, 1).await;
     let (lease, mut signed) = role_wake::activate_signed(&f, &writer, owner, 1).await;
     let origin = lease.origin();
     signed.command = crate::PeerCommand::NativeStream(Intent {

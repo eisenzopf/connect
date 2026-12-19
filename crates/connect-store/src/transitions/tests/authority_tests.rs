@@ -890,6 +890,7 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
         })
         .unwrap();
     let f = Fixture {
+        _session_host: None,
         dir,
         store,
         ids,
@@ -897,6 +898,7 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
         parts,
         cid,
         sid,
+        rev: 1,
     };
     let mut request = f.request("prior-consult");
     request.expected_revision = 1;

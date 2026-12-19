@@ -7,7 +7,12 @@ import { duration, } from "./canonical_validation.js";
 const profile = "connect-sdk-helper/4";
 // Profile 4 tags identify single bounded waits. A deadline frame may arrive
 // after the application has stopped waiting. Keep the child owned until then.
-const readerActions = new Set(["events_poll", "events_close", "incoming_poll", "incoming_close"]);
+// A cancel names one parked wait by its reader ID. It never closes the reader
+// or touches the control FIFO; an unacknowledged result stays retained.
+const readerActions = new Set([
+    "events_poll", "events_close", "events_cancel",
+    "incoming_poll", "incoming_close", "incoming_cancel",
+]);
 const replyGraceMs = 5000;
 export function object(value, fields) {
     return (jsonObject(value) &&
