@@ -615,6 +615,15 @@ pub(super) fn outstanding(c: &Connection) -> Result<u64> {
     let state = index.0.read().map_err(err)?;
     Ok(state.active.len() as u64)
 }
+impl Work {
+    /// Add this index's live-task charge to a budget count restored on a
+    /// connection where it is not installed (the ordered durable writer).
+    /// The same one slot per live task that [`outstanding`] adds when it is.
+    pub(crate) fn adjust_usage(&self, usage: u64) -> Result<u64> {
+        let live = self.0.read().map_err(err)?.active.len() as u64;
+        usage.checked_add(live).ok_or_else(Error::storage)
+    }
+}
 pub(crate) fn origin_count(c: &Connection) -> Result<u64> {
     let Some(index) = installed(c) else {
         return Ok(0);

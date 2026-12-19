@@ -1,5 +1,7 @@
-//! Committed read snapshots must end with every metadata page, including empty
-//! pages. A later writer/schema change cannot be hidden by an idle poller.
+//! Committed read snapshots must end with every reconnect metadata page,
+//! including empty pages. Lifecycle delivery no longer polls a hint table
+//! (487238285), so the reconnect reader is the one metadata poller left. A
+//! later writer/schema change cannot be hidden by an idle poller.
 use connect_protocol::Limits;
 use connect_store::Store;
 
@@ -15,10 +17,9 @@ fn repeated_session_metadata_pages_release_wal_snapshots() {
     let start = std::time::Instant::now();
     for _ in 0..30 {
         assert!(store.session_reconnect_page("").unwrap().1.is_empty());
-        assert!(store.session_lifecycle_hint_page(0).unwrap().is_empty());
     }
     eprintln!(
-        "SESSION_METADATA_EMPTY_30_PAIRS_MS={}",
+        "SESSION_METADATA_EMPTY_30_PAGES_MS={}",
         start.elapsed().as_millis()
     );
     // Warm read connections must see schema commits and release their WAL
@@ -29,7 +30,6 @@ fn repeated_session_metadata_pages_release_wal_snapshots() {
         )
         .unwrap();
     assert!(store.session_reconnect_page("").unwrap().1.is_empty());
-    assert!(store.session_lifecycle_hint_page(0).unwrap().is_empty());
     let checkpoint: (i64, i64, i64) = writer
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -42,5 +42,4 @@ fn repeated_session_metadata_pages_release_wal_snapshots() {
     );
     writer.execute_batch("DROP TABLE fixture_revision").unwrap();
     assert!(store.session_reconnect_page("").unwrap().1.is_empty());
-    assert!(store.session_lifecycle_hint_page(0).unwrap().is_empty());
 }
