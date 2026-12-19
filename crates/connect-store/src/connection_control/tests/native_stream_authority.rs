@@ -12,6 +12,7 @@ mod media_snapshot;
 mod received_dtmf;
 mod signal_fixture;
 pub(super) use signal_fixture::provision_keys;
+pub(crate) use signal_fixture::TaskSessionHost;
 mod sip_signal;
 mod subscription_bookkeeping;
 

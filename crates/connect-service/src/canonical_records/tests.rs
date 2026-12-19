@@ -13,9 +13,12 @@ struct Fixture {
     store: Arc<Store>,
     scope: VconScope,
     credential: String,
+    // Session commands run in the installed Rust runtime host. The Service
+    // owns that host; release it before another process writes.
+    service: Option<Arc<crate::Service>>,
 }
 impl Fixture {
-    fn new() -> Self {
+    async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
@@ -43,6 +46,7 @@ impl Fixture {
         else {
             panic!("conversation")
         };
+        let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Session(session) = store
             .execute(
                 &credential.id,
@@ -59,6 +63,7 @@ impl Fixture {
         };
         Self {
             credential: credential.id,
+            service: Some(service),
             dir,
             store,
             scope: VconScope::new(
@@ -66,6 +71,12 @@ impl Fixture {
                 ConversationId::from_string(conversation.id),
                 SessionId::from_string(session.id),
             ),
+        }
+    }
+    /// Stop the runtime host so no runtime owns the installation.
+    async fn release(&mut self) {
+        if let Some(service) = self.service.take() {
+            service.drain_canonical_runtime().await.unwrap();
         }
     }
     fn records(&self) -> Records {
@@ -102,9 +113,9 @@ fn redaction(handle: &VconHandle, record: &VconRecord, operation: &str) -> VconR
     )
     .unwrap()
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_record_reopens_exact_bytes_manifest_and_local_selector_scope() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let records = f.records();
     let original = value("private-record-canary");
     let handle = records.put(&f.scope, original.clone()).await.unwrap();
@@ -182,9 +193,9 @@ async fn durable_record_reopens_exact_bytes_manifest_and_local_selector_scope() 
         1
     );
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_redaction_and_deletion_recover_original_facts_without_resurrection() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let records = f.records();
     let original = value("private-record-canary");
     let first = records.put(&f.scope, original.clone()).await.unwrap();
@@ -250,9 +261,9 @@ async fn durable_redaction_and_deletion_recover_original_facts_without_resurrect
         .await
         .is_err());
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_record_read_fences_other_handle_writer_while_independent_record_proceeds() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let records = f.records();
     let first = records.put(&f.scope, value("delivery")).await.unwrap();
     let other = records.put(&f.scope, value("independent")).await.unwrap();
@@ -308,13 +319,14 @@ fn record_delete_process_helper() {
         .unwrap()
         .unwrap();
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_read_retains_cross_process_custody_until_delivery_drop() {
-    let mut f = Fixture::new();
+    let mut f = Fixture::new().await;
     let handle = f.records().put(&f.scope, value("delivery")).await.unwrap();
     // Another process may write only while no runtime owns the installation;
     // otherwise it is correctly refused as `installation-busy`. Release this
     // runtime so the child's writer can wait only on the delivery read fence.
+    f.release().await;
     f.store = Arc::new(Store::open_administration(f.store.path(), Limits::default()).unwrap());
     let records = f.records();
     let read = records.get(&f.scope, &handle).await.unwrap().unwrap();
@@ -361,9 +373,9 @@ async fn durable_read_retains_cross_process_custody_until_delivery_drop() {
     assert!(records.get(&f.scope, &handle).await.unwrap().is_none());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_failed_transform_and_wrong_digests_preserve_original_record_and_snapshot() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let records = f.records();
     let original = value("original");
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
@@ -415,9 +427,9 @@ async fn durable_failed_transform_and_wrong_digests_preserve_original_record_and
     assert_ne!(Store::inspect_snapshot(f.store.path()).unwrap(), after);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_session_without_core_or_media_recovers_one_original_metadata_outcome() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     f.store
         .execute(
             &f.credential,
@@ -493,11 +505,11 @@ async fn terminal_session_without_core_or_media_recovers_one_original_metadata_o
     assert!(records.get(&f.scope, &handle).await.unwrap().is_none());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_resurrects_on_restart()
 {
     use connect_protocol::record_retention::{Lifetime, Policy};
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     f.store
         .configure_record_retention(&Policy {
             name: "one-second-test".into(),
@@ -565,14 +577,14 @@ async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_res
         .is_none());
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_content_expiry_keeps_original_selection_then_separately_erases_expired_source_metadata(
 ) {
     use rvoip_core::records::{
         RecordAudience, RecordCategory, RecordRetention, RecordSource, RecordSourceState,
         RecordTarget,
     };
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let now = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp(), 0).unwrap();
     let metadata_deadline = now + chrono::Duration::seconds(2);
     let mut id = *uuid::Uuid::new_v4().as_bytes();
@@ -680,11 +692,11 @@ fn context_view(f: &Fixture, credential: &str) -> connect_protocol::ContextView 
         _ => panic!("context view"),
     }
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_selection_has_exact_projection_and_independent_permission_and_task_ceiling()
 {
     use connect_protocol::tasks::*;
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let (_service, uuid) = context_record_fixture(&f).await;
     let view = context_view(&f, &f.credential);
     let item = view.items.iter().find(|i| i.source_id == uuid).unwrap();
@@ -836,9 +848,9 @@ async fn record_context_selection_has_exact_projection_and_independent_permissio
         }
     }
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_deleted_bytes_invalidate_copied_selection_before_export() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let (_service, uuid) = context_record_fixture(&f).await;
     let Outcome::Session(original) = f
         .store
@@ -947,12 +959,12 @@ fn context_membership(
         .unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_shares_ready_and_future_records_with_original_revocation_and_no_new_mutation_rights(
 ) {
     use connect_protocol::membership::*;
     for mode in ["record", "session-ready", "session-pending"] {
-        let f = Fixture::new();
+        let f = Fixture::new().await;
         f.store
             .execute(
                 &f.credential,
@@ -1063,9 +1075,9 @@ async fn record_context_shares_ready_and_future_records_with_original_revocation
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_chat_custody_blocks_erasure_and_changed_record_starts_fresh_memory() {
-    let f = Fixture::new();
+    let f = Fixture::new().await;
     let (_service, uuid) = context_record_fixture(&f).await;
     let unrelated = value("unrelated-record");
     let unrelated_id = unrelated.uuid().to_string();

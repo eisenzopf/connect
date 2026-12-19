@@ -295,9 +295,10 @@ async fn end_commit_and_replay_do_not_disclose_after_the_caller_expires() {
         },
         ..invite
     };
-    for checks_before_release in [4, 1] {
-        // Fresh end checks the held pin on reservation, issue commit, physical
-        // dispatch and settlement commit. Replay checks only the original.
+    for checks_before_release in [2, 1] {
+        // Fresh end checks the held pin on reservation and issue commit, its
+        // one authorization (OPS-006); physical dispatch and the settlement
+        // commit take no further check. Replay checks only the original.
         // Lose the same pin at disclosure in both cases.
         let calls = AtomicUsize::new(0);
         let answer = service

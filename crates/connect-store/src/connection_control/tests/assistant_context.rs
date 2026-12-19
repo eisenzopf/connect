@@ -8,16 +8,8 @@ fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String,
         vec!["audio".into()],
         [IdentityKind::Ai, IdentityKind::Ai, IdentityKind::System],
     );
-    let first: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT participant_id FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The Session initiator now comes from the Rust owner's projection.
+    let first: String = f.runtime_session().initiator_identity.clone();
     let target_actor = if f.store.revalidate(&f.keys[1]).unwrap().identity_id != first {
         1
     } else {
@@ -117,16 +109,8 @@ fn native_assistant_context_uses_exact_ai_incarnation_and_every_current_listener
         f.pids[target_actor]
     );
     assert_eq!(read.audience().len(), 4);
-    let first: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT participant_id FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The Session initiator now comes from the Rust owner's projection.
+    let first: String = f.runtime_session().initiator_identity.clone();
     let ai = f
         .store
         .revalidate(&f.keys[target_actor])
@@ -599,16 +583,8 @@ fn assistant_provider_recovery_never_repeats_possible_effects_or_changes_logical
 #[test]
 fn assistant_provider_cannot_adopt_old_pair_memory_even_when_its_new_selection_is_public() {
     let (f, target, endpoint, _) = setup(true);
-    let first: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT participant_id FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // The Session initiator now comes from the Rust owner's projection.
+    let first: String = f.runtime_session().initiator_identity.clone();
     let first_actor = f
         .keys
         .iter()

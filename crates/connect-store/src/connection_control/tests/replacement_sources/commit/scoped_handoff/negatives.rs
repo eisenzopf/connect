@@ -56,15 +56,10 @@ fn true_conversation_and_identity_writers_still_fence_original_av_epochs_without
             // Close requires no live Sessions. End both genuine Sessions through
             // their actual participants before the supported CID close.
             for (actor, sid) in [(0, "session"), (1, "isolation-av")] {
-                let topology: u64 = store
-                    .connection()
+                let topology = store
+                    .session_view(&m.f.keys[0], &m.f.cid, sid)
                     .unwrap()
-                    .query_row(
-                        "SELECT topology_revision FROM sessions WHERE id=?1",
-                        [sid],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
+                    .topology_revision;
                 store
                     .execute(
                         &m.f.keys[actor],
@@ -410,11 +405,10 @@ fn real_last_owner_pending_presence_expires_or_cancels_without_renewing_session_
                     "appearance sweep renewed the original reconnect budget"
                 );
                 assert_eq!(
-                    c.query_row("SELECT state FROM sessions WHERE id=?1", [&sid], |r| r
-                        .get::<_, String>(
-                        0
-                    ))
-                    .unwrap(),
+                    m.f.store
+                        .session_view(&m.f.keys[0], &m.f.cid, &sid)
+                        .unwrap()
+                        .state,
                     "active"
                 );
             }

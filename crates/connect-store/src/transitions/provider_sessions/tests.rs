@@ -7,7 +7,7 @@ mod incoming_custody;
 mod incoming_resolution;
 struct Fixture {
     // The runtime test Session host of an outbound fixture.
-    _session_host: Option<(Arc<Store>, Arc<dyn crate::RuntimeSessionMedia>)>,
+    _session_host: Option<crate::connection_control::TaskSessionHost>,
     _dir: tempfile::TempDir,
     store: Arc<Store>,
     _mounted: Option<Arc<connect_durable::Durable>>,

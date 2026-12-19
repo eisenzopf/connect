@@ -7,10 +7,7 @@ use connect_protocol::{membership::*, messages::*, Limits, Operation, Outcome};
 struct Fixture {
     // The runtime test Session host, started by a test that sends Session
     // commands. Session commands run there.
-    session_host: std::sync::OnceLock<(
-        std::sync::Arc<Store>,
-        std::sync::Arc<dyn crate::RuntimeSessionMedia>,
-    )>,
+    session_host: std::sync::OnceLock<crate::connection_control::TaskSessionHost>,
     dir: tempfile::TempDir,
     store: Store,
     ids: Vec<String>,

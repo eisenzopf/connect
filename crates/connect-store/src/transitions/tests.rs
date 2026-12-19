@@ -10,7 +10,7 @@ use connect_protocol::{Limits, Operation, Outcome};
 use std::sync::Arc;
 struct Fixture {
     // The runtime test Session host; Session commands run there.
-    _session_host: Option<(Arc<Store>, Arc<dyn crate::RuntimeSessionMedia>)>,
+    _session_host: Option<crate::connection_control::TaskSessionHost>,
     dir: tempfile::TempDir,
     store: Arc<Store>,
     ids: Vec<String>,

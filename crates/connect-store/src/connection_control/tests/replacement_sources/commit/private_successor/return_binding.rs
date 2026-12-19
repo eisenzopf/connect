@@ -19,16 +19,7 @@ fn return_command(
             .issue(&identity, scope, crate::now() + 600)
             .unwrap()
             .id;
-    let revision =
-        m.f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+    let revision = m.f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "return-current-private-successor".into(),
         conversation_id: m.f.cid.clone(),
@@ -283,7 +274,9 @@ fn installed_private_successor_return_keeps_public_pair_before_and_after_recordi
         [&m.target_request.credentials[0]],
     )
     .unwrap();
-    assert!(installed.iter().all(|route| !route.packet_epoch().current()));
+    assert!(installed
+        .iter()
+        .all(|route| !route.packet_epoch().current()));
     assert!(installed.iter().all(|route| !route.is_terminal()));
     drop(c);
     assert!(installed.iter().all(|route| route.is_terminal()));

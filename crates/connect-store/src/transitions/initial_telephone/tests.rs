@@ -9,7 +9,7 @@ mod signal;
 struct Fixture {
     packet_scope: Option<crate::PacketObserverScope>,
     // The runtime test Session host; Session commands run there.
-    _session_host: (Arc<Store>, Arc<dyn crate::RuntimeSessionMedia>),
+    _session_host: crate::connection_control::TaskSessionHost,
     _dir: tempfile::TempDir,
     store: Store,
     ids: Vec<String>,

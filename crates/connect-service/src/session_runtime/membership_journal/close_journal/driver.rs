@@ -674,6 +674,33 @@ impl Writer {
                             .filter(|r| r.scope == work.ticket.plan().scope && r.finalize.is_none())
                             .ok_or(Refusal::WrongScope)?;
                         record.finalize = Some(installed::Resume::Child(Box::new(work)));
+                    } else if error == Refusal::Forbidden
+                        && self.runtime.read(slot, |s| s.fenced_for_end()) == Ok(false)
+                        && !i64::try_from(child.generation)
+                            .is_ok_and(|key| self.end_unresolved(command.directory.tenant_k, key))
+                        && work.same_cut(&command.directory)
+                    {
+                        // A definite refusal at the child's own precommit check
+                        // (the caller's pin lost after the loop's check): the
+                        // owner never ended this Session and no end attempt is
+                        // open, so nothing was issued. Retain the exact unissued
+                        // tail for a fresh Store-authorized retry, as the
+                        // `!guard()` path does; release evidence is owed only
+                        // for issued work (independent review, ALIGN-004).
+                        let mut closes =
+                            self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
+                        let record = closes
+                            .get_mut(command.directory.conversation.as_str())
+                            .filter(|r| {
+                                r.scope == work.ticket.plan().scope
+                                    && matches!(
+                                        r.status,
+                                        connect_store::RuntimeConversationClose::Closing
+                                    )
+                                    && r.finalize.is_none()
+                            })
+                            .ok_or(Refusal::WrongScope)?;
+                        record.finalize = Some(installed::Resume::Unissued(Box::new(work)));
                     }
                     return Err(error);
                 }

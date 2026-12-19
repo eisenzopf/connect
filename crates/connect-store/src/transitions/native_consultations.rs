@@ -646,12 +646,15 @@ impl Store {
         // before calling Core. Its synchronous publication callback never needs
         // the command connection or a second snapshot reader.
         let mut reader = self.snapshot_reader.take_for_handoff_cut(None)?;
+        // Bind the cut reader to this installation's Rust projections, as
+        // the handoff cut does: the Session audience check reads them.
+        let owner = self.require_runtime_owner()?;
+        let _facts = crate::authority_facts::Interval::begin(&reader, Some(&owner));
         let c = reader.transaction().map_err(|_| Error::storage())?;
         let row = bound(&c, self, lease)?;
         if row.record.state != OperationState::Preparing {
             return Err(Error::forbidden());
         }
-        let owner = self.require_runtime_owner()?;
         let prepared = crate::NativePrivateConsultationSeal::capture(
             self,
             &c,

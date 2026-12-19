@@ -114,6 +114,9 @@ impl Scene {
                 .unwrap(),
                 1
             );
+            drop(c);
+            drop(writer);
+            f.republish_session();
         }
         let reservation = f
             .store

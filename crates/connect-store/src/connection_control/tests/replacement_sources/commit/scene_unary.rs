@@ -15,18 +15,11 @@ fn scene() -> Movement {
     let sources = (0..3)
         .map(|index| consultation_reads::ready(&f, index))
         .collect::<Vec<_>>();
+    // Replacement begins only in active engagement (ORCH-REPLACE).
+    f.engage_session();
     let target = endpoint(&f, vec!["audio".into()], "replacement");
     let key = key(&f);
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let revision = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "three-source-current-scene".into(),
         conversation_id: f.cid.clone(),

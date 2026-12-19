@@ -51,16 +51,7 @@ fn retained_scene(complete: Option<&str>) {
         .store
         .issue(&identity, Scope::operator(), crate::now() + 600)
         .unwrap();
-    let topology: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology: u64 = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "consult-with-retained-sip".into(),
         conversation_id: f.cid.clone(),
@@ -173,16 +164,7 @@ fn retained_scene(complete: Option<&str>) {
     assert_eq!(selected["remote"]["source_kind"], "established-sip");
     assert!(selected["remote"].get("key_id").is_none());
     drop(c);
-    let topology: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology: u64 = f.topology_revision("session");
     let returning = TransitionCommand {
         operation_id: "return-to-retained-sip".into(),
         conversation_id: f.cid.clone(),

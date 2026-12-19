@@ -135,7 +135,12 @@ impl Host {
                 Err(error) => (Err(error), Vec::new()),
             })
             .map_err(|_| Refusal::Unavailable)??;
-        if !current() || runtime.stop.is_cancelled() || tick(clock) >= stamp.deadline() {
+        // The attempt is committed and the incarnation fenced: the fresh
+        // precommit check in `issue` was this decision's one authorization
+        // (OPS-006). Losing the caller's pin now must not strand an issued end
+        // that was never dispatched, so only stop and the deadline remain.
+        // Disclosure to the caller stays gated where it is published.
+        if runtime.stop.is_cancelled() || tick(clock) >= stamp.deadline() {
             return Err(Refusal::Forbidden);
         }
         match (&core, runtime.core.session(&sid)) {

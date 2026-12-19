@@ -10,6 +10,8 @@ async fn event_catchup_requeries_the_journal_after_missing_or_duplicate_wake_hin
         let store = Arc::new(
             Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
         );
+        // Conversation snapshots read Session facts from the runtime view.
+        store.load_runtime_memberships().unwrap();
         let alice = store.create_identity("alice").unwrap().id;
         let bob = store.create_identity("bob").unwrap().id;
         let expiry = chrono::Utc::now().timestamp() + 300;
@@ -98,6 +100,8 @@ async fn event_wait_reauthorizes_before_delivering_after_membership_removal() {
     let dir = tempfile::tempdir().unwrap();
     let store =
         Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    // Conversation snapshots read Session facts from the runtime view.
+    store.load_runtime_memberships().unwrap();
     let alice = store.create_identity("alice").unwrap().id;
     let bob = store.create_identity("bob").unwrap().id;
     let expiry = chrono::Utc::now().timestamp() + 300;
@@ -189,7 +193,7 @@ async fn event_wait_reauthorizes_before_delivering_after_membership_removal() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
     use rvoip_auth_core::BearerValidator;
     let dir = tempfile::tempdir().unwrap();
@@ -214,6 +218,7 @@ async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
     else {
         panic!()
     };
+    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
     let Outcome::Session(session) = store
         .execute(
             &a.id,
@@ -251,7 +256,6 @@ async fn closing_a_physical_peer_cancels_both_journal_and_observation_waits() {
     else {
         panic!("inbox")
     };
-    let service = Service::new(store.clone());
     for operation in [
         // Canonical conversation events no longer enter the earlier profile.
         // The explicit application inbox still owns a cancellable journal wait.
