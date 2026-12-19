@@ -611,7 +611,10 @@ impl Runner {
             .participant_revision_until(&sid, deadline, &cancel)
             .await?;
         let admission_read = loop {
-            if let Err(error) = leg.enroll_snapshot_route(&runtime.media.store, None) {
+            let (enrolled, refused) = rvoip_core::staged_streams::metadata_release::recording(|| {
+                leg.enroll_snapshot_route(&runtime.media.store, None)
+            });
+            if let Err(error) = enrolled {
                 if matches!(
                     error,
                     StreamControlError::NotReady | StreamControlError::MetadataBusy
@@ -619,12 +622,31 @@ impl Runner {
                     && !cancel.is_cancelled()
                     && !runtime.stop.is_cancelled()
                 {
-                    tokio::time::sleep(Duration::from_millis(2)).await;
+                    // A recorded Core metadata refusal wakes on its release.
+                    // NotReady and unsignalled refusals have no event source.
+                    let recheck =
+                        refused.is_empty() || matches!(error, StreamControlError::NotReady);
+                    tokio::select! {biased;
+                        _=runtime.stop.cancelled()=>return Err(Error::forbidden()),
+                        _=cancel.cancelled()=>return Err(Error::forbidden()),
+                        _=tokio::time::sleep_until(deadline)=>return Err(Error::forbidden()),
+                        _=refused.released()=>{},
+                        _=tokio::time::sleep(Duration::from_millis(2)), if recheck=>{},
+                    }
                     continue;
                 }
                 return Err(Error::forbidden());
             }
-            match leg.current_media_read() {
+            let notice = runtime.media.store.release_notice();
+            let attempt = leg.current_media_read();
+            let released = match &attempt {
+                Err(error) if error.code == "authority-busy" => Some(notice.busy()),
+                _ => {
+                    drop(notice);
+                    None
+                }
+            };
+            match attempt {
                 Ok(read) => break Arc::new(read),
                 Err(error)
                     if matches!(
@@ -632,11 +654,21 @@ impl Runner {
                         "storage-unavailable" | "authority-busy"
                     ) && tokio::time::Instant::now() < deadline =>
                 {
+                    // An in-process holder notifies on release. Cross-process
+                    // SQLite contention has no notification: original recheck.
+                    let recheck = released.is_none();
+                    let released = async move {
+                        match released {
+                            Some(released) => released.await,
+                            None => std::future::pending().await,
+                        }
+                    };
                     tokio::select! {biased;
                         _=runtime.stop.cancelled()=>return Err(Error::forbidden()),
                         _=leg.cancel.cancelled()=>return Err(Error::forbidden()),
                         _=tokio::time::sleep_until(deadline)=>return Err(error),
-                        _=tokio::time::sleep(Duration::from_millis(10))=>{},
+                        _=released=>{},
+                        _=tokio::time::sleep(Duration::from_millis(10)), if recheck=>{},
                     }
                 }
                 Err(error) => return Err(error),
@@ -724,15 +756,27 @@ impl Runner {
             let store = runtime.media.store.clone();
             let saved = origin.clone();
             let ready = policy::Ready { leg: leg.clone() };
+            let mut released = None;
             match crate::canonical_consultation::store_call(move || {
-                if private {
+                // Capture and arm on the attempt's own thread, so its own
+                // guard releases never wake this retry.
+                let notice = store.release_notice();
+                let result = if private {
                     store.record_private_initial_telephone_connected(saved, &ready)
                 } else {
                     store.record_initial_telephone_connected(saved, &ready)
-                }
+                };
+                let wait = match &result {
+                    Err(error) if error.code == "authority-busy" => Some(notice.busy()),
+                    _ => None,
+                };
+                Ok((result, wait))
             })
             .await
-            {
+            .and_then(|(result, wait)| {
+                released = wait;
+                result
+            }) {
                 Ok(_) => break,
                 Err(error)
                     if matches!(
@@ -740,11 +784,22 @@ impl Runner {
                         "storage-unavailable" | "capacity-exceeded" | "authority-busy"
                     ) && tokio::time::Instant::now() < deadline =>
                 {
+                    // authority-busy waits for an in-process release. The
+                    // cross-process and capacity refusals have no release
+                    // notification: they keep the original recheck.
+                    let recheck = released.is_none();
+                    let released = async move {
+                        match released {
+                            Some(released) => released.await,
+                            None => std::future::pending().await,
+                        }
+                    };
                     tokio::select! { biased;
                         _=runtime.stop.cancelled()=>return Err(Error::forbidden()),
                         _=leg.cancel.cancelled()=>return Err(Error::forbidden()),
                         _=tokio::time::sleep_until(deadline)=>return Err(error),
-                        _=tokio::time::sleep(Duration::from_millis(50))=>{},
+                        _=released=>{},
+                        _=tokio::time::sleep(Duration::from_millis(50)), if recheck=>{},
                     }
                 }
                 Err(error) => return Err(error),
@@ -752,21 +807,30 @@ impl Runner {
         }
         if !private {
             loop {
-                match runtime.media.enroll_selected_route(
-                    &runtime.core,
-                    &sid,
-                    &leg.connection(),
-                    None,
-                ) {
+                let (enrolled, refused) =
+                    rvoip_core::staged_streams::metadata_release::recording(|| {
+                        runtime.media.enroll_selected_route(
+                            &runtime.core,
+                            &sid,
+                            &leg.connection(),
+                            None,
+                        )
+                    });
+                match enrolled {
                     Ok(()) => break,
-                    Err(StreamControlError::NotReady | StreamControlError::MetadataBusy)
+                    Err(error @ (StreamControlError::NotReady | StreamControlError::MetadataBusy))
                         if tokio::time::Instant::now() < deadline =>
                     {
+                        // A recorded Core metadata refusal wakes on its
+                        // release; NotReady and unsignalled ones recheck.
+                        let recheck =
+                            refused.is_empty() || matches!(error, StreamControlError::NotReady);
                         tokio::select! { biased;
                             _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
                             _ = cancel.cancelled() => return Err(Error::forbidden()),
                             _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
-                            _ = tokio::time::sleep(Duration::from_millis(5)) => {},
+                            _ = refused.released() => {},
+                            _ = tokio::time::sleep(Duration::from_millis(5)), if recheck => {},
                         }
                     }
                     Err(_) => return Err(Error::forbidden()),

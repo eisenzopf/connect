@@ -171,11 +171,19 @@ impl Policy {
             // No reader is held while waiting for current authority. The engine
             // bounds the entire admission and actual reliable write to one second.
             let read = loop {
-                match runtime
+                let notice = runtime.media.store.release_notice();
+                let attempt = runtime
                     .media
                     .store
-                    .try_native_media_read(&self.entry.origin, None)
-                {
+                    .try_native_media_read(&self.entry.origin, None);
+                let released = match &attempt {
+                    Err(e) if e.code == "authority-busy" => Some(notice.busy()),
+                    _ => {
+                        drop(notice);
+                        None
+                    }
+                };
+                match attempt {
                     Ok(read) => break Arc::new(read),
                     Err(e) if e.code == "authority-busy" => {
                         // Quality is advisory. Do not consume its entire write
@@ -185,10 +193,13 @@ impl Policy {
                         if matches!(event, NativeLifecycleEvent::ConnectionQuality { .. }) {
                             return Err(DispatchError::StorageUnavailable);
                         }
+                        // The engine's one-second write bound still owns
+                        // the deadline; wake only on another holder's release.
+                        let released = released.ok_or(DispatchError::StorageUnavailable)?;
                         tokio::select! {
                             _=runtime.stop.cancelled()=>return Err(DispatchError::Closed),
                             _=self.physical.cancelled()=>return Err(DispatchError::Closed),
-                            _=tokio::time::sleep(Duration::from_millis(5))=>{}
+                            _=released=>{}
                         }
                     }
                     Err(e) if e.code == "storage-unavailable" => {

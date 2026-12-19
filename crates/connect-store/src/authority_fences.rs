@@ -480,6 +480,10 @@ impl Manager {
     pub(crate) fn native_recovery_release(&self) -> event_listener::EventListener {
         self.released.listen()
     }
+    /// Notified after any guard set of this process released its files.
+    pub(crate) fn release_signal(&self) -> &Arc<crate::wake::Signal> {
+        &self.released
+    }
 
     pub(crate) fn media_snapshot_registry(
         self: &Arc<Self>,

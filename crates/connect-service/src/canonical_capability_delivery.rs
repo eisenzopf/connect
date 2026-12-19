@@ -328,6 +328,8 @@ impl Runtime {
         };
         let end = Instant::now() + Duration::from_secs(1);
         while !targets.is_empty() && Instant::now() < end && !self.stop.is_cancelled() {
+            let notice = self.media.store.release_notice();
+            let mut storage = false;
             targets.retain(|target| {
                 let Some(queue) = target.queue.upgrade() else {
                     return false;
@@ -339,16 +341,24 @@ impl Runtime {
                     self.media.store.limits().connections * 64,
                 ) {
                     Ok(()) => false,
-                    Err(e)
-                        if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") =>
-                    {
+                    Err(e) if e.code == "authority-busy" => true,
+                    Err(e) if e.code == "storage-unavailable" => {
+                        storage = true;
                         true
                     }
                     Err(_) => false,
                 }
             });
-            if !targets.is_empty() {
-                tokio::select! {_=self.stop.cancelled()=>return,_=tokio::time::sleep(Duration::from_millis(5))=>{}}
+            if targets.is_empty() {
+                break;
+            }
+            let released = notice.busy();
+            if storage {
+                // Another process's SQLite writer has no in-process release
+                // notification; keep the original cross-process recheck.
+                tokio::select! {_=self.stop.cancelled()=>return,_=released=>{},_=tokio::time::sleep(Duration::from_millis(5))=>{}}
+            } else {
+                tokio::select! {_=self.stop.cancelled()=>return,_=tokio::time::sleep_until(end)=>return,_=released=>{}}
             }
         }
     }
@@ -399,16 +409,26 @@ impl Policy {
                 if runtime.stop.is_cancelled() || self.target.physical.is_cancelled() {
                     return Err(DispatchError::Closed);
                 }
-                match runtime.media.store.try_native_capability_delivery_read(
+                let notice = runtime.media.store.release_notice();
+                let attempt = runtime.media.store.try_native_capability_delivery_read(
                     &self.target.entry.origin,
                     &self.source.entry.origin,
                     &self.source.record,
                     declaration.payload(),
-                ) {
-                    Ok(read) => break Arc::new(read),
-                    Err(e)
-                        if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") =>
-                    {
+                );
+                match attempt {
+                    Ok(read) => {
+                        drop(notice);
+                        break Arc::new(read);
+                    }
+                    Err(e) if e.code == "authority-busy" => {
+                        let released = notice.busy();
+                        tokio::select! {_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=self.target.physical.cancelled()=>return Err(DispatchError::Closed),_=released=>{}}
+                    }
+                    Err(e) if e.code == "storage-unavailable" => {
+                        // Cross-process SQLite contention has no in-process
+                        // release notification; keep the original recheck.
+                        drop(notice);
                         tokio::select! {_=runtime.stop.cancelled()=>return Err(DispatchError::Closed),_=self.target.physical.cancelled()=>return Err(DispatchError::Closed),_=tokio::time::sleep(Duration::from_millis(5))=>{}}
                     }
                     Err(_) => return Err(DispatchError::Authority),

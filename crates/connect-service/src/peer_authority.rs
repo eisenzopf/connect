@@ -164,11 +164,23 @@ impl StorePeerAuthority {
         tokio::spawn(async move {
             let mut last: Option<tokio::time::Instant> = None;
             let mut deferred = false;
+            let mut released: Option<connect_store::StoreReleaseWait> = None;
             loop {
+                // Contention by an in-process holder waits for its release;
+                // only an unreadable check without one keeps the spacing.
+                let recheck = deferred && released.is_none();
+                let release = released.take();
+                let release = async move {
+                    match release {
+                        Some(release) => release.await,
+                        None => std::future::pending().await,
+                    }
+                };
                 tokio::select! {biased;
                     _=shutdown.cancelled()=>break,
                     _=wake.notified()=>{},
-                    _=tokio::time::sleep(WATCH_SPACING), if deferred=>{},
+                    _=release=>{},
+                    _=tokio::time::sleep(WATCH_SPACING), if recheck=>{},
                 }
                 if let Some(last) = last {
                     tokio::select! {biased;
@@ -198,7 +210,9 @@ impl StorePeerAuthority {
                 let command_timings = command_timings.clone();
                 let checks = checks.clone();
                 let check = tokio::task::spawn_blocking(move || {
+                    let notice = store.release_notice();
                     let mut deferred = false;
+                    let mut busy_only = true;
                     for watch in watches {
                         checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         #[cfg(feature = "test-support")]
@@ -207,17 +221,23 @@ impl StorePeerAuthority {
                         let current =
                             StoreCredentialBinding::from_validated(&store, &watch.credential)
                                 .and_then(|_| store.check_peer_authority(&watch.request));
-                        deferred |= lifetime::observe(&watch.signal, current, &command_timings);
+                        let busy = matches!(&current, Err(e) if e.code == "authority-busy");
+                        if lifetime::observe(&watch.signal, current, &command_timings) {
+                            deferred = true;
+                            busy_only &= busy;
+                        }
                     }
-                    deferred
+                    let release = (deferred && busy_only).then(|| notice.busy());
+                    (deferred, release)
                 })
                 .await;
                 last = Some(tokio::time::Instant::now());
-                let Ok(unread) = check else {
+                let Ok((unread, release)) = check else {
                     shutdown.cancel();
                     break;
                 };
                 deferred = unread;
+                released = release;
             }
         });
         Ok(Arc::new(Self {
