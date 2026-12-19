@@ -43,9 +43,9 @@ struct Fixture {
     signal_history: SignalHistory,
     signal_writer: Option<std::sync::Arc<connect_durable::Durable>>,
     packet_scope: Option<crate::PacketObserverScope>,
-    // The installed test Session host's reader (Session commands run in the
-    // Rust runtime host; Store routes them there).
-    _session_host: Option<std::sync::Arc<Store>>,
+    // The installed test Session host (Session commands run in the Rust
+    // runtime host; Store routes them there).
+    _session_host: Option<native_stream_authority::TaskSessionHost>,
     _dir: tempfile::TempDir,
     admin: String,
     store: Store,
@@ -293,7 +293,7 @@ impl Fixture {
         f.signal_writer = Some(native_stream_authority::open_signal_writer(&f.store));
         native_stream_authority::provision_keys(&f);
         f.store.load_runtime_memberships().unwrap();
-        f._session_host = Some(f.store.task_media_host_for_test());
+        f._session_host = Some(f.store.task_session_host_for_test());
         f.store
             .execute(
                 &f.keys[0],
@@ -335,6 +335,15 @@ impl Fixture {
         }
         f.packet_scope = Some(f.store.retain_packet_observers().unwrap());
         f
+    }
+    /// Mark the fixture Session in active engagement through its host.
+    fn engage_session(&self) {
+        self._session_host.as_ref().unwrap().engage(
+            &self.store,
+            &self.keys[0],
+            &self.cid,
+            "session",
+        );
     }
     fn request(&self, actor: usize, id: &str) -> PrepareRequest {
         PrepareRequest::new(

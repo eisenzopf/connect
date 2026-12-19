@@ -31,7 +31,8 @@ impl Scene {
         let retained = origins[1].clone();
         let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
         let other = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-        f.store.record_identity_durable_keys(&owner, 1, 2).unwrap();
+        // The fixture provisions the owner's real durable keys; use them.
+        let durable_keys = f.store.identity_durable_keys(&owner).unwrap().keys.unwrap();
         let target = f.store.issue(&owner, scope, crate::now() + 600).unwrap();
         let generation = f
             .store
@@ -61,7 +62,7 @@ impl Scene {
         let original = RuntimeReplacement {
             tenant: generation.tenant.clone(),
             owner: owner.clone(),
-            durable_keys: (1, 2),
+            durable_keys,
             operation: command.operation_id,
             record: "operation-record".into(),
             conversation: f.cid.clone(),

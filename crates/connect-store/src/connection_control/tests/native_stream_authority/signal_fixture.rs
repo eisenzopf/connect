@@ -310,32 +310,48 @@ fn setup_installed_offer(kind: RoomKind, original_sdp: Option<&str>) -> Setup {
 
 pub(in crate::connection_control::tests) fn provision_keys(f: &Fixture) {
     let writer = f.signal_writer.as_ref().unwrap();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    let mut pending = Vec::new();
     for key in &f.keys {
         let id = f.store.revalidate(key).unwrap().identity_id;
         let known = f.store.identity_durable_keys(&id).unwrap();
-        if known.keys.is_some() {
-            continue;
+        if known.keys.is_none() {
+            pending.push((id, known.tenant_id));
         }
-        let principal = id.clone();
-        let owner = rt
-            .block_on(writer.write(move |tx| {
-                let tenant = match tx.reads().tenant_by_id(&known.tenant_id)? {
-                    Some(tenant) => tenant,
-                    None => tx.provision_tenant(&known.tenant_id)?,
-                };
-                match tx.reads().principal_by_id(tenant, &principal)? {
-                    Some(owner) => Ok(owner),
-                    None => tx.provision_principal(tenant, &principal),
-                }
-            }))
+    }
+    // A caller can itself be driving an async test. Provision on a scoped
+    // thread so this setup never blocks inside the caller's executor.
+    let owners = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                pending
+                    .iter()
+                    .map(|(principal, tenant_id)| {
+                        let (principal, tenant_id) = (principal.clone(), tenant_id.clone());
+                        rt.block_on(writer.write(move |tx| {
+                            let tenant = match tx.reads().tenant_by_id(&tenant_id)? {
+                                Some(tenant) => tenant,
+                                None => tx.provision_tenant(&tenant_id)?,
+                            };
+                            match tx.reads().principal_by_id(tenant, &principal)? {
+                                Some(owner) => Ok(owner),
+                                None => tx.provision_principal(tenant, &principal),
+                            }
+                        }))
+                        .unwrap()
+                        .value
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .join()
             .unwrap()
-            .value;
+    });
+    for ((id, _), owner) in pending.iter().zip(owners) {
         f.store
-            .record_identity_durable_keys(&id, owner.tenant().get(), owner.get())
+            .record_identity_durable_keys(id, owner.tenant().get(), owner.get())
             .unwrap();
     }
 }
@@ -389,6 +405,9 @@ fn provision_phone(f: &mut Fixture) -> String {
 
 struct Owner {
     device: bool,
+    // Active engagement is the runtime owner's observation of every
+    // accepted Participant's flow. A Store fixture marks it explicitly.
+    engaged: bool,
     // The installation registry keeps weak references. Retain the published
     // directory with the roster, never the admission's permission guards.
     _directory: Option<crate::RuntimeSessionDirectory>,
@@ -404,6 +423,7 @@ impl Owner {
     fn new(invite: &Request) -> Self {
         Self {
             device: false,
+            engaged: false,
             _directory: None,
             routes: Session::new(8),
             roster: SessionMembership::new(
@@ -608,7 +628,9 @@ impl Owner {
                     Ok(seq[0])
                 }))
                 .map_err(|error| match error {
-                    connect_durable::Error::Busy => Error::new("capacity-exceeded", "Task journal capacity exhausted"),
+                    connect_durable::Error::Busy => {
+                        Error::new("capacity-exceeded", "Task journal capacity exhausted")
+                    }
                     _ => Error::storage(),
                 })?;
             task.publish(written.value)?;
@@ -681,6 +703,7 @@ impl Owner {
         }
         let state = match self.roster.phase() {
             membership::Phase::Invited => "invited",
+            membership::Phase::Accepted if self.engaged => "active",
             membership::Phase::Accepted => "accepted",
             membership::Phase::Ended(membership::EndKind::Ended) => "ended",
             _ => return Err(Error::forbidden()),
@@ -851,15 +874,56 @@ impl crate::RuntimeSessionMedia for Mutex<Owner> {
     }
 }
 
+/// The installed test Session host: its joined reader and its owners.
+pub(crate) struct TaskSessionHost {
+    pub(crate) reader: Arc<Store>,
+    owners: Arc<Mutex<std::collections::HashMap<String, Owner>>>,
+}
+
+impl TaskSessionHost {
+    /// Publish active engagement for an accepted Session, as the runtime
+    /// owner does once every accepted Participant has an observed flow. The
+    /// Store fixture supplies no physical flow; this replaces the former
+    /// controlled `UPDATE sessions SET state='active'` fixture step. The
+    /// roster, revision and topology revision are unchanged.
+    pub(crate) fn engage(&self, store: &Store, credential: &str, cid: &str, sid: &str) {
+        let mut owners = self.owners.lock().unwrap();
+        let owner = owners.get_mut(sid).unwrap();
+        assert!(matches!(owner.roster.phase(), membership::Phase::Accepted));
+        assert!(owner
+            .roster
+            .presences()
+            .all(|(_, p)| p.state == PresenceState::Accepted));
+        let claim = crate::PeerOperationClaim {
+            action: connect_protocol::transitions::OperationAction::Get {
+                operation_id: "engage-session".into(),
+            },
+            conversation_id: Some(cid.into()),
+            session_id: Some(sid.into()),
+            connection_id: None,
+        };
+        let proof = store
+            .runtime_session_get_member(credential, &claim, cid, sid, None)
+            .unwrap();
+        owner.engaged = true;
+        let roster = owner.projection(&proof, crate::now()).unwrap();
+        store.publish_runtime_roster(roster).unwrap();
+    }
+}
+
 impl Store {
     /// A Store-level media fixture uses the same Session reducer and public
     /// command admission as the signal fixture. Hold the joined reader only
     /// for setup so the command closure cannot retain the installation.
     pub(crate) fn task_media_host_for_test(&self) -> Arc<Store> {
+        self.task_session_host_for_test().reader
+    }
+    pub(crate) fn task_session_host_for_test(&self) -> TaskSessionHost {
         let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
         let weak = Arc::downgrade(&reader);
         let owners = Arc::new(Mutex::new(std::collections::HashMap::<String, Owner>::new()));
         let peers = owners.clone();
+        let peers_handle = owners.clone();
         self.install_runtime_session_commands(move |credential, mut request, implicit| {
             let store = weak.upgrade().ok_or_else(Error::storage)?;
             let mut owners = peers.lock().map_err(|_| Error::storage())?;
@@ -929,6 +993,9 @@ impl Store {
             result.map(|_| ())
         })
         .unwrap();
-        reader
+        TaskSessionHost {
+            reader,
+            owners: peers_handle,
+        }
     }
 }

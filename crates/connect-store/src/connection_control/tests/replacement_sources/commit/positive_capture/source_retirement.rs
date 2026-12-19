@@ -57,6 +57,8 @@ fn movement() -> (
     let f = Fixture::new();
     let (old, lease) = ready_with_lease(&f, 0);
     let retained = crate::connection_control::tests::consultation_reads::ready(&f, 1);
+    // Replacement begins only in active engagement (ORCH-REPLACE).
+    f.engage_session();
     let target = fixtures::endpoint(&f, vec!["audio".into()], "replacement");
     let key = fixtures::key(&f);
     let command = TransitionCommand {
@@ -193,16 +195,7 @@ fn known_commit_after_real_replacement_origin_retirement_preserves_new_healthy_e
     let f = first.f;
     let endpoint = fixtures::endpoint(&f, vec!["audio".into()], "return-target");
     let key = fixtures::key(&f);
-    let topology = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let topology = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "move-established-replacement-again".into(),
         conversation_id: f.cid.clone(),

@@ -185,6 +185,8 @@ fn scene_topology_with_timeout(
             consultation_reads::ready_request(&f, index, request)
         })
         .collect::<Vec<_>>();
+    // Replacement begins only in active engagement (ORCH-REPLACE).
+    f.engage_session();
     let target = endpoint(&f, vec!["audio".into()], "replacement");
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let mut operator = Scope::collaboration(vec!["*".into()]);
@@ -199,16 +201,7 @@ fn scene_topology_with_timeout(
         .issue(&identity, operator, crate::now() + 600)
         .unwrap()
         .id;
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let revision = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "four-plus-two-custody".into(),
         conversation_id: f.cid.clone(),

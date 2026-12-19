@@ -15,9 +15,11 @@ fn uncooperative_file_owner_at(f: &Fixture, database: &std::path::Path) -> rusql
         let tx = c.transaction().unwrap();
         // A same-value UPDATE may be a legitimate no-op. Exercise an actual
         // changed row, then roll back even if this negative assertion fails.
+        // Sessions are owned by the Rust runtime; a Session connection row
+        // carries the same coordinated-mutation guard.
         let result = tx.execute(
-            "UPDATE sessions SET topology_revision=topology_revision+1 WHERE conversation_id=?1",
-            [&f.cid],
+            "UPDATE connections SET revision=revision+1 WHERE session_id='session'",
+            [],
         );
         tx.rollback().unwrap();
         result.unwrap_err()
@@ -87,6 +89,16 @@ fn uncooperative_file_owner_at(f: &Fixture, database: &std::path::Path) -> rusql
     external
 }
 
+impl Fixture {
+    // The Session is owned by the Rust runtime; read its current topology
+    // revision from the runtime view rather than the retired SQL table.
+    fn topology_revision(&self, sid: &str) -> u64 {
+        self.store
+            .session_view(&self.keys[0], &self.cid, sid)
+            .unwrap()
+            .topology_revision
+    }
+}
 fn key(f: &Fixture) -> String {
     let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -155,6 +167,8 @@ fn fixture_with_source_capabilities(
     let f = Fixture::new();
     let old = consultation_reads::ready(&f, 0);
     let remote = consultation_reads::ready(&f, 1);
+    // Replacement begins only in active engagement (ORCH-REPLACE).
+    f.engage_session();
     let target = endpoint(&f, capabilities, "replacement");
     let key = key(&f);
     let command = TransitionCommand {

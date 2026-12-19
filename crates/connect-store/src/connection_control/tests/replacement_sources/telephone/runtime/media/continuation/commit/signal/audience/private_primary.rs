@@ -46,16 +46,7 @@ impl Scene {
                 crate::now() + 600,
             )
             .unwrap();
-        let revision = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let revision = f.topology_revision("session");
         let command = TransitionCommand {
             operation_id: "consult-with-sip-primary".into(),
             conversation_id: f.cid.clone(),
@@ -686,16 +677,7 @@ fn sip_primary_received_private_dtmf_freezes_only_its_physical_partner_and_reche
 fn sip_primary_return_grants_restore_only_the_original_call_and_exclude_the_consultant() {
     let s = Scene::new();
     s.establish();
-    let revision =
-        s.f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+    let revision = s.f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "return-original-sip-primary".into(),
         conversation_id: s.f.cid.clone(),

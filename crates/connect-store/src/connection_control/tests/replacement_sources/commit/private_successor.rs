@@ -25,16 +25,7 @@ fn finish_private_scene(scene: consultation_audiences::EstablishedFixture) -> (M
     let parent = consultation.record_id().to_owned();
     let target = super::super::endpoint(&f, vec!["audio".into()], "replacement");
     let key = super::super::key(&f);
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let revision = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "replace-private-primary".into(),
         conversation_id: f.cid.clone(),
@@ -272,16 +263,7 @@ fn private_successor_requires_actual_matching_parent_and_preserves_immutable_his
             .issue(&identity, scope, crate::now() + 600)
             .unwrap()
             .id;
-    let revision =
-        m.f.store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+    let revision = m.f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "return-successor-private".into(),
         conversation_id: m.f.cid.clone(),
@@ -615,16 +597,7 @@ fn second_scene(m: Movement, first: Arc<NativeMediaOrigin>) -> Movement {
         f, key, sources, ..
     } = m;
     let endpoint = super::super::endpoint(&f, vec!["audio".into()], "replacement-2");
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let revision = f.topology_revision("session");
     let command = TransitionCommand {
         operation_id: "replace-private-primary-again".into(),
         conversation_id: f.cid.clone(),
