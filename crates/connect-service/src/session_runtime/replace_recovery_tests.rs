@@ -367,3 +367,63 @@ fn a_restart_close_out_is_journaled() {
     assert_eq!(raw[0]["code"], "interrupted");
     assert_eq!(raw[0]["operation_id"], "op-cut-short");
 }
+
+/// Adversarial review W5, the close-out counterpart of
+/// `a_failed_finish_job_leaves_neither_the_finish_nor_the_entry`: a restart
+/// close-out whose journal append fails fails the recovery and rolls back,
+/// so the operation is never closed without its entry. Counter: the next
+/// start-up, with the writer working, closes it and journals it once.
+#[test]
+fn a_failed_close_out_append_leaves_the_operation_open_and_unjournaled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let runtime = runtime();
+    let world = crate::session_runtime::durable_open::TestStore::create(&path);
+    let start = world.cursor();
+    {
+        let durable = open(&path, 1);
+        crate::session_runtime::durable_open::test_provision_as(&durable, &runtime, &world.owner);
+        let sink = DurableBinding::new(
+            durable.clone(),
+            world.store.clone(),
+            runtime.handle().clone(),
+        );
+        accept_in(
+            &sink,
+            "op-unjournaled",
+            None,
+            &world.conversation,
+            world.conversation_k,
+        );
+        drop(sink);
+        Arc::try_unwrap(durable).ok().unwrap().close();
+    }
+    let durable = open(&path, 2);
+    let failing = Arc::new(DiesBeforeCommit(
+        world.store.clone(),
+        std::sync::atomic::AtomicBool::new(true),
+    ));
+    let failed = runtime.block_on(recover_unfinished(&durable, failing, now_ms()));
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        state(&durable, &runtime, "op-unjournaled"),
+        (durable::OperationState::Accepted, None),
+        "not closed without its entry"
+    );
+    assert!(world.operation_events(&start).is_empty(), "no entry");
+    assert!(
+        crate::session_runtime::durable_open::test_raw_operation_data(&durable, &runtime)
+            .is_empty()
+    );
+    Arc::try_unwrap(durable).ok().unwrap().close();
+    let durable = open(&path, 3);
+    let recovered = runtime
+        .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
+        .unwrap();
+    assert_eq!(recovered.closed.len(), 1);
+    assert_eq!(world.operation_events(&start).len(), 1);
+    assert_eq!(
+        state(&durable, &runtime, "op-unjournaled").0,
+        durable::OperationState::Failed
+    );
+}
