@@ -43,6 +43,7 @@ fn ai_endpoint_profile(f: &Fixture, candidate: &Arc<NativeMediaOrigin>, private:
         )
         .unwrap();
     }
+    f.republish_session();
     let identity = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .store

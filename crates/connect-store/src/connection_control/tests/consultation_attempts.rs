@@ -481,12 +481,7 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
     );
     let c = f.store.connection().unwrap();
     assert_eq!(
-        c.query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
+        runtime_session_on(&c, "session").session.topology_revision,
         4
     );
     assert_eq!(

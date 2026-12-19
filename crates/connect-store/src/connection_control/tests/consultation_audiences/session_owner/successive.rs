@@ -163,16 +163,9 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         )
         .unwrap();
     drop(writer);
-    let revision = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |v| v.get(0),
-        )
-        .unwrap();
+    let revision = runtime_session_on(&f.store.connection().unwrap(), "session")
+        .session
+        .topology_revision;
     let next = TransitionCommand {
         operation_id: "successive-private".into(),
         conversation_id: f.cid.clone(),
@@ -541,13 +534,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
             .into_iter()
             .collect()
     );
-    let revision = db
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |v| v.get(0),
-        )
-        .unwrap();
+    let revision = runtime_session_on(&db, "session").session.topology_revision;
     drop(db);
     let third = TransitionCommand {
         operation_id: "third-private".into(),

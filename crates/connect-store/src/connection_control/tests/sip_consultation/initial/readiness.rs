@@ -62,8 +62,8 @@ fn consent() -> (
     (f, parent, policy, initial, media, observed, signal)
 }
 fn public_state(f: &Fixture) -> Vec<String> {
-    let c = f.store.connection().unwrap();
-    ["SELECT json_group_array(json_array(state,topology_revision)) FROM sessions", "SELECT json_group_array(json_array(session_id,participant_id,membership_epoch,state,role)) FROM session_participants", "SELECT json_group_array(json_array(session_id,participant_id,membership_epoch,capabilities_json)) FROM session_presence_capabilities"].into_iter().map(|sql|c.query_row(sql,[],|r|r.get(0)).unwrap()).collect()
+    // Public Session state is owned by the Rust Session projection.
+    f.runtime_public_state()
 }
 
 #[test]

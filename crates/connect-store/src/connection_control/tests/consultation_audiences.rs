@@ -289,6 +289,7 @@ fn capture_started_fixture_in<T>(
             1
         );
     }
+    f.republish_session();
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
@@ -553,12 +554,7 @@ fn native_private_lifetime_requires_decoded_media_and_does_not_infer_ai_context_
         "preparing"
     );
     assert_eq!(
-        c.query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
+        runtime_session_on(&c, "session").session.topology_revision,
         3
     );
 }
@@ -685,12 +681,7 @@ fn native_private_lifetime_recording_failure_rolls_back_completion_revision_and_
     {
         let c = f.store.connection().unwrap();
         assert_eq!(
-            c.query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+            runtime_session_on(&c, "session").session.topology_revision,
             3
         );
         assert_eq!(
@@ -747,12 +738,7 @@ fn native_private_lifetime_refuses_unqualified_preparation_or_replaced_physical_
         assert_eq!(f.count("native_private_lifetimes"), 0);
         let c = f.store.connection().unwrap();
         assert_eq!(
-            c.query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+            runtime_session_on(&c, "session").session.topology_revision,
             3
         );
     }
@@ -788,12 +774,7 @@ fn native_private_lifetime_graph_commit_waits_for_current_media_readers() {
     {
         let c = f.store.connection().unwrap();
         assert_eq!(
-            c.query_row(
-                "SELECT topology_revision FROM sessions WHERE id='session'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+            runtime_session_on(&c, "session").session.topology_revision,
             3
         );
     }
@@ -1020,16 +1001,9 @@ fn owner_with_committed_consultation(
         )
         .unwrap();
     let owner = f.store.native_session_owner("session").unwrap();
-    let rev: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let rev: u64 = runtime_session_on(&f.store.connection().unwrap(), "session")
+        .session
+        .topology_revision;
     let command = TransitionCommand {
         operation_id: "owner-cut".into(),
         conversation_id: f.cid.clone(),
