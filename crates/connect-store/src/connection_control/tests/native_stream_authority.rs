@@ -105,10 +105,22 @@ fn parent_permissions_origin_filtered_media(
     String,
     std::sync::Arc<crate::NativeMediaOrigin>,
 ) {
+    // Controlled source metadata, like the controlled readiness below; no
+    // production Session negotiation or native port is claimed here. The
+    // runtime host owns the Session media and capabilities, so a Data Session
+    // is invited and accepted with them. No medium names exactly Audio and
+    // Data; a mixed Session offers only those two capabilities.
     let mut f = if audio_data {
-        Fixture::with_endpoint_capabilities(vec!["audio".into(), "data".into()])
+        let caps = json!({"audio":["opus"],"data":["reliable-ordered"]});
+        Fixture::with_session(
+            vec!["audio".into(), "data".into()],
+            "mixed",
+            caps.clone(),
+            caps,
+        )
     } else if data {
-        Fixture::with_endpoint_capabilities(vec!["data".into()])
+        let caps = json!({"data":["reliable-ordered"]});
+        Fixture::with_session(vec!["data".into()], "text-chat", caps.clone(), caps)
     } else {
         Fixture::new()
     };
@@ -142,32 +154,6 @@ fn parent_permissions_origin_filtered_media(
     }
     let mut request = f.native_request(600);
     if data {
-        // Controlled source metadata, like the controlled readiness below;
-        // no production Session negotiation or native port is claimed here.
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE sessions SET media=?1 WHERE id='session'",
-            [if audio_data {
-                json!(["audio", "data"])
-            } else {
-                json!(["data"])
-            }
-            .to_string()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE session_control SET capabilities_json=?1 WHERE session_id='session'",
-            [if audio_data {
-                json!({"audio":["opus"],"data":["reliable-ordered"]})
-            } else {
-                json!({"data":["reliable-ordered"]})
-            }
-            .to_string()],
-        )
-        .unwrap();
-        c.execute("UPDATE session_presence_capabilities SET capabilities_json=?1 WHERE session_id='session'",[if audio_data { json!({"audio":["opus"],"data":["reliable-ordered"]}) } else { json!({"data":["reliable-ordered"]}) }.to_string()]).unwrap();
-
         let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
             panic!()
         };

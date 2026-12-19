@@ -25,14 +25,7 @@ async fn activate(
     f.store.bind_session_writer(writer).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let principal = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let principal = f.durable_principal(&writer, 1).await;
     let (lease, mut request) = role_wake::activate_signed(f, writer, principal, 1).await;
     let origin = lease.origin();
     request.command = crate::PeerCommand::NativeStream(Intent {

@@ -120,8 +120,9 @@ pub(super) async fn dispatch_to(
 
 pub(super) fn writer(f: &Fixture) -> Arc<d::Durable> {
     let config = d::Config {
-        installation_id: [9; 16],
-        id_secret: [8; 32],
+        // The fixture's Session host already journals to this installation.
+        installation_id: [4; 16],
+        id_secret: [3; 32],
         meter: true,
         transition_journal: Some(d::TransitionJournal::new(
             crate::register_runtime_journal_writer,

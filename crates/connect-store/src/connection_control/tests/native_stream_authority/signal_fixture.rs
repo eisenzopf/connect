@@ -309,6 +309,11 @@ fn setup_installed_offer(kind: RoomKind, original_sdp: Option<&str>) -> Setup {
 }
 
 pub(in crate::connection_control::tests) fn provision_keys(f: &Fixture) {
+    // Async tests build their fixture on a runtime thread, where a nested
+    // runtime cannot block. Drive the same durable writes on a scoped thread.
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return std::thread::scope(|scope| scope.spawn(|| provision_keys(f)).join().unwrap());
+    }
     let writer = f.signal_writer.as_ref().unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -608,7 +613,9 @@ impl Owner {
                     Ok(seq[0])
                 }))
                 .map_err(|error| match error {
-                    connect_durable::Error::Busy => Error::new("capacity-exceeded", "Task journal capacity exhausted"),
+                    connect_durable::Error::Busy => {
+                        Error::new("capacity-exceeded", "Task journal capacity exhausted")
+                    }
                     _ => Error::storage(),
                 })?;
             task.publish(written.value)?;
@@ -762,52 +769,61 @@ fn observe(store: &Store, owner: &Arc<Mutex<Owner>>) {
     store.install_runtime_media(Arc::downgrade(&media)).unwrap();
 }
 
-// Observe exactly one bound SIP leg. No unrelated Session history, native
-// flow or lifecycle fact is supplied by this component fixture.
-impl crate::RuntimeSessionMedia for Mutex<Owner> {
-    fn connected(&self, sid: &str, flow: crate::RuntimeTelephoneFlow) -> Result<()> {
-        let mut owner = self.lock().unwrap();
+impl Owner {
+    fn media_connected(&mut self, sid: &str, flow: crate::RuntimeTelephoneFlow) -> Result<()> {
         let pid =
             ParticipantId::new(&flow.connection.participant_id).map_err(|_| Error::forbidden())?;
-        if owner.roster.session().as_str() != sid
-            || owner.phone.is_some()
+        if self.roster.session().as_str() != sid
+            || self.phone.is_some()
             || flow.connection.transport != "sip-interop"
             || flow.generation != 1
             || flow.replaces.is_some()
             || flow.runtime_connection_id.is_empty()
             || flow.connection.connid.is_empty()
             || flow.expires <= crate::now()
-            || !owner.roster.presence(&pid).is_some_and(|p| {
+            || !self.roster.presence(&pid).is_some_and(|p| {
                 p.epoch == flow.membership_epoch && p.state == PresenceState::Accepted
             })
         {
             return Err(Error::forbidden());
         }
-        owner.phone = Some(flow);
+        self.phone = Some(flow);
         Ok(())
     }
-    fn retired(&self, sid: &str, runtime: &str, generation: u64) {
-        let mut owner = self.lock().unwrap();
-        if owner.roster.session().as_str() == sid
-            && owner
+    fn media_retired(&mut self, sid: &str, runtime: &str, generation: u64) {
+        if self.roster.session().as_str() == sid
+            && self
                 .phone
                 .as_ref()
                 .is_some_and(|f| f.runtime_connection_id == runtime && f.generation == generation)
         {
-            owner.phone = None;
+            self.phone = None;
         }
     }
-    fn status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
-        let owner = self.lock().unwrap();
-        (owner.roster.session().as_str() == sid).then(|| crate::RuntimeSessionStatus {
-            conversation: owner.roster.conversation().as_str().into(),
-            connected: owner
+    fn media_status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
+        (self.roster.session().as_str() == sid).then(|| crate::RuntimeSessionStatus {
+            conversation: self.roster.conversation().as_str().into(),
+            connected: self
                 .phone
                 .as_ref()
                 .is_some_and(|f| f.expires > crate::now()),
-            terminal: matches!(owner.roster.phase(), membership::Phase::Ended(_)),
+            terminal: matches!(self.roster.phase(), membership::Phase::Ended(_)),
             deadline: None,
         })
+    }
+}
+
+// Observe exactly one bound SIP leg. No unrelated Session history, native
+// flow or lifecycle fact is supplied by this component fixture.
+impl crate::RuntimeSessionMedia for Mutex<Owner> {
+    fn connected(&self, sid: &str, flow: crate::RuntimeTelephoneFlow) -> Result<()> {
+        self.lock().unwrap().media_connected(sid, flow)
+    }
+    fn retired(&self, sid: &str, runtime: &str, generation: u64) {
+        self.lock().unwrap().media_retired(sid, runtime, generation)
+    }
+    fn status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
+        self.lock().unwrap().media_status(sid)
     }
     fn subjects(&self, after: &str, limit: usize) -> Vec<String> {
         let owner = self.lock().unwrap();
@@ -851,18 +867,101 @@ impl crate::RuntimeSessionMedia for Mutex<Owner> {
     }
 }
 
+/// The Store-level test host's Sessions, observed as the service host's
+/// media owner. Each command publishes its roster before it returns, so no
+/// committed Session entry is ever pending publication. It decodes no
+/// Session journal original and supplies no physical flow.
+pub(crate) struct HostedSessions(Mutex<std::collections::HashMap<String, Owner>>);
+
+impl crate::RuntimeSessionMedia for HostedSessions {
+    fn connected(&self, sid: &str, flow: crate::RuntimeTelephoneFlow) -> Result<()> {
+        let mut owners = self.0.lock().unwrap();
+        owners
+            .get_mut(sid)
+            .ok_or_else(Error::forbidden)?
+            .media_connected(sid, flow)
+    }
+    fn retired(&self, sid: &str, runtime: &str, generation: u64) {
+        if let Some(owner) = self.0.lock().unwrap().get_mut(sid) {
+            owner.media_retired(sid, runtime, generation);
+        }
+    }
+    fn status(&self, sid: &str) -> Option<crate::RuntimeSessionStatus> {
+        self.0.lock().unwrap().get(sid)?.media_status(sid)
+    }
+    fn subjects(&self, after: &str, limit: usize) -> Vec<String> {
+        let mut sids: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|sid| sid.as_str() > after)
+            .cloned()
+            .collect();
+        sids.sort_unstable();
+        sids.truncate(limit);
+        sids
+    }
+    fn wake(&self, _: &str) {}
+    fn joined(&self, _: &str, _: &str, _: u64) -> bool {
+        false
+    }
+    fn snapshot_ready(&self, _: &str) -> bool {
+        true
+    }
+    fn journal(
+        &self,
+        _: i64,
+        _: i64,
+        _: &[u8],
+        _: &crate::Actor,
+        _: &str,
+        _: u64,
+    ) -> Result<
+        Option<(
+            String,
+            connect_protocol::events::JournalData,
+            Option<String>,
+        )>,
+    > {
+        Err(Error::forbidden())
+    }
+    fn event(
+        &self,
+        _: &str,
+        _: &str,
+    ) -> Option<(connect_protocol::events::JournalData, Vec<MemberView>)> {
+        None
+    }
+}
+
 impl Store {
     /// A Store-level media fixture uses the same Session reducer and public
     /// command admission as the signal fixture. Hold the joined reader only
     /// for setup so the command closure cannot retain the installation.
     pub(crate) fn task_media_host_for_test(&self) -> Arc<Store> {
+        self.task_media_host_sessions_for_test().0
+    }
+
+    /// The same host, also installed as the Session media owner as the
+    /// service host is. Retain the returned owner while the Store serves.
+    pub(crate) fn task_media_host_observed_for_test(
+        &self,
+    ) -> (Arc<Store>, Arc<dyn crate::RuntimeSessionMedia>) {
+        let (reader, owners) = self.task_media_host_sessions_for_test();
+        let media: Arc<dyn crate::RuntimeSessionMedia> = owners;
+        self.install_runtime_media(Arc::downgrade(&media)).unwrap();
+        (reader, media)
+    }
+
+    fn task_media_host_sessions_for_test(&self) -> (Arc<Store>, Arc<HostedSessions>) {
         let reader = Arc::new(Store::open(self.path(), self.limits().clone()).unwrap());
         let weak = Arc::downgrade(&reader);
-        let owners = Arc::new(Mutex::new(std::collections::HashMap::<String, Owner>::new()));
+        let owners = Arc::new(HostedSessions(Mutex::new(Default::default())));
         let peers = owners.clone();
         self.install_runtime_session_commands(move |credential, mut request, implicit| {
             let store = weak.upgrade().ok_or_else(Error::storage)?;
-            let mut owners = peers.lock().map_err(|_| Error::storage())?;
+            let mut owners = peers.0.lock().map_err(|_| Error::storage())?;
             if implicit.is_some() && !matches!(request.action, Action::Invite { .. }) {
                 request.expected_revision = Some(
                     owners
@@ -896,9 +995,10 @@ impl Store {
         })
         .unwrap();
         let weak = Arc::downgrade(&reader);
+        let tasks = owners.clone();
         self.install_runtime_task_sessions(move |task| {
             let store = weak.upgrade().ok_or_else(Error::storage)?;
-            let mut owners = owners.lock().map_err(|_| Error::storage())?;
+            let mut owners = tasks.0.lock().map_err(|_| Error::storage())?;
             let proof = task.admission().clone();
             let mut request = task.request().clone();
             let initial = matches!(request.action, Action::Invite { .. });
@@ -929,6 +1029,6 @@ impl Store {
             result.map(|_| ())
         })
         .unwrap();
-        reader
+        (reader, owners)
     }
 }

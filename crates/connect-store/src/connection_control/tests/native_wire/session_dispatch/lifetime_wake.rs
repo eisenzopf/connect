@@ -39,14 +39,7 @@ async fn sign(
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    let owner = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let owner = f.durable_principal(&writer, 1).await;
     f.store
         .record_identity_durable_keys(&guest, owner.tenant().get(), owner.get())
         .unwrap();

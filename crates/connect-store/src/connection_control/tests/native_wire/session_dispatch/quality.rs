@@ -22,14 +22,7 @@ async fn quality_settlement_is_bound_to_the_issued_cadence_and_current_target() 
     f.store.bind_session_writer(&db).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let host = db
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "host")
-        })
-        .await
-        .unwrap()
-        .value;
+    let host = f.durable_principal(&db, 0).await;
     let (lease, mut signed) = role_wake::activate_signed(&f, &db, host, 0).await;
     let origin = lease.origin();
     let mut wire = Intent {

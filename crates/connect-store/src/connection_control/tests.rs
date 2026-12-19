@@ -43,9 +43,12 @@ struct Fixture {
     signal_history: SignalHistory,
     signal_writer: Option<std::sync::Arc<connect_durable::Durable>>,
     packet_scope: Option<crate::PacketObserverScope>,
-    // The installed test Session host's reader (Session commands run in the
-    // Rust runtime host; Store routes them there).
-    _session_host: Option<std::sync::Arc<Store>>,
+    // The installed test Session host's reader and media owner (Session
+    // commands run in the Rust runtime host; Store routes them there).
+    _session_host: Option<(
+        std::sync::Arc<Store>,
+        std::sync::Arc<dyn crate::RuntimeSessionMedia>,
+    )>,
     _dir: tempfile::TempDir,
     admin: String,
     store: Store,
@@ -133,6 +136,44 @@ impl Fixture {
         capabilities: Vec<String>,
         kinds: [IdentityKind; 3],
         signal_transport: Option<EndpointTransport>,
+    ) -> Self {
+        Self::provisioned_session(
+            capabilities,
+            kinds,
+            signal_transport,
+            "voice",
+            json!({"audio":["opus"],"video":["vp8"]}),
+            json!({"audio":["opus"]}),
+        )
+    }
+    // The Session's media and capabilities are owned by the runtime host:
+    // they come from the original invitation and each acceptance.
+    fn with_session(
+        capabilities: Vec<String>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
+    ) -> Self {
+        Self::provisioned_session(
+            capabilities,
+            [
+                IdentityKind::Ai,
+                IdentityKind::External,
+                IdentityKind::System,
+            ],
+            None,
+            medium,
+            offer,
+            accept,
+        )
+    }
+    fn provisioned_session(
+        capabilities: Vec<String>,
+        kinds: [IdentityKind; 3],
+        signal_transport: Option<EndpointTransport>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
@@ -293,7 +334,7 @@ impl Fixture {
         f.signal_writer = Some(native_stream_authority::open_signal_writer(&f.store));
         native_stream_authority::provision_keys(&f);
         f.store.load_runtime_memberships().unwrap();
-        f._session_host = Some(f.store.task_media_host_for_test());
+        f._session_host = Some(f.store.task_media_host_observed_for_test());
         f.store
             .execute(
                 &f.keys[0],
@@ -306,9 +347,9 @@ impl Fixture {
                         expected_revision: None,
                         action: Action::Invite {
                             participants: f.pids[1..].to_vec(),
-                            medium: "voice".into(),
+                            medium: medium.into(),
                             intent: "conference".into(),
-                            capabilities: json!({"audio":["opus"],"video":["vp8"]}),
+                            capabilities: offer,
                         },
                     },
                 },
@@ -326,13 +367,16 @@ impl Fixture {
                             by_participant: None,
                             expected_revision: Some(index as u64 - 1),
                             action: Action::Accept {
-                                capabilities: json!({"audio":["opus"]}),
+                                capabilities: accept.clone(),
                             },
                         },
                     },
                 )
                 .unwrap();
         }
+        // The writer only provisioned durable keys. Release it, so a test
+        // opens and binds its own Session writer as an installation would.
+        f.signal_writer = None;
         f.packet_scope = Some(f.store.retain_packet_observers().unwrap());
         f
     }

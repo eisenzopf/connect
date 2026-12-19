@@ -14,14 +14,7 @@ async fn prepared() -> (
     f.store.bind_session_writer(&writer).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let guest = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let guest = f.durable_principal(&writer, 1).await;
     let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
     f.store
         .record_identity_durable_keys(&identity, guest.tenant().get(), guest.get())
