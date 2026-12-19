@@ -17,9 +17,34 @@ fn native_cost_never_counts_a_write_bearing_cte_as_a_read() {
     assert_eq!((cost.reads, cost.other), (0, 2));
 }
 
+// SELECTs each installed native step may issue (OPS-001). These are today's
+// measured counts, a ratchet: a new read fails here, and each read removed
+// from the installed path lowers its bound (independent review, ALIGN-011).
+fn read_bound(label: &str) -> u64 {
+    match label {
+        "prepare" => 26,
+        "admit" => 16,
+        "begin" => 9,
+        "wrong purpose" => 10,
+        "lost generation at commit" | "ready" => 11,
+        "restored preparation" | "restored handoff" | "no negotiated transport" | "retire" => 2,
+        "late retirement" | "replay" | "no redispatch" => 1,
+        "withdrawn handoff" | "withdrawn preparation" | "crossed retirement" | "revoked" => 0,
+        other => panic!("native step {other} has no read bound"),
+    }
+}
+
 fn measure<T>(store: &Store, label: &str, append: bool, apply: impl FnOnce() -> T) -> T {
     let n = u64::from(append);
-    crate::append_budget::measure(store, &format!("native {label}"), (n, n), apply)
+    let (value, cost) =
+        crate::append_budget::measure_cost(store, &format!("native {label}"), (n, n), apply);
+    assert!(
+        cost.reads <= read_bound(label),
+        "native {label}: {} reads exceed the bound {}",
+        cost.reads,
+        read_bound(label)
+    );
+    value
 }
 
 struct LostReady<'a>(&'a RuntimeReady, AtomicUsize);
