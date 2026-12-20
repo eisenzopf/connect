@@ -10,6 +10,7 @@ mod established_route;
 mod flow_facts;
 mod media_clock;
 mod media_snapshot;
+mod private_scope;
 mod received_dtmf;
 mod signal_fixture;
 pub(super) use signal_fixture::provision_keys;

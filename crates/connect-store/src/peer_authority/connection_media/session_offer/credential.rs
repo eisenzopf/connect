@@ -109,6 +109,7 @@ impl NativeMediaOrigin {
         }
         let next = Arc::new(Active {
             record: old.record.clone(),
+            slot: old.slot.clone(),
             ready_sequence: old.ready_sequence.clone(),
             ready_streams: old.ready_streams.clone(),
             actor: meta.actor.clone(),

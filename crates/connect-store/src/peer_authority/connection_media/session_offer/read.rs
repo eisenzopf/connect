@@ -175,6 +175,7 @@ impl Store {
             let publishing = source.session_active().ok_or_else(Error::forbidden)?;
             let (source_view, dependencies, until) = publishing.facts()?;
             require_pair_recipient_ceilings(&active.actor, &publishing.actor, &view, &source_view)?;
+            require_private_scope(&owner, target, source)?;
             scopes.extend(dependencies);
             expires_at = expires_at.min(until);
             Some(source_view)

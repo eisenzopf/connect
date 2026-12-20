@@ -22,7 +22,7 @@ mod movement;
 mod native_finish;
 mod registration;
 mod topology;
-pub(super) use registration::{commanded_pair, native_pair, CodecPair};
+pub(super) use registration::{commanded_pair, commanded_trio, native_pair, CodecPair};
 
 pub(super) struct Setup {
     pub f: Arc<Fixture>,
@@ -57,6 +57,7 @@ impl Store {
 enum RoomKind {
     Signal { telephone: bool },
     NativePair,
+    NativeTrio,
     CodecPair,
     Movement,
     Device,
@@ -132,6 +133,21 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
             .id;
         // Enroll before the directory pins both signed principals.
         let _ = f.native_request_for(1, 600, "signal-recipient");
+    }
+    if matches!(kind, RoomKind::NativeTrio) {
+        for actor in 1..3 {
+            let person = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
+            let mut scope = Scope::collaboration(vec!["*".into()]);
+            scope
+                .operations
+                .extend(["dtmf.receive".into(), "stream.subscribe".into()]);
+            f.keys[actor] = f
+                .store
+                .issue(&person, scope, crate::now() + 600)
+                .unwrap()
+                .id;
+            let _ = f.native_request_for(actor, 600, "signal-recipient");
+        }
     }
     let mut request = f.native_request(600);
     let participants = if movement || device || pair {

@@ -287,6 +287,17 @@ impl State {
         Ok(())
     }
 
+    /// The commit that opens a private consultation also ends every installed
+    /// route between its caller and anyone but the consulted person.
+    pub(crate) fn stage_private_context(&self, primary: &str) -> Result<()> {
+        self.record_established_change(
+            established::Key::new("private-context", primary, None),
+            false,
+        )
+        .map(|_| ())
+        .map_err(|_| Error::storage())
+    }
+
     /// Expiry, refusal and cancellation invalidate exactly the original,
     /// including an admitted handoff that never reached reservation.
     pub(crate) fn stage_handoff_control(&self, record: &str) -> Result<()> {
