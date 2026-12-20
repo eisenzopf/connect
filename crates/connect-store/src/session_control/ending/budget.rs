@@ -72,6 +72,14 @@ pub(crate) fn pending(c: &Connection) -> (u64, u64) {
     })
 }
 
+/// Promises for unfinished work alone, without deliveries already committed.
+#[cfg(test)]
+pub(crate) fn promised(store: &Store) -> u64 {
+    let owner = store.require_runtime_owner().unwrap();
+    let charged = owner.facts().session_budget().totals().charged;
+    charged
+}
+
 /// Every durable event and receipt: the retired tables, then the journal.
 /// Promises for unfinished work are not included.
 #[cfg(test)]

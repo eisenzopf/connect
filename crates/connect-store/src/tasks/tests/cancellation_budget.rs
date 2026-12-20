@@ -127,14 +127,15 @@ fn unobserved_expiry_keeps_reservation_until_its_durable_terminal_event() {
         .execute_task_at(&f.key.id, &get, task.expires_at)
         .unwrap();
     assert_eq!(Fixture::record(expired.clone()).state, TaskState::Expired);
-    assert_eq!(counts(&f), (3, 2));
+    // The journaled expiry is a decision: it spends its reserved receipt.
+    assert_eq!(counts(&f), (3, 3));
     assert_eq!(
         f.store
             .execute_task_at(&f.key.id, &get, task.expires_at + 1)
             .unwrap(),
         expired
     );
-    assert_eq!(counts(&f), (3, 2));
+    assert_eq!(counts(&f), (3, 3));
 }
 
 #[test]
@@ -168,11 +169,13 @@ fn terminal_transition_receipt_is_retained_but_cannot_authorize_new_work() {
 
 #[test]
 fn failed_cancellation_does_not_ack_or_consume_reservation_and_same_id_can_retry() {
-    let mut f = bounded(3);
-    // Issuing the grant below records a receipt of its own.
-    f.store.limits.operation_receipts = 4;
+    let mut f = Fixture::new();
     let task = f.task();
     let grant = super::grants::grant(&f, &task);
+    // Leave room for exactly the reserved cancellation.
+    let used = counts(&f);
+    f.store.limits.journal_events = used.0 + 1;
+    f.store.limits.operation_receipts = used.1 + 1;
     let request = cancel(&task, "cancel");
     let before = Store::inspect_snapshot(&f._dir.path().join("state.sqlite3")).unwrap();
     let c = f.store.connection().unwrap();
@@ -183,7 +186,7 @@ fn failed_cancellation_does_not_ack_or_consume_reservation_and_same_id_can_retry
         Store::inspect_snapshot(&f._dir.path().join("state.sqlite3")).unwrap(),
         before
     );
-    assert_eq!(counts(&f), (2, 3));
+    assert_eq!(counts(&f), used);
     assert!(f
         .store
         .authenticate_task_grant(grant.expose_secret(), &grant.grant.binding)
@@ -197,7 +200,7 @@ fn failed_cancellation_does_not_ack_or_consume_reservation_and_same_id_can_retry
         Fixture::record(f.run(&request).unwrap()).state,
         TaskState::Cancelled
     );
-    assert_eq!(counts(&f), (3, 4));
+    assert_eq!(counts(&f), (used.0 + 1, used.1 + 1));
     assert_eq!(
         f.store
             .authenticate_task_grant(grant.expose_secret(), &grant.grant.binding)

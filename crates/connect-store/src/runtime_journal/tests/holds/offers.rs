@@ -4,7 +4,7 @@ use super::*;
 use d::statement_probe::count_here;
 
 fn held(store: &Store) -> u64 {
-    crate::session_control::ending::budget::pending(&store.connection().unwrap()).0
+    crate::session_control::ending::budget::promised(store)
 }
 
 async fn admit(store: &Store, db: &d::Durable, id: &str, cid: &str) -> d::Result<d::Accepted> {
@@ -59,8 +59,7 @@ async fn acceptance_also_reserves_retirement_and_cancellation_releases_both_prom
         let (_dir, mut store, id, _, cid) = fixture();
         let before = count(&store);
         store.limits.journal_events = before + available;
-        store = store.reopened_for_test();
-        let db = writer(&store);
+        let (store, db) = metered(store);
         let accepted = admit(&store, &db, &id, &cid).await;
         if available == 5 {
             assert!(matches!(accepted, Err(d::Error::Busy)));
@@ -90,8 +89,7 @@ async fn a_finished_offer_keeps_only_its_exact_lifetime_until_retirement_commits
         let (_dir, mut store, id, _, cid) = fixture();
         let before = count(&store);
         store.limits.journal_events = before + 7;
-        store = store.reopened_for_test();
-        let db = writer(&store);
+        let (store, db) = metered(store);
         let handle = admit(&store, &db, &id, &cid).await.unwrap();
         assert_eq!(held(&store), 5);
         let extra = entry("rt-ordinary", &id, &cid);
@@ -206,8 +204,7 @@ async fn unknown_offer_and_reconciliation_cannot_spend_the_same_finish_twice() {
     let (_dir, mut store, id, _, cid) = fixture();
     let before = count(&store);
     store.limits.journal_events = before + 6;
-    store = store.reopened_for_test();
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let handle = std::sync::Arc::new(admit(&store, &db, &id, &cid).await.unwrap());
     let first = ["rt-original", "rt-left-1", "rt-left-2"].map(|tag| entry(tag, &id, &cid));
     let extra = ["rt-late", "rt-late-1", "rt-late-2"].map(|tag| entry(tag, &id, &cid));
@@ -242,8 +239,7 @@ async fn settlement_of_an_unknown_offer_releases_or_rebinds_its_retirement() {
         let (_dir, mut store, id, _, cid) = fixture();
         let before = count(&store);
         store.limits.journal_events = before + 7;
-        store = store.reopened_for_test();
-        let db = writer(&store);
+        let (store, db) = metered(store);
         let handle = admit(&store, &db, &id, &cid).await.unwrap();
         let first = entry("rt-original", &id, &cid);
         let next = entry("rt-resolved", &id, &cid);
@@ -296,8 +292,7 @@ async fn task_cancellation_and_offer_cleanup_keep_their_own_last_slots() {
         // A task takes one event and promises a terminal event. The offer
         // needs one immediate event plus five finish and retirement slots.
         store.limits.journal_events = start + free;
-        store = store.reopened_for_test();
-        let db = writer(&store);
+        let (store, db) = metered(store);
         let request = TaskRequest::new(TaskCommand::Create {
             request_id: "mixed-admission".into(),
             definition: TaskDefinition {

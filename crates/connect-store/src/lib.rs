@@ -277,8 +277,8 @@ pub use tasks::{
 };
 mod cached_sql;
 pub(crate) mod native_stream_projection;
-mod wake;
 mod release_wait;
+mod wake;
 pub use release_wait::{ReleaseScope, Scoped, StoreRelease, StoreReleaseWait};
 pub const SCHEMA_VERSION: u32 = 162;
 const STARTUP_BLOB_CLEANUP_LIMIT: usize = 100;
@@ -504,8 +504,10 @@ impl Store {
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/026_event_recovery.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/027_event_provenance.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/027_event_provenance.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/028_peer_credentials.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/029_authority_fences.sql"))
@@ -1288,7 +1290,8 @@ mod tests {
     fn actual_sqlite_full_rolls_back_without_acceptance() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         assert_sqlite_full_rolls_back_without_acceptance(&store);
     }
 

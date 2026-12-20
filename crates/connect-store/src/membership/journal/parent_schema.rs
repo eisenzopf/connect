@@ -29,6 +29,7 @@ pub(crate) fn require_empty(c: &Connection) -> Result<()> {
 pub(crate) fn declarations(source: &'static str) -> String {
     source
       .replace("    recipient TEXT NOT NULL REFERENCES identities(id),\n    conversation_id TEXT NOT NULL REFERENCES conversations(id),\n    kind TEXT NOT NULL,","    recipient TEXT NOT NULL,\n    conversation_id TEXT NOT NULL,\n    kind TEXT NOT NULL,")
+      .replace("actor TEXT NOT NULL REFERENCES identities(id),operation_id TEXT NOT NULL);","actor TEXT NOT NULL,operation_id TEXT NOT NULL);")
       .replace(",\n FOREIGN KEY(participant_id,conversation_id) REFERENCES participants(participant_id,conversation_id)","")
       .replace(",\n FOREIGN KEY(participant_id,identity_id,tenant_id) REFERENCES participants(participant_id,identity_id,tenant_id)","")
       .replace(" REFERENCES participants(participant_id)","")
@@ -85,6 +86,22 @@ pub(crate) fn bind_reads(sql: &str) -> String {
     } else {
         signed
     };
+    // Journal readers join the recipient's identity and its source owner. An
+    // identity issued by the installed owner has no row in main: ask the
+    // directory, and read the rows only when no directory is installed.
+    let signed = signed
+        .replace(
+            "\n JOIN identities i ON i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0\n WHERE (j.message_id",
+            &format!("\n WHERE {LIVE_READER} AND (j.message_id"),
+        )
+        .replace(
+            "EXISTS(SELECT 1 FROM identities source_identity WHERE source_identity.id=source_owner AND source_identity.tenant_id=p.tenant_id)",
+            "COALESCE(connect_journal_identity_v1(source_owner,p.tenant_id),(SELECT 1 FROM identities source_identity WHERE source_identity.id=source_owner AND source_identity.tenant_id=p.tenant_id),0)",
+        )
+        .replace(
+            "FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 LEFT JOIN receipt_preferences pref ON pref.participant_id=p.participant_id AND pref.membership_epoch=p.membership_epoch\n WHERE ",
+            &format!("FROM participants p LEFT JOIN receipt_preferences pref ON pref.participant_id=p.participant_id AND pref.membership_epoch=p.membership_epoch\n WHERE {LIVE_READER} AND "),
+        );
     let sql = signed.as_str();
     let mut result = String::new();
     let mut remaining = sql;
@@ -108,6 +125,7 @@ pub(crate) fn bind_reads(sql: &str) -> String {
     result
 }
 
+const LIVE_READER: &str = "COALESCE(connect_identity_parent_v161(p.identity_id,p.tenant_id),(SELECT 1 FROM identities i WHERE i.id=p.identity_id AND i.tenant_id=p.tenant_id AND i.revoked=0),0)";
 const PID: &str = "participant_id";
 const ROOM: &str = "NEW.conversation_id";
 const EPOCH: &str = "NEW.membership_epoch";
@@ -423,13 +441,27 @@ fn journal_parents(definitions: &mut BTreeMap<String, String>) {
             "CREATE TRIGGER {name} BEFORE INSERT ON journal
         WHEN COALESCE(connect_room_column_v1(NEW.conversation_id,1),
               (SELECT conversation_k FROM conversations WHERE id=NEW.conversation_id)) IS NULL
-          OR CASE WHEN connect_identity_ready_v1()
-              THEN connect_identity_column_v1(NEW.recipient,3) IS NULL
-              ELSE NOT EXISTS(SELECT 1 FROM identities WHERE id=NEW.recipient) END
+          OR NOT COALESCE(connect_journal_identity_v1(NEW.recipient,NULL),
+              EXISTS(SELECT 1 FROM identities WHERE id=NEW.recipient))
         BEGIN SELECT RAISE(ABORT,'journal parent missing'); END"
         ),
     );
-    for (table, column) in [("conversations", "conversation_id"), ("identities", "recipient")] {
+    // One row names the actor of the mutation that is being written. It is
+    // removed in the same savepoint, so only its insertion needs a parent.
+    let name = "connect_parent_v161_journal_actor";
+    definitions.insert(
+        name.into(),
+        format!(
+            "CREATE TRIGGER {name} BEFORE INSERT ON journal_context
+        WHEN NOT COALESCE(connect_journal_identity_v1(NEW.actor,NULL),
+              EXISTS(SELECT 1 FROM identities WHERE id=NEW.actor))
+        BEGIN SELECT RAISE(ABORT,'journal actor missing'); END"
+        ),
+    );
+    for (table, column) in [
+        ("conversations", "conversation_id"),
+        ("identities", "recipient"),
+    ] {
         for (suffix, event, condition) in [
             ("delete", "DELETE", "1"),
             ("move", "UPDATE OF id", "NEW.id IS NOT OLD.id"),
@@ -655,6 +687,7 @@ pub(crate) fn validate(c: &Connection) -> Result<()> {
         WHERE t.type='table' AND (fk.\"table\"='participants' OR
         (t.name='conversations' AND fk.\"from\"='creator_identity') OR
         (t.name='journal' AND fk.\"from\" IN('recipient','conversation_id')) OR
+        (t.name='journal_context' AND fk.\"from\"='actor') OR
         (t.name='sip_legs' AND fk.\"from\" IN('actor_id','credential_id')) OR
         (t.name='media_end_intents' AND fk.\"from\"='credential_id') OR
         (t.name IN('audience_resources','operations') AND fk.\"from\"='owner_id') OR
@@ -738,7 +771,8 @@ mod tests {
     fn stored_programs_resolve_exact_journal_appearances_without_participant_writes() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let alice = store.create_identity("alice").unwrap().id;
         let bob = store.create_identity("bob").unwrap().id;
         let key = store

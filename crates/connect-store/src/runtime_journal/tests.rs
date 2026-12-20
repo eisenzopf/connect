@@ -114,25 +114,32 @@ fn a_runtime_finish_entry_is_appended_once_and_delivered() {
 /// Replace ruling 3: an entry is read only by its append-time audience.
 #[test]
 fn an_operation_event_rechecks_the_action_and_both_recipient_ceilings() {
-    let (_dir, store, owner, key, cid) = fixture();
+    let (_dir, store, owner, _key, cid) = fixture();
     let _host = store.task_media_host_observed_for_test();
-    let before = cursor(&store, &key, &cid);
     let both = ["id-initiator", "id-retained"];
-    let read = |grant: bool, ids: &[&str]| {
+    // A cursor is bound to the ceiling of the credential that obtained it.
+    let reader = |grant: bool, ids: &[&str]| {
         let mut scope = Scope::collaboration(ids.iter().map(|id| id.to_string()).collect());
         if grant {
             scope.operations.push("connection.replace".into());
         }
         let issued = store.issue(&owner, scope, crate::now() + 3600).unwrap();
-        operation_events(&store, &issued.id, &cid, &before)
+        let before = cursor(&store, &issued.id, &cid);
+        (issued.id, before)
     };
+    let refused = [
+        reader(false, &both),
+        reader(true, &both[1..]),
+        reader(true, &both[..1]),
+    ];
+    let (allowed, before) = reader(true, &both);
     store
         .append_runtime_journal(&[entry("rt-authority", &owner, &cid)])
         .unwrap();
-    assert!(read(false, &both).is_empty());
-    assert!(read(true, &both[1..]).is_empty());
-    assert!(read(true, &both[..1]).is_empty());
-    let allowed = read(true, &both);
+    for (key, before) in &refused {
+        assert!(operation_events(&store, key, &cid, before).is_empty());
+    }
+    let allowed = operation_events(&store, &allowed, &cid, &before);
     assert_eq!(allowed.len(), 1);
     assert_eq!(allowed[0]["event_id"], "rt-authority");
     for internal in ["replacement_subjects", "id-initiator", "id-retained"] {
@@ -197,20 +204,62 @@ fn a_non_recipient_member_cannot_read_a_runtime_entry() {
     assert_eq!(operation_events(&store, &key, &cid, &owner_before).len(), 1);
 }
 
+/// Remove a member and add the same identity again, at its next epoch.
+fn rejoin(store: &Store, key: &str, cid: &str, member: &connect_protocol::membership::MemberView) {
+    use connect_protocol::membership::{MembershipAction, MembershipRequest};
+    for (id, change) in [
+        (
+            "rejoin-remove",
+            MembershipAction::Remove {
+                participant_id: member.participant_id.clone(),
+                reason: None,
+            },
+        ),
+        (
+            "rejoin-add",
+            MembershipAction::Add {
+                identity_id: member.identity_id.clone(),
+                kind: member.kind.clone(),
+                role: "participant".into(),
+            },
+        ),
+    ] {
+        let expected_revision = store.membership_snapshot(key, cid).unwrap().revision;
+        store
+            .execute(
+                key,
+                &Operation::Membership {
+                    request: MembershipRequest {
+                        operation_id: id.into(),
+                        conversation_id: cid.into(),
+                        expected_revision,
+                        change,
+                    },
+                },
+            )
+            .unwrap();
+    }
+}
+
 /// Replace ruling 3: a revoked recipient credential reads nothing, and a
 /// recipient whose membership changed since the append (removed and
 /// re-added: a new membership epoch) does not see the old entry.
 #[test]
 fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
-    let (_dir, store, owner, key, cid) = fixture();
+    let (_dir, store, administrator, administrator_key, cid) = fixture();
     let _host = store.task_media_host_observed_for_test();
     let original = store
-        .membership_snapshot(&key, &cid)
+        .membership_snapshot(&administrator_key, &cid)
         .unwrap()
         .participants
         .into_iter()
-        .find(|m| m.identity_id == owner)
+        .find(|m| m.identity_id != administrator)
         .unwrap();
+    let owner = original.identity_id.clone();
+    let key = store
+        .issue(&owner, Scope::operator(), crate::now() + 3600)
+        .unwrap()
+        .id;
     let second = store
         .issue(&owner, Scope::operator(), crate::now() + 3600)
         .unwrap()
@@ -232,26 +281,8 @@ fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
         },
     );
     assert_eq!(read.unwrap_err().code, Error::unauthorized().code);
-    // The owner's membership epoch moves on (a removal and re-add).
-    {
-        let scopes = vec![
-            crate::AuthorityScope::conversation(&cid, crate::AuthorityMode::Write).unwrap(),
-            crate::AuthorityScope::identity(&owner, crate::AuthorityMode::Write).unwrap(),
-        ];
-        let writer = store.try_acquire_authority(&scopes).unwrap();
-        let c = store.connection_with_authority(&writer).unwrap();
-        // Removed, then re-added with a new membership epoch.
-        c.execute(
-            "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
-            params![cid, owner],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE conversation_id=?1 AND identity_id=?2",
-            params![cid, owner],
-        )
-        .unwrap();
-    }
+    // The recipient's membership epoch moves on (a removal and re-add).
+    rejoin(&store, &administrator_key, &cid, &original);
     let seen = store
         .conversation_events(
             &key,

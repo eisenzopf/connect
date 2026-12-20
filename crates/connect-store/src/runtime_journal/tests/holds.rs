@@ -6,17 +6,20 @@ mod offers;
 mod replace;
 mod unowned;
 
-fn writer(store: &Store) -> std::sync::Arc<d::Durable> {
-    if let Some(writer) = store.test_writer() {
-        return writer;
-    }
+/// Reopen under the fixture's limits as the owner of a metered journal that
+/// records plain rows. The installed journal turns a replacement's finish into
+/// a movement fact; these tests measure the hold accounting beneath it.
+fn metered(store: Store) -> (Store, std::sync::Arc<d::Durable>) {
+    let (path, limits) = (store.path().to_owned(), store.limits.clone());
+    drop(store);
+    let store = Store::open(&path, limits).unwrap();
     let journal = d::TransitionJournal::new(
         register_runtime_journal_writer,
         |c, k| conversation_id_in(c, k).map_err(|_| d::Error::Storage),
         |c, rows| append_runtime_journal_in(c, rows).map_err(|_| d::Error::Storage),
         RuntimeJournalEntry::bound_bytes,
     );
-    std::sync::Arc::new(
+    let writer = std::sync::Arc::new(
         d::Durable::open(
             store.path(),
             d::Config {
@@ -28,7 +31,9 @@ fn writer(store: &Store) -> std::sync::Arc<d::Durable> {
             },
         )
         .unwrap(),
-    )
+    );
+    store.own_connector_journal(writer.clone()).unwrap();
+    (store, writer)
 }
 
 fn count(store: &Store) -> u64 {
@@ -47,8 +52,7 @@ fn fits_one(store: &Store) -> bool {
 async fn committed_append_counts_before_the_receiver_drops_its_unit() {
     let (_dir, mut store, owner, _, cid) = fixture();
     store.limits.journal_events = count(&store) + 1;
-    store = store.reopened_for_test();
-    let db = writer(&store);
+    let (store, db) = metered(store);
     assert!(fits_one(&store));
     let unit = store.runtime_journal_unit().unwrap();
     let reply = db
@@ -71,8 +75,7 @@ async fn committed_append_counts_before_the_receiver_drops_its_unit() {
 async fn ordinary_appends_observe_a_store_commit_and_rollback_without_overbooking() {
     let (_dir, mut store, owner, _, cid) = fixture();
     store.limits.journal_events = count(&store) + 3;
-    store = store.reopened_for_test();
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let first = entry("rt-first", &owner, &cid);
     db.write(move |tx| tx.append_transition_journal(&[first]))
         .await
@@ -153,8 +156,7 @@ fn each_store_commit_preempts_the_ordered_writer_before_store_guard_release() {
     let (_dir, mut store, owner, _, cid) = fixture();
     let before = count(&store);
     store.limits.journal_events = before + 4;
-    store = store.reopened_for_test();
-    let db = writer(&store);
+    let (store, db) = metered(store);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
