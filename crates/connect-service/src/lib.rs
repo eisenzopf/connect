@@ -21,6 +21,7 @@ mod credential_binding;
 #[cfg(feature = "memory-diagnostics")]
 mod heap_diagnostics;
 mod idle_policy;
+mod lock_release;
 mod record_context;
 #[doc(hidden)]
 pub mod runtime_join;

@@ -85,7 +85,7 @@ impl Muted {
             .open_probe(&operation)
             .map_err(|_| Error::forbidden())?;
         let preparation = pair
-            .when_available(&handle.cancellation(), || {
+            .when_lock_released(&handle.cancellation(), || {
                 runtime.core.prepare_staged_audio_endpoint(
                     self.audio.pending.appearance().session(),
                     &pair.candidate,

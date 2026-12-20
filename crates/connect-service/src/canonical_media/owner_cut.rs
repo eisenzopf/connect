@@ -1,7 +1,10 @@
 //! One managed native cut. No owner, permission, or resource guards
 //! survive a cold wait. Only Core can return a reusable preparation.
 use super::{owner_continuation::Invocation, owner_move::NativeMove, *};
-use crate::{canonical_runtime::Runtime, session_runtime::replace_participant_control::HeldPhase};
+use crate::{
+    canonical_runtime::Runtime, lock_release,
+    session_runtime::replace_participant_control::HeldPhase,
+};
 use connect_protocol::{Error, Result};
 use connect_session_runtime::CutPlan;
 use rvoip_core::{
@@ -122,19 +125,38 @@ impl NativeMove {
     pub(super) async fn when_available<T>(
         &self,
         cancel: &CancellationToken,
-        mut attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,
+        attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,
     ) -> Result<T> {
-        loop {
-            self.current()?;
-            let (result, refused) = metadata_release::recording(&mut attempt);
-            match result {
-                Ok(value) => return Ok(value),
-                Err(ParticipantControlError::Media(
-                    StreamControlError::MetadataBusy | StreamControlError::Backpressure,
-                )) => self.wait_release(cancel, refused).await?,
-                Err(_) => return Err(Error::forbidden()),
-            }
-        }
+        self.when_released(cancel, lock_release::only_busy, attempt)
+            .await
+    }
+
+    /// For Core's endpoint preparation, which reports a held lock as
+    /// `Conflict` (see [`lock_release::held_lock_conflict`]).
+    pub(super) async fn when_lock_released<T>(
+        &self,
+        cancel: &CancellationToken,
+        attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,
+    ) -> Result<T> {
+        self.when_released(cancel, lock_release::held_lock_conflict, attempt)
+            .await
+    }
+
+    async fn when_released<T>(
+        &self,
+        cancel: &CancellationToken,
+        held_lock: impl Fn(&ParticipantControlError) -> bool,
+        attempt: impl FnMut() -> std::result::Result<T, ParticipantControlError>,
+    ) -> Result<T> {
+        lock_release::until_released(
+            &[&self.cancel, cancel],
+            Some(self.deadline),
+            || self.current().map(drop),
+            held_lock,
+            attempt,
+        )
+        .await
+        .map_err(stopped)
     }
 
     pub(super) async fn wait_release(
@@ -142,21 +164,18 @@ impl NativeMove {
         cancel: &CancellationToken,
         refused: metadata_release::Refused,
     ) -> Result<()> {
-        if refused.is_empty() {
-            tracing::warn!(
-                stage = "metadata-release",
-                "Missing replacement release signal"
-            );
-            return Err(Error::new(
-                "authority-busy",
-                "No release signal for the busy resource",
-            ));
+        lock_release::released(refused, &[&self.cancel, cancel], Some(self.deadline))
+            .await
+            .map_err(stopped)
+    }
+}
+
+fn stopped(stop: lock_release::Stop) -> Error {
+    match stop {
+        lock_release::Stop::Current(error) => error,
+        lock_release::Stop::NoSignal => {
+            Error::new("authority-busy", "No release signal for the busy resource")
         }
-        tokio::select! {
-            _ = self.cancel.cancelled() => Err(Error::forbidden()),
-            _ = cancel.cancelled() => Err(Error::forbidden()),
-            _ = tokio::time::sleep_until(self.deadline) => Err(Error::forbidden()),
-            _ = refused.released() => Ok(()),
-        }
+        _ => Error::forbidden(),
     }
 }
