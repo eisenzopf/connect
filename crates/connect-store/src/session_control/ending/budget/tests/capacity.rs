@@ -508,7 +508,7 @@ fn a_private_voice_transcript_charges_its_body_once_and_only_when_it_commits() {
             &room.cid,
             &audience,
             &room.owner,
-            "transcript",
+            "pmsg_transcript",
             "spoken é",
             until,
         )

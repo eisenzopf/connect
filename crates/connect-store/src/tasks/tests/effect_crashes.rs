@@ -28,6 +28,12 @@ fn release_runtime(f: &mut Fixture) {
     f.store = Store::open_administration(f.store.path(), Limits::default()).unwrap();
 }
 
+/// The child is gone. Replay as its successor, which owns the capacity that
+/// a new admission must spend.
+fn resume_runtime(f: &mut Fixture) {
+    f.store = Store::open(f.store.path(), Limits::default()).unwrap();
+}
+
 #[test]
 fn child_operation() {
     let Ok(path) = std::env::var("CONNECT_TASK_CRASH_DATABASE") else {
@@ -92,6 +98,7 @@ fn terminated_owner_and_grant_processes_preserve_effect_identity_before_and_afte
             }
             release_runtime(&mut f);
             let result = run(child);
+            resume_runtime(&mut f);
             assert_eq!(
                 result.status.code(),
                 Some(86),
@@ -149,6 +156,7 @@ fn terminated_recipient_preserves_reply_message_binding_and_wake_before_ack() {
             .env("CONNECT_TEST_FAULT_REQUEST", "crash-reply");
         release_runtime(&mut f);
         let result = run(child);
+        resume_runtime(&mut f);
         assert_eq!(
             result.status.code(),
             Some(86),

@@ -271,7 +271,8 @@ fn receipt_capacity_and_transaction_failure_leave_no_unrecoverable_credential() 
     let before = f.counts();
     let mut limits = Limits::default();
     limits.operation_receipts = 0;
-    let bounded = Store::open_administration(f.store.path(), limits).unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let bounded = Store::open_with_ownership(f.store.path(), limits, &owner).unwrap();
     assert_eq!(
         bounded
             .issue_scoped_credential(&f.admin.credential_id, f.request.clone())
