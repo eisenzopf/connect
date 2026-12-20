@@ -129,6 +129,44 @@ mod outcome_recording_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio_util::sync::CancellationToken;
 
+    /// The current holder can be a task queued on the recorder's own
+    /// executor thread, such as the dispatcher about to send this command's
+    /// reply. A recorder woken by its own releases never lets it run.
+    #[tokio::test]
+    async fn contended_recording_parks_so_a_holder_on_the_same_executor_can_release() {
+        use connect_store::{AuthorityMode, AuthorityScope};
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            connect_store::Store::initialize(
+                &directory.path().join("state.sqlite3"),
+                Default::default(),
+            )
+            .unwrap(),
+        );
+        let _runtime = Runtime::new(store.clone()).unwrap();
+        let scope = |name| AuthorityScope::identity(name, AuthorityMode::Write).unwrap();
+        let held = store.try_acquire_authority(&[scope("shared")]).unwrap();
+        let stop = CancellationToken::new();
+        let mut attempts = 0;
+        let record = settle_stream_recording(MovementWait::new(&store), &stop, || {
+            attempts += 1;
+            if attempts > 100 {
+                return Err(Error::new("conflict", "The recorder never parked"));
+            }
+            drop(store.try_acquire_authority(&[scope("own")])?);
+            store.try_acquire_authority(&[scope("shared")]).map(drop)
+        });
+        // Polled by the same task, so it runs only once the recorder parks.
+        let holder = async move { drop(held) };
+        let (recorded, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(biased; record, holder)
+        })
+        .await
+        .expect("the holder's release did not wake the recorder");
+        assert!(recorded, "recording spun on its own lock releases");
+        assert_eq!(attempts, 2);
+    }
+
     #[tokio::test]
     async fn temporary_recording_failures_keep_one_original_capture_until_success() {
         struct Capture(Arc<AtomicUsize>);
