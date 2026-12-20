@@ -244,12 +244,6 @@ impl Store {
             receipt,
             publish,
         };
-        // Read the budget before the index lock. A rebuild issues SQL.
-        let stored = crate::tasks::budget::message_bytes(
-            tx,
-            self.limits.message_storage_bytes,
-            v.body_bytes(),
-        )?;
         {
             let live = index.0.read().map_err(storage)?;
             live.check(&v)?;
@@ -261,8 +255,7 @@ impl Store {
                     "Provider job capacity exceeded",
                 ));
             }
-            if !stored
-                || live.originals.len() as u64 >= self.limits.operation_receipts
+            if live.originals.len() as u64 >= self.limits.operation_receipts
                 || live.deliveries.saturating_add(if publish {
                     v.recipients.len() as u64
                 } else {
@@ -390,11 +383,6 @@ impl Store {
             .find(|r| r.identity == sender)
             .cloned()
             .ok_or_else(Error::forbidden)?;
-        let stored = crate::tasks::budget::message_bytes(
-            &tx,
-            self.limits.message_storage_bytes,
-            body.len() as u64,
-        )?;
         {
             let s = index.0.read().map_err(storage)?;
             if let Some((_, old)) = s.messages.get(id) {
@@ -417,7 +405,7 @@ impl Store {
                 }
                 return Ok(m);
             }
-            if !stored || s.originals.len() as u64 >= self.limits.operation_receipts {
+            if s.originals.len() as u64 >= self.limits.operation_receipts {
                 return Err(Error::new(
                     "capacity-exceeded",
                     "Private transcript capacity exceeded",
