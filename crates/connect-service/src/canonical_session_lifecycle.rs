@@ -306,6 +306,8 @@ impl Runtime {
                 let installation = installation.clone();
                 async move {
                     while let Some(event) = sessions.recv().await {
+                        #[cfg(feature = "test-support")]
+                        let _held = delivery.hints.lock().await;
                         push_session_state(&routes, &installation, &delivery, event).await;
                     }
                 }

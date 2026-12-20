@@ -58,7 +58,10 @@ impl Service {
                 let read = owner
                     .read(&actor.identity_id, &frame)
                     .ok_or_else(Error::forbidden)?;
-                if !read.allows(&actor) {
+                if !read.allows(
+                    &actor,
+                    Some((source.target_participant_id(), source.target.epoch)),
+                ) {
                     return Err(Error::forbidden());
                 }
                 Ok(json!({

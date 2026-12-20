@@ -71,6 +71,8 @@ use journal::{only_end, position, resume, snapshot};
 mod public_contracts;
 #[path = "behaviour/session_end/restart.rs"]
 mod restart;
+#[path = "behaviour/session_end/withdrawn.rs"]
+mod withdrawn;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_current_participant_needs_the_exact_end_scope_and_topology_before_commit() {

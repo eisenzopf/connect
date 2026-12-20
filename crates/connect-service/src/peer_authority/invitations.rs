@@ -91,7 +91,7 @@ impl StorePeerAuthority {
                 let binding =
                     StoreCredentialBinding::from_peer(&proof, &credential).map_err(store_error)?;
                 if let Some(source) = read.as_ref() {
-                    if !source.allows(&binding.actor) {
+                    if !source.allows(&binding.actor, proof.native_member()) {
                         return Err(DispatchError::Authority);
                     }
                 } else {
