@@ -292,3 +292,122 @@ fn native_history_freezes_the_addressed_message_without_a_second_control_receipt
     assert!(state.originals.is_empty());
     assert!(state.check(&send()).is_err());
 }
+
+/// ALIGN-023 M4/M5, on the installed path: with the session writer bound (as
+/// canonical_runtime does) a receipt is decided by `prepare_message`, not the
+/// SQL fallback. The sender never receipts its own message, and a credential
+/// whose recipient scope excludes the sender never reports back to it.
+#[test]
+fn installed_receipts_exclude_the_sender_and_senders_outside_the_actor_scope() {
+    use crate::Scope;
+    use connect_protocol::conversations::CreateRequest;
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::initialize(&dir.path().join("receipts.sqlite3"), Default::default()).unwrap();
+    let sender = store.create_identity("sender").unwrap().id;
+    let reader = store.create_identity("reader").unwrap().id;
+    let bystander = store.create_identity("bystander").unwrap().id;
+    let issue = |who: &str, to: Vec<String>| {
+        store
+            .issue(who, Scope::collaboration(to), crate::now() + 600)
+            .unwrap()
+            .id
+    };
+    let sender_key = issue(&sender, vec!["*".into()]);
+    let reader_key = issue(&reader, vec!["*".into()]);
+    let excluding = issue(&reader, vec![reader.clone(), bystander.clone()]);
+    let naming = issue(
+        &reader,
+        vec![reader.clone(), bystander.clone(), sender.clone()],
+    );
+    let _writer = crate::artifacts::bind_test_writer(&store, &[&sender, &reader, &bystander]);
+    let Outcome::Conversation(room) = store
+        .execute(
+            &sender_key,
+            &Operation::Create {
+                request_id: "room".into(),
+                request: CreateRequest::persistent(vec![reader.clone(), bystander.clone()]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("conversation")
+    };
+    store
+        .execute(
+            &reader_key,
+            &Operation::ReceiptPreferencesSet {
+                request_id: "preferences".into(),
+                conversation_id: room.id.clone(),
+                delivery: true,
+                read: true,
+            },
+        )
+        .unwrap();
+    let mut message = MessageDraft::text_all("installed source");
+    message.msg_id = Some("installed-source".into());
+    store
+        .execute(
+            &sender_key,
+            &Operation::Send {
+                request_id: "send".into(),
+                conversation_id: room.id.clone(),
+                message,
+            },
+        )
+        .unwrap();
+    let receipt = |id: &str| Operation::MessageReceipt {
+        request_id: id.into(),
+        conversation_id: room.id.clone(),
+        message_id: "installed-source".into(),
+        state: ClientReceiptState::Delivered,
+    };
+    let journaled = |id: &str| -> i64 {
+        store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE mutation_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    {
+        // The branch under test is selected, and holds this message itself.
+        let c = store.connection().unwrap();
+        let actor = crate::identity::actor_from_connection(&c, &sender_key).unwrap();
+        assert!(store.local_message(&c, &actor, &receipt("own")).unwrap());
+        let live = index(&c).expect("installed message index");
+        let live = live.0.read().unwrap();
+        assert_eq!(live.messages["installed-source"].1.actor.identity, sender);
+        // The sender is in the message's own audience, so the audience check
+        // alone would admit it.
+        audience::require_original(
+            &c,
+            &actor,
+            &room.id,
+            ContentKind::Message,
+            "installed-source",
+        )
+        .unwrap();
+    }
+    for (key, id) in [(&sender_key, "own"), (&excluding, "scoped")] {
+        assert_eq!(
+            store.execute(key, &receipt(id)).unwrap_err().code,
+            "forbidden",
+            "{id}"
+        );
+        assert_eq!(journaled(id), 0, "{id}");
+    }
+    // Positive control: the same narrowed reader, also naming the sender,
+    // commits the same request through the journal and not through SQL.
+    store.execute(&naming, &receipt("scoped")).unwrap();
+    assert_eq!(journaled("scoped"), 1);
+    let legacy: i64 = store
+        .connection()
+        .unwrap()
+        .query_row("SELECT count(*) FROM message_receipts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(legacy, 0, "the SQL fallback never ran");
+}
