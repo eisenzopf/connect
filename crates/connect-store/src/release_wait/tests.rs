@@ -86,10 +86,11 @@ pub(super) fn between_listen_and_compare() {
 fn another_holders_release_while_arming_is_not_lost() {
     let (_dir, store) = store();
     let notice = store.release_notice();
-    let holder = store.clone();
+    // What a connection guard dropped on another thread does.
+    let released = store.sql_released.clone();
     BETWEEN.with(|step| {
         *step.borrow_mut() = Some(Box::new(move || {
-            std::thread::spawn(move || drop(holder.connection().unwrap()))
+            std::thread::spawn(move || released.notify())
                 .join()
                 .unwrap();
         }));
