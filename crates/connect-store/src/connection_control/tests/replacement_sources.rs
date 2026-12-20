@@ -136,14 +136,7 @@ fn endpoint(f: &Fixture, capabilities: Vec<String>, name: &str) -> String {
     else {
         panic!()
     };
-    let writer = f
-        .store
-        .acquire_authority(
-            &[crate::AuthorityScope::identity(&identity, crate::AuthorityMode::Write).unwrap()],
-            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-        )
-        .unwrap();
-    f.store.connection_with_authority(&writer).unwrap().execute("UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",params![endpoint_id,crate::now()]).unwrap();
+    verify_endpoint(&f.store, &f.admin, &endpoint_id);
     endpoint_id
 }
 fn fixture_with_sources() -> (

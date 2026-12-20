@@ -47,6 +47,23 @@ fn runtime_session_on(
 ) -> std::sync::Arc<crate::session_control::SessionProjection> {
     crate::runtime_membership::adapters::live(c, sid).unwrap()
 }
+/// Controlled provisioning evidence only: these fixtures exercise durable
+/// intent, not a physical native or media proof. The installed owner holds
+/// endpoints, so a row edit would change nothing and report no error.
+fn verify_endpoint(store: &Store, admin: &str, endpoint: &str) {
+    store
+        .execute_provisioning(
+            admin,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: format!("verify-{endpoint}"),
+                endpoint_id: endpoint.into(),
+                expected_revision: 0,
+                evidence_ref: "controlled-store-fixture".into(),
+            },
+        )
+        .unwrap();
+}
+
 struct Fixture {
     signal_history: SignalHistory,
     signal_writer: Option<std::sync::Arc<connect_durable::Durable>>,
@@ -218,7 +235,8 @@ impl Fixture {
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let host = store.create_identity("host").unwrap().id;
         let admin = store
             .issue(&host, Scope::operator(), crate::now() + 3600)
@@ -280,33 +298,7 @@ impl Fixture {
             else {
                 panic!()
             };
-            if signal_transport.is_some() {
-                store
-                    .execute_provisioning(
-                        &admin,
-                        ProvisioningCommand::VerifyEndpoint {
-                            operation_id: format!("verify-{index}"),
-                            endpoint_id: endpoint_id.clone(),
-                            expected_revision: 0,
-                            evidence_ref: "controlled-store-fixture".into(),
-                        },
-                    )
-                    .unwrap();
-                endpoints.push(endpoint_id);
-                continue;
-            }
-            // Controlled provisioning evidence only; this fixture deliberately
-            // exercises durable intent, not a physical native/media proof.
-            let writer = store
-                .acquire_authority(
-                    &[
-                        crate::AuthorityScope::identity(identity, crate::AuthorityMode::Write)
-                            .unwrap(),
-                    ],
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                )
-                .unwrap();
-            store.connection_with_authority(&writer).unwrap().execute("UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",params![endpoint_id,crate::now()]).unwrap();
+            verify_endpoint(&store, &admin, &endpoint_id);
             endpoints.push(endpoint_id);
         }
         let Outcome::Conversation(room) = store

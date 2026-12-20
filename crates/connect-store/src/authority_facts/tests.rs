@@ -16,7 +16,9 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
-        let store = Arc::new(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
+        // These tests change identity rows and watch each read see them. An
+        // installed Session owner would answer from its directory instead.
+        let store = Arc::new(Store::initialize(&path, Limits::default()).unwrap());
         // The owner this open Store already holds, not a second one.
         let owner = InstallationOwnership::for_store(&path).unwrap();
         let admin = store.create_identity("administrator").unwrap().id;

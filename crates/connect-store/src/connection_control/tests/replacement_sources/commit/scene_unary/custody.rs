@@ -110,7 +110,7 @@ fn scene_topology_with_timeout(
         else {
             panic!()
         };
-        f.change_fixture().execute("UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",params![endpoint_id,crate::now()]).unwrap();
+        verify_endpoint(&f.store, &f.admin, &endpoint_id);
         f.keys.push(key);
         f.pids.push(participant.participant_id);
         f.endpoints.push(endpoint_id);

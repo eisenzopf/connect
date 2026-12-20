@@ -476,8 +476,10 @@ impl Store {
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/016_vapi_session_setups.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/017_contacts.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/017_contacts.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/018_connector_observations.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(&membership::journal::parent_schema::declarations(

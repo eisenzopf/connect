@@ -86,7 +86,7 @@ fn ai_endpoint_profile(f: &Fixture, candidate: &Arc<NativeMediaOrigin>, private:
     else {
         panic!()
     };
-    f.change_fixture().execute("UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",params![endpoint_id,crate::now()]).unwrap();
+    verify_endpoint(&f.store, &f.admin, &endpoint_id);
     endpoint_id
 }
 fn fresh_fixture() -> (

@@ -1,7 +1,7 @@
 //! Current authority, bounded native challenge attempts and durable restart proof.
 #![allow(clippy::unwrap_used)]
 use connect_protocol::{contacts::OwnershipState, Operation, Outcome};
-use connect_store::{Scope, Store};
+use connect_store::{SchemaStep, Scope, Store};
 fn start(store: &Store, owner: &str, peer: &str, id: &str) -> connect_protocol::contacts::Pairing {
     match store
         .execute(
@@ -131,13 +131,9 @@ fn unknown_expired_and_exhausted_challenges_do_not_verify() {
         )
         .is_err());
     let p = start(&store, &ak.id, &b.id, "expires");
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute(
-        "UPDATE contact_pairings SET expires_at=?1 WHERE id=?2",
-        rusqlite::params![chrono::Utc::now().timestamp() - 1, p.id],
-    )
-    .unwrap();
-    drop(conn);
+    store
+        .apply_schema_fixture_for_test(SchemaStep::ExpirePairings)
+        .unwrap();
     assert!(
         matches!(store.execute(&bk.id,&Operation::ContactPairingComplete{request_id:"expired".into(),pairing_id:p.id,challenge:p.challenge.unwrap()}).unwrap(),Outcome::ContactPairing(p) if p.state==OwnershipState::Expired)
     );
@@ -156,7 +152,9 @@ fn unknown_expired_and_exhausted_challenges_do_not_verify() {
 #[test]
 fn replacement_peer_credential_requires_new_pairing_before_proving_ownership() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap();
     let owner = store.create_identity("owner").unwrap();
     let peer = store.create_identity("peer").unwrap();
     let operator = store.create_identity("operator").unwrap();

@@ -29,6 +29,8 @@ pub(crate) fn require_empty(c: &Connection) -> Result<()> {
 pub(crate) fn declarations(source: &'static str) -> String {
     source
       .replace("    recipient TEXT NOT NULL REFERENCES identities(id),\n    conversation_id TEXT NOT NULL REFERENCES conversations(id),\n    kind TEXT NOT NULL,","    recipient TEXT NOT NULL,\n    conversation_id TEXT NOT NULL,\n    kind TEXT NOT NULL,")
+      .replace(" id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES identities(id),\n peer TEXT NOT NULL REFERENCES identities(id), credential TEXT NOT NULL REFERENCES credentials(id),"," id TEXT PRIMARY KEY, owner TEXT NOT NULL,\n peer TEXT NOT NULL, credential TEXT NOT NULL,")
+      .replace(" peer_credential TEXT REFERENCES credentials(id)\n"," peer_credential TEXT\n")
       .replace("actor TEXT NOT NULL REFERENCES identities(id),operation_id TEXT NOT NULL);","actor TEXT NOT NULL,operation_id TEXT NOT NULL);")
       .replace(",\n FOREIGN KEY(participant_id,conversation_id) REFERENCES participants(participant_id,conversation_id)","")
       .replace(",\n FOREIGN KEY(participant_id,identity_id,tenant_id) REFERENCES participants(participant_id,identity_id,tenant_id)","")
@@ -479,9 +481,81 @@ fn journal_parents(definitions: &mut BTreeMap<String, String>) {
     }
 }
 
+/// A native pairing names two identities and the exact credential each of
+/// them used. All four may exist only in the installed owner's directory.
+fn pairing_parents(definitions: &mut BTreeMap<String, String>) {
+    let held = |identity: &str, credential: &str| {
+        format!(
+            "(NOT connect_withdrawn_v1({identity},{credential}) AND EXISTS(
+              WITH issued(value) AS MATERIALIZED (SELECT connect_issued_credential_v1({credential}))
+              SELECT 1 FROM issued WHERE CASE WHEN value IS NULL THEN
+                  EXISTS(SELECT 1 FROM credentials k WHERE k.id={credential}
+                      AND k.identity_id={identity} AND k.revoked=0)
+              ELSE json_extract(value,'$.id')={credential}
+                  AND json_extract(value,'$.identity_id')={identity}
+                  AND json_extract(value,'$.revoked')=0 END))"
+        )
+    };
+    let owner = held("NEW.owner", "NEW.credential");
+    let peer = held("NEW.peer", "NEW.peer_credential");
+    for (suffix, event, refused) in [
+        (
+            "start",
+            "INSERT",
+            format!(
+                "NOT {owner} OR NEW.peer_credential IS NOT NULL
+          OR NOT COALESCE(connect_journal_identity_v1(NEW.peer,NULL),
+              EXISTS(SELECT 1 FROM identities WHERE id=NEW.peer))"
+            ),
+        ),
+        (
+            "complete",
+            "UPDATE OF peer_credential",
+            format!("NEW.peer_credential IS NOT OLD.peer_credential AND NOT {peer}"),
+        ),
+        (
+            "move",
+            "UPDATE OF id,owner,peer,credential",
+            "NEW.id IS NOT OLD.id OR NEW.owner IS NOT OLD.owner OR NEW.peer IS NOT OLD.peer
+          OR NEW.credential IS NOT OLD.credential"
+                .into(),
+        ),
+    ] {
+        let name = format!("connect_parent_v161_pairing_{suffix}");
+        definitions.insert(
+            name.clone(),
+            format!(
+                "CREATE TRIGGER {name} BEFORE {event} ON contact_pairings
+        WHEN {refused}
+        BEGIN SELECT RAISE(ABORT,'pairing parent missing'); END"
+            ),
+        );
+    }
+    for (table, columns) in [
+        ("identities", "owner=OLD.id OR peer=OLD.id"),
+        ("credentials", "credential=OLD.id OR peer_credential=OLD.id"),
+    ] {
+        for (suffix, event, condition) in [
+            ("delete", "DELETE", "1"),
+            ("move", "UPDATE OF id", "NEW.id IS NOT OLD.id"),
+        ] {
+            let name = format!("connect_parent_v161_pairing_{table}_{suffix}");
+            definitions.insert(
+                name.clone(),
+                format!(
+                    "CREATE TRIGGER {name} BEFORE {event} ON {table}
+                WHEN ({condition}) AND EXISTS(SELECT 1 FROM contact_pairings WHERE {columns})
+                BEGIN SELECT RAISE(ABORT,'pairing parent still referenced'); END"
+                ),
+            );
+        }
+    }
+}
+
 fn programs() -> BTreeMap<String, String> {
     let mut definitions = BTreeMap::new();
     journal_parents(&mut definitions);
+    pairing_parents(&mut definitions);
     incoming_actors(&mut definitions);
     media_parents(&mut definitions);
     // SQLite cannot declare a foreign key to the runtime directory. Its
@@ -688,6 +762,7 @@ pub(crate) fn validate(c: &Connection) -> Result<()> {
         (t.name='conversations' AND fk.\"from\"='creator_identity') OR
         (t.name='journal' AND fk.\"from\" IN('recipient','conversation_id')) OR
         (t.name='journal_context' AND fk.\"from\"='actor') OR
+        (t.name='contact_pairings' AND fk.\"from\" IN('owner','peer','credential','peer_credential')) OR
         (t.name='sip_legs' AND fk.\"from\" IN('actor_id','credential_id')) OR
         (t.name='media_end_intents' AND fk.\"from\"='credential_id') OR
         (t.name IN('audience_resources','operations') AND fk.\"from\"='owner_id') OR

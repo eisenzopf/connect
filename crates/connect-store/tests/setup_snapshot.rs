@@ -61,8 +61,10 @@ fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation()
         .apply_schema_fixture_for_test(SchemaStep::RestoreSnapshotPairing)
         .unwrap();
     assert_eq!(Store::inspect_snapshot(&path).unwrap(), saved);
+    // A manifest is journaled by the owner, so its drift is a real command.
+    let drift = Descriptor::one_way("snapshot-drift");
     store
-        .apply_schema_fixture_for_test(SchemaStep::ChangeSnapshotManifest)
+        .register_connector_manifest(drift, &Manifest::messaging(drift))
         .unwrap();
     assert_ne!(Store::inspect_snapshot(&path).unwrap().digest, saved.digest);
     assert_eq!(
