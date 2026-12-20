@@ -399,7 +399,7 @@ mod tests {
         inbox.end(ErrorKind::Authentication);
         let error = inbox.check().unwrap_err();
         assert_eq!(error.kind, ErrorKind::Authentication);
-        assert_eq!(error.certainty, Certainty::ReadOnly);
+        assert_eq!(error.certainty, Certainty::Refused);
     }
     #[test]
     fn pending_hint_requires_exact_owner_and_acknowledgement() {
