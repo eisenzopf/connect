@@ -76,6 +76,16 @@ pub(in crate::session_runtime::membership_journal) struct Children {
     generation: u64,
 }
 
+#[cfg(test)]
+impl Children {
+    /// The next child this parked close still has to join.
+    pub(super) fn next_for_test(&self) -> (Ticket, Child, Request) {
+        let previous = self.ticket.plan().children.len() - self.requests.len();
+        let (child, request, _) = self.requests[self.releases.len() - previous].clone();
+        (self.ticket.clone(), child, request)
+    }
+}
+
 impl Children {
     // A live cut can prove that this owner never issued the next child.
     // Across restart only the authenticated attempt journal can do so.

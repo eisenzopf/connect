@@ -355,6 +355,76 @@ async fn align004_resumed_child_in_a_new_or_missing_slot_stays_parked() {
     assert_eq!(room.adapter.released(), 1, "never dispatched again");
 }
 
+/// Scenario 1, committed child. The close is parked on an issued child
+/// whose own end then commits. Whether its slot is still there, gone or
+/// taken by a later incarnation, the close joins that release from the
+/// journal and finishes once, without dispatching the end again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn align004_committed_child_joins_from_the_journal_in_any_slot() {
+    for (name, fault) in [
+        ("same", ResolveFault::Keep),
+        ("missing", ResolveFault::Evict),
+        ("moved", ResolveFault::Rematerialize),
+    ] {
+        let room = Room::open(&format!("committed-{name}.sqlite")).await;
+        let writer = room.writer();
+        writer.journal.fault_fail_next_commit(is_child_settlement);
+        assert!(writer.close_explicit(room.close()).await.is_err());
+        assert_eq!(room.rows().await.len(), 4, "{name}: issued, not settled");
+        // The child's own end commits while the close stays parked.
+        let (ticket, child, request) = {
+            let closes = writer.host.closes.read().unwrap();
+            closes[room.dir.conversation.as_str()]
+                .parked_child_for_test()
+                .expect("the issued child is parked")
+        };
+        let cut = room.close();
+        let proof = Admission {
+            actor: cut.actor.clone(),
+            directory: cut.directory.clone(),
+            closing: Some(ticket),
+            record_retention: Some(cut.retention.clone()),
+            session_k: child.generation.try_into().unwrap(),
+            occurred_ms: chrono::Utc::now().timestamp_millis(),
+            deadline: cut.deadline,
+            initial: false,
+            original_request: None,
+            gateway_digest: None,
+            pending: None,
+            codec: None,
+        };
+        let host = writer.host.clone();
+        let Ok(Outcome::Applied { seq, .. }) = writer
+            .execute_ordered(
+                proof,
+                request,
+                || true,
+                move |slot, decision, _| host.dispatch(slot, decision),
+            )
+            .await
+        else {
+            panic!("{name}: the child's own end commits")
+        };
+        let settled = room.rows().await;
+        assert_eq!((settlements(&settled), finals(&settled)), (1, 0), "{name}");
+        assert_eq!(settled.last().unwrap().seq, seq, "{name}");
+        let seen = fault_at(&room, 0, fault);
+        assert!(
+            matches!(
+                writer.close_explicit(room.close()).await,
+                Ok(Close::Closed { .. })
+            ),
+            "{name}"
+        );
+        assert!(seen.load(Ordering::SeqCst) > 0, "{name}: the fault ran");
+        let closed = room.rows().await;
+        assert_eq!(&closed[..settled.len()], &settled[..], "{name}");
+        assert_eq!(verified_close_entries(writer, &closed).len(), 4, "{name}");
+        assert_eq!((settlements(&closed), finals(&closed)), (1, 1), "{name}");
+        assert_eq!(room.adapter.released(), 1, "{name}: no re-dispatch");
+    }
+}
+
 /// Scenario 2. One commit of the child's Settlement fails with a proven
 /// rollback: the close parks the issued child, and the retry commits only
 /// the Settlement and the Final, without dispatching the end again.

@@ -15,6 +15,19 @@ pub(in crate::session_runtime::membership_journal) struct Record {
     pub finalize: Option<Resume>,
 }
 
+#[cfg(test)]
+impl Record {
+    /// The issued child this parked close still has to join, if any.
+    pub(in crate::session_runtime::membership_journal) fn parked_child_for_test(
+        &self,
+    ) -> Option<(Ticket, Child, Request)> {
+        match &self.finalize {
+            Some(Resume::Child(work)) => Some(work.next_for_test()),
+            _ => None,
+        }
+    }
+}
+
 pub(in crate::session_runtime::membership_journal) enum Resume {
     Joined(Ticket, Fact, Arc<Mutex<Conversation>>),
     Child(Box<driver::Children>),
