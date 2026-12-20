@@ -4142,6 +4142,12 @@
       "path": "patches/rvoip/connect-native-executor-join-ownership.patch",
       "sha256": "f6c570ea099198a77ade1b132720e0ceb66f75799d3ce8090f54969c534efa3e",
       "source": "Keep a native media executor owned while its blocking join is queued. A stopping scheduler drops the queued closure in async code, where dropping a bare runtime panics."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-vetoed-audience-cut.patch",
+      "sha256": "1cb1d8965fe4567586e68f918866dcfb37b16ac486a779a311127f3db8ba66fb",
+      "source": "Test that a cut vetoed between its reservation and its decision records a release signal. The step between them is compiled for unit tests only."
     }
   ]
 }
