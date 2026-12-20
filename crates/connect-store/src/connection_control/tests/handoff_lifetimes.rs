@@ -1,5 +1,6 @@
 //! Current packet authority after captured handoff, independent of old work.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{
     OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
 };
@@ -100,7 +101,7 @@ fn handoff_lifetime_current_permissions_do_not_retire_a_healthy_retained_peer() 
                     serde_json::to_string(&scope.recipients).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
         assert!(f.store.try_native_media_read(&sources[1], None).is_ok());
         let receive = f
             .store
@@ -168,7 +169,7 @@ fn handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenan
                     serde_json::to_string(&scope.operations).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
     }
     let sources = vec![
         public[0].clone(),
@@ -207,7 +208,7 @@ fn handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenan
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [&f.pids[0]],
         )
-        .unwrap();
+        .changed();
     for (to, from) in [(1, 2), (2, 1)] {
         assert!(f
             .store

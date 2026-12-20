@@ -15,41 +15,7 @@ pub(super) fn ready_request(
     actor: usize,
     request: crate::PeerAuthorityRequest,
 ) -> Arc<NativeMediaOrigin> {
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    drop(proof);
-    let writer = f.controlled_conversation_writer(actor);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),crate::now(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-        [lease.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    tx.commit().unwrap();
-    origin
+    f.retained_offer(actor, &request)
 }
 pub(super) fn fixture() -> (
     Fixture,
@@ -59,19 +25,51 @@ pub(super) fn fixture() -> (
 ) {
     fixture_for_handoff(false)
 }
-pub(super) fn fixture_for_handoff(observe: bool) -> (
+pub(super) fn fixture_for_handoff(
+    observe: bool,
+) -> (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
     TransitionCommand,
     NativeConsultationOrigin,
 ) {
-    let mut f = Fixture::new();
+    fixture_on(Fixture::new(), observe)
+}
+/// The consulted person's kind is fixed when the identity is created.
+pub(super) fn fixture_with_consultant(
+    kind: IdentityKind,
+    observe: bool,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    let f = Fixture::with_identity_kinds(
+        vec!["audio".into(), "video".into()],
+        [IdentityKind::Ai, kind, IdentityKind::System],
+    );
+    fixture_on(f, observe)
+}
+fn fixture_on(
+    mut f: Fixture,
+    observe: bool,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
     for index in 0..3 {
         let identity = f.store.revalidate(&f.keys[index]).unwrap().identity_id;
         let mut scope = Scope::collaboration(vec!["*".into()]);
         scope.operations.push("stream.subscribe".into());
-        if observe && index == 0 { scope.operations.push("session.observation".into()); }
-        if observe && index == 2 { scope.operations.push("session.handoff".into()); }
+        if observe && index == 0 {
+            scope.operations.push("session.observation".into());
+        }
+        if observe && index == 2 {
+            scope.operations.push("session.handoff".into());
+        }
         if index == 0 {
             scope
                 .operations
@@ -207,12 +205,7 @@ fn native_consultation_planning_refuses_incomplete_wrong_duplicate_and_changed_n
             .try_native_consultation_read(&origin, &sources[remote], &private)
             .is_err());
     }
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET generation=generation+1 WHERE id=?1",
-            [sources[2].connection_id()],
-        )
-        .unwrap();
+    f.retire_offer(&sources[2]);
     assert!(f
         .store
         .try_native_consultation_read(

@@ -1,5 +1,6 @@
 //! Controlled captured Core facts qualify Store projection only, never live IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{NativeHandoffApplied, NativeHandoffOrigin, NativeMediaOrigin};
 use connect_protocol::transitions::{
     EffectState, OperationAction, OperationState, OutgoingDisposition, RoleScope,
@@ -131,8 +132,8 @@ fn handoff_captured_projection_commits_scope_and_disposition_once_without_changi
                 .unwrap();
             {
                 let c = f.change_fixture();
-                c.execute("UPDATE session_participants SET role=CASE WHEN participant_id=?1 THEN 'agent' ELSE 'observer' END WHERE session_id='session' AND participant_id IN (?1,?2)",params![f.pids[0],f.pids[2]]).unwrap();
-                c.execute("UPDATE participants SET role=CASE WHEN participant_id=?1 THEN 'agent' ELSE 'observer' END WHERE participant_id IN (?1,?2)",params![f.pids[0],f.pids[2]]).unwrap();
+                c.execute("UPDATE session_participants SET role=CASE WHEN participant_id=?1 THEN 'agent' ELSE 'observer' END WHERE session_id='session' AND participant_id IN (?1,?2)",params![f.pids[0],f.pids[2]]).changed();
+                c.execute("UPDATE participants SET role=CASE WHEN participant_id=?1 THEN 'agent' ELSE 'observer' END WHERE participant_id IN (?1,?2)",params![f.pids[0],f.pids[2]]).changed();
             }
             if scope == RoleScope::Conversation {
                 origin = change_scope(&f, &origin, scope);
@@ -303,23 +304,23 @@ fn handoff_captured_leave_projects_after_exact_native_source_retirement_without_
                     "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
                     [original.connection_id()],
                 )
-                .unwrap();
+                .changed();
             }
-            c.execute("UPDATE connections SET state='retired',generation=generation+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1", [original.connection_id()]).unwrap();
+            c.execute("UPDATE connections SET state='retired',generation=generation+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1", [original.connection_id()]).changed();
             match change {
                 "later-generation" => {
                     c.execute(
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [original.connection_id()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "other-runtime" => {
                     c.execute(
                         "UPDATE connections SET observed_runtime_id='other-runtime' WHERE id=?1",
                         [original.connection_id()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "bindings-immutable" => {
                     for sql in [
@@ -380,35 +381,35 @@ fn handoff_captured_projection_never_overwrites_newer_topology_conversation_or_m
             let c = f.change_fixture();
             match change {
                 "session" => {
-                    c.execute("UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",[]).unwrap();
+                    c.execute("UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",[]).changed();
                 }
                 "conversation" => {
                     c.execute(
                         "UPDATE conversations SET revision=revision+1 WHERE id=?1",
                         [&f.cid],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "member" => {
                     c.execute(
                         "UPDATE participants SET active=0 WHERE participant_id=?1",
                         [&f.pids[2]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "generation" => {
                     c.execute(
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [sources[2].connection_id()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "physical-loss" => {
                     c.execute(
                         "UPDATE connections SET state='failed' WHERE id=?1",
                         [sources[2].connection_id()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 _ => unreachable!(),
             }

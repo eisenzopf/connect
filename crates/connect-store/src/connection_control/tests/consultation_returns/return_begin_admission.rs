@@ -1,5 +1,6 @@
 //! One exact prepared return survives only definite pre-effect admission misses.
 use super::*;
+use crate::changed_rows::Changed as _;
 #[test]
 fn native_return_prebegin_reader_drain_retains_same_reservation_and_first_read_cutoff() {
     let (f, command, key, _parent, sources) = fixture_full();
@@ -204,7 +205,7 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
             if withdraw {
                 let sql = f.store.connection_with_authority(&writer).unwrap();
                 sql.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-                    .unwrap();
+                    .changed();
                 drop(sql);
                 drop(writer);
                 (observed, None, worker.join().unwrap())

@@ -34,21 +34,14 @@ fn legacy_origins_never_offer_role_hints_or_keep_current_grants_between_invocati
             .code,
         "authority-busy"
     );
-    f.store
-        .connection_with_authority(&write)
-        .unwrap()
-        .execute(
-            "UPDATE connections SET state='retired' WHERE id=?1",
-            [origin.connection_id()],
-        )
-        .unwrap();
+    drop(write);
+    f.retire_offer(&origin);
     assert!(f
         .store
         .try_native_session_role_hint(&origin)
         .unwrap()
         .is_none());
     assert!(f.store.try_native_connection_current(&origin).is_err());
-    drop(write);
     assert!(f.store.try_native_media_read(&origin, None).is_err());
 }
 

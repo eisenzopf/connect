@@ -1,5 +1,6 @@
 //! Store epoch proof only; actual Core cut/decoded IO are separate server proofs.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{EstablishedRtpFootprint, EstablishedRtpFormat, NativeEstablishedRouteRequest};
 
 fn request(
@@ -139,7 +140,7 @@ fn installed_handoff_routes_outlive_command_reader_and_matching_writer_without_r
         "UPDATE conversations SET metadata_json='{}' WHERE id=?1",
         [&f.cid],
     )
-    .unwrap();
+    .changed();
     while crate::now() <= cutoff {
         for route in &routes {
             assert!(route.admit().is_ok() && route.packet_epoch().current());
@@ -162,11 +163,11 @@ fn installed_handoff_routes_outlive_command_reader_and_matching_writer_without_r
     // removing the endpoint's connection/handoff/subscription rights.
     {
         let c = f.change_fixture();
-        c.execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','unused.probe') WHERE id=?1",[&f.keys[2]]).unwrap();
+        c.execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','unused.probe') WHERE id=?1",[&f.keys[2]]).changed();
     }
     {
         let c = f.change_fixture();
-        c.execute("UPDATE credentials SET operations=(SELECT json_group_array(value) FROM json_each(credentials.operations) WHERE value!='unused.probe') WHERE id=?1",[&f.keys[2]]).unwrap();
+        c.execute("UPDATE credentials SET operations=(SELECT json_group_array(value) FROM json_each(credentials.operations) WHERE value!='unused.probe') WHERE id=?1",[&f.keys[2]]).changed();
     }
     for route in &routes {
         assert!(
@@ -355,18 +356,25 @@ fn settled_handoff_adopts_only_its_applied_same_device_credential() {
     store
         .begin_native_credential_refresh(&attempt, &plan, &proof)
         .unwrap();
-    assert!(store.try_native_media_read(recipient, Some(refreshed)).is_err());
+    assert!(store
+        .try_native_media_read(recipient, Some(refreshed))
+        .is_err());
     let applied = attempt
         .applied(BTreeMap::from([(
             original.offer_record_id().to_owned(),
             target.expected_credential_revision() + 1,
         )]))
         .unwrap();
-    store.record_native_credential_refresh_applied(&applied).unwrap();
+    store
+        .record_native_credential_refresh_applied(&applied)
+        .unwrap();
     drop(proof);
 
     assert!(!old.packet_epoch().current());
-    assert_eq!(refreshed.runtime_connection_id(), original.runtime_connection_id());
+    assert_eq!(
+        refreshed.runtime_connection_id(),
+        original.runtime_connection_id()
+    );
     assert_eq!(refreshed.generation(), original.generation());
     let installed = store
         .try_install_native_selected_rtp(
@@ -591,11 +599,7 @@ fn pilot_handoff_projection_denies_unselected_senders_formats_and_foreign_origin
     let foreign = begin(&other, other_lease);
     assert!(f
         .store
-        .stage_native_handoff_rtp_cut(
-            &foreign.admission(),
-            &cut,
-            vec![request(&sources, 1, None)]
-        )
+        .stage_native_handoff_rtp_cut(&foreign.admission(), &cut, vec![request(&sources, 1, None)])
         .is_err());
     // Use the real contraction used on the publication clock. Even though
     // the original writer is still held, an expired cut can never issue permits.

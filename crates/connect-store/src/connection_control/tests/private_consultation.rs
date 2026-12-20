@@ -1,5 +1,6 @@
 //! Controlled metadata custody. Physical quarantine is qualified by server tests.
 use super::*;
+use crate::changed_rows::Changed as _;
 fn candidate(f: &Fixture, origin: &crate::NativeConsultationOrigin) -> PrepareRequest {
     let mut request = f.request(2, "private-candidate");
     request.intent.offer["private_consultation"] =
@@ -122,7 +123,7 @@ fn private_native_leg_refuses_changed_parent_authority_and_cannot_convert_an_exi
         .unwrap();
     f.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
+        .changed();
     assert!(f.apply(2, request.clone()).is_err());
     assert!(f
         .store
@@ -210,7 +211,7 @@ fn private_native_leg_has_one_reserved_candidate_and_fences_changed_endpoint_rev
             "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
             [&request.endpoint_id],
         )
-        .unwrap();
+        .changed();
     assert!(f
         .store
         .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
@@ -264,7 +265,7 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![f.keys[0], expiry],
         )
-        .unwrap();
+        .changed();
     let signed = crate::PeerAuthorityRequest {
         credentials: vec![f.keys[2].clone()],
         device: crate::PeerDeviceClaim {
@@ -303,7 +304,7 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![f.keys[0], narrowed],
         )
-        .unwrap();
+        .changed();
     let read = f.store.try_native_media_read(&candidate, None).unwrap();
     assert_eq!(read.expires_at(), narrowed);
     assert!(read.current());

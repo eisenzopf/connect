@@ -1,5 +1,6 @@
 //! Controlled current-policy/media fencing, not decoded readiness or Core IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, NativeHandoffOrigin, NativeMediaOrigin};
 use connect_protocol::transitions::{
     OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
@@ -192,7 +193,7 @@ fn handoff_read_rechecks_bilateral_ceilings_and_each_intended_receiver_permissio
                     "UPDATE credentials SET recipients='[]' WHERE id=?1",
                     [&f.keys[actor]],
                 )
-                .unwrap();
+                .changed();
             } else {
                 let mut scope = f.store.revalidate(&f.keys[actor]).unwrap().scope;
                 let removed = if restriction == "observe" {
@@ -209,7 +210,7 @@ fn handoff_read_rechecks_bilateral_ceilings_and_each_intended_receiver_permissio
                         serde_json::to_string(&scope.operations).unwrap()
                     ],
                 )
-                .unwrap();
+                .changed();
             }
             assert!(
                 selection.read(&f.store).is_err(),
@@ -236,25 +237,25 @@ fn handoff_read_rechecks_current_member_device_endpoint_and_physical_key_lifetim
                     "UPDATE participants SET active=0 WHERE participant_id=?1",
                     [&f.pids[2]],
                 )
-                .unwrap();
+                .changed();
             }
             "device" => {
                 c.execute("UPDATE devices SET revoked=1 WHERE id='device-2'", [])
-                    .unwrap();
+                    .changed();
             }
             "endpoint" => {
                 c.execute(
                     "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
                     [&f.endpoints[2]],
                 )
-                .unwrap();
+                .changed();
             }
             "key" => {
                 c.execute(
                     "UPDATE peer_signing_keys SET revoked=1 WHERE key_id='native-key-2'",
                     [],
                 )
-                .unwrap();
+                .changed();
             }
             _ => unreachable!(),
         }
@@ -274,7 +275,7 @@ pub(super) fn add_policy(f: &Fixture, actor: usize) {
                 serde_json::to_string(&scope.operations).unwrap()
             ],
         )
-        .unwrap();
+        .changed();
 }
 #[test]
 fn handoff_read_applies_the_outgoing_disposition_to_every_current_source_connection() {
@@ -322,7 +323,7 @@ fn handoff_read_applies_the_outgoing_disposition_to_every_current_source_connect
                 "UPDATE connections SET generation=generation+1 WHERE id=?1",
                 [additional.connection_id()],
             )
-            .unwrap();
+            .changed();
         assert!(selection.read(&f.store).is_err());
     }
 }
@@ -422,13 +423,13 @@ fn handoff_read_requires_its_own_private_reference_and_preserves_private_ai_hist
         add_policy(&f, 0);
         add_policy(&f, 2);
         if private_ai {
-            f.change_fixture().execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).unwrap();
+            f.change_fixture().execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).changed();
             f.change_fixture()
                 .execute(
                     "UPDATE participants SET kind='ai' WHERE participant_id=?1",
                     [&f.pids[2]],
                 )
-                .unwrap();
+                .changed();
         }
         let selected = vec![public[0].clone(), public[1].clone(), candidate.clone()];
         let mut command = command(&f, &selected, OutgoingDisposition::Observe, 4);
@@ -493,13 +494,13 @@ fn handoff_private_reference_can_select_a_separate_public_target_in_the_original
         .unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
-    f.change_fixture().execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).unwrap();
+    f.change_fixture().execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).changed();
     f.change_fixture()
         .execute(
             "UPDATE participants SET kind='ai' WHERE participant_id=?1",
             [&f.pids[2]],
         )
-        .unwrap();
+        .changed();
     let mut command = command(&f, &public, OutgoingDisposition::Observe, 4);
     command
         .payload_extensions
@@ -551,7 +552,7 @@ fn handoff_read_refuses_incomplete_duplicate_stale_and_foreign_scene_bindings() 
             "UPDATE connections SET generation=generation+1 WHERE id=?1",
             [sources[2].connection_id()],
         )
-        .unwrap();
+        .changed();
     assert!(f.store.try_native_handoff_read(&origin, &sources).is_err());
 }
 #[test]
@@ -574,9 +575,15 @@ fn handoff_read_has_no_authority_without_an_owned_interval_and_rechecks_contenti
 
 #[test]
 fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
-    let (f, public, candidate, private, _, receipt) = consultation_audiences::established_owner_fixture();
-    f.store.record_native_consultation_decoded(&receipt).unwrap();
-    f.store.complete_native_consultation(&receipt).unwrap().unwrap();
+    let (f, public, candidate, private, _, receipt) =
+        consultation_audiences::established_owner_fixture();
+    f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    f.store
+        .complete_native_consultation(&receipt)
+        .unwrap()
+        .unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
     // The generic consultation fixture also has another unselected public
@@ -584,26 +591,52 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
     {
         let writer = f.controlled_conversation_writer(2);
         let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [public[2].connection_id()]).unwrap();
+        c.execute(
+            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
+            [public[2].connection_id()],
+        )
+        .changed();
     }
     let sources = vec![public[0].clone(), public[1].clone(), candidate];
     let mut command = command(&f, &sources, OutgoingDisposition::Observe, 4);
-    command.payload_extensions.insert("consultation_record_id".into(), json!(private.record_id()));
-    f.store.install_native_session_owner("session", private.record_id(), sources[0].connection_id(),
-        sources[2].connection_id(), sources[1].connection_id(), &sources).unwrap();
+    command
+        .payload_extensions
+        .insert("consultation_record_id".into(), json!(private.record_id()));
+    f.store
+        .install_native_session_owner(
+            "session",
+            private.record_id(),
+            sources[0].connection_id(),
+            sources[2].connection_id(),
+            sources[1].connection_id(),
+            &sources,
+        )
+        .unwrap();
     let owner = f.store.native_session_owner("session").unwrap();
     let signer = f.store.revalidate(&f.keys[0]).unwrap();
     let valid = command.clone().with_expiry(crate::now() + 30);
     assert!(owner.admit_sources(&signer, &valid).is_ok());
     let mut stale = valid.clone();
     stale.expected_revision += 1;
-    assert_eq!(owner.admit_sources(&signer, &stale).err().unwrap().code, "conflict");
+    assert_eq!(
+        owner.admit_sources(&signer, &stale).err().unwrap().code,
+        "conflict"
+    );
     let foreign = f.store.revalidate(&f.keys[2]).unwrap();
-    assert_eq!(owner.admit_sources(&foreign, &valid).err().unwrap().code, "forbidden");
+    assert_eq!(
+        owner.admit_sources(&foreign, &valid).err().unwrap().code,
+        "forbidden"
+    );
     let mut wrong_source = valid.clone();
     wrong_source.connection_id = Some(sources[1].connection_id().to_owned());
-    assert_eq!(owner.admit_sources(&signer, &wrong_source).err().unwrap().code, "forbidden");
+    assert_eq!(
+        owner
+            .admit_sources(&signer, &wrong_source)
+            .err()
+            .unwrap()
+            .code,
+        "forbidden"
+    );
 
     consultation_audiences::admit_owned_handoff(&f, &command);
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
@@ -649,8 +682,13 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
     );
     let plan = handoff_custody::plan(&f, &sources, &origin, OutgoingDisposition::Observe);
     let reserve = || {
-        let view = owner.planning_read(&f.store, &origin, &sources, &wait).unwrap();
-        f.store.prepare_owned_native_handoff(view, plan.clone(), &owner).unwrap().unwrap()
+        let view = owner
+            .planning_read(&f.store, &origin, &sources, &wait)
+            .unwrap();
+        f.store
+            .prepare_owned_native_handoff(view, plan.clone(), &owner)
+            .unwrap()
+            .unwrap()
     };
     let first = reserve();
     let same = reserve();
@@ -667,11 +705,10 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
             },
         )
         .unwrap();
-    assert!(
-        f.store
-            .try_begin_prepared_native_handoff(&first, first.expires_at(), &wait, no_cut)
-            .is_err()
-    );
+    assert!(f
+        .store
+        .try_begin_prepared_native_handoff(&first, first.expires_at(), &wait, no_cut)
+        .is_err());
     assert!(!same.session_owner_reservation().unwrap().current());
     assert!(
         f.store
@@ -716,7 +753,7 @@ fn native_session_owner_enrollment_preserves_an_already_accepted_sql_original() 
             "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
             [public[2].connection_id()],
         )
-        .unwrap();
+        .changed();
     }
     let sources = vec![public[0].clone(), public[1].clone(), candidate];
     let mut command = command(&f, &sources, OutgoingDisposition::Observe, 4);
@@ -737,24 +774,25 @@ fn native_session_owner_enrollment_preserves_an_already_accepted_sql_original() 
             &sources,
         )
         .unwrap();
-    assert!(
-        f.store
-            .native_session_owner_for_command(&f.keys[0], &command)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        f.store
-            .native_handoff_origin(&f.keys[0], command.clone())
-            .is_ok()
-    );
-    f.store.execute_operation_action(
-        &f.keys[0],
-        connect_protocol::transitions::OperationAction::Cancel {
-            operation_id: "release-earlier-sql-original".into(),
-            target_operation_id: command.operation_id.clone(), reason: None,
-        },
-    ).unwrap();
+    assert!(f
+        .store
+        .native_session_owner_for_command(&f.keys[0], &command)
+        .unwrap()
+        .is_none());
+    assert!(f
+        .store
+        .native_handoff_origin(&f.keys[0], command.clone())
+        .is_ok());
+    f.store
+        .execute_operation_action(
+            &f.keys[0],
+            connect_protocol::transitions::OperationAction::Cancel {
+                operation_id: "release-earlier-sql-original".into(),
+                target_operation_id: command.operation_id.clone(),
+                reason: None,
+            },
+        )
+        .unwrap();
     assert!(f.store.native_session_owner("session").unwrap().eligible());
     // A later unsigned original in exactly the enrolled scope also stays on
     // the SQLite planner. An API retry does not add a signed peer admission.
@@ -763,12 +801,11 @@ fn native_session_owner_enrollment_preserves_an_already_accepted_sql_original() 
     f.store
         .admit_transition_command(&f.keys[0], unsigned.clone())
         .unwrap();
-    assert!(
-        f.store
-            .native_session_owner_for_command(&f.keys[0], &unsigned)
-            .unwrap()
-            .is_none()
-    );
+    assert!(f
+        .store
+        .native_session_owner_for_command(&f.keys[0], &unsigned)
+        .unwrap()
+        .is_none());
     assert!(f.store.native_handoff_origin(&f.keys[0], unsigned).is_ok());
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
     assert_eq!(

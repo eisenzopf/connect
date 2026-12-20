@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 
 /// A completed handoff supplies only its exact speaking and retained Connections.
 /// Keep those physical generations across the next consultation; enroll one new
@@ -108,18 +109,18 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
                     serde_json::to_string(&scope.operations).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
     }
     let _ = f.native_request_for(3, 600, "successor-device-enrollment");
     let writer = f.controlled_conversation_writer(3);
     {
         let db = f.store.connection_with_authority(&writer).unwrap();
-        db.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)", [&f.pids[3]]).unwrap();
+        db.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)", [&f.pids[3]]).changed();
         db.execute(
             "UPDATE participants SET kind='human' WHERE participant_id=?1",
             [&f.pids[3]],
         )
-        .unwrap();
+        .changed();
     }
     drop(writer);
     let (a, b, r) = (&legs[0], &legs[1], &legs[2]);
@@ -161,7 +162,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
             "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
             [a.connection_id()],
         )
-        .unwrap();
+        .changed();
     drop(writer);
     let revision = runtime_session_on(&f.store.connection().unwrap(), "session")
         .session
@@ -186,7 +187,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         .store
         .native_consultation_origin(&f.keys[2], next.clone())
         .unwrap();
-    let d = candidate_for_actor(&f, &origin, true, "successor-consultant", 3);
+    let d = candidate_for_actor(&f, &origin, "successor-consultant", 3);
     let read = f
         .store
         .try_native_consultation_read(&origin, r, &[b.clone(), d.clone()])
@@ -457,7 +458,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [a.participant_id()],
         )
-        .unwrap();
+        .changed();
         drop(db);
         drop(writer);
         assert!(
@@ -474,7 +475,7 @@ fn successive(challenge: Challenge) -> Option<RestartCase> {
         let held = f.controlled_conversation_writer(2);
         f.store.connection_with_authority(&held).unwrap().execute(
             "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1 AND generation=?2",
-            params![b.connection_id(),b.generation()]).unwrap();
+            params![b.connection_id(),b.generation()]).changed();
         drop(held);
         assert!(f.store.try_native_connection_current(b).is_err());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(1);

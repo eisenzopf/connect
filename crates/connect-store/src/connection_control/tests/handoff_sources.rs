@@ -1,5 +1,6 @@
 //! Controlled source custody only: no handoff engine/media execution occurs here.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{
     OperationAction, OperationState, OutgoingDisposition, RoleScope, TransitionCommand,
     TransitionIntent,
@@ -207,7 +208,10 @@ fn handoff_preflight_refusal_cannot_settle_prepared_or_uncertain_native_io() {
         }
         let before = f.count("journal");
         for reason in ["forbidden", "preflight-timeout"] {
-            assert!(!f.store.fail_native_handoff_preflight(&f.keys[0], command.clone(), reason).unwrap());
+            assert!(!f
+                .store
+                .fail_native_handoff_preflight(&f.keys[0], command.clone(), reason)
+                .unwrap());
         }
         let record = f
             .store
@@ -339,7 +343,7 @@ fn handoff_source_replay_rechecks_generation_membership_cancellation_and_worker_
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [sources[2].connection_id()],
                     )
-                    .unwrap();
+                    .changed();
             }
             "membership" => {
                 f.change_fixture()
@@ -347,7 +351,7 @@ fn handoff_source_replay_rechecks_generation_membership_cancellation_and_worker_
                         "UPDATE participants SET active=0 WHERE participant_id=?1",
                         [&f.pids[2]],
                     )
-                    .unwrap();
+                    .changed();
             }
             "cancel" => {
                 f.store
@@ -453,6 +457,6 @@ fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execu
             "UPDATE connections SET generation=generation+1 WHERE id=?1",
             [sources[2].connection_id()],
         )
-        .unwrap();
+        .changed();
     assert!(f.store.native_handoff_context(&origin).is_err());
 }

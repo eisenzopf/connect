@@ -90,7 +90,7 @@ fn signed_native_cancellation_owns_write_before_changing_original_packet_eligibi
         .connection()
         .unwrap()
         .query_row(
-            "SELECT cancel_requested FROM operations WHERE owner_id=?1 AND operation_id=?2",
+            "SELECT cancel_requested FROM current_native_operations WHERE owner_id=?1 AND operation_id=?2",
             rusqlite::params![identity, target],
             |row| row.get(0),
         )

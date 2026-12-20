@@ -1,7 +1,7 @@
 //! Store custody only; actual signed quarantine is qualified by native tests.
 use super::*;
 use crate::{PeerAuthorityRequest, PeerCommand};
-fn grant(f: &mut Fixture, index: usize) {
+pub(super) fn grant(f: &mut Fixture, index: usize) {
     let identity = f.store.revalidate(&f.keys[index]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
@@ -13,7 +13,7 @@ fn grant(f: &mut Fixture, index: usize) {
         .unwrap()
         .id;
 }
-fn request(f: &Fixture, index: usize) -> PeerAuthorityRequest {
+pub(super) fn request(f: &Fixture, index: usize) -> PeerAuthorityRequest {
     let mut r = f.native_request_for(index, 300, &format!("handoff-prepared-{index}"));
     let PeerCommand::NativeConnectionOffer(intent) = &mut r.command else {
         panic!()
@@ -56,7 +56,7 @@ fn handoff_preparation_uses_its_own_immutable_signed_offer_and_no_caller_operati
     let c = f.store.connection().unwrap();
     let resources: String = c
         .query_row(
-            "SELECT resources_json FROM native_offer_operations WHERE operation_record_id=?1",
+            "SELECT resources_json FROM current_native_admissions WHERE operation_record_id=?1",
             [first.record_id],
             |r| r.get(0),
         )
@@ -141,25 +141,7 @@ fn handoff_preparation_denies_all_peer_routes_and_loses_own_media_when_its_grant
         .try_native_media_read(&other, Some(&prepared))
         .is_err());
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
-    let _writer = f
-        .store
-        .acquire_authority(
-            &[
-                crate::AuthorityScope::identity(&actor.identity_id, crate::AuthorityMode::Write)
-                    .unwrap(),
-            ],
-            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-        )
-        .unwrap();
-    f.store
-        .connection_with_authority(&_writer)
-        .unwrap()
-        .execute(
-            "UPDATE credentials SET operations='[\"connection.offer\"]' WHERE id=?1",
-            [&f.keys[0]],
-        )
-        .unwrap();
-    drop(_writer);
+    f.set_operations(&f.keys[0], &["connection.offer".into()]);
     assert!(f.store.try_native_media_read(&prepared, None).is_err());
     assert!(f.store.try_native_media_read(&other, None).is_ok());
 }

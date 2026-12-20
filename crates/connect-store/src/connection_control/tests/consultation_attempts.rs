@@ -1,4 +1,5 @@
 //! Controlled native plans/observations exercise custody; no Core media is run.
+use crate::changed_rows::Changed as _;
 fn fixture() -> (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
@@ -8,29 +9,7 @@ fn fixture() -> (
     let (f, mut sources, command, origin) = super::consultation_reads::fixture();
     // Current custody requires a freshly registered, muted private physical leg.
     // Retire the controlled old public slot instead of adopting it as private.
-    {
-        // Ordinary controlled setup; sources are metadata only. Acquire the
-        // real original actor/CID writer before changing the old slot, and pin
-        // that exact proof to SQL. No consultation/packet reader is held here.
-        let writer = f.controlled_conversation_writer(2);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        assert_eq!(
-            c.execute(
-                "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-                [sources[2].connection_id()],
-            )
-            .unwrap(),
-            1
-        );
-        assert_eq!(
-            c.execute(
-                "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-                [sources[2].connection_id()],
-            )
-            .unwrap(),
-            1
-        );
-    }
+    f.retire_offer(&sources[2]);
     sources[2] = super::consultation_audiences::candidate(&f, &origin);
     (f, sources, command, origin)
 }
@@ -153,7 +132,7 @@ fn stopped_native_preparation_releases_only_primary_floor_and_never_authorizes_a
         .unwrap()
         .is_some()
     );
-    let facts:(bool,u64)=c.query_row("SELECT n.started,e.attempt FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let facts:(bool,u64)=c.query_row("SELECT n.started,e.attempt FROM issued_native_consultations n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(facts, (false, 0));
     drop(c);
     assert!(
@@ -211,9 +190,7 @@ fn unstarted_settlement_keeps_no_execution_grant_and_refuses_another_store() {
         .settle_native_consultation_preparation(&proof)
         .is_err());
     // The execution credential is independent of every physical media key.
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [key])
-        .unwrap();
+    f.revoke_key(&key);
     assert!(f.store.native_consultation_attempt_read(&lease).is_err());
     assert!(f
         .store
@@ -231,7 +208,7 @@ fn unstarted_settlement_rolls_back_recording_failure_and_retries_only_metadata()
     let (f, sources, _, origin) = fixture();
     let lease = prepare(&f, &sources, &origin);
     let proof = lease.preparation();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER refuse_stopped_preparation BEFORE UPDATE OF state ON operations WHEN NEW.state='failed' BEGIN SELECT RAISE(ABORT,'controlled recording outage'); END;").unwrap();
+    f.fail_native_facts();
     assert!(f
         .store
         .settle_native_consultation_preparation(&proof)
@@ -246,11 +223,7 @@ fn unstarted_settlement_rolls_back_recording_failure_and_retries_only_metadata()
             .target()
             .publication_suspended
     );
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER refuse_stopped_preparation;")
-        .unwrap();
+    f.restore_native_facts();
     assert!(f
         .store
         .settle_native_consultation_preparation(&proof)
@@ -486,7 +459,7 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
     );
     assert_eq!(
         c.query_row(
-            "SELECT COUNT(*) FROM connections WHERE state='ready'",
+            "SELECT COUNT(*) FROM current_native_connections WHERE state='ready'",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -655,7 +628,7 @@ fn native_consultation_scene_fences_outside_routes_without_issuing_private_recei
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
+            "SELECT json_extract(readiness_json,'$.stream_revision') FROM current_native_connections WHERE id=?1",
             [outside.connection_id()],
             |r| r.get::<_, u64>(0)
         )
@@ -664,7 +637,7 @@ fn native_consultation_scene_fences_outside_routes_without_issuing_private_recei
     );
     assert_eq!(
         c.query_row(
-            "SELECT COUNT(*) FROM connections WHERE state='ready'",
+            "SELECT COUNT(*) FROM current_native_connections WHERE state='ready'",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -689,7 +662,8 @@ fn native_consultation_cancel_before_begin_and_changed_receiver_revision_never_i
                 )
                 .unwrap();
         } else {
-            f.change_fixture().execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',3) WHERE id=?1",[sources[2].connection_id()]).unwrap();
+            // The receiver's physical slot moves to its next revision.
+            f.retire_offer(&sources[2]);
         }
         // State changes happen before final current admission. An active
         // read cannot be upgraded or used to write through its own fence.
@@ -709,7 +683,7 @@ fn native_consultation_cancel_before_begin_and_changed_receiver_revision_never_i
         let c = f.store.connection().unwrap();
         assert_eq!(
             c.query_row(
-                "SELECT started FROM native_consultation_attempts WHERE operation_record_id=?1",
+                "SELECT started FROM issued_native_consultations WHERE operation_record_id=?1",
                 [origin.record_id()],
                 |r| r.get::<_, u64>(0)
             )
@@ -793,7 +767,7 @@ fn native_consultation_historical_application_uses_original_epoch_and_never_revi
     assert_eq!(c.query_row("SELECT recipient_epoch FROM journal WHERE operation_record_id=?1 ORDER BY sequence DESC LIMIT 1",[origin.record_id()],|r|r.get::<_,u64>(0)).unwrap(),1);
     assert_eq!(
         c.query_row(
-            "SELECT state FROM connections WHERE id=?1",
+            "SELECT state FROM current_native_connections WHERE id=?1",
             [sources[0].connection_id()],
             |r| r.get::<_, String>(0)
         )
@@ -802,7 +776,7 @@ fn native_consultation_historical_application_uses_original_epoch_and_never_revi
     );
     assert_eq!(
         c.query_row(
-            "SELECT generation FROM connections WHERE id=?1",
+            "SELECT generation FROM current_native_connections WHERE id=?1",
             [sources[0].connection_id()],
             |r| r.get::<_, u64>(0)
         )

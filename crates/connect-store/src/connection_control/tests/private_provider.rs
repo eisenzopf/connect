@@ -1,6 +1,7 @@
 //! Controlled provider custody/content probes. These do not call Vapi or claim
 //! actual provider initialization or native audio behavior.
 use super::*;
+use crate::changed_rows::Changed as _;
 mod media_snapshot;
 use crate::{
     NativeConsultationOrigin, NativeMediaOrigin, PrivateProviderApplied, PrivateProviderContext,
@@ -17,7 +18,7 @@ type ProviderFixture = (
 );
 fn fixture() -> ProviderFixture {
     let (f, sources, candidate, origin, execution, native_receipt) =
-        consultation_audiences::established_fixture();
+        consultation_audiences::established_fixture_as(IdentityKind::Ai);
     let endpoint_id = ai_endpoint(&f, &candidate);
 
     (
@@ -34,16 +35,18 @@ fn ai_endpoint(f: &Fixture, candidate: &Arc<NativeMediaOrigin>) -> String {
     ai_endpoint_profile(f, candidate, true)
 }
 fn ai_endpoint_profile(f: &Fixture, candidate: &Arc<NativeMediaOrigin>, private: bool) -> String {
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM connections WHERE id=?1)",[candidate.connection_id()]).unwrap();
-        c.execute(
-            "UPDATE participants SET kind='ai' WHERE participant_id=?1",
-            [candidate.participant_id()],
-        )
-        .unwrap();
-    }
-    f.republish_session();
+    // The consultant was created as an AI; no command changes a kind later.
+    assert_eq!(
+        f.store
+            .membership_snapshot(&f.admin, &f.cid)
+            .unwrap()
+            .participants
+            .iter()
+            .find(|m| m.participant_id == candidate.participant_id())
+            .unwrap()
+            .kind,
+        IdentityKind::Ai
+    );
     let identity = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .store
@@ -96,7 +99,8 @@ fn fresh_fixture() -> (
     NativeConsultationOrigin,
     String,
 ) {
-    let (f, sources, _, origin) = consultation_reads::fixture();
+    let (f, sources, _, origin) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Ai, false);
     let candidate = consultation_audiences::candidate(&f, &origin);
     let endpoint = ai_endpoint(&f, &candidate);
     (f, sources, candidate, origin, endpoint)
@@ -202,7 +206,7 @@ fn protected_initializer_target_is_current_original_member_metadata_without_an_i
     assert!(view.present && view.registered);
     let (other, _, _, _, _) = fresh_fixture();
     assert!(other.store.native_consultation_target(&origin).is_err());
-    f.change_fixture().execute("UPDATE session_participants SET state='invited' WHERE session_id='session' AND participant_id=?1",[candidate.participant_id()]).unwrap();
+    f.change_fixture().execute("UPDATE session_participants SET state='invited' WHERE session_id='session' AND participant_id=?1",[candidate.participant_id()]).changed();
     assert!(!f.store.native_consultation_target(&origin).unwrap().present);
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &f.keys[0]).unwrap();
@@ -460,7 +464,7 @@ fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unkno
             "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
             params![origin.record_id(), crate::now() - 1],
         )
-        .unwrap();
+        .changed();
     let get = || {
         f.store
             .execute_operation_action(
@@ -511,7 +515,7 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
                         "UPDATE endpoints SET verification_state='unverified' WHERE id=?1",
                         [&endpoint],
                     )
-                    .unwrap();
+                    .changed();
             }
             "context-permission" => {
                 let actor = f.store.revalidate(&key).unwrap();
@@ -531,7 +535,7 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
                     "UPDATE credentials SET operations=?2 WHERE id=?1",
                     params![f.keys[2], serde_json::to_string(&scope.operations).unwrap()],
                 )
-                .unwrap();
+                .changed();
             }
             _ => unreachable!(),
         }
@@ -1288,7 +1292,8 @@ fn private_provider_lost_creation_worker_expires_as_uncertain_without_repeating_
 
 #[test]
 fn native_consultation_cannot_turn_an_existing_public_context_into_a_private_attempt() {
-    let (f, sources, _, origin) = consultation_reads::fixture();
+    let (f, sources, _, origin) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Ai, false);
     let before = f.count("operation_effects");
     let read = f
         .store
@@ -1334,7 +1339,7 @@ fn private_provider_changed_session_revision_settles_stopped_preparation_without
                 "UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",
                 [],
             )
-            .unwrap();
+            .changed();
         let status = f
             .store
             .execute_operation_action(
@@ -1373,41 +1378,7 @@ fn ready_named(f: &Fixture, actor: usize, name: &str) -> Arc<NativeMediaOrigin> 
     } else {
         f.native_request_for(actor, 600, name)
     };
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    drop(proof);
-    let writer = f.controlled_conversation_writer(actor);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed' WHERE record_id=?1",
-        [lease.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    tx.commit().unwrap();
-    origin
+    f.observed_offer(actor, &request).1
 }
 #[test]
 fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_it_to_public_memory(
@@ -1457,7 +1428,7 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
         .native_consultation_origin(&f.keys[0], command)
         .unwrap();
     let next_candidate =
-        consultation_audiences::candidate_named(&f, &next, true, "another-private-candidate");
+        consultation_audiences::candidate_named(&f, &next, "another-private-candidate");
     let outside = [
         sources[0].clone(),
         sources[1].clone(),
@@ -1589,7 +1560,7 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
                 serde_json::to_string(&vec![primary, ai]).unwrap()
             ],
         )
-        .unwrap();
+        .changed();
     assert!(f.store.try_native_media_read(&sources[0], None).is_ok());
     assert!(f.store.try_native_media_read(&candidate, None).is_err());
     assert!(f
@@ -1721,7 +1692,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
                     serde_json::to_string(&vec![owner.identity_id, ai]).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
     }
     let version_after: i64 = version_connection
         .query_row("PRAGMA data_version", [], |r| r.get(0))
@@ -1740,7 +1711,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
                 "UPDATE credentials SET recipients=?3,expires_at=?2 WHERE id=?1",
                 params![key, expires, serde_json::to_string(&vec!["*"]).unwrap()],
             )
-            .unwrap();
+            .changed();
     }
     let current = f.store.try_native_media_read(&candidate, None).unwrap();
     assert!(current.current());
@@ -1908,7 +1879,7 @@ fn private_context_receipt_keeps_original_native_generation_and_private_audience
             "UPDATE connections SET generation=generation+1,state='retired' WHERE id=?1",
             [candidate.connection_id()],
         )
-        .unwrap();
+        .changed();
     let page = |key: &str| {
         let Outcome::ContextDeliveries(page) = f
             .store
@@ -1982,7 +1953,7 @@ fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contentio
             );
             if revoked {
                 c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-                    .unwrap();
+                    .changed();
             }
             drop(c);
             let result = pending.join().unwrap();
@@ -2277,7 +2248,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
             "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
             params![origin.record_id(), crate::now() - 1],
         )
-        .unwrap();
+        .changed();
     assert_eq!(
         f.store
             .try_native_media_read(&sources[0], Some(&sources[1]))
