@@ -5,8 +5,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 use crate::{
-    canonical_native_streams::{captured_projection, control::Armed},
-    canonical_reconciliation_delivery::Listener,
+    canonical_native_streams::control::Armed, canonical_reconciliation_delivery::Listener,
 };
 use connect_protocol::native_streams::{CodecBinding, Command, SelectionObservation};
 use connect_session_runtime::connection::OfferOutcome;
@@ -45,16 +44,11 @@ impl Drop for Ticket {
 pub(super) fn capture(
     observer: Observer,
     recording: Arc<Recording>,
-    runtime: &Runtime,
-    id: &ConnectionId,
+    bindings: Option<Vec<CodecBinding>>,
 ) -> Result<(), DispatchError> {
-    let projection = match recording.captured {
-        Captured::Success(revision, _) => captured_projection(runtime, id, revision),
-        _ => None,
-    };
     observer
         .tx
-        .send(Report::Observed(recording, projection))
+        .send(Report::Observed(recording, bindings))
         .map_err(|_| DispatchError::SubmissionUnknown)
 }
 
@@ -157,6 +151,11 @@ async fn record(
         }
     };
     let reply = match recording.captured {
+        Captured::Success(..) if bindings.is_none() => {
+            // The effect happened but cannot be described completely.
+            armed.fail(runtime, OfferOutcome::Unknown).await?;
+            return Ok(());
+        }
         Captured::Success(revision, resources_changed) => {
             let plan = &armed.prepared;
             let observed = SelectionObservation {

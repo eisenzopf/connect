@@ -199,23 +199,32 @@ impl Runtime {
             }).await?;
             // Same original selected resources and routes; fresh permission and
             // expected revision are checked at the existing atomic Core commit.
-            phase = "activate-once";
+            // Without an observer the commit could not be described later.
             let subscription_observation = native
                 .media_controller(&id)
                 .ok()
-                .and_then(|owner| fresh.begin_subscription_observation(&owner));
+                .and_then(|owner| fresh.begin_subscription_observation(&owner))
+                .ok_or_else(Error::forbidden)?;
+            phase = "activate-once";
             let outcome = tokio::select! { biased;
                 _ = self.stop.cancelled() => return Err(Error::forbidden()),
                 result = prepared.activate_with_held(fresh.clone()) => result.map_err(resource_error)?,
             };
-            let historical = subscription_observation
-                .as_ref()
-                .and_then(|o| o.unchanged_av(lease.expected_revision(), outcome.revision));
+            let expected = lease.expected_revision();
+            let historical = subscription_observation.unchanged_av(expected, outcome.revision);
+            let bindings =
+                committed_projection(&subscription_observation, expected, outcome.revision)
+                    .ok_or_else(|| {
+                        Error::new(
+                            "reconciliation-required",
+                            "Committed subscription bindings were not observed",
+                        )
+                    })?;
             fresh.remember_confirmed_selection();
             // Do not retain activation authority in the outer reply slot while
             // the original historical outcome needs its short metadata writer.
             drop(fresh);
-            Ok((outcome, resource, historical))
+            Ok((outcome, resource, historical, bindings))
         };
         let result = work.await;
         if let Err(error) = &result {
@@ -223,14 +232,13 @@ impl Runtime {
                 phase, code=%error.code, "Original subscription resource phase stopped");
         }
         let (captured, resource, original_error) = match result {
-            Ok((outcome, resource, observation)) => match {
-                let revision = outcome.revision;
+            Ok((outcome, resource, observation, bindings)) => match {
                 super::subscription_observation::capture(
                     lease,
                     &resource,
                     outcome,
                     observation,
-                    || captured_projection(&self, &id, revision),
+                    bindings,
                 )
             } {
                 Ok(receipt) => (

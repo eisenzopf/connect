@@ -1,7 +1,7 @@
 //! Observation may be retried after an ambiguous reply. Match the exact
 //! outcome without retaining a publisher, a signed reader or a media handle.
 use super::*;
-use crate::canonical_native_streams::captured_projection;
+use connect_protocol::native_streams::CodecBinding;
 
 #[derive(PartialEq)]
 pub(super) enum Captured {
@@ -72,18 +72,22 @@ impl Policy {
     pub(super) fn capture(
         &self,
         runtime: &Arc<Runtime>,
-        id: &ConnectionId,
         lease: Lease,
         recording: Arc<Recording>,
+        bindings: Option<Vec<CodecBinding>>,
     ) -> Result<(), DispatchError> {
         let lease = match lease {
-            Lease::Session(observer) => return session::capture(observer, recording, runtime, id),
+            Lease::Session(observer) => return session::capture(observer, recording, bindings),
             Lease::Store(lease) => lease,
         };
+        // An effect without its complete description is journaled as uncertain,
+        // and its observation is never acknowledged as settled.
+        let described = !matches!(recording.captured, Captured::Success(..)) || bindings.is_some();
         let original = match &recording.captured {
+            Captured::Success(..) if !described => Original::Unknown(lease),
             Captured::Success(rev, resources) => Original::Success(
                 lease
-                    .committed(*rev, *resources, captured_projection(runtime, id, *rev))
+                    .committed(*rev, *resources, bindings)
                     .map_err(|_| DispatchError::Authority)?,
             ),
             Captured::NoEffect(error) => Original::NoEffect(lease.without_effect(
@@ -109,7 +113,9 @@ impl Policy {
                 let error = match saved {
                     Ok(saved) => {
                         drop(notice);
-                        recording.committed();
+                        if described {
+                            recording.committed();
+                        }
                         listener.recorded(&saved);
                         return;
                     }

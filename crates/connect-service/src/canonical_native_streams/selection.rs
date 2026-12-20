@@ -39,6 +39,9 @@ struct Selection<'a> {
     deadline: Instant,
     attempted: bool,
     formats: Option<PendingFormats>,
+    observation: Option<
+        Arc<rvoip_core::staged_streams::subscription_observation::SubscriptionCommitObservation>,
+    >,
     disclosure: Disclosure,
 }
 
@@ -64,6 +67,7 @@ impl Runtime {
             id,
             attempted: false,
             formats: None,
+            observation: None,
             disclosure: Disclosure::Original,
             deadline,
         };
@@ -77,8 +81,23 @@ impl Selection<'_> {
         let plan = &self.armed.prepared;
         let open = &self.armed.open;
         let store = &self.runtime.media.store;
-        let pending = match result {
-            Ok(outcome) => {
+        #[cfg(feature = "test-support")]
+        let metadata = super::selection_probe::watch(self.runtime, plan)
+            .filter(|_| result.is_ok())
+            .and_then(|probe| {
+                let controller = self.native.media_controller(&self.id).ok()?;
+                Some(probe.hold_metadata(controller))
+            });
+        let committed = result.map(|outcome| {
+            let bindings = self.observation.as_ref().and_then(|observation| {
+                committed_projection(observation, plan.stream_revision(), outcome.revision)
+            });
+            (outcome, bindings)
+        });
+        let pending = match committed {
+            // The effect happened but cannot be described completely.
+            Ok((_, None)) => open.settle(store.clone(), OfferOutcome::Unknown)?,
+            Ok((outcome, Some(bindings))) => {
                 let observed = SelectionObservation {
                     connection_id: plan.origin().connection_id().to_owned(),
                     command_type: plan.intent().command,
@@ -86,7 +105,7 @@ impl Selection<'_> {
                     expected_revision: plan.stream_revision(),
                     stream_revision: outcome.revision,
                     resources_changed: outcome.resources_changed,
-                    stream_bindings: captured_projection(self.runtime, &self.id, outcome.revision),
+                    stream_bindings: Some(bindings),
                 };
                 open.selection(store.clone(), plan, &observed)
                     .or_else(|_| open.settle(store.clone(), OfferOutcome::Unknown))?
@@ -105,6 +124,8 @@ impl Selection<'_> {
                 }
             }
         };
+        #[cfg(feature = "test-support")]
+        drop(metadata);
         let (reply, _) = self.armed.settle_held(self.runtime, pending, None).await?;
         if reply.record.state == OperationState::Completed {
             if let Some(formats) = self.formats.take() {
@@ -120,7 +141,7 @@ impl Selection<'_> {
         Ok(reply)
     }
 
-    fn committing(&mut self) -> Result<()> {
+    fn committing(&mut self, invocation: &StreamInvocation) -> Result<()> {
         if Instant::now() >= self.deadline
             || self.physical.lifetime.is_cancelled()
             || self.runtime.stop.is_cancelled()
@@ -128,6 +149,16 @@ impl Selection<'_> {
         {
             return Err(Error::forbidden());
         }
+        // Without an observer the commit could not be described later.
+        let controller = self
+            .native
+            .media_controller(&self.id)
+            .map_err(|_| Error::forbidden())?;
+        self.observation = Some(
+            invocation
+                .begin_subscription_observation(&controller)
+                .ok_or_else(Error::forbidden)?,
+        );
         self.armed.committing(
             self.runtime,
             connect_session_runtime::connection::ControlEffect::ReplaceProgram,
@@ -160,7 +191,7 @@ impl Selection<'_> {
         }
         self.armed.check(self.runtime, &a, &self.physical)?;
         invocation.selection_current()?;
-        self.committing()?;
+        self.committing(&invocation)?;
         let result = self
             .native
             .subscribe_native_media(

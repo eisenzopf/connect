@@ -66,7 +66,7 @@ impl Selection<'_> {
         )?;
         self.armed.check_resumed(self.runtime, authority)?;
         current.selection_current()?;
-        self.committing()?;
+        self.committing(&current)?;
         let outcome = prepared
             .activate_with_held(current.clone())
             .await

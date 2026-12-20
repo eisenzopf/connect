@@ -181,11 +181,18 @@ impl Runtime {
             } else if let Some(invocation) = invocation {
                 // Bind metadata observation to the actual installed controller
                 // BEFORE Core runs, not to a post-hoc revision/binding read.
+                // Without an observer the commit could not be described later.
                 let subscription_observation = if kind == Control::Selection {
-                    native
+                    let observation = native
                         .media_controller(&id)
                         .ok()
-                        .and_then(|owner| invocation.begin_subscription_observation(&owner))
+                        .and_then(|owner| invocation.begin_subscription_observation(&owner));
+                    if observation.is_none() {
+                        break 'captured CapturedStreamOutcome::NoEffect(
+                            lease.without_effect(Error::forbidden()),
+                        );
+                    }
+                    observation
                 } else {
                     None
                 };
@@ -218,10 +225,16 @@ impl Runtime {
                         }
                     }
                     Ok(Observed::Streams(outcome)) => {
-                        let revision = outcome.revision;
-                        subscription_observation::capture(lease, &a, outcome, historical, || {
-                            captured_projection(&self, &id, revision)
-                        })
+                        let Some(bindings) = subscription_observation.and_then(|observation| {
+                            committed_projection(
+                                &observation,
+                                lease.expected_revision(),
+                                outcome.revision,
+                            )
+                        }) else {
+                            break 'captured CapturedStreamOutcome::Uncertain(lease);
+                        };
+                        subscription_observation::capture(lease, &a, outcome, historical, bindings)
                     }
                     Ok(Observed::Codecs(outcome)) => match codec_bindings(&outcome.bindings) {
                         Ok(bindings) => lease.codecs_committed(outcome.revision, bindings),

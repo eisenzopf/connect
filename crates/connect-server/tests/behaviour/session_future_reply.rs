@@ -57,6 +57,8 @@ async fn receipt_after_exchange(revoke: bool) {
     let current = witness.status(options()).await.unwrap();
     assert_eq!(current.state, sdk::OperationState::Completed);
     assert_eq!(current.record_id.as_ref().unwrap().as_str(), record);
+    // Another thread owned the stream metadata while this result was recorded.
+    assert!(hold.metadata_was_held());
     assert_ne!(current.record_id, audio.snapshot.record_id);
     assert!(!request.is_finished());
     eprintln!("completed {record} confirmed by second signed client before resource reply");

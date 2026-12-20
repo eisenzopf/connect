@@ -4136,6 +4136,12 @@
       "path": "patches/rvoip/connect-signal-route-delivery-release.patch",
       "sha256": "47345a15c910cb234edb1e2e8d943343b6a939d701cea1c1a1b9c957a00dc0de",
       "source": "Signal a refused route cut when the last in-flight delivery of the busy generation ends. The arming bit shares the delivery word, so the media path adds no lock or fence."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-committed-subscription-bindings.patch",
+      "sha256": "aad64a5521ba4c36ffd0faff167537f4556111ed6ddc4d5cff0407f701b71cfa",
+      "source": "Keep the complete bindings a subscription commit already copied under its own state guard, so a host can record that exact commit without taking the controller's lock again."
     }
   ]
 }
