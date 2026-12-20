@@ -16,6 +16,9 @@ use std::{
 };
 
 mod native_work;
+pub(crate) use native_work::{
+    changed as native_work_changed, expired as native_work_expired, recheck as native_work_recheck,
+};
 pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
 
 type Fingerprint = (u64, u64, u32);
@@ -819,7 +822,13 @@ impl Store {
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
-        let connection = self.packet_connections.connection(observation, original)?;
+        let connect = || self.packet_connections.connection(observation, original);
+        // A recording attempt keeps the release of these exact observer slots.
+        let connection = native_work::recheck(
+            connect(),
+            || self.packet_connections.changed().0.listen(),
+            &connect,
+        )?;
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
@@ -947,12 +956,16 @@ impl Store {
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
         let owner = self.runtime_ownership.permit(&self.path)?;
-        let connection = self.connection.try_lock().map_err(|error| match error {
-            std::sync::TryLockError::WouldBlock => {
-                Error::new("authority-busy", "Current state is busy")
-            }
-            std::sync::TryLockError::Poisoned(_) => Error::storage(),
-        })?;
+        let lock = || {
+            self.connection.try_lock().map_err(|error| match error {
+                std::sync::TryLockError::WouldBlock => {
+                    Error::new("authority-busy", "Current state is busy")
+                }
+                std::sync::TryLockError::Poisoned(_) => Error::storage(),
+            })
+        };
+        // A recording attempt keeps the release of exactly this mutex.
+        let connection = native_work::recheck(lock(), || self.sql_released.listen(), &lock)?;
         let timing = SqlCustodyTiming::capture();
         if let Some(owner) = &owner {
             owner.check(&self.path)?;

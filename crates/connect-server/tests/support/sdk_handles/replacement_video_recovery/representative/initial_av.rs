@@ -27,7 +27,7 @@ fn av_selection(index: usize) -> NonEmpty<StreamSelector> {
     }
 }
 async fn reached(
-    probe: &std::sync::atomic::AtomicUsize,
+    probe: &connect_service::RegistryProbe,
     expected: usize,
     until: Instant,
 ) -> TestResult<()> {
@@ -39,7 +39,10 @@ async fn reached(
         if n > expected || Instant::now() >= until {
             return Err(format!("original AV boundary expected={expected} actual={n}").into());
         }
-        tokio::time::sleep_until(until.min(Instant::now() + Duration::from_millis(1))).await;
+        tokio::select! {
+            _ = tokio::time::sleep_until(until) => {}
+            _ = probe.changed_from(n) => {}
+        }
     }
 }
 async fn decoded(
@@ -102,8 +105,8 @@ async fn faults(
     f: &Fixture,
     cid: &str,
     unrelated: Option<&str>,
-    admission: Arc<std::sync::atomic::AtomicUsize>,
-    scene: Arc<std::sync::atomic::AtomicUsize>,
+    admission: Arc<connect_service::RegistryProbe>,
+    scene: Arc<connect_service::RegistryProbe>,
     progress: &[SharedProgress],
     masters: &[programme::Source],
     require_established_continuity: bool,

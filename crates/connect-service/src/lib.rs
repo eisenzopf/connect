@@ -76,6 +76,8 @@ pub(crate) mod orchestration_owner;
 #[allow(dead_code)]
 mod session_runtime;
 #[cfg(feature = "test-support")]
+pub use canonical_media::registry_probe::RegistryProbe;
+#[cfg(feature = "test-support")]
 pub use canonical_native_streams::selection_probe::SelectionReplyProbe;
 #[cfg(feature = "test-support")]
 pub use canonical_native_subscriptions::publisher_probe::PendingPublisherProbe;
@@ -944,7 +946,7 @@ impl Service {
     pub fn arm_canonical_preparation_registry_probe_for_test(
         &self,
         operation: &str,
-    ) -> Result<Arc<std::sync::atomic::AtomicUsize>> {
+    ) -> Result<Arc<RegistryProbe>> {
         self.canonical_runtime
             .get()
             .ok_or_else(Error::forbidden)?
