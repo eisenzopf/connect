@@ -23,7 +23,9 @@ fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
          CREATE TABLE voice_calls(id TEXT, state_revision INTEGER);
          CREATE TABLE sip_legs(id TEXT, state_revision INTEGER);
          CREATE TABLE context_deliveries(id TEXT, state_revision INTEGER);
-         CREATE TABLE conversations(id TEXT, revision INTEGER);
+         CREATE TABLE conversations(id TEXT, revision INTEGER, conversation_k INTEGER);
+             INSERT INTO conversations VALUES('conv',1,1);
+             CREATE TABLE identities(id TEXT PRIMARY KEY);
          CREATE TABLE operations(record_id TEXT, owner_id TEXT, operation_id TEXT);
          CREATE TABLE journal_context(singleton INTEGER, actor TEXT, operation_id TEXT);
          CREATE TABLE mutation(revision INTEGER NOT NULL);
@@ -38,6 +40,11 @@ fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
         .rev()
         .map(|id| format!("member-{id:04}"))
         .collect();
+    for id in &recipients {
+        c.execute("INSERT INTO identities VALUES(?1)", [id])
+            .unwrap();
+    }
+    crate::membership::journal::register_bindings(&c, &std::sync::Weak::new()).unwrap();
     c.execute(
         "INSERT INTO fault VALUES(?1)",
         [&recipients[JOURNAL_WRITE_BATCH + 1]],

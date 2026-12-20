@@ -432,6 +432,29 @@ fn a_foreign_append_to_a_missing_conversation_is_refused() {
     assert!(append_runtime_journal_in(&c2, &[entry("rt-m-1", "idn_missing", &cid2)]).is_err());
 }
 
+/// No foreign key or trigger states these parents any more: the writer does,
+/// against the owner's directory. One unknown name refuses the whole batch.
+#[test]
+fn a_store_append_refuses_an_unknown_room_or_recipient_and_keeps_nothing() {
+    let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
+    let before = cursor(&store, &key, &cid);
+    for (room, recipient) in [("cnv_missing", owner.as_str()), (&cid, "idn_missing")] {
+        let batch = [
+            entry("rt-p-0", &owner, &cid),
+            entry("rt-p-1", recipient, room),
+        ];
+        assert!(
+            store.append_runtime_journal(&batch).is_err(),
+            "{recipient} in {room}"
+        );
+        assert!(operation_events(&store, &key, &cid, &before).is_empty());
+    }
+    let known = [entry("rt-p-0", &owner, &cid)];
+    assert_eq!(store.append_runtime_journal(&known).unwrap(), 1);
+    assert_eq!(operation_events(&store, &key, &cid, &before).len(), 1);
+}
+
 /// Coordinator ruling 1: the conversation's integer key is its rowid,
 /// and names the conversation back.
 #[test]

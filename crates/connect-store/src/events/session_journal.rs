@@ -93,7 +93,9 @@ mod tests {
              CREATE TABLE voice_calls(id TEXT, state_revision INTEGER);
              CREATE TABLE sip_legs(id TEXT, state_revision INTEGER);
              CREATE TABLE context_deliveries(id TEXT, state_revision INTEGER);
-             CREATE TABLE conversations(id TEXT, revision INTEGER);
+             CREATE TABLE conversations(id TEXT, revision INTEGER, conversation_k INTEGER);
+             INSERT INTO conversations VALUES('room',1,1);
+             CREATE TABLE identities(id TEXT PRIMARY KEY);
              CREATE TABLE operations(record_id TEXT, owner_id TEXT, operation_id TEXT);
              CREATE TABLE journal_context(singleton INTEGER, actor TEXT, operation_id TEXT);",
         ).unwrap();
@@ -102,6 +104,11 @@ mod tests {
             .rev()
             .map(|id| format!("identity-{id}"))
             .collect();
+        for id in &identities {
+            db.execute("INSERT INTO identities VALUES(?1)", [id])
+                .unwrap();
+        }
+        crate::membership::journal::register_bindings(&db, &std::sync::Weak::new()).unwrap();
         let owner = identities[JOURNAL_WRITE_BATCH + 2].as_str();
         let event = SessionJournal {
             conversation: "room",
