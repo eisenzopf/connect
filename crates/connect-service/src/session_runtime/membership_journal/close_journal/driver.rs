@@ -129,13 +129,9 @@ impl Recovered {
         writer: &Writer,
         command: &Command,
         guard: &Guard,
+        _cut: tokio::sync::OwnedRwLockWriteGuard<()>,
     ) -> Result<Children, Refusal> {
         let dir = &command.directory;
-        let _cut = dir
-            .receipts
-            .clone()
-            .try_write_owned()
-            .map_err(|_| Refusal::Unavailable)?;
         let original = Reservation::verified(&writer.journal, &self.first.fact)?;
         let scope = &self.plan.scope;
         let actor = dir.active_member(command.actor.identity.as_str())?;
@@ -264,17 +260,44 @@ impl Writer {
     /// Openings cannot straddle the roster cut. An owned close installs
     /// the fence immediately. An empty close holds receipt admission only
     /// until the single append is decided. Neither holds the owner lock.
+    /// Take the exclusive close cut. When it is contended, release the Store
+    /// authority before waiting, since a receipts writer can need it; the
+    /// command's guard re-validates current authority after the wait. An
+    /// uncontended cut keeps the authority for the reservation.
+    pub(super) async fn close_cut(
+        &self,
+        command: &Command,
+        authority: Option<Arc<connect_store::AuthorityGuardSet>>,
+    ) -> Result<
+        (
+            tokio::sync::OwnedRwLockWriteGuard<()>,
+            Option<Arc<connect_store::AuthorityGuardSet>>,
+        ),
+        Refusal,
+    > {
+        let receipts = command.directory.receipts.clone();
+        if let Ok(cut) = receipts.clone().try_write_owned() {
+            return Ok((cut, authority));
+        }
+        drop(authority);
+        let expires = self
+            .clock
+            .checked_add(std::time::Duration::from_millis(command.deadline))
+            .ok_or(Refusal::Deadline)?;
+        let cut = await_receipts(self.host.stop(), expires, receipts.write_owned()).await?;
+        if tick(self.clock) >= command.deadline {
+            return Err(Refusal::Deadline);
+        }
+        Ok((cut, None))
+    }
+
     fn reserve_close(
         &self,
         command: &Command,
         guard: &Guard,
+        cut: tokio::sync::OwnedRwLockWriteGuard<()>,
     ) -> Result<Result<Work, Next>, Refusal> {
         let dir = &command.directory;
-        let cut = dir
-            .receipts
-            .clone()
-            .try_write_owned()
-            .map_err(|_| Refusal::Unavailable)?;
         if !guard() {
             return Err(Refusal::Forbidden);
         }
@@ -497,7 +520,8 @@ impl Writer {
     ) -> Result<Next, Refusal> {
         assert!(!self.host.installed());
         let guard = command.guard(self.clock);
-        match self.reserve_close(&command, &guard)? {
+        let (cut, _) = self.close_cut(&command, None).await?;
+        match self.reserve_close(&command, &guard, cut)? {
             Err(Next::Pending) => self.finish_recovered(&command, guard, true).await,
             _ => Err(Refusal::WrongState),
         }
@@ -521,8 +545,9 @@ impl Writer {
     ) -> Result<Next, Refusal> {
         let generation = command.directory.generation.load(MemoryOrder::Acquire);
         let guard = command.guard(self.clock);
-        let reserved = self.reserve_close(&command, &guard)?;
         let freshly_admitted = cut.is_some();
+        let (receipts, cut) = self.close_cut(&command, cut).await?;
+        let reserved = self.reserve_close(&command, &guard, receipts)?;
         drop(cut);
         let Work {
             empty,

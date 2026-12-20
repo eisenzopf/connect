@@ -187,7 +187,10 @@ impl Writer {
             Resume::Child(work) | Resume::Unissued(work) => {
                 return self.finish_children(command, guard, *work).await
             }
-            Resume::Reconcile(cut) => match cut.bind(self, command, &guard) {
+            Resume::Reconcile(cut) => match match self.close_cut(command, None).await {
+                Ok((receipts, _)) => cut.bind(self, command, &guard, receipts),
+                Err(error) => Err(error),
+            } {
                 Ok(work) => return self.finish_children(command, guard, work).await,
                 Err(error) => {
                     let mut records = self.host.closes.write().map_err(|_| Refusal::Unavailable)?;
