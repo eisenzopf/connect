@@ -76,14 +76,19 @@ impl CanonicalClient {
             .is_some_and(|error| matches!(error, ClientError::Authentication))
     }
     pub(crate) async fn with_owned_signaling_cause(&self, error: ClientError) -> ClientError {
-        match &self.owned_signaling {
+        let cause = match &self.owned_signaling {
             Some(reader) => {
                 let status = reader.native_status();
                 let error = status.settled_error(&self.connection, error).await;
                 status.terminal_error().unwrap_or(error)
             }
             None => error,
+        };
+        // The reader may see this peer close just before its own expiry timer.
+        if chrono::Utc::now() >= self.authenticated_until.min(self.server_key_expires_at) {
+            return ClientError::Authentication;
         }
+        cause
     }
     /// The SDK owns this peer and the one signature-verifying reader. A dropped
     /// wait cannot consume a partial frame or abandon another request's reply.
