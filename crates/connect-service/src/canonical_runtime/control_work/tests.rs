@@ -750,3 +750,46 @@ async fn abandoned_poll_wakes_both_slot_owner_and_reaper_after_actual_completion
     assert!(jobs.active.is_empty() && jobs.abandoned.is_empty());
     assert!(!polls.failed.load(Ordering::Acquire));
 }
+
+// Store calls share the poll slots with workers. A full set must delay an
+// admitted worker, not drop it unpolled and fail the host's retirement.
+#[tokio::test]
+async fn an_admitted_worker_waits_for_a_poll_slot_before_its_first_poll() {
+    let (_directory, store, runtime) = fixture();
+    let limit = store.limits().connections.saturating_mul(2);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Arc::new(Mutex::new(held));
+    let occupied: Vec<_> = (0..limit)
+        .map(|_| {
+            let held = held.clone();
+            runtime
+                .control_polls
+                .submit(limit, move || {
+                    let _ = held.lock().unwrap().recv();
+                    Poll::Ready(())
+                })
+                .unwrap()
+        })
+        .collect();
+    let (sent, ran) = tokio::sync::oneshot::channel();
+    runtime
+        .spawn_native_control(async move {
+            let _ = sent.send(());
+        })
+        .unwrap();
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!runtime.retirement_failed.load(Ordering::Acquire));
+    assert_eq!(runtime.work.lock().unwrap().len(), 1, "worker still owned");
+    drop(release);
+    for poll in occupied {
+        assert!(matches!(poll.await, Ok(Poll::Ready(()))));
+    }
+    tokio::time::timeout(Duration::from_secs(5), ran)
+        .await
+        .expect("freed slot wakes the worker")
+        .expect("original worker ran");
+    assert!(join_controls(&runtime).await);
+    assert!(!runtime.retirement_failed.load(Ordering::Acquire));
+}
