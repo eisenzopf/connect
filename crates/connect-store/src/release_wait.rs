@@ -148,7 +148,7 @@ impl ReleaseScope {
     pub fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
         let state = &self.0;
         state.entered.store(true, Ordering::Release);
-        /* M4 */
+        push(&state.sql, &state.authority, &state.own);
         let _ = CURRENT.try_with(|current| current.borrow_mut().push(self.clone()));
         let _entered = Entered(self);
         f()
