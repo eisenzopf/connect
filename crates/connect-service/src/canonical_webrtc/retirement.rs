@@ -302,12 +302,21 @@ mod tests {
         let held = hold(&store);
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
+        let refused = Arc::new(tokio::sync::Notify::new());
+        let first = refused.clone();
         let recorded = runtime.record_retirement(None, move |_, wake| {
             seen.fetch_add(1, Ordering::SeqCst);
-            contend(&store, wake)
+            let result = contend(&store, wake);
+            first.notify_one();
+            result
         });
         tokio::pin!(recorded);
-        // Longer than three periods of the timer this park replaced.
+        tokio::select! {
+            result = &mut recorded => panic!("settled while its lock was held: {result:?}"),
+            _ = refused.notified() => {}
+        }
+        // From the first refusal: longer than three periods of the timer this
+        // park replaced. An absence can only be observed over a window.
         tokio::select! {
             result = &mut recorded => panic!("settled while its lock was held: {result:?}"),
             _ = tokio::time::sleep(Duration::from_millis(900)) => {}
@@ -351,14 +360,19 @@ mod tests {
         let held = hold(&store);
         let calls = Arc::new(AtomicUsize::new(0));
         let seen = calls.clone();
+        let refused = Arc::new(tokio::sync::Notify::new());
+        let first = refused.clone();
         let recorded = runtime.record_retirement(None, move |_, wake| {
             seen.fetch_add(1, Ordering::SeqCst);
-            contend(&store, wake)
+            let result = contend(&store, wake);
+            first.notify_one();
+            result
         });
         tokio::pin!(recorded);
+        // Stop only once the first attempt has been refused.
         tokio::select! {
             result = &mut recorded => panic!("settled while its lock was held: {result:?}"),
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            _ = refused.notified() => {}
         }
         let stopped = Instant::now();
         runtime.stop.cancel();
