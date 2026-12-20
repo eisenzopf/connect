@@ -384,3 +384,116 @@ pub(crate) fn finish(
     controls.finish(signed.finished);
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Scope;
+    use connect_protocol::{
+        conversations::CreateRequest, transitions::OperationAction, Operation, Outcome,
+    };
+
+    /// A journal-opened room has no row to read during replay. Its signed
+    /// opening, earlier in the journal, is the only evidence that it exists.
+    #[test]
+    fn a_late_cancel_replays_only_in_the_room_its_signed_opening_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("finished.sqlite3");
+        // No command opens a second tenant, so it was there before the owner.
+        let older = Store::initialize(&path, Default::default()).unwrap();
+        older
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO tenants(id) VALUES('tnt_other');
+                 INSERT INTO identities(id,alias,capabilities,tenant_id)
+                 VALUES('id_other','elsewhere','[]','tnt_other');",
+            )
+            .unwrap();
+        drop(older);
+        let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
+        let issue = |who: &str| {
+            store
+                .issue(who, Scope::operator(), crate::now() + 600)
+                .unwrap()
+                .id
+        };
+        let key = issue(&store.create_identity("owner").unwrap().id);
+        let foreign = issue("id_other");
+        let open = |key: &str, id: &str| {
+            let operation = Operation::Create {
+                request_id: id.into(),
+                request: CreateRequest::persistent(vec![]),
+            };
+            let Outcome::Conversation(room) = store.execute(key, &operation).unwrap() else {
+                panic!("expected a conversation")
+            };
+            let address = conversation_key(&store.connection().unwrap(), &room.id, &room.tenant_id);
+            (room.id, address.unwrap())
+        };
+        let own = open(&key, "own-room");
+        let second = open(&key, "second-room");
+        let elsewhere = open(&foreign, "foreign-room");
+        store
+            .execute_operation_action(
+                &key,
+                OperationAction::Cancel {
+                    operation_id: "late-cancel".into(),
+                    target_operation_id: "own-room".into(),
+                    reason: None,
+                },
+            )
+            .unwrap();
+        let later = open(&key, "later-room");
+        drop(store);
+
+        // The state replay reads: the file alone, with no room directory.
+        let c = Connection::open(&path).unwrap();
+        let rooms: u64 = c
+            .query_row("SELECT COUNT(*) FROM main.conversations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rooms, 0);
+        let signer: String = c
+            .query_row("SELECT cursor_key FROM installation", [], |r| r.get(0))
+            .unwrap();
+        let signer = Seal::new_from_slice(signer.as_bytes()).unwrap();
+        let entry = connect_durable::session_journal::native_attempts(&c, 0)
+            .unwrap()
+            .into_iter()
+            .find(|e| matches(&e.fact.body))
+            .unwrap();
+        // Seal each claim again, so that only its room can be refused.
+        let replay = |name: &str, address: i64| {
+            let mut finished = decode(&entry).unwrap().finished;
+            let room = finished.room.as_mut().unwrap();
+            room.conversation = name.into();
+            room.key = address;
+            let signed = Signed {
+                seal: finished.sign(&signer).unwrap(),
+                finished,
+            };
+            let body = serde_json::to_vec(&signed).unwrap();
+            let claim = Entry {
+                seq: entry.seq,
+                fact: signed.finished.fact(body).unwrap(),
+            };
+            State::default().replay_finished(&c, &signer, &claim, &mut private::Replay::default())
+        };
+        replay(&own.0, own.1).unwrap();
+        replay(&second.0, second.1).unwrap();
+        for (claim, name, address) in [
+            ("another tenant's room", &elsewhere.0, elsewhere.1),
+            ("another tenant's name", &elsewhere.0, own.1),
+            ("another room's key", &own.0, second.1),
+            ("a key no room has", &own.0, later.1 + 100),
+            (
+                "a room never opened",
+                &"conv_never".to_owned(),
+                later.1 + 100,
+            ),
+            ("a room opened afterwards", &later.0, later.1),
+        ] {
+            assert!(replay(name, address).is_err(), "{claim}");
+        }
+    }
+}
