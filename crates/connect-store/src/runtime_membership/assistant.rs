@@ -705,8 +705,9 @@ mod recovery_tests {
             ("A6 allocation", "UPDATE operation_effects SET state='submitting' WHERE id='media'", "sip-replacement:swap"),
             ("A7 issued start", "UPDATE operation_effects SET state='submitting' WHERE id='invite'", "sip-replacement:swap"),
             ("A8 reference kind", "UPDATE native_replacement_steps SET observation_json='{\"call_reference\":{\"kind\":\"tel\",\"value\":\"call-a\"}}'", "sip-replacement:swap"),
+            ("A14 reference value", "UPDATE native_replacement_steps SET observation_json='{\"call_reference\":{\"kind\":\"sip.call-id\",\"value\":\"call-b\"}}'", "sip-replacement:swap"),
             ("A9 compensated attempt", "INSERT INTO provider_session_voice(id,invitation_record_id,caller_credential_id,target_participant_id,endpoint_id,source_json,policy_json,projection_json,expires_at,create_started,create_effect_id,attempt_runtime,end_started,end_effect_id,end_runtime,provider_id,closed_at) VALUES('v','v','credential','participant','endpoint','{}','{}','{}',100,1,'other','run',1,'i-cleanup','run','v',12)", "sip:i"),
-            ("A10 cleanup provider", "UPDATE external_effects SET provider='sip-replacement'", "sip:i"),
+            ("A10 cleanup provider", "UPDATE external_effects SET provider='sip-replacement',observation_json='{\"compensates\":\"attempt\"}'", "sip:i"),
             ("cleanup state", "UPDATE external_effects SET state='submitting'", "sip:i"),
         ] {
             c.execute_batch(&format!("BEGIN; {change};")).unwrap();

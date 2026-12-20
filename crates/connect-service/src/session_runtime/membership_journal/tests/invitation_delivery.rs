@@ -657,6 +657,25 @@ async fn one_withdrawn_member_withholds_no_frame_from_the_others() {
     assert!(told(&w, &d, 2, &frame(2), invite(2), &[3]));
     assert!(!told(&w, &d, 2, &frame(2), invite(2), &[2]));
     assert!(!told(&w, &d, 2, &frame(2), invite(2), &[1]));
+    // An issuer that returned under a later epoch no longer holds the offer.
+    let mut roster: Vec<_> = (1..=4).map(member).collect();
+    roster[0].epoch += 1;
+    let later = Arc::new(
+        Directory::new(
+            TenantId::new("tenant").unwrap(),
+            9,
+            ConversationId::new("room").unwrap(),
+            11,
+            IdentityId::new("id1").unwrap(),
+            0,
+            roster,
+        )
+        .unwrap(),
+    );
+    w.delivery.rebind(&later).unwrap();
+    assert!(!told(&w, &later, 2, &frame(2), invite(2), &[]));
+    w.delivery.rebind(&d).unwrap();
+    assert!(told(&w, &d, 2, &frame(2), invite(2), &[]));
     // A decision reaches the issuer after the target that made it has gone.
     w.execute(
         admission(&d, 2, false),
