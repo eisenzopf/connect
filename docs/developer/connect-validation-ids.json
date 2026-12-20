@@ -14496,7 +14496,9 @@
     "Regression/crates/connect-server/src/sip_outbound/tests.rs#sip_permit_is_checked_again_when_the_answer_and_revocation_arrive_together",
     "Regression/crates/connect-server/src/sip_outbound/tests.rs#a_current_sip_permit_accepts_a_ready_answer_without_cleanup",
     "Regression/crates/connect-store/src/transitions/native_command/handoff.rs#handoff_leg_requires_its_completed_offer_and_exact_current_credential_epoch",
-    "Regression/crates/connect-store/src/transitions/native_command/handoff.rs#handoff_leave_accepts_only_its_own_single_generation_retirement"
+    "Regression/crates/connect-store/src/transitions/native_command/handoff.rs#handoff_leave_accepts_only_its_own_single_generation_retirement",
+    "Regression/crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs#a_restart_settles_an_interrupted_core_end_once_without_dispatch",
+    "Regression/crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs#an_external_leg_settles_only_after_its_absence_is_proven"
   ],
   "PCHECK": [
     "PreparationCheck/crates/connect-client/src/canonical/private_audio.rs#fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait(",

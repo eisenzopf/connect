@@ -3374,7 +3374,7 @@
           "why": "Account separately for the public Session event and operation events. The latter also run on admission or state changes, outside the movement append.",
           "guard": "Keep early issuer refusal and separate audiences. Count acceptance and terminal state events in their actual phases, including operation and physical evidence.",
           "refs": [
-            "crates/connect-store/src/events/session_journal.rs:19",
+            "crates/connect-store/src/transitions/native_consultations.rs:393",
             "crates/connect-store/src/events/session_journal.rs:57",
             "crates/connect-store/src/transitions/rows.rs:722",
             "crates/connect-store/src/transitions/native_consultations.rs:146"
@@ -3393,7 +3393,7 @@
           ]
         }
       ],
-      "route_sha256": "1550fd838cfbdaf440156a33082682b4568ce5f711972b8c7ba0323895268c8d"
+      "route_sha256": "99e90ef57676f5e0c295f60c751652f03df5f8b9c82ac1157f6a404d89572d05"
     },
     "session.consult.return": {
       "stages": [
@@ -3511,7 +3511,7 @@
           "why": "Account separately for the public Session event and operation events. The latter also run on admission or state changes, outside the movement append.",
           "guard": "Keep early issuer refusal and separate audiences. Count acceptance and terminal state events in their actual phases, including operation and physical evidence.",
           "refs": [
-            "crates/connect-store/src/events/session_journal.rs:19",
+            "crates/connect-store/src/transitions/native_returns/custody.rs:1009",
             "crates/connect-store/src/events/session_journal.rs:57",
             "crates/connect-store/src/transitions/rows.rs:722",
             "crates/connect-store/src/transitions/native_returns/custody.rs:153"
@@ -3530,7 +3530,7 @@
           ]
         }
       ],
-      "route_sha256": "812b06483c92d65e0177c8207a971bd3c212ee4604f7f163caaae8fcaedef677"
+      "route_sha256": "7c6d45b238d755ad57e9d46e4db96e2bc7f336c3403f40deae93d014fdd92ef5"
     },
     "session.handoff": {
       "stages": [
@@ -3648,7 +3648,7 @@
           "why": "Account separately for the public Session event and operation events. The latter also run on admission or state changes, outside the movement append.",
           "guard": "Keep early issuer refusal and separate audiences. Count acceptance and terminal state events in their actual phases, including operation and physical evidence.",
           "refs": [
-            "crates/connect-store/src/events/session_journal.rs:19",
+            "crates/connect-store/src/transitions/native_handoffs.rs:665",
             "crates/connect-store/src/events/session_journal.rs:57",
             "crates/connect-store/src/transitions/rows.rs:722",
             "crates/connect-store/src/transitions/native_handoffs.rs:757"
@@ -3667,7 +3667,7 @@
           ]
         }
       ],
-      "route_sha256": "b8b74846dca1369598de0379b9eb7527db3870d956352aa3bd9dd75ec6bb59f0"
+      "route_sha256": "7409d165d4b64904a6ce889b4a4b3b2de729fd32a00d46a60395152ecfcc155a"
     },
     "session.update": {
       "stages": [
@@ -5900,7 +5900,7 @@
           "why": "Managed clients select conversation_close and call the Rust handle once.",
           "guard": "Replay with the same ID and reason. A blocked child must keep the Conversation closing.",
           "refs": [
-            "crates/connect-server/src/cli/sdk_stdio.rs:82",
+            "crates/connect-server/src/cli/sdk_stdio.rs:116",
             "crates/connect-client/src/sdk/helper/managed.rs:82",
             "crates/connect-client/src/sdk/helper.rs:339"
           ]
@@ -6002,7 +6002,7 @@
           ]
         }
       ],
-      "route_sha256": "1008e5be0702d7fe50bc424a1874d0b5c052f5262d46683eece5b84827819bc0"
+      "route_sha256": "10e30270922ac4f908de08f1ae88734331317d0b600da30fa35cff7ca953502f"
     },
     "message.history": {
       "stages": [
@@ -6059,7 +6059,7 @@
           "why": "Managed clients select message_history and call the Rust handle once.",
           "guard": "Reject an unauthorized cursor after revocation. A history read must never advance a receipt.",
           "refs": [
-            "crates/connect-server/src/cli/sdk_stdio.rs:82",
+            "crates/connect-server/src/cli/sdk_stdio.rs:116",
             "crates/connect-client/src/sdk/helper/managed.rs:82",
             "crates/connect-client/src/sdk/helper.rs:361"
           ]
@@ -6138,7 +6138,7 @@
           ]
         }
       ],
-      "route_sha256": "e8e5d6d62fef9a637dbf2c4af6473f62010257fd3450986b61d4b9bdb530ef28"
+      "route_sha256": "d65a498f4e4050d1c09cc8285bd64b89bcbe2ee501ecebab6daa3358e235fafe"
     },
     "message.read": {
       "stages": [
@@ -6200,7 +6200,7 @@
           "why": "Managed clients select message_read and call the Rust handle once.",
           "guard": "Deny a later epoch and any provider spoof. A duplicate never advances the cursor twice.",
           "refs": [
-            "crates/connect-server/src/cli/sdk_stdio.rs:82",
+            "crates/connect-server/src/cli/sdk_stdio.rs:116",
             "crates/connect-client/src/sdk/helper/managed.rs:82",
             "crates/connect-client/src/sdk/helper.rs:348"
           ]
@@ -6306,7 +6306,7 @@
           ]
         }
       ],
-      "route_sha256": "5a17d76536f7f7a0565041d40142170ee030268de324c40affc7e50d0fd18b62"
+      "route_sha256": "4df8071db8c79a0708523d365805abb29b4bdb2d63e8811d436c1bcee5864fdd"
     }
   }
 }

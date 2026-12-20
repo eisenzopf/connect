@@ -5976,7 +5976,6 @@
         "RS-105",
         "RS-958",
         "RS-959",
-        "RS-1166",
         "RS-357",
         "RS-358",
         "RS-359",
@@ -7097,7 +7096,6 @@
         "RS-045",
         "RS-046",
         "RS-324",
-        "RS-1173",
         "RS-1174",
         "RS-1175",
         "RS-587",
@@ -9442,6 +9440,7 @@
         "RS-066",
         "RS-1198",
         "RS-1172",
+        "RS-1173",
         "RS-1223",
         "RS-1248",
         "RS-1249",
@@ -10622,6 +10621,56 @@
         ]
       ],
       "remaining": "Qualify decoded continuity, withheld acknowledgements and rollback across the approved device and transport profiles."
+    },
+    "CHANGE-57": {
+      "title": "Interrupted Session end issue and restart settlement by signed release class",
+      "transactions": [
+        "TX-004",
+        "TX-026"
+      ],
+      "requirements": [
+        "CO-R023",
+        "CO-R034",
+        "CO-R053"
+      ],
+      "obligations": [
+        "OPS-001",
+        "OPS-002",
+        "OPS-003",
+        "OPS-004",
+        "OPS-005",
+        "OPS-006",
+        "OPS-007",
+        "OPS-008",
+        "OPS-009",
+        "OPS-010"
+      ],
+      "findings": [
+        "ALIGN-008",
+        "ALIGN-026"
+      ],
+      "methods": [
+        "SDK-015",
+        "SDK-019"
+      ],
+      "functions": [
+        "RS-1166"
+      ],
+      "files": [
+        "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs"
+      ],
+      "checks": [
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs",
+          "a_restart_settles_an_interrupted_core_end_once_without_dispatch"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs",
+          "an_external_leg_settles_only_after_its_absence_is_proven"
+        ]
+      ],
+      "remaining": "Open conditions to be supplied by the reviewer."
     }
   },
   "sha256": {
@@ -13374,7 +13423,9 @@
         "RTEST-759": "Unrun",
         "RTEST-760": "Unrun",
         "RTEST-761": "Unrun",
-        "RTEST-762": "Unrun"
+        "RTEST-762": "Unrun",
+        "RTEST-772": "Unrun",
+        "RTEST-773": "Unrun"
       },
       "modules": {
         "RTEST-610": "incoming_contacts::tests",
@@ -13671,7 +13722,9 @@
         "RTEST-759": "",
         "RTEST-760": "canonical_media::owner_turn::tests",
         "RTEST-761": "canonical_media::published::tests",
-        "RTEST-762": "session_runtime::replace::tests::publication"
+        "RTEST-762": "session_runtime::replace::tests::publication",
+        "RTEST-772": "session_runtime::membership_journal::tests::physical_end",
+        "RTEST-773": "session_runtime::membership_journal::tests::physical_end"
       },
       "inputs_sha256": "2e1460f63f94153923558fadeb58c47c9fc3675bd48768160ab557378e7014a4"
     },

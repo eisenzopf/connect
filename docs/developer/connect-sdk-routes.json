@@ -3120,9 +3120,9 @@
       },
       {
         "layer": "store",
-        "fn": "session_control::emit_transition_inner",
-        "ref": "crates/connect-store/src/events/session_journal.rs:19",
-        "note": "Also record the Session control event in the ordinary Store journal before completion."
+        "fn": "Store::stage_confirmed_topology",
+        "ref": "crates/connect-store/src/transitions/native_consultations.rs:393",
+        "note": "Stage the confirmed topology with the completion outcome, so the addressed Session control event is recorded through the common Session journal before completion. Former name: session_control::emit_transition_inner, removed in feacb9fad."
       },
       {
         "layer": "store",
@@ -3318,9 +3318,9 @@
       },
       {
         "layer": "store",
-        "fn": "session_control::emit_transition_inner",
-        "ref": "crates/connect-store/src/events/session_journal.rs:19",
-        "note": "Also record the Session control event in the ordinary Store journal before completion."
+        "fn": "Store::stage_confirmed_topology",
+        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:1009",
+        "note": "Stage the confirmed topology with the completion outcome, so the addressed Session control event is recorded through the common Session journal before completion. Former name: session_control::emit_transition_inner, removed in feacb9fad."
       },
       {
         "layer": "store",
@@ -3510,9 +3510,9 @@
       },
       {
         "layer": "store",
-        "fn": "session_control::emit_transition_inner",
-        "ref": "crates/connect-store/src/events/session_journal.rs:19",
-        "note": "Also record the Session control event in the ordinary Store journal before completion."
+        "fn": "Store::stage_confirmed_topology",
+        "ref": "crates/connect-store/src/transitions/native_handoffs.rs:665",
+        "note": "Stage the confirmed topology with the completion outcome, so the addressed Session control event is recorded through the common Session journal before completion. Former name: session_control::emit_transition_inner, removed in feacb9fad."
       },
       {
         "layer": "store",
@@ -6511,7 +6511,7 @@
       {
         "layer": "server",
         "fn": "Backend::execute",
-        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:82",
+        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:116",
         "note": "Managed clients select conversation_close and call the Rust handle once."
       },
       {
@@ -6847,7 +6847,7 @@
       {
         "layer": "server",
         "fn": "Backend::execute",
-        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:82",
+        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:116",
         "note": "Managed clients select message_history and call the Rust handle once."
       },
       {
@@ -7057,7 +7057,7 @@
       {
         "layer": "server",
         "fn": "Backend::execute",
-        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:82",
+        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:116",
         "note": "Managed clients select message_read and call the Rust handle once."
       },
       {

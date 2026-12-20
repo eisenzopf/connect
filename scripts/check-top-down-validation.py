@@ -722,6 +722,9 @@ def build(numbers):
         ('crates/connect-service/src/session_runtime/membership_journal.rs#Turn::stage',
          'crates/connect-service/src/session_runtime/membership_journal.rs#Turn::stage_bound',
          '303dab80b: production staging is Turn::stage_bound; Turn::stage remains a test-only wrapper.'),
+        ('crates/connect-server/src/cli/sdk_stdio.rs#Backend::decode',
+         'crates/connect-server/src/cli/sdk_stdio.rs#Backend::execute',
+         'The managed-client steps name Backend::execute; their earlier anchor at decode was corrected on review. execute decodes the job, then runs it.'),
     ):
         active = names[current]
         former = add('code','RS',previous,previous.split('#')[1],'Former function name',

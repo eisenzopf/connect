@@ -4766,14 +4766,6 @@
     ],
     []
    ],
-   "82": [
-    [
-     82,
-     97,
-     "Backend::decode"
-    ],
-    []
-   ],
    "116": [
     [
      116,
@@ -12176,14 +12168,6 @@
  "crates/connect-store/src/events/session_journal.rs": {
   "sha256": "606ff1f7f34ca053237284018ff811b7c08ac18d361883749f319f99b925e1de",
   "sites": {
-   "19": [
-    [
-     19,
-     58,
-     "SessionJournal<'_>::append"
-    ],
-    []
-   ],
    "57": [
     [
      19,
