@@ -162,7 +162,7 @@ impl Store {
 
 /// Match the isolated Store test writer. A simulated restart must use the
 /// original file, including its permissions, and cannot replace it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_installation(path: &Path) {
     use std::io::Write;
     let mut file = path.as_os_str().to_owned();
