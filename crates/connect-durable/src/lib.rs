@@ -90,6 +90,8 @@
 #![forbid(unsafe_code)]
 
 mod check;
+#[cfg(feature = "fault-injection")]
+pub mod fault;
 mod meter;
 mod schema;
 #[cfg(feature = "test-support")]

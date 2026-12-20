@@ -252,6 +252,8 @@ async fn leaving_and_ending_a_sibling_preserves_the_live_call_until_its_own_end(
     r.f.server.shutdown().await.unwrap();
 }
 
+#[path = "behaviour/session_end/interrupted.rs"]
+mod interrupted;
 #[path = "behaviour/session_end/owned.rs"]
 mod owned;
 #[path = "behaviour/session_end/rights.rs"]

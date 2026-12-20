@@ -11,6 +11,8 @@ publish = false
 memory-diagnostics = ["test-support", "connect-service/memory-diagnostics"]
 default = ["cli"]
 cli = []
+# Test-only named fault points; never part of a default build.
+fault-injection = ["connect-service/fault-injection"]
 test-support = ["connect-store/test-support", "connect-service/test-support", "connect-client/test-support", "rvoip-webrtc/test-hooks"]
 
 [dependencies]

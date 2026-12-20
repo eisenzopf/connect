@@ -24,6 +24,8 @@ mod idle_policy;
 mod record_context;
 mod runtime_retention;
 mod store_commits;
+#[cfg(feature = "fault-injection")]
+pub use connect_durable::fault;
 pub use credential_binding::{StoreCredentialBinding, StoreInvocationAuthority};
 mod canonical;
 mod canonical_assurance;
