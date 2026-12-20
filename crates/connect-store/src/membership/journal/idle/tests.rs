@@ -228,3 +228,59 @@ fn cold_replay_finds_a_journal_room_only_after_its_signed_opening() {
         .is_err());
     assert!(named(address).is_err());
 }
+
+/// A seal proves which installation wrote an opening, not that its issuer
+/// owns the addressed principal. Replay must refuse a sealed opening whose
+/// issuer is another known identity, and say so as an error, not a miss.
+#[test]
+fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
+    use crate::identity::History;
+    let (_dir, store, writer, key) = setup();
+    let other = store.create_identity("other").unwrap();
+    let cid = create(&store, &key, "wrong-issuer");
+    let found = room(&store.connection().unwrap(), &cid).unwrap();
+    let (tenant, address) = (found.tenant.clone(), found.key);
+    let db = store.path().to_owned();
+    drop(store);
+    let c = Connection::open(&db).unwrap();
+    let (seq, owner, body): (i64, i64, Vec<u8>) = c
+        .query_row(
+            "SELECT seq,tenant_k,body FROM durable_journal_facts
+             WHERE subject_kind=26 AND conversation_k=?1",
+            [address],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    let replay = || History::default().matches_room(&c, seq + 1, &cid, &tenant, (owner, address));
+    let sealed = |opening: &serde_json::Value| {
+        let mut canonical = serde_json::json!(["room-opening/v1", opening]);
+        canonical.sort_all_objects();
+        let seal = writer.ids().close_witness(
+            &writer.installation_id(),
+            &serde_json::to_vec(&canonical).unwrap(),
+        );
+        let body = serde_json::to_vec(&serde_json::json!({"opening":opening,"seal":seal})).unwrap();
+        c.execute(
+            "UPDATE durable_journal_facts SET body=?1 WHERE seq=?2",
+            rusqlite::params![body, seq],
+        )
+        .unwrap();
+    };
+    let mut opening = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["opening"].take();
+    // Control: sealing the original facts again here is accepted.
+    sealed(&opening);
+    assert!(replay().unwrap());
+    let issuer = opening["issuer"].as_str().unwrap().to_owned();
+    assert_ne!(issuer, other.id);
+    // Same principal, recipients and address, so only the issuer is wrong.
+    opening["issuer"] = other.id.clone().into();
+    opening["addresses"][0]["identity"] = other.id.clone().into();
+    opening["conversation"]["participants"][0]["identity_id"] = other.id.clone().into();
+    opening["request"]["initial_participants"][0]["identity_id"] = other.id.clone().into();
+    assert!(!opening.to_string().contains(&issuer));
+    sealed(&opening);
+    assert!(
+        replay().is_err(),
+        "a sealed opening from the wrong issuer recovered its room"
+    );
+}
