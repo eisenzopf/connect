@@ -227,7 +227,13 @@ impl PublicNativeAudio {
                         .answer_connection_offer(&frame, answer, &scope)
                         .await?;
                 }
-                Payload::Error(error) => return Err(super::remote_error(error.code)),
+                Payload::Error(error) => {
+                    return Err(super::remote_problem(
+                        error.code,
+                        &error.category,
+                        &error.reason,
+                    ))
+                }
                 Payload::OperationUpdated(update) if !response_seen => {
                     completed = receipt.observe(
                         update,

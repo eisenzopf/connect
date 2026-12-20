@@ -222,23 +222,32 @@ impl Client {
         Ok(batch)
     }
 }
-/// The SDK kind and certainty of a terminal public problem. Every SDK tests
-/// this table against `contracts/fixtures/problem-status-kinds.json`.
+/// The SDK kind and certainty of a terminal public problem: by reason first,
+/// then status, the same in every SDK. Every SDK tests this against
+/// `contracts/fixtures/problem-status-kinds.json`. A keyless request is a
+/// read (raw requests refuse a keyless mutation), so it is read-only.
 fn problem_error(problem: CanonicalProblem, key: Option<&OperationKey>) -> Error {
     Error {
-        kind: match problem.code {
-            401 | 403 => ErrorKind::Authentication,
-            409 => ErrorKind::Conflict,
-            404 | 410 => ErrorKind::ReceiptUnavailable,
-            400 => ErrorKind::Validation,
-            501 => ErrorKind::Unsupported,
-            504 => ErrorKind::Deadline,
+        kind: match (problem.reason.as_str(), problem.code) {
+            (_, 401 | 403) => ErrorKind::Authentication,
+            ("resync_required", _) => ErrorKind::ResyncRequired,
+            ("operation_gone", _) => ErrorKind::ReceiptUnavailable,
+            (_, 409) => ErrorKind::Conflict,
+            (_, 488 | 501) => ErrorKind::Unsupported,
+            (_, 400 | 413) => ErrorKind::Validation,
+            (_, 504) => ErrorKind::Deadline,
             _ => ErrorKind::Application,
         },
-        certainty: if key.is_some() && problem.code >= 500 && problem.code != 501 {
-            Certainty::Uncertain
-        } else {
-            Certainty::Refused
+        certainty: match key {
+            None => Certainty::ReadOnly,
+            // The server cannot tell whether the effect happened.
+            Some(_)
+                if (problem.code >= 500 && problem.code != 501)
+                    || problem.reason == "reconciliation_required" =>
+            {
+                Certainty::Uncertain
+            }
+            Some(_) => Certainty::Refused,
         },
         operation: key.cloned(),
         problem: Some(problem),
@@ -269,10 +278,25 @@ mod problem_vectors {
                 category: row["category"].as_str().unwrap().into(),
                 reason: row["reason"].as_str().unwrap().into(),
             };
-            let error = problem_error(problem, Some(&key));
-            let json = helper::error_json(&error);
-            assert_eq!(json["kind"], row["kind"], "{row}");
-            assert_eq!(json["certainty"], row["keyed"], "{row}");
+            let keyed = helper::error_json(&problem_error(problem.clone(), Some(&key)));
+            assert_eq!(keyed["kind"], row["kind"], "{row}");
+            assert_eq!(keyed["certainty"], row["keyed"], "{row}");
+            let read = helper::error_json(&problem_error(problem.clone(), None));
+            assert_eq!(read["kind"], row["kind"], "{row}");
+            assert_eq!(read["certainty"], row["unkeyed"], "{row}");
+            // The low-level client keeps the server's reason, and the
+            // administrative map decides the same way.
+            let remote =
+                crate::canonical::remote_problem(problem.code, &problem.category, &problem.reason);
+            let admin = administration::application_error(remote, Some(&key));
+            assert_eq!(
+                admin.problem.as_ref().map(|p| &p.reason),
+                Some(&problem.reason),
+                "{row}"
+            );
+            let admin = helper::error_json(&admin);
+            assert_eq!(admin["kind"], row["kind"], "{row}");
+            assert_eq!(admin["certainty"], row["keyed"], "{row}");
         }
     }
 }

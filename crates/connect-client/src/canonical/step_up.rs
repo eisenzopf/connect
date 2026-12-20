@@ -163,7 +163,7 @@ impl CanonicalClient {
                     match frame.payload() {
                         Payload::Error(error) if session.is_none() => {
                             settled = true;
-                            return Err(remote_error(error.code));
+                            return Err(remote_problem(error.code, &error.category, &error.reason));
                         }
                         Payload::AuthSession(next)
                             if session.is_none()
