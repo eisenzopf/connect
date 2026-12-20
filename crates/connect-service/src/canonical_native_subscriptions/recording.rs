@@ -1,7 +1,7 @@
 //! Observation may be retried after an ambiguous reply. Match the exact
 //! outcome without retaining a publisher, a signed reader or a media handle.
 use super::*;
-use crate::canonical_native_streams::captured_projection;
+use crate::canonical_native_streams::{captured_projection, CapturedStreamOutcome};
 
 #[derive(PartialEq)]
 pub(super) enum Captured {
@@ -62,12 +62,6 @@ impl Recording {
     }
 }
 
-enum Original {
-    Success(NativeStreamCommitted),
-    Unknown(NativeStreamLease),
-    NoEffect(NativeStreamNoEffect),
-}
-
 impl Policy {
     pub(super) fn capture(
         &self,
@@ -81,15 +75,15 @@ impl Policy {
             Lease::Store(lease) => lease,
         };
         let original = match &recording.captured {
-            Captured::Success(rev, resources) => Original::Success(
+            Captured::Success(rev, resources) => CapturedStreamOutcome::Committed(
                 lease
                     .committed(*rev, *resources, captured_projection(runtime, id, *rev))
                     .map_err(|_| DispatchError::Authority)?,
             ),
-            Captured::NoEffect(error) => Original::NoEffect(lease.without_effect(
+            Captured::NoEffect(error) => CapturedStreamOutcome::NoEffect(lease.without_effect(
                 connect_protocol::Error::new("native-reconciliation-no-effect", &error.to_string()),
             )),
-            Captured::Unknown(_) => Original::Unknown(lease),
+            Captured::Unknown(_) => CapturedStreamOutcome::Uncertain(lease),
         };
         let store = runtime.media.store.clone();
         let stop = runtime.stop.clone();
@@ -97,42 +91,12 @@ impl Policy {
         let mut work = runtime.work.lock().map_err(|_| DispatchError::Authority)?;
         runtime.reap_control_work(&mut work);
         work.spawn(runtime.drive_admitted(async move {
-            loop {
-                let notice = store.release_notice();
-                let saved = match &original {
-                    Original::Success(receipt) => store.complete_native_stream(receipt),
-                    Original::Unknown(lease) => store.native_stream_attempt_uncertain(lease),
-                    Original::NoEffect(receipt) => {
-                        store.record_native_stream_without_effect(receipt)
-                    }
-                };
-                let error = match saved {
-                    Ok(saved) => {
-                        drop(notice);
-                        recording.committed();
-                        listener.recorded(&saved);
-                        return;
-                    }
-                    Err(error) => error,
-                };
-                if error.code == "authority-busy" {
-                    // An in-process holder notifies on release.
-                    let released = notice.busy();
-                    tokio::select! {
-                        biased;
-                        _ = stop.cancelled() => return,
-                        _ = released => {}
-                    }
-                    continue;
-                }
-                drop(notice);
-                // Other refusals (cross-process SQLite, storage) have no
-                // release notification: keep the original recheck.
-                tokio::select! {
-                    biased;
-                    _ = stop.cancelled() => return,
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-                }
+            // Contention waits for the holder's release, unavailable storage
+            // for the next commit. A permanent refusal ends this worker and
+            // leaves the started command to the Store's own recovery.
+            if let Some(saved) = original.settled(&store, &stop).await {
+                recording.committed();
+                listener.recorded(&saved);
             }
         }));
         Ok(())

@@ -309,9 +309,7 @@ impl Store {
         let authority = self.native_stream_outcome_authority(lease, None, None)?;
         let mut c = self.try_connection()?;
         c.bind_available_mutation_authority(self, &authority)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = exact(&tx, self, lease)?;
         self.require_native_stream_outcome_authority(&authority, &row)?;
         if !row.record.state.terminal() && row.record.state != OperationState::Unknown {
@@ -413,9 +411,7 @@ impl Store {
             wait.check()?;
         }
         c.bind_available_mutation_authority(self, &authority)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = exact(&tx, self, lease)?;
         self.require_native_stream_outcome_authority(&authority, &row)?;
         let mut result = match &receipt.outcome {
@@ -634,9 +630,7 @@ impl Store {
         let authority = self.native_stream_outcome_authority(lease, None, Some(wake))?;
         let mut c = wake.signal_sql(self)?;
         c.bind_available_mutation_authority(self, &authority)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = exact(&tx, self, lease)?;
         self.require_native_stream_outcome_authority(&authority, &row)?;
         if lease.command == Command::Dtmf {
