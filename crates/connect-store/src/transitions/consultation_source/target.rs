@@ -45,13 +45,8 @@ impl Store {
             .connection_id
             .as_ref()
             .ok_or_else(Error::forbidden)?;
-        let primary_pid: String = c
-            .query_row(
-                "SELECT participant_id FROM current_native_connections WHERE id=?1",
-                [primary],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::forbidden())?;
+        let primary_pid =
+            crate::peer_authority::connection_participant(&c, &origin.request.session_id, primary)?;
         let target = private_participants
             .iter()
             .find(|p| **p != primary_pid)

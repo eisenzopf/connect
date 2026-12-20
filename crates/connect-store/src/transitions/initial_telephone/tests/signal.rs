@@ -317,6 +317,7 @@ fn initial_sip_audience_captured_revision_never_revives_retired_or_overwrites_ne
     let capture = |binding: &serde_json::Value, runtime: &str, previous, next| {
         crate::runtime_membership::topology::attempts::media::capture(
             &f.store.connection().unwrap(),
+            "session",
             binding,
             runtime,
             previous,

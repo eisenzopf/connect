@@ -166,7 +166,7 @@ fn validate_with_expiry(
     let audience: Vec<(String, String, u64)> =
         serde_json::from_str(audience).map_err(|_| Error::storage())?;
     let (candidate, primary, session, kind): (String,String,String,String)=c.query_row(
-        "SELECT l.connection_id,l.primary_connection_id,v.session_id,l.candidate_kind FROM consultation_candidate_bindings l JOIN current_native_connections v ON v.id=l.primary_connection_id WHERE l.operation_record_id=?1",
+        "SELECT l.connection_id,l.primary_connection_id,o.session_id,l.candidate_kind FROM consultation_candidate_bindings l JOIN private_execution_operations o ON o.record_id=l.operation_record_id WHERE l.operation_record_id=?1",
         [record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
     ).map_err(|_|Error::storage())?;
     let live = crate::runtime_membership::adapters::live(c, &session)?;
@@ -282,7 +282,24 @@ fn validate_with_expiry(
             {
                 return Err(Error::forbidden());
             }
-            let (identity,credential):(String,String)=c.prepare_cached("SELECT v.identity_id,n.credential_id FROM current_native_connections v
+            let held =
+                crate::peer_authority::held_connection(c, &session, &original.connection_id)?;
+            let (identity, credential): (String, String) = if let Some(live) = held {
+                // The owner keeps the endpoint, membership and rotation checks.
+                // Compare the captured incarnation with what it holds now.
+                if !live.is_incarnation(
+                    &conversation,
+                    &original.runtime_connection_id,
+                    (&original.participant_id, original.membership_epoch),
+                    original.generation,
+                    (&original.endpoint_id, &original.device_id, &original.key_id),
+                    &original.credential_id,
+                ) {
+                    return Err(Error::forbidden());
+                }
+                (live.identity()?.to_owned(), live.credential()?.to_owned())
+            } else {
+                c.prepare_cached("SELECT v.identity_id,n.credential_id FROM current_native_connections v
              JOIN current_native_offers mapping ON mapping.connection_id=v.id
              JOIN current_native_lifetimes life ON life.connection_id=v.id AND life.generation=v.generation AND life.runtime_epoch=v.observed_runtime_id AND life.retired=0
              JOIN current_native_sources n ON n.operation_record_id=life.operation_record_id
@@ -297,7 +314,8 @@ fn validate_with_expiry(
                 params![original.connection_id,original.generation,original.participant_id,original.membership_epoch,
                     original.runtime_connection_id,store.runtime_epoch(),session,original.credential_id,original.key_id,
                     original.endpoint_id,original.device_id,conversation],|r|Ok((r.get(0)?,r.get(1)?)))
-                .optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+                .optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
+            };
             let key = crate::peer_credentials::peer_signing_key(
                 c,
                 &credential,

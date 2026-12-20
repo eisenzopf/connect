@@ -24,8 +24,8 @@ impl ConsultationPredecessor {
         primary: &str,
         retained: &str,
     ) -> Result<Self> {
-        let parent: Option<String> = c.prepare_cached(
-            "SELECT json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')
+        let saved: Option<(Option<String>, String, String)> = c.prepare_cached(
+            "SELECT json_extract(o.intent_json,'$.payload_extensions.consultation_record_id'),n.selection_json,n.plan_json
              FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id
              JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
              WHERE n.operation_record_id=?1 AND n.runtime_epoch=?2 AND n.started=1
@@ -34,21 +34,26 @@ impl ConsultationPredecessor {
                AND json_extract(o.intent_json,'$.intent.outgoing')='observe'
                AND json_extract(o.intent_json,'$.intent.role_scope')='session'
                AND json_extract(connect_topology_result_v1(o.record_id),'$.admitted_connection_ids[0]')=?4
-               AND json_extract(connect_topology_result_v1(o.record_id),'$.retained_connection_ids[0]')=?5
-               AND 2=(SELECT count(*) FROM json_each(n.selection_json) s
-                 JOIN current_native_connections v ON v.id=s.value->>'connection_id' AND v.session_id=o.session_id
-                 JOIN current_native_offers m ON m.connection_id=v.id
-                 JOIN current_native_lifetimes life ON life.connection_id=v.id
-                    AND life.generation=v.generation AND life.runtime_epoch=n.runtime_epoch AND life.retired=0
-                 WHERE v.id IN (?4,?5) AND v.state IN ('ready','active') AND v.observed_runtime_id=n.runtime_epoch
-                   AND s.value->>'generation'=v.generation
-                   AND s.value->>'participant_id'=v.participant_id AND s.value->>'membership_epoch'=v.membership_epoch
-                   AND s.value->>'runtime_connection_id'=m.runtime_connection_id
-                   AND m.runtime_connection_id=CASE v.id WHEN ?4 THEN n.plan_json->>'$.handoff.incoming'
-                                                       ELSE n.plan_json->>'$.handoff.retained' END)"
-        ).map_err(|_| Error::storage())?.query_row(params![record, store.runtime_epoch(), session, primary, retained], |r| r.get(0))
-            .optional().map_err(|_| Error::storage())?.flatten();
+               AND json_extract(connect_topology_result_v1(o.record_id),'$.retained_connection_ids[0]')=?5"
+        ).map_err(|_| Error::storage())?.query_row(params![record, store.runtime_epoch(), session, primary, retained], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .optional().map_err(|_| Error::storage())?;
+        let (parent, selected, plan) = saved.ok_or_else(Error::forbidden)?;
         let parent = parent.ok_or_else(Error::forbidden)?;
+        let selected: serde_json::Value =
+            serde_json::from_str(&selected).map_err(|_| Error::storage())?;
+        let plan: serde_json::Value = serde_json::from_str(&plan).map_err(|_| Error::storage())?;
+        for (id, port) in [
+            (primary, &plan["handoff"]["incoming"]),
+            (retained, &plan["handoff"]["retained"]),
+        ] {
+            let slot = selected
+                .as_array()
+                .and_then(|slots| slots.iter().find(|slot| slot["connection_id"] == id))
+                .ok_or_else(Error::forbidden)?;
+            if &slot["runtime_connection_id"] != port || !still_live(store, c, session, slot)? {
+                return Err(Error::forbidden());
+            }
+        }
         // Follow immutable original IDs through the named Session only. A
         // sibling or uncertain consultation cannot enter this chain. Past holds
         // stop reserving the remote; private content floors themselves persist.
@@ -144,4 +149,43 @@ impl ConsultationPredecessor {
         };
         Ok((view, other, AuthorityScope::merged(&scopes)?, expiry))
     }
+}
+
+/// The same physical connection a settled cut selected, whoever keeps it.
+fn still_live(
+    store: &Store,
+    c: &Connection,
+    session: &str,
+    slot: &serde_json::Value,
+) -> Result<bool> {
+    let id = slot["connection_id"].as_str().ok_or_else(Error::storage)?;
+    if let Some(live) = held_connection(c, session, id)? {
+        let now = live.origin();
+        return Ok(slot["runtime_connection_id"] == now.runtime_connection_id()
+            && slot["generation"] == now.generation()
+            && slot["participant_id"] == now.participant_id()
+            && slot["membership_epoch"] == now.membership_epoch());
+    }
+    c.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM current_native_connections v
+         JOIN current_native_offers m ON m.connection_id=v.id
+         JOIN current_native_lifetimes life ON life.connection_id=v.id
+            AND life.generation=v.generation AND life.runtime_epoch=?3 AND life.retired=0
+         WHERE v.id=?1 AND v.session_id=?2 AND v.state IN ('ready','active') AND v.observed_runtime_id=?3
+           AND v.generation=?4 AND v.participant_id=?5 AND v.membership_epoch=?6 AND m.runtime_connection_id=?7)",
+    )
+    .map_err(|_| Error::storage())?
+    .query_row(
+        params![
+            id,
+            session,
+            store.runtime_epoch(),
+            slot["generation"].as_u64().ok_or_else(Error::storage)?,
+            slot["participant_id"].as_str().ok_or_else(Error::storage)?,
+            slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,
+            slot["runtime_connection_id"].as_str().ok_or_else(Error::storage)?
+        ],
+        |r| r.get(0),
+    )
+    .map_err(|_| Error::storage())
 }

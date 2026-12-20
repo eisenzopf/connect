@@ -968,7 +968,12 @@ pub(super) fn commit_if(
             streams.insert(stream.connection.clone(), stream.clone());
         }
     }
+    let session = a.origin.session.clone();
     index.publish(a);
+    drop(index);
+    for stream in &pending.streams {
+        stream.publish(&pending.owner, &session);
+    }
     Ok(())
 }
 

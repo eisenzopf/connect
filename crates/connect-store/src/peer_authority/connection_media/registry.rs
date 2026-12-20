@@ -48,6 +48,43 @@ impl Registry {
         &self.lanes[self.hash.hash_one(sid) as usize % self.lanes.len()]
     }
 
+    /// The published connection whose slot names `id`, as itself or as a
+    /// device it replaced.
+    pub(super) fn occupant(&self, session: &str, id: &str) -> Result<Option<String>> {
+        let lane = self.lane(session).lock().map_err(|_| Error::storage())?;
+        let mut found = lane
+            .get(session)
+            .into_iter()
+            .flat_map(|s| s.members.iter())
+            .filter(|(_, member)| {
+                member.origin.upgrade().is_some_and(|origin| {
+                    super::held_slot(&origin).is_some_and(|slot| slot.iter().any(|old| old == id))
+                })
+            })
+            .map(|(now, _)| now.clone());
+        let now = found.next();
+        if found.next().is_some() {
+            return Err(Error::forbidden());
+        }
+        Ok(now)
+    }
+
+    pub(super) fn installed(&self, session: &str) -> Result<Vec<String>> {
+        let lane = self.lane(session).lock().map_err(|_| Error::storage())?;
+        Ok(lane
+            .get(session)
+            .into_iter()
+            .flat_map(|s| s.members.iter())
+            .filter(|(_, member)| {
+                member
+                    .origin
+                    .upgrade()
+                    .is_some_and(|origin| origin.session_offer_live() == Some(true))
+            })
+            .map(|(id, _)| id.clone())
+            .collect())
+    }
+
     #[cfg(feature = "test-support")]
     pub(crate) fn for_video_withdrawal(
         &self,

@@ -69,19 +69,14 @@ impl NativeConsultationOrigin {
         else {
             return Err(Error::forbidden());
         };
-        let primary: String = crate::authority_facts::row(
+        let primary = crate::peer_authority::connection_participant(
             c,
-            "SELECT participant_id FROM current_native_connections WHERE id=?1 AND session_id=?2",
-            params![
-                self.request
-                    .connection_id
-                    .as_deref()
-                    .ok_or_else(Error::forbidden)?,
-                self.request.session_id
-            ],
-            |r| r.get(0),
-        )?
-        .ok_or_else(Error::forbidden)?;
+            &self.request.session_id,
+            self.request
+                .connection_id
+                .as_deref()
+                .ok_or_else(Error::forbidden)?,
+        )?;
         if private_participants.len() != 2
             || !private_participants.contains(&target.participant_id)
             || target.participant_id == primary

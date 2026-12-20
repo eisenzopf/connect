@@ -194,7 +194,7 @@ impl NativeConsultationSelection {
             )
             .chain(self.outside.iter().map(Arc::as_ref))
         {
-            let revision:u64=c.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",[source.connection_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let revision = receiver_revision(c, source)?;
             if plan["expected_receiver_revisions"][source.runtime_connection_id()].as_u64()
                 != Some(revision)
             {
@@ -538,12 +538,14 @@ fn selected_views(
                 None => views(store, c, target, None),
             }
             .map_err(|e| phase_error(role, e))?;
-        if !crate::transitions::consultation_source::ready(
-            store,
-            c,
-            target.connection_id(),
-            &target_view.connection.state,
-        )? {
+        if target.session_active().is_none()
+            && !crate::transitions::consultation_source::ready(
+                store,
+                c,
+                target.connection_id(),
+                &target_view.connection.state,
+            )?
+        {
             return Err(Error::forbidden());
         }
         scopes.extend(needed);
@@ -560,15 +562,12 @@ fn selected_views(
     {
         return Err(Error::forbidden());
     }
-    let mut roster=c.prepare("SELECT m.runtime_connection_id FROM current_native_connections n JOIN current_native_offers m ON m.connection_id=n.id JOIN current_native_lifetimes l ON l.connection_id=n.id AND l.generation=n.generation AND l.runtime_epoch=n.observed_runtime_id WHERE n.session_id=?1 AND n.state IN ('ready','active') AND n.observed_runtime_id=?2 AND l.retired=0").map_err(|_|Error::storage())?;
-    let actual = roster
-        .query_map(params![request.session_id, store.runtime_epoch()], |r| {
-            r.get::<_, String>(0)
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<BTreeSet<_>>>()
-        .map_err(|_| Error::storage())?;
-    if actual != runtime_ids {
+    let actual = installed_roster(store, c, &request.session_id)?;
+    if !actual
+        .iter()
+        .map(String::as_str)
+        .eq(connections.iter().copied())
+    {
         return Err(Error::new(
             "authority-unavailable",
             "Native consultation scene selection changed",
