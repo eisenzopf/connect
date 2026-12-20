@@ -224,7 +224,9 @@ fn real_credential_writer_drains_pcm_io_and_cannot_revive_original_queued_epoch(
     let old_refused = snapshot.admit_original(stamp).is_err();
     watcher.shutdown().unwrap();
     assert_eq!(code, "authority-busy");
-    assert!(invalidated && old_refused && !epoch.current());
+    assert!(invalidated, "the waiting writer left the queued epoch open");
+    assert!(old_refused, "a revoked credential's original read was admitted");
+    assert!(!epoch.current());
 }
 
 #[test]
