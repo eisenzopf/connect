@@ -343,9 +343,11 @@ impl Preparation {
             || self.recipients.len() > 256
             || self.problem.is_some() != self.recipients.is_empty()
             || self.problem.is_some() != self.runtime_connection_id.is_empty()
+            // An accepted Session starts at revision 0 and stays there while
+            // nobody else is invited. Only a refusal records no revision.
+            || (self.problem.is_some() && self.session_revision != 0)
             || (self.problem.is_none()
-                && (self.session_revision == 0
-                    || self.resources.len() != self.recipients.len()
+                && (self.resources.len() != self.recipients.len()
                     || !self
                         .resources
                         .iter()
@@ -682,7 +684,7 @@ mod tests {
             digest: "0".repeat(64),
             participant: None,
             expected_revision: None,
-            session_revision: 1,
+            session_revision: u64::from(accepted),
             recipients: if accepted {
                 vec![Address {
                     identity: "owner".into(),
@@ -699,6 +701,29 @@ mod tests {
         d.record = d.original().record()?;
         d.fact(serde_json::to_vec(&d).map_err(io)?)?;
         Ok(Arc::new(d))
+    }
+
+    /// The caller of a Session without invitees prepares at revision 0.
+    #[test]
+    fn an_accepted_preparation_keeps_the_first_session_revision() -> Result<()> {
+        let seal = |accepted, revision| -> Result<()> {
+            let mut d = Arc::into_inner(source("one", "solo", 1, accepted)?).unwrap();
+            d.session_revision = revision;
+            let env = Envelope {
+                decision: d,
+                tag: [0; 32],
+            };
+            let fact = env.decision.fact(serde_json::to_vec(&env).map_err(io)?)?;
+            // A restart reads the same fact back.
+            let restored = decode(&Entry { seq: 1, fact })?;
+            assert_eq!(restored.decision.session_revision, revision);
+            Ok(())
+        };
+        seal(true, 0)?;
+        seal(true, 1)?;
+        seal(false, 0)?;
+        assert_eq!(seal(false, 1).unwrap_err().code, "storage-unavailable");
+        Ok(())
     }
 
     #[test]
