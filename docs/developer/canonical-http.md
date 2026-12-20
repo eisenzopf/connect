@@ -70,6 +70,10 @@ fenced, reloading or stopping answers 503 `state/session_unavailable`; nothing
 was recorded, so retry with the same logical operation ID. A Session command
 waits for receipt admission held by a reconciliation, withdrawal or close
 instead of being refused, bounded by the request deadline and server stop.
+A deadline that passes during that wait answers 504 `timeout/deadline_exceeded`
+with nothing recorded; SDKs raise the Deadline kind. Every SDK treats a 5xx
+other than 501 on a keyed mutation as uncertain
+([shared table](../../contracts/fixtures/problem-status-kinds.json)).
 [Established Native QUIC media authority](native-established-media.md)
 
 Cursor facts carry their original Session/Connection/operation source scopes,

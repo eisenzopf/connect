@@ -109,8 +109,17 @@ export function refused(
                   ? "unsupported"
                   : p.code === 400 || p.code === 413
                     ? "validation"
-                    : "application";
-    return new CanonicalError(kind, key ? "refused" : "read-only", key, p);
+                    : p.code === 504
+                      ? "deadline"
+                      : "application";
+    // A server failure on a keyed mutation may have taken effect: only 501
+    // says the command was not installed. The Rust SDK decides the same way.
+    const certainty = !key
+        ? "read-only"
+        : p.code >= 500 && p.code !== 501
+          ? "uncertain"
+          : "refused";
+    return new CanonicalError(kind, certainty, key, p);
 }
 export function checkScope(
     frame: Envelope,
