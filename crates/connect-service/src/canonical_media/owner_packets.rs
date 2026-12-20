@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) struct PrivateAudio {
     operation: String,
-    root: Weak<NativeMove>,
+    root: crate::back_reference::BackRef<NativeMove>,
     route: Weak<AudioReplacementPreparation>,
     video: std::sync::OnceLock<Arc<PrivateVideo>>,
     owner: MediaOwner,
@@ -41,7 +41,7 @@ impl NativeMove {
             + chrono::Duration::from_std(remaining).map_err(|_| Error::forbidden())?;
         let grant = Arc::new(PrivateAudio {
             operation,
-            root: Arc::downgrade(self),
+            root: Arc::downgrade(self).into(),
             route: Arc::downgrade(&audio),
             video: Default::default(),
             owner,

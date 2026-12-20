@@ -157,7 +157,8 @@ pub(crate) struct Policy {
     /// Wakes what would otherwise read current state on a timer.
     commits: crate::store_commits::StoreCommits,
     /// RT-6 shadow projection of registered attachments into the Session owner.
-    pub(crate) session_owner: std::sync::OnceLock<Weak<crate::session_runtime::SessionRuntime>>,
+    pub(crate) session_owner:
+        std::sync::OnceLock<crate::back_reference::BackRef<crate::session_runtime::SessionRuntime>>,
     #[cfg(feature = "test-support")]
     route_enrollment_pauses: Mutex<
         BTreeMap<
@@ -947,7 +948,11 @@ impl Policy {
     fn project_attach(&self, connection: &Connection, view: &PeerConnectionProjection) {
         let role = &view.presence_role;
         let topology_revision = view.session.session.topology_revision;
-        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
             return;
         };
         let origin = &connection.origin;
@@ -1017,7 +1022,11 @@ impl Policy {
         expires: i64,
         fact: connect_store::NativeConnectionFlowFact,
     ) {
-        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
             return;
         };
         let origin = &connection.origin;
@@ -1070,7 +1079,11 @@ impl Policy {
         }
     }
     fn project_detach(&self, connection: &Connection) {
-        let Some(owner) = self.session_owner.get().and_then(Weak::upgrade) else {
+        let Some(owner) = self
+            .session_owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
             return;
         };
         let (Some(&(slot, generation)), Ok(id)) = (

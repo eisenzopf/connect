@@ -345,7 +345,7 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     sink: Arc<S>,
     media: Arc<M>,
     fresh: Arc<dyn FreshAuthority>,
-    owner: OnceLock<Weak<SessionRuntime>>,
+    owner: OnceLock<crate::back_reference::BackRef<SessionRuntime>>,
     live: Mutex<index::Index>,
     decisions: Arc<Mutex<decisions::Index>>,
     /// Protected room for every admitted replace's terminal facts.

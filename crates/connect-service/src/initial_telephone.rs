@@ -50,7 +50,7 @@ pub(crate) struct Host {
     capacity: usize,
 }
 struct Active {
-    host: Weak<Host>,
+    host: crate::back_reference::BackRef<Host>,
     key: String,
     done: tokio::sync::watch::Sender<bool>,
 }
@@ -466,7 +466,7 @@ impl Runner {
             .map_err(|_| Error::forbidden())?;
         let leg = Arc::new_cyclic(|weak| policy::Leg {
             _packet_observers: packet_observers,
-            self_ref: weak.clone(),
+            self_ref: weak.clone().into(),
             registry: OnceLock::new(),
             runtime: Arc::downgrade(&runtime).into(),
             signal: signal.clone(),
@@ -615,9 +615,10 @@ impl Runner {
             .participant_revision_until(&sid, deadline, &cancel)
             .await?;
         let admission_read = loop {
-            let (enrolled, refused) = rvoip_core::staged_streams::metadata_release::recording(|| {
-                leg.enroll_snapshot_route(&runtime.media.store, None)
-            });
+            let (enrolled, refused) =
+                rvoip_core::staged_streams::metadata_release::recording(|| {
+                    leg.enroll_snapshot_route(&runtime.media.store, None)
+                });
             if let Err(error) = enrolled {
                 if matches!(
                     error,
@@ -822,9 +823,9 @@ impl Runner {
                     });
                 match enrolled {
                     Ok(()) => break,
-                    Err(error @ (StreamControlError::NotReady | StreamControlError::MetadataBusy))
-                        if tokio::time::Instant::now() < deadline =>
-                    {
+                    Err(
+                        error @ (StreamControlError::NotReady | StreamControlError::MetadataBusy),
+                    ) if tokio::time::Instant::now() < deadline => {
                         // A recorded Core metadata refusal wakes on its
                         // release; NotReady and unsignalled ones recheck.
                         let recheck =

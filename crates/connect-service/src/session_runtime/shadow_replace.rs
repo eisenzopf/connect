@@ -77,7 +77,7 @@ pub(crate) enum Kind {
 /// One followed move. Dropping it without a Store outcome counts as a
 /// Store abandonment.
 pub(crate) struct ShadowReplace {
-    owner: Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     slot: SlotRef,
     original: OriginalId,
     successor: ConnectionId,

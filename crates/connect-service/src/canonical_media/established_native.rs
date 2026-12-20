@@ -217,7 +217,7 @@ pub(crate) struct NativeQuicCut {
 }
 
 struct StagedRoute {
-    target: Weak<Connection>,
+    target: crate::back_reference::BackRef<Connection>,
     source: Option<ConnectionId>,
     ports: BTreeSet<StreamId>,
     route: Route,
@@ -425,7 +425,7 @@ impl NativeQuicCutPlan {
                     .map(|port| port.binding.transport_id.clone())
                     .collect::<BTreeSet<_>>();
                 cut.routes.push(StagedRoute {
-                    target: Arc::downgrade(&pair.target),
+                    target: Arc::downgrade(&pair.target).into(),
                     source: source.clone(),
                     ports: ports.clone(),
                     route: route.clone(),
@@ -1336,7 +1336,10 @@ impl Policy {
         id: &ConnectionId,
     ) -> ControlResult<Option<Arc<Connection>>> {
         let replacements = self.replacement_targets.snapshot().map_err(denied)?;
-        let Some(target) = replacements.get(id).and_then(crate::back_reference::BackRef::upgrade) else {
+        let Some(target) = replacements
+            .get(id)
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
             return Ok(None);
         };
         Ok(target
@@ -1437,9 +1440,9 @@ impl Policy {
         } else {
             None
         };
-        let admitted = self.scope(scope, target).and_then(|()| {
-            established.admit(source, source_origin.as_ref(), transport, binding)
-        });
+        let admitted = self
+            .scope(scope, target)
+            .and_then(|()| established.admit(source, source_origin.as_ref(), transport, binding));
         Some(admitted.and_then(|lease| {
             if self.owner_fences(target, source_origin.as_deref()) {
                 Err(StreamControlError::Authority)
@@ -1452,11 +1455,7 @@ impl Policy {
     /// RT-6 step 5 dual check: the Store admitted this packet; the owner's
     /// current route table may still fence its sender or receiver. Only
     /// attachments the owner knows can be fenced.
-    fn owner_fences(
-        &self,
-        target: &super::Connection,
-        source: Option<&NativeMediaOrigin>,
-    ) -> bool {
+    fn owner_fences(&self, target: &super::Connection, source: Option<&NativeMediaOrigin>) -> bool {
         let Some(view) = target.owner_view.get() else {
             return false;
         };
@@ -1469,7 +1468,11 @@ impl Policy {
             }
         };
         if fenced {
-            if let Some(owner) = self.session_owner.get().and_then(std::sync::Weak::upgrade) {
+            if let Some(owner) = self
+                .session_owner
+                .get()
+                .and_then(crate::back_reference::BackRef::upgrade)
+            {
                 owner.agreement.record_fence(target_id, table.version);
             }
         }

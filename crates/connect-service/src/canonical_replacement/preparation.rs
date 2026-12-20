@@ -123,8 +123,8 @@ fn muted_refusal(
 }
 // Registry custody follows the original tracked native media future.
 struct NativeReplayCustody {
-    runtime: std::sync::Weak<Runtime>,
-    root: std::sync::Weak<PreparedReplacement>,
+    runtime: crate::back_reference::BackRef<Runtime>,
+    root: crate::back_reference::BackRef<PreparedReplacement>,
     #[cfg(feature = "test-support")]
     identity_probe: Option<Arc<crate::canonical_media::registry_probe::RegistryProbe>>,
 }

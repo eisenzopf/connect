@@ -20,7 +20,7 @@ use std::sync::{
 
 struct Activity {
     closed: AtomicBool,
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<Connection>,
 }
 impl SessionObservationActivity for Activity {

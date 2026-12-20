@@ -30,7 +30,7 @@ impl Deadlines {
 }
 
 async fn run(
-    owner: Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     stop: CancellationToken,
     shard: usize,
     wake: Arc<Notify>,

@@ -194,7 +194,7 @@ struct InitialResourceSource {
     origin: Arc<NativeMediaOrigin>,
     admitted: std::sync::atomic::AtomicBool,
     binding: rvoip_core::relationships::ConnectionBinding,
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     physical: CancellationToken,
     deadline: Instant,
 }
@@ -503,7 +503,7 @@ impl Runtime {
             origin: origin.clone(),
             admitted: std::sync::atomic::AtomicBool::new(false),
             binding: entry.lifetime_binding().map_err(|_| Error::forbidden())?,
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             physical: physical.lifetime.child_token(),
             deadline,
         });

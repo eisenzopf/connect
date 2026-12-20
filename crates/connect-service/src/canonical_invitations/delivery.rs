@@ -19,7 +19,7 @@ pub(crate) fn invitation_frame(source: &Source) -> Result<Envelope> {
 }
 
 struct Job {
-    runtime: Weak<crate::canonical_runtime::Runtime>,
+    runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
     id: String,
 }
 impl Drop for Job {
@@ -152,7 +152,10 @@ impl Service {
                             return;
                         }
                     }
-                    let _job = Job { runtime: owner, id };
+                    let _job = Job {
+                        runtime: owner.into(),
+                        id,
+                    };
                     drop(runtime);
                     let _ = service
                         .run_session_invitation(registry, installation, source, stop)

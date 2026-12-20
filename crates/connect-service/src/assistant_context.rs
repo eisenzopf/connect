@@ -11,7 +11,7 @@ use std::sync::{Arc, Weak};
 /// retain the read through each poll, and separately record observed delivery.
 pub struct AssistantContextRead {
     inner: NativeAssistantContextRead,
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<Connection>,
 }
 impl std::fmt::Debug for AssistantContextRead {
@@ -144,7 +144,7 @@ fn source_current(
 /// opaque memory, including the actual registered adapter and activation.
 pub struct AssistantProviderContextRead {
     pub(crate) inner: connect_store::AssistantProviderRead,
-    pub(crate) runtime: Weak<Runtime>,
+    pub(crate) runtime: crate::back_reference::BackRef<Runtime>,
     pub(crate) entry: Arc<Connection>,
 }
 impl std::fmt::Debug for AssistantProviderContextRead {

@@ -7,7 +7,7 @@ use std::sync::{Arc, Weak};
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 struct Route {
-    host: Weak<Runtime>,
+    host: crate::back_reference::BackRef<Runtime>,
     executor: Handle,
 }
 pub(crate) fn install(host: &Arc<Runtime>) -> Result<()> {

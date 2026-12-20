@@ -106,7 +106,7 @@ fn member(
 }
 pub(crate) struct Leg {
     pub _packet_observers: connect_store::PacketObserverScope,
-    pub self_ref: Weak<Leg>,
+    pub self_ref: crate::back_reference::BackRef<Leg>,
     pub registry: OnceLock<crate::canonical_media::TelephoneRegistration>,
     pub runtime: crate::back_reference::BackRef<Runtime>,
     pub signal: Arc<InitialTelephoneSignaling>,
@@ -465,7 +465,7 @@ impl ParticipantControlLease for MediaInvocation {
     }
 }
 struct Lease {
-    leg: Weak<Leg>,
+    leg: crate::back_reference::BackRef<Leg>,
     owner: MediaOwner,
     read: Arc<InitialTelephoneMediaRead>,
 }

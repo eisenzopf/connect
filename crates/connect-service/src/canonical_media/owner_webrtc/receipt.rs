@@ -80,8 +80,8 @@ impl NativeMove {
 }
 
 pub(crate) struct ReadyReceipt {
-    physical: Weak<Physical>,
-    installed: Weak<Connection>,
+    physical: crate::back_reference::BackRef<Physical>,
+    installed: crate::back_reference::BackRef<Connection>,
     endpoint: Arc<VerifiedEndpoint>,
     session: RuntimeSessionWitness,
     credentials: RuntimeCredentialWitness,
@@ -104,7 +104,7 @@ impl ReadyReceipt {
         }
         Some(Self {
             physical: allocation.physical.clone(),
-            installed: Arc::downgrade(entry),
+            installed: Arc::downgrade(entry).into(),
             endpoint: root.endpoint.clone(),
             session: allocation.session.clone(),
             credentials: allocation.credentials.clone(),
@@ -182,7 +182,7 @@ impl Runtime {
             .authority::<StoreInvocationAuthority>()
             .ok_or_else(Error::forbidden)?;
         physical.validate(command, authority)?;
-        if !Weak::ptr_eq(&receipt.physical, &Arc::downgrade(physical))
+        if !receipt.physical.is(physical)
             || !receipt.signer.matches(authority)
             || command.invocation_cancellation().is_cancelled()
             || authority.peer_guard().and_then(|g| g.replacement_record()) != Some(record)

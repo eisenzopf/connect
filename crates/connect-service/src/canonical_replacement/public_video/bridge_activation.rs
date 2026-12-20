@@ -45,8 +45,8 @@ pub(crate) async fn wait_for_post_cut_picture_turn(
 }
 
 struct BridgeObservation {
-    root: Weak<PreparedReplacement>,
-    started: Weak<StartedReplacement>,
+    root: crate::back_reference::BackRef<PreparedReplacement>,
+    started: crate::back_reference::BackRef<StartedReplacement>,
     scope: Arc<PreCutPublicVideoBridgeScope>,
 }
 
@@ -181,8 +181,8 @@ impl Runtime {
         let until = scope.deadline();
         let cancel = scope.cancellation();
         let observation = Arc::new(BridgeObservation {
-            root: Arc::downgrade(root),
-            started: Arc::downgrade(started),
+            root: Arc::downgrade(root).into(),
+            started: Arc::downgrade(started).into(),
             scope: scope.clone(),
         });
         p.own_bridge_journal_observation(root, observation)?;

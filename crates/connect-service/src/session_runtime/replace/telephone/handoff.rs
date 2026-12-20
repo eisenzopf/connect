@@ -5,7 +5,7 @@ use connect_session_runtime::{Direction, MovePhase, ReadyOutcome};
 use tokio::sync::oneshot;
 
 pub(crate) struct Issued {
-    owner: Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     slot: SlotRef,
     registration: Registration,
     pub(super) plan: CutPlan,

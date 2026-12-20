@@ -12,8 +12,8 @@ use connect_media::replace::{
 };
 
 pub(crate) struct AudioOwner {
-    root: Weak<NativeMove>,
-    owner: Weak<ServiceReplacer>,
+    root: crate::back_reference::BackRef<NativeMove>,
+    owner: crate::back_reference::BackRef<ServiceReplacer>,
 }
 
 impl AudioOwner {

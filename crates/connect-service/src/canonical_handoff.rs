@@ -73,7 +73,7 @@ pub(crate) struct AppliedHandoff {
     members: BTreeSet<ConnectionId>,
 }
 struct Job {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     record: String,
 }
 impl Drop for Job {

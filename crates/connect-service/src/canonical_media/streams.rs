@@ -106,7 +106,7 @@ impl StreamInvocation {
     /// In particular a StreamInvocation owns live authority readers.
     pub(crate) fn pending_formats(&self) -> Option<PendingFormats> {
         Some(PendingFormats {
-            connection: Arc::downgrade(&self.connection),
+            connection: Arc::downgrade(&self.connection).into(),
             streams: self.plan.media()?.selected().to_vec(),
         })
     }
@@ -119,7 +119,7 @@ impl StreamInvocation {
 }
 
 pub(crate) struct PendingFormats {
-    connection: Weak<Connection>,
+    connection: crate::back_reference::BackRef<Connection>,
     streams: Vec<rvoip_core::stream_lifecycle::NegotiatedStream>,
 }
 
