@@ -541,16 +541,13 @@ fn native_gateway_dtmf_freeze_and_outcomes_preserve_the_shared_journal_reservati
     let mut found = false;
     for limit in consumed..consumed + 128 {
         s.f.store.limits.journal_events = limit;
-        let c = s.f.store.connection().unwrap();
-        if crate::conversations::capacity(&c, 0, 0, &s.f.store).unwrap() {
+        if crate::conversations::writer_capacity(&s.f.store, 0) {
             found = true;
             break;
         }
     }
     assert!(found);
-    let c = s.f.store.connection().unwrap();
-    assert!(!crate::conversations::capacity(&c, 1, 0, &s.f.store).unwrap());
-    drop(c);
+    assert!(!crate::conversations::writer_capacity(&s.f.store, 1));
     s.f.store
         .try_record_native_dtmf_gateway_outcome(&b.gateway_targets()[0], D::NotStarted)
         .unwrap();

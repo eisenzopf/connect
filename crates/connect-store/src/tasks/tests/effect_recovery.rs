@@ -83,6 +83,10 @@ fn installed_effect_has_one_private_original_and_retains_its_inbox_order_on_reop
             .code,
         "request-conflict"
     );
+    assert_eq!(
+        f.store.audit_message_bytes(),
+        (0, "accepted exactly once".len() as u64)
+    );
     for table in [
         "tasks",
         "task_events",

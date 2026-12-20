@@ -99,7 +99,8 @@ impl Store {
         let fact = env
             .change
             .fact(serde_json::to_vec(&env).map_err(storage)?)?;
-        self.stage_application(fact, actor.expires_at, move |seq| {
+        let bytes = env.change.body_bytes();
+        self.stage_message(fact, actor.expires_at, bytes, move |seq| {
             let binding = owner.session_writer.get().ok_or_else(Error::storage)?;
             let mut state = index.0.write().map_err(storage)?;
             state.install_extras(&env.change, &binding.effects, &binding.work)?;
@@ -244,6 +245,12 @@ impl Store {
             receipt,
             publish,
         };
+        // Read the budget before the index lock. A rebuild issues SQL.
+        let stored = crate::tasks::budget::message_bytes(
+            tx,
+            self.limits.message_storage_bytes,
+            v.body_bytes(),
+        )?;
         {
             let live = index.0.read().map_err(storage)?;
             live.check(&v)?;
@@ -255,11 +262,7 @@ impl Store {
                     "Provider job capacity exceeded",
                 ));
             }
-            let bytes = match &v.operation {
-                Operation::Send { message, .. } => message.body.len() as u64,
-                _ => 0,
-            };
-            if live.bytes.saturating_add(bytes) > self.limits.message_storage_bytes
+            if !stored
                 || live.originals.len() as u64 >= self.limits.operation_receipts
                 || live.deliveries.saturating_add(if publish {
                     v.recipients.len() as u64
@@ -322,6 +325,7 @@ impl Store {
         let tx = MovementTransaction::new(tx);
         let receipt_debit = self.reserve_application_receipt(&tx)?;
         let debit = self.reserve_journal_deliveries(&tx, fact.deliveries.len())?;
+        let stored = self.reserve_message_bytes(&tx, env.change.body_bytes())?;
         writer
             .append_application(&tx, &fact)
             .map_err(|error| match error {
@@ -339,6 +343,7 @@ impl Store {
         let mut state = index.0.write().map_err(storage)?;
         let seq = tx.commit().map_err(storage)?;
         debit.committed();
+        stored.committed();
         receipt_debit.committed();
         state.apply(seq, env.change, &binding.originals)?;
         drop(state);
@@ -386,6 +391,11 @@ impl Store {
             .find(|r| r.identity == sender)
             .cloned()
             .ok_or_else(Error::forbidden)?;
+        let stored = crate::tasks::budget::message_bytes(
+            &tx,
+            self.limits.message_storage_bytes,
+            body.len() as u64,
+        )?;
         {
             let s = index.0.read().map_err(storage)?;
             if let Some((_, old)) = s.messages.get(id) {
@@ -408,9 +418,7 @@ impl Store {
                 }
                 return Ok(m);
             }
-            if s.bytes.saturating_add(body.len() as u64) > self.limits.message_storage_bytes
-                || s.originals.len() as u64 >= self.limits.operation_receipts
-            {
+            if !stored || s.originals.len() as u64 >= self.limits.operation_receipts {
                 return Err(Error::new(
                     "capacity-exceeded",
                     "Private transcript capacity exceeded",
@@ -557,6 +565,7 @@ impl Store {
         let tx = MovementTransaction::new(tx);
         let receipt = self.reserve_application_receipt(&tx)?;
         let debit = self.reserve_journal_deliveries(&tx, fact.deliveries.len())?;
+        let stored = self.reserve_message_bytes(&tx, env.change.body_bytes())?;
         writer.append_application(&tx, &fact).map_err(storage)?;
         let mut s = index.0.write().map_err(storage)?;
         if !owner.current() || crate::now() >= until {
@@ -564,6 +573,7 @@ impl Store {
         }
         let seq = tx.commit().map_err(storage)?;
         debit.committed();
+        stored.committed();
         receipt.committed();
         s.apply(seq, env.change, &binding.originals)?;
         Ok(result)

@@ -1001,9 +1001,8 @@ fn native_split_budgets_admit_one_cancel_receipt_and_preserve_unknown_cleanup_fa
                 f.store.execute(&f.keys[0], &denied).unwrap_err().code,
                 "capacity-exceeded"
             );
-            let c = f.store.connection().unwrap();
-            assert!(crate::tasks::budget::journal(&c, f.store.limits.journal_events, 0).unwrap());
-            assert!(!crate::tasks::budget::journal(&c, f.store.limits.journal_events, 2).unwrap());
+            assert!(crate::conversations::writer_capacity(&f.store, 0));
+            assert!(!crate::conversations::writer_capacity(&f.store, 2));
         } else {
             assert_eq!(status(&f).state, OperationState::Cancelled);
         }

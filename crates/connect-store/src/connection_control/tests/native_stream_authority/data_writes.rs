@@ -295,13 +295,9 @@ fn native_data_writer_capacity_is_reserved_before_write_and_exchanged_for_exactl
     {
         f.store.limits.journal_events += 1;
     }
-    assert!(
-        !crate::conversations::capacity(&f.store.connection().unwrap(), 1, 0, &f.store).unwrap()
-    );
+    assert!(!crate::conversations::writer_capacity(&f.store, 1));
     record(&f, &w, &lease, &target, D::LocalWritten).unwrap();
-    assert!(
-        !crate::conversations::capacity(&f.store.connection().unwrap(), 1, 0, &f.store).unwrap()
-    );
+    assert!(!crate::conversations::writer_capacity(&f.store, 1));
 }
 #[test]
 fn native_data_writer_refusal_before_admission_is_recorded_but_cannot_become_written() {

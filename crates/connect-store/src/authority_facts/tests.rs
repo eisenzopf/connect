@@ -400,11 +400,19 @@ fn journal_limits_use_exact_transaction_local_counts() {
     c.pragma_update(None, "foreign_keys", false).unwrap();
     thread_local! { static READS: Cell<u64> = const { Cell::new(0) }; }
     c.trace(Some(|_| READS.set(READS.get() + 1)));
-    let tx = c.transaction().unwrap();
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    // At most one fold builds the budget. After that only an unowned commit
+    // elsewhere in this process can require another.
+    let built = Cell::new(None);
     let fits = |limit: u64| {
+        let epoch = unowned_writes();
         READS.set(0);
         let fits = crate::tasks::budget::journal(&tx, limit, 0).unwrap();
-        assert_eq!(READS.get(), 1);
+        let warm = built.get() == Some(epoch) && epoch == unowned_writes();
+        assert!(READS.get() <= u64::from(!warm), "{} reads", READS.get());
+        built.set(Some(unowned_writes()));
         fits
     };
     let start = count(&tx);
