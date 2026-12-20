@@ -200,8 +200,42 @@
               }
             }
           },
+          "500": {
+            "description": "Internal failure (internal/internal_error); the effect of a keyed mutation is uncertain. Recover by status under the original logical ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReplyBatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Rejection"
+                    }
+                  ]
+                }
+              }
+            }
+          },
           "501": {
             "description": "Recognized but uninstalled command or unsupported HTTP live mode.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReplyBatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Rejection"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "An upstream media or provider step failed (provider/upstream_failed); the effect of a keyed mutation is uncertain.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9053,7 +9087,9 @@
               413,
               429,
               488,
+              500,
               501,
+              502,
               503,
               504
             ]
@@ -9069,7 +9105,9 @@
               "capacity",
               "conflict",
               "media",
-              "timeout"
+              "timeout",
+              "provider",
+              "internal"
             ]
           },
           "reason": {

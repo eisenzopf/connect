@@ -69,10 +69,11 @@ async fn assert_retired(target: &mut Target, pending_id: &str, cid: &str) {
     ] {
         assert_eq!(retired.original()[field], expected);
     }
-    assert_eq!(retired.original()["payload"]["code"], 400);
+    // The retired provisional offer ("offer-replaced") is superseded.
+    assert_eq!(retired.original()["payload"]["code"], 409);
     assert_eq!(
         retired.original()["payload"]["reason"],
-        "operation_rejected"
+        "revision_conflict"
     );
 }
 

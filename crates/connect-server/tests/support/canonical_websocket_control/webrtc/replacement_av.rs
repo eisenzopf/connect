@@ -355,8 +355,8 @@ fn same_problem(
         && actual.reason == expected.reason
 }
 fn is_public_refusal_shape(problem: &connect_protocol::canonical_http::Problem) -> bool {
-    // Exact public shapes only. Public400/state/operation_rejected also covers
-    // unknown internal errors; no internal class can be recovered from it.
+    // Exact public shapes only. Unknown internal errors answer 500 internal,
+    // which is not a refusal shape.
     // Qualification separately requires the original domain-boundary witness.
     [
         "not-ready",
@@ -435,14 +435,21 @@ fn readiness_refusal_problems_and_progress_require_closed_exact_semantics() {
     }
     let unknown = Problem::from_error(&Error::new("unrecognized-private-error", "fixture"));
     let not_ready = Problem::from_error(&Error::new("not-ready", "fixture"));
-    assert!(
-        same_problem(&unknown, &not_ready),
-        "publicstate400 intentionally hides internal class"
+    // An unknown code is an internal failure, not a refusal shape, and it no
+    // longer shares a shape with "not-ready".
+    assert_eq!(
+        (
+            unknown.code,
+            unknown.category.as_str(),
+            unknown.reason.as_str()
+        ),
+        (500, "internal", "internal_error")
     );
-    assert!(is_public_refusal_shape(&unknown));
+    assert!(!same_problem(&unknown, &not_ready));
+    assert!(!is_public_refusal_shape(&unknown));
     assert!(
         !qualified_negative(&unknown, None),
-        "genericpublic400ALONE is not negative qualification"
+        "an internal failure is not negative qualification"
     );
     assert!(
         !qualified_negative(&not_ready, None),
