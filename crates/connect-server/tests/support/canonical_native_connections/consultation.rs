@@ -426,10 +426,7 @@ async fn private_candidate_case_with_auxiliary_checks(
         };
         identity_id
     } else {
-        f.server
-            .durable_identity("private-consultant")
-            .await
-            .id
+        f.server.durable_identity("private-consultant").await.id
     };
     let added = clients[1]
         .participant_change(
@@ -461,16 +458,7 @@ async fn private_candidate_case_with_auxiliary_checks(
     let public_config = party(101, vec!["audio".into()]);
     let private_config = party(102, vec!["audio".into(), "video".into(), "data".into()]);
     let mut public = CanonicalClient::open(public_config.clone()).await.unwrap();
-    let revision = || -> u64 {
-        rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap()
-    };
+    let revision = || session_now(&f).topology_revision;
     clients[1]
         .session_command(Request {
             operation_id: "invite-private-consultant".into(),
@@ -631,14 +619,7 @@ async fn private_candidate_case_with_auxiliary_checks(
         .unwrap();
     let mut private = CanonicalClient::open(private_config.clone()).await.unwrap();
     let private_offer = json!({"substrate":"quic","capabilities":capabilities,"private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},"streams_offered":[{"id":"private-consultant-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    let endpoint: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&private_config.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(&f, &private_config.device_id);
     // Trusted coordinator invitation registration; this is not an unsigned
     // substitute for the actual following signed peer/offer/confirmation.
     f.server

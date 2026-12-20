@@ -27,24 +27,10 @@ struct Peer {
     receipts: Vec<Value>,
 }
 fn revision(f: &Fixture) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='native-session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
+    super::session_now(f).topology_revision
 }
 fn stream_revision(f: &Fixture, id: &str) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
-            [id],
-            |r| r.get(0),
-        )
-        .unwrap()
+    connection_stream_revision(f, id)
 }
 fn handle(frame: &Envelope) -> u16 {
     frame.original()["payload"]["substrate_setup"]["streams"][0]["stream_local_id"]

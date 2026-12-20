@@ -141,5 +141,68 @@ pub(crate) fn provision_native_party(
             },
         )
         .unwrap();
+    std::fs::write(endpoint_note(f, &config.device_id), &endpoint_id).unwrap();
     (config, endpoint_id)
+}
+
+fn endpoint_note(f: &Fixture, device: &str) -> std::path::PathBuf {
+    f.temp.path().join(format!("{device}.endpoint"))
+}
+
+/// The endpoint provisioning returned for this fixture device. The running
+/// server keeps provisioned endpoints in its signed journal, not in SQL rows.
+pub(crate) fn endpoint_of(f: &Fixture, device: &str) -> String {
+    std::fs::read_to_string(endpoint_note(f, device)).expect("provisioned native party")
+}
+
+fn reader(f: &Fixture) -> (String, String) {
+    let store = &f.server.store;
+    let credential = store
+        .authenticate(&f.client.credential)
+        .unwrap()
+        .credential_id;
+    let rooms = store
+        .list_conversations(&credential, serde_json::from_value(json!({})).unwrap())
+        .unwrap()
+        .conversations;
+    let mut found = rooms.iter().filter(|room| {
+        store
+            .session_view(&credential, &room.id, "native-session")
+            .is_ok()
+    });
+    let room = found.next().expect("one room holds the native session");
+    assert!(found.next().is_none());
+    (credential, room.id.clone())
+}
+
+/// The Session as its owner reports it now.
+pub(crate) fn session_now(f: &Fixture) -> connect_protocol::session_control::SessionView {
+    let (credential, room) = reader(f);
+    f.server
+        .store
+        .session_view(&credential, &room, "native-session")
+        .unwrap()
+}
+
+/// The receiver revision of a ready connection as its owner reports it now.
+pub(crate) fn connection_stream_revision(f: &Fixture, id: &str) -> u64 {
+    let (credential, room) = reader(f);
+    let page = f
+        .server
+        .store
+        .conversation_snapshot(
+            &credential,
+            &room,
+            serde_json::from_value(json!({})).unwrap(),
+        )
+        .unwrap();
+    page.items
+        .into_iter()
+        .find_map(|item| match item {
+            connect_protocol::events::SnapshotItem::Connection(c) if c.connection_id == id => {
+                c.stream_revision
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no ready connection {id}"))
 }

@@ -588,14 +588,7 @@ pub(super) async fn case(
         .with_state(fixture.clone());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let admin = f.server.store.authenticate(&f.admin).unwrap().credential_id;
-    let native_endpoint: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&private_config.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let native_endpoint = endpoint_of(&f, &private_config.device_id);
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .server
         .store

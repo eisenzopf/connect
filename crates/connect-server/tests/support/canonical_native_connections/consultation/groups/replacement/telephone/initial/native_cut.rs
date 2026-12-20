@@ -102,13 +102,7 @@ pub(super) async fn exercise(f: &Fixture, phone: &PeerSip, old: &mut Peer, cid: 
     let mut target_scope = Scope::collaboration(vec!["*".into()]);
     target_scope.operations.push("stream.subscribe".into());
     let target = party_with_scope(f, &old.identity, 461, vec!["audio".into()], target_scope);
-    let endpoint: String = db
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&target.device_id],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(f, &target.device_id);
     let command = TransitionCommand {
         operation_id: "sip-cut-native-g2".into(),
         conversation_id: cid.into(),

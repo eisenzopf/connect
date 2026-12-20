@@ -31,24 +31,10 @@ struct Group {
     candidate: usize,
 }
 fn revision(f: &Fixture) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='native-session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
+    session_now(f).topology_revision
 }
 fn stream_revision(f: &Fixture, id: &str) -> u64 {
-    rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
-            [id],
-            |r| r.get(0),
-        )
-        .unwrap()
+    connection_stream_revision(f, id)
 }
 fn capabilities() -> Value {
     json!({"audio_codecs":[{"name":"pcmu","params":{"sample_rate":8000,"channels":1}}],"max_streams_per_connection":8,"identity_assurance_offered":"identified"})
@@ -184,17 +170,11 @@ async fn enroll_kind_with_scope(
     // Existing invitations preserve their original Session intent/capabilities.
     // Initial SIP fixtures use "call" and a narrower codec set than the older
     // all-native conference fixture; enrollment must not renegotiate either.
-    let (intent, invitation_capabilities): (String, String) = rusqlite::Connection::open(
-        &f.config.database,
-    )
-    .unwrap()
-    .query_row(
-        "SELECT intent,capabilities_json FROM session_control WHERE session_id='native-session'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .unwrap();
-    let invitation_capabilities: Value = serde_json::from_str(&invitation_capabilities).unwrap();
+    let session = session_now(f);
+    let intent = session.intent.expect("invited Session has an intent");
+    let invitation_capabilities = session
+        .capabilities_offer
+        .expect("invited Session has an offer");
     owner
         .session_command(Request {
             operation_id: format!("invite-{name}"),
@@ -466,14 +446,7 @@ async fn begin_connection_request(
     let offer = json!({"substrate":"quic","capabilities":capabilities(),
         "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()},
         "streams_offered":[{"id":format!("{id}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]});
-    let endpoint: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&cfg.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(f, &cfg.device_id);
     // Trusted invitation registration; actual allocation/confirmation below is
     // signed by the independent current native peer, through the public SDK.
     f.server
