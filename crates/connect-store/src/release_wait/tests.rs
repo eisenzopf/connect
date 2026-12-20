@@ -70,6 +70,36 @@ fn the_attempts_own_release_never_wakes_its_retry() {
     assert!(!ready(&mut wait, &waker));
 }
 
+thread_local! {
+    static BETWEEN: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+/// Runs inside `arm`, after its first step and before its second.
+pub(super) fn between_listen_and_compare() {
+    if let Some(step) = BETWEEN.with(|step| step.borrow_mut().take()) {
+        step();
+    }
+}
+
+/// Listening comes first, so the comparison sees a release made between the
+/// two steps. In the other order neither would.
+#[test]
+fn another_holders_release_while_arming_is_not_lost() {
+    let (_dir, store) = store();
+    let notice = store.release_notice();
+    let holder = store.clone();
+    BETWEEN.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || {
+            std::thread::spawn(move || drop(holder.connection().unwrap()))
+                .join()
+                .unwrap();
+        }));
+    });
+    let mut wait = notice.busy();
+    assert!(BETWEEN.with(|step| step.borrow().is_none()), "the step ran");
+    let count = Arc::new(Count(Default::default()));
+    assert!(ready(&mut wait, &Waker::from(count)));
+}
+
 #[test]
 fn another_holders_release_before_the_arm_is_not_lost() {
     let (_dir, store) = store();

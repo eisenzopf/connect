@@ -270,6 +270,18 @@ fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
     // Control: sealing the original facts again here is accepted.
     sealed(&opening);
     assert!(replay().unwrap());
+    // The right issuer and keys, naming a tenant the issuer is not in. Every
+    // part of the opening and the question agree on that tenant.
+    let mut elsewhere = opening.clone();
+    elsewhere["conversation"]["tenant_id"] = "tnt_elsewhere".into();
+    elsewhere["request"]["tenant_id"] = "tnt_elsewhere".into();
+    sealed(&elsewhere);
+    assert!(
+        History::default()
+            .matches_room(&c, seq + 1, &cid, "tnt_elsewhere", (owner, address))
+            .is_err(),
+        "a sealed opening moved its issuer to another tenant"
+    );
     let issuer = opening["issuer"].as_str().unwrap().to_owned();
     assert_ne!(issuer, other.id);
     // Same principal, recipients and address, so only the issuer is wrong.
@@ -283,4 +295,35 @@ fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
         replay().is_err(),
         "a sealed opening from the wrong issuer recovered its room"
     );
+}
+
+/// A room created before the owner was installed has a row. That row decides
+/// its address: the same name in another tenant or under another key is not it.
+#[test]
+fn cold_replay_compares_a_stored_room_with_its_exact_address() {
+    use crate::identity::History;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("stored.sqlite3"), Default::default()).unwrap();
+    let alice = store.create_identity("alice").unwrap().id;
+    let key = store
+        .issue(&alice, crate::Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let cid = create(&store, &key, "stored-room");
+    let c = store.connection().unwrap();
+    let (tenant, address): (String, i64) = c
+        .query_row(
+            "SELECT tenant_id,conversation_k FROM main.conversations WHERE id=?1",
+            [&cid],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let matches = |tenant: &str, address| {
+        History::default()
+            .matches_room(&c, 1, &cid, tenant, (1, address))
+            .unwrap()
+    };
+    assert!(matches(&tenant, address));
+    assert!(!matches("tnt_elsewhere", address));
+    assert!(!matches(&tenant, address + 1));
 }
