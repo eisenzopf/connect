@@ -177,40 +177,56 @@ impl Runtime {
         let until = deadline.min(Instant::now() + remaining);
         let wait =
             connect_store::AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let (proof, read) = self
-            .owned_store_call(move || {
-                loop {
-                    if Instant::now() >= until {
-                        return Err(Error::new(
-                            "authority-busy",
-                            "RTC original observation metadata is busy",
-                        ));
-                    }
-                    let observed = owner.resume(&store, &credential_for_read, &origin, &wait);
-                    match observed {
-                        Err(error)
-                            if matches!(&owner, OfferAttempt::Private(_))
-                                && error.code == "authority-busy"
-                                && Instant::now() < until =>
-                        {
-                            // No control effect has started. Every failed proof/read
-                            // is already dropped before waiting, so a queued writer
-                            // can enter. Reuse the original wait, never renew it or
-                            // reenter a reader retained from the previous attempt.
-                            std::thread::sleep(
-                                Duration::from_millis(5)
-                                    .min(until.saturating_duration_since(Instant::now())),
-                            );
+        let private = matches!(&owner, OfferAttempt::Private(_));
+        let observed = loop {
+            if Instant::now() >= until {
+                break Err(Error::new(
+                    "authority-busy",
+                    "RTC original observation metadata is busy",
+                ));
+            }
+            let (store, owner, credential, origin, wait) = (
+                store.clone(),
+                owner.clone(),
+                credential_for_read.clone(),
+                origin.clone(),
+                wait.clone(),
+            );
+            // One whole attempt per blocking call. A busy refusal returns the
+            // exact contended release, armed and rechecked before return.
+            let (observed, mut wake) = self
+                .owned_store_call(move || {
+                    let mut wake = connect_store::NativeRecoveryWait::default();
+                    let observed =
+                        wake.recording(|| owner.resume(&store, &credential, &origin, &wait));
+                    Ok((observed, wake))
+                })
+                .await?;
+            match observed {
+                Err(error)
+                    if private
+                        && error.code == "authority-busy"
+                        && wake.blocked()
+                        && Instant::now() < until =>
+                {
+                    // No control effect has started and every failed proof/read
+                    // was dropped inside the attempt. Reuse the original wait;
+                    // only the release, a stop or that cutoff ends this park.
+                    let stops = [&self.stop, operation_stop, &physical.lifetime];
+                    if !super::recovery::park(&mut wake, &stops, Some(until)).await {
+                        if stops.iter().any(|stop| stop.is_cancelled()) {
+                            return Err(Error::forbidden());
                         }
-                        result => return result,
+                        break Err(error);
                     }
                 }
-            })
-            .await
-            .map_err(|error| {
-                tracing::debug!(code=%error.code, "RTC initial authority observation refused");
-                error
-            })?;
+                result => break result,
+            }
+        };
+        let (proof, read) = observed.map_err(|error| {
+            tracing::debug!(code=%error.code, "RTC initial authority observation refused");
+            error
+        })?;
         if self.stop.is_cancelled()
             || operation_stop.is_cancelled()
             || physical.lifetime.is_cancelled()
@@ -411,9 +427,22 @@ impl Runtime {
                                 "RTC established media publication did not settle",
                             ));
                         }
-                        match entry.install_established_unary(&self.media.store, &ready.controller) {
+                        let mut wake = connect_store::NativeRecoveryWait::default();
+                        match wake.recording(|| {
+                            entry.install_established_unary(&self.media.store, &ready.controller)
+                        }) {
                             Ok(true) => return Ok(()),
                             Ok(false) => return Err(Error::forbidden()),
+                            // A Store lock refused it: park on exactly that
+                            // armed release, bounded by the original deadline.
+                            Err(error) if error.code == "authority-busy" && wake.blocked() => {
+                                // The enclosing select owns every stop.
+                                if !super::recovery::park(&mut wake, &[], Some(deadline)).await {
+                                    return Err(error);
+                                }
+                            }
+                            // Core's stream-controller metadata lock has no
+                            // release notice; this keeps its bounded retry.
                             Err(error) if error.code == "authority-busy" => {
                                 tokio::time::sleep_until(
                                     deadline.min(Instant::now() + Duration::from_millis(5)),

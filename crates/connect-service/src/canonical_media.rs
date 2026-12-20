@@ -35,6 +35,8 @@ pub(crate) mod public_continuation;
 #[cfg(feature = "test-support")]
 mod publication_fixture;
 pub(crate) mod reconciliation;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod registry_probe;
 pub(crate) mod replacement;
 pub(crate) use owner_webrtc::ReadyReceipt;
 mod owner_adoption;
@@ -174,7 +176,7 @@ pub(crate) struct Policy {
     #[cfg(feature = "test-support")]
     held_registry_probes: Mutex<BTreeMap<String, Arc<std::sync::atomic::AtomicUsize>>>,
     #[cfg(feature = "test-support")]
-    preparation_registry_probes: Mutex<BTreeMap<String, Arc<std::sync::atomic::AtomicUsize>>>,
+    preparation_registry_probes: Mutex<BTreeMap<String, Arc<registry_probe::RegistryProbe>>>,
     #[cfg(feature = "test-support")]
     replacement_adoption_refusals: Mutex<BTreeMap<String, Arc<std::sync::atomic::AtomicBool>>>,
     #[cfg(feature = "test-support")]

@@ -232,7 +232,15 @@ impl AuthorityWait {
             std::panic::Location::caller(),
             began.elapsed(),
         );
-        self.check()
+        let result = self.check();
+        if result
+            .as_ref()
+            .is_err_and(|error| error.code == "authority-busy")
+        {
+            // A recording attempt keeps this exact release past the deadline.
+            crate::installation_ownership::native_work_expired(signal, seen);
+        }
+        result
     }
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);

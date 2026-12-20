@@ -854,6 +854,13 @@ impl Session {
         self.moves.get(original).map(|m| m.flow.phase())
     }
 
+    /// Every attachment this incarnation holds, in any state.
+    pub fn attachment_ids(&self) -> Vec<ConnectionId> {
+        let mut ids: Vec<_> = self.attachments.keys().cloned().collect();
+        ids.sort_unstable();
+        ids
+    }
+
     pub fn attachment(&self, connection: &ConnectionId) -> Option<&Attachment> {
         self.attachments.get(connection)
     }

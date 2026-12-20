@@ -258,7 +258,7 @@ impl Store {
         )?;
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         if !self.authority_covers(&held, &scopes(self, &tx, &context, true)?) {
             return Err(Error::forbidden());
         }
@@ -537,7 +537,7 @@ impl Store {
         drop(read);
         let (held, mut c) = self.private_provider_reservation_sql(&context, &hint, "creation")?;
         let tx = admission_stage("creation", "begin-immediate", || {
-            self.contended_immediate(&mut c)
+            self.recording_immediate_transaction(&mut c)
         })?;
         let current = admission_stage("creation", "transaction-current", || {
             self.private_provider_read_at_for(&tx, &context, held, ReadPhase::Planning, true)
@@ -667,7 +667,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -735,7 +735,7 @@ impl Store {
         drop(read);
         let (held, mut c) = self.private_provider_reservation_sql(&context, &hint, "export")?;
         let tx = admission_stage("export", "begin-immediate", || {
-            self.contended_immediate(&mut c)
+            self.recording_immediate_transaction(&mut c)
         })?;
         let current = admission_stage("export", "transaction-current", || {
             self.private_provider_read_at_for(&tx, &context, held, ReadPhase::Planning, true)
@@ -795,7 +795,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,

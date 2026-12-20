@@ -279,3 +279,77 @@ async fn exact_end_proof_rejects_crossed_attempt_swapped_audience_and_duplicate_
         .unwrap();
     assert_eq!(restored.views.session("call").unwrap().state, "ended");
 }
+
+#[tokio::test]
+async fn a_tampered_attempt_audience_or_release_class_fails_recovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("tampered.sqlite");
+    interrupted(&path, end_attempt::Release::Core).await;
+    let w = writer(&path);
+    let entries = w
+        .journal
+        .read(|r| r.session_recovery(2, 2))
+        .await
+        .unwrap()
+        .value;
+    let installation = w.journal.installation_id();
+    let mut fold = end_attempt::Fold::default();
+    assert!(fold
+        .observe(&mut entries[0].clone(), w.journal.ids(), &installation)
+        .unwrap());
+    let tamper = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut entry = entries[1].clone();
+        let mut body: serde_json::Value = serde_json::from_slice(&entry.fact.body).unwrap();
+        edit(&mut body);
+        entry.fact.body = serde_json::to_vec(&body).unwrap();
+        entry
+    };
+    let audience = tamper(&|b| {
+        b["deliveries"][0]["membership_epoch"] = serde_json::json!(42);
+    });
+    let dropped = tamper(&|b| b["deliveries"] = serde_json::json!([]));
+    let class = tamper(&|b| {
+        b["release"] = serde_json::json!({"legs": [{"owner": "sip", "id": "x"}]});
+    });
+    for mut bad in [audience, dropped, class] {
+        assert!(fold
+            .clone()
+            .observe(&mut bad, w.journal.ids(), &installation)
+            .is_err());
+    }
+    // The untouched attempt still verifies against the same fold.
+    assert!(fold
+        .observe(&mut entries[1].clone(), w.journal.ids(), &installation)
+        .unwrap());
+}
+
+#[tokio::test]
+async fn no_device_attaches_once_an_end_is_reserved() {
+    use connect_session_runtime::{ConnectionId, MoveError, SessionKey};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("attach-fence.sqlite");
+    let w = writer(&path);
+    let d = room();
+    let (stamp, _) = prepared(&w, &d).await;
+    let key = SessionKey {
+        tenant: d.tenant.clone(),
+        session: SessionId::new("call").unwrap(),
+    };
+    let slot = w.runtime.resolve(&key).unwrap();
+    let actor = admission(&d, 1, false).actor;
+    let now = super::super::tick(w.clock);
+    let (before, reserved, after) = w
+        .runtime
+        .turn(slot, now, |s| {
+            let who = s.permits().next().map(|(p, _)| p.clone()).unwrap();
+            let before = s.attach(ConnectionId::new("dev-a").unwrap(), who.clone());
+            let reserved = s.reserve_staged_end(&stamp, &actor, Some(1)).is_ok();
+            let after = s.attach(ConnectionId::new("dev-b").unwrap(), who);
+            (before, reserved, after)
+        })
+        .unwrap();
+    assert!(before.is_ok(), "a device attaches before the end");
+    assert!(reserved);
+    // The holders read in the reserving turn stay the complete set.
+    assert_eq!(after, Err(MoveError::NotPermitted));
+}

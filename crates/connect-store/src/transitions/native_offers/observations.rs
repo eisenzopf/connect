@@ -91,6 +91,20 @@ fn fact(
     Ok(value)
 }
 impl Store {
+    /// As `complete_native_offer_with_peer`; a busy refusal also leaves the
+    /// exact contended release in `wake`, armed and rechecked.
+    pub fn complete_native_offer_with_peer_recovering(
+        &self,
+        credential: &str,
+        lease: &NativeOfferLease,
+        proof: &PeerAuthorityGuard,
+        observation: &dyn NativeOfferRuntimeObservation,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<OperationRecord> {
+        wake.recording(|| {
+            self.complete_native_offer_with_peer(credential, lease, proof, observation)
+        })
+    }
     pub fn complete_native_offer_with_peer(
         &self,
         credential: &str,
@@ -127,9 +141,7 @@ impl Store {
         }
         let mut c = self.connection()?;
         c.bind_available_mutation_authority(self, Self::peer_scopes(proof))?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_peer_source(&tx, proof, credential)?;
         let row = bound(&tx, lease)?;
         let actor = actor_from_connection(&tx, credential)?;
@@ -287,6 +299,17 @@ impl Store {
     }
     /// Bounded metadata-only custody while ordinary snapshot readers overlap.
     /// The same wait covers SQL and authority admission; SQLite stays immediate.
+    /// As `settle_native_offer_cleanup_with_wait`; a busy refusal also leaves
+    /// the exact contended release in `wake`, armed and rechecked.
+    pub fn settle_native_offer_cleanup_recovering(
+        &self,
+        lease: &NativeOfferLease,
+        observation: &dyn NativeOfferRuntimeObservation,
+        wait: &crate::AuthorityWait,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<()> {
+        wake.recording(|| self.settle_native_offer_cleanup_with_wait(lease, observation, wait))
+    }
     pub fn settle_native_offer_cleanup_with_wait(
         &self,
         lease: &NativeOfferLease,

@@ -2,9 +2,7 @@
 //! synchronous worker can cross several Store and Service read boundaries.
 //! Scope the listener to that attempt, including cancellation and unwinding.
 //! Neither SQL results nor granted authority survive an attempt here.
-use crate::{
-    installation_ownership::ATTEMPT, AuthorityGuardSet, AuthorityScope, NativeRecoveryWait, Store,
-};
+use crate::{AuthorityGuardSet, AuthorityScope, NativeRecoveryWait, Store};
 use connect_protocol::Result;
 use std::sync::Arc;
 
@@ -14,84 +12,31 @@ impl Store {
     pub fn assistant_attempt<T>(
         work: impl FnOnce() -> Result<T>,
     ) -> (Result<T>, NativeRecoveryWait) {
-        crate::installation_ownership::contended(work)
-    }
-
-    /// Run one nonblocking Store operation with the exact release listener
-    /// of its busy primary SQL mutex or authority guard set retained. The
-    /// caller may retry only an authority-busy refusal that is `blocked()`,
-    /// after `released()`, its own cancellation or its real deadline.
-    pub fn contended_attempt<T>(
-        work: impl FnOnce() -> Result<T>,
-    ) -> (Result<T>, NativeRecoveryWait) {
-        crate::installation_ownership::contended(work)
+        Self::contended_attempt(work)
     }
 
     pub(super) fn assistant_connection(
         &self,
     ) -> Result<crate::installation_ownership::ConnectionGuard<'_>> {
-        ATTEMPT.with(|slot| match slot.borrow_mut().as_mut() {
-            Some(wake) => wake.signal_sql(self),
-            None => self.try_connection(),
-        })
+        self.try_connection()
     }
 
     /// The Store mutex is independent of the ordered Session writer. A
     /// nonblocking BEGIN can lose to a journal append while both the Store
     /// mutex and the Conversation fence are held. Sample that writer first.
     /// Only a refused BEGIN can be deferred, never DML or a commit error.
-    /// BEGIN IMMEDIATE on a nonblocking connection. Inside a contended
-    /// attempt, a refusal while the ordered Session writer has a transaction
-    /// in progress reports authority-busy with that writer's completion as
-    /// the release; any other refusal stays storage-unavailable.
-    pub(crate) fn contended_immediate<'a>(
-        &self,
-        connection: &'a mut rusqlite::Connection,
-    ) -> Result<rusqlite::Transaction<'a>> {
-        self.assistant_recording_transaction(connection)
-    }
-
     pub(super) fn assistant_recording_transaction<'a>(
         &self,
         connection: &'a mut rusqlite::Connection,
     ) -> Result<rusqlite::Transaction<'a>> {
-        let activity = ATTEMPT.with(|slot| {
-            slot.borrow().as_ref()?;
-            let owner = self.require_runtime_owner().ok()?;
-            let writer = owner.session_writer.get()?.durable.upgrade()?;
-            Some(writer.write_progress().watch_turn())
-        });
-        connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|error| {
-                if matches!(
-                    error.sqlite_error_code(),
-                    Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-                ) {
-                    if let Some(turn) = activity.filter(|turn| turn.overlapped()) {
-                        ATTEMPT.with(|slot| {
-                            if let Some(wake) = slot.borrow_mut().as_mut() {
-                                wake.signal_journal(turn);
-                            }
-                        });
-                        return connect_protocol::Error::new(
-                            "authority-busy",
-                            "Session writer is finishing a transaction",
-                        );
-                    }
-                }
-                connect_protocol::Error::storage()
-            })
+        self.recording_immediate_transaction(connection)
     }
 
     pub(super) fn assistant_authority(
         &self,
         scopes: &[AuthorityScope],
     ) -> Result<Arc<AuthorityGuardSet>> {
-        ATTEMPT.with(|slot| match slot.borrow_mut().as_mut() {
-            Some(wake) => wake.signal_authority(self, scopes),
-            None => self.try_acquire_authority(scopes),
-        })
+        self.try_acquire_authority(scopes)
     }
 }
 

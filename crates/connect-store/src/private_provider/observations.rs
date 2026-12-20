@@ -20,7 +20,7 @@ impl Store {
             &context.attempt,
             &origin.runtime,
         )?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -146,7 +146,7 @@ impl Store {
             self.connection()?
         };
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         bound(self, &tx, context)?;
         let facts = resolve(self, &tx, context)?;
         let mut needed = scopes(self, &tx, context, true)?;
@@ -302,7 +302,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -481,7 +481,7 @@ impl Store {
             &context.attempt,
             &origin.runtime,
         )?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -532,7 +532,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -587,7 +587,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = self.contended_immediate(&mut c)?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,

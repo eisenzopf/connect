@@ -29,6 +29,8 @@ mod browser_handoff;
 mod browser_profile_fallback;
 #[path = "support/browser_receipts.rs"]
 mod browser_receipts;
+#[path = "support/browser_revision6.rs"]
+mod browser_revision6;
 #[path = "support/browser_sdk.rs"]
 mod browser_sdk;
 #[path = "support/enrollment_browser.rs"]

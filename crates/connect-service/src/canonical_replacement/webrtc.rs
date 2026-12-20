@@ -699,15 +699,13 @@ impl Runtime {
                     if let Some(probe) = &read_probe {
                         if probe.load(Ordering::Acquire) == 0 {
                             probe.store(1, Ordering::Release);
-                            while probe.load(Ordering::Acquire) == 1 {
-                                tokio::select! {biased;
-                                    _=self.stop.cancelled()=>return Err(Error::forbidden()),
-                                    _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
-                                    _=root_cancel.cancelled()=>return Err(Error::forbidden()),
-                                    _=invocation_cancel.cancelled()=>return Err(Error::forbidden()),
-                                    _=tokio::time::sleep_until(deadline)=>return Err(Error::forbidden()),
-                                    _=tokio::time::sleep(Duration::from_millis(1))=>{},
-                                }
+                            tokio::select! {biased;
+                                _=self.stop.cancelled()=>return Err(Error::forbidden()),
+                                _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
+                                _=root_cancel.cancelled()=>return Err(Error::forbidden()),
+                                _=invocation_cancel.cancelled()=>return Err(Error::forbidden()),
+                                _=tokio::time::sleep_until(deadline)=>return Err(Error::forbidden()),
+                                _=probe.changed_from(1)=>{},
                             }
                             if probe.load(Ordering::Acquire) != 2 {
                                 return Err(Error::forbidden());
@@ -789,15 +787,13 @@ impl Runtime {
                     if let Some(probe) = &begin_probe {
                         if probe.load(Ordering::Acquire) == 0 {
                             probe.store(1, Ordering::Release);
-                            while probe.load(Ordering::Acquire) == 1 {
-                                tokio::select! {biased;
-                                    _=self.stop.cancelled()=>return Err(Error::forbidden()),
-                                    _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
-                                    _=root_cancel.cancelled()=>return Err(Error::forbidden()),
-                                    _=invocation_cancel.cancelled()=>return Err(Error::forbidden()),
-                                    _=tokio::time::sleep_until(deadline)=>return Err(Error::forbidden()),
-                                    _=tokio::time::sleep(Duration::from_millis(1))=>{},
-                                }
+                            tokio::select! {biased;
+                                _=self.stop.cancelled()=>return Err(Error::forbidden()),
+                                _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
+                                _=root_cancel.cancelled()=>return Err(Error::forbidden()),
+                                _=invocation_cancel.cancelled()=>return Err(Error::forbidden()),
+                                _=tokio::time::sleep_until(deadline)=>return Err(Error::forbidden()),
+                                _=probe.changed_from(1)=>{},
                             }
                             if probe.load(Ordering::Acquire) != 2 {
                                 return Err(Error::forbidden());
@@ -1231,15 +1227,13 @@ impl Runtime {
             // Every activation reader above has dropped. A fixture may now
             // exclude real primary SQL without fabricating an admission result.
             probe.store(1, Ordering::Release);
-            while probe.load(Ordering::Acquire) == 1 {
-                tokio::select! { biased;
-                    _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                    _ = physical.lifetime.cancelled() => return Err(Error::forbidden()),
-                    _ = root_cancelled.cancelled() => return Err(Error::forbidden()),
-                    _ = driver.closed() => return Err(Error::forbidden()),
-                    _ = tokio::time::sleep_until(until) => return Err(Error::forbidden()),
-                    _ = tokio::time::sleep(Duration::from_millis(1)) => {},
-                }
+            tokio::select! { biased;
+                _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                _ = physical.lifetime.cancelled() => return Err(Error::forbidden()),
+                _ = root_cancelled.cancelled() => return Err(Error::forbidden()),
+                _ = driver.closed() => return Err(Error::forbidden()),
+                _ = tokio::time::sleep_until(until) => return Err(Error::forbidden()),
+                _ = probe.changed_from(1) => {},
             }
             if probe.load(Ordering::Acquire) != 2 {
                 return Err(Error::forbidden());

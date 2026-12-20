@@ -128,16 +128,20 @@ impl Runtime {
             let settled = crate::runtime_retention::spawn_blocking(
                 crate::runtime_retention::Kind::WebRtcRetirement,
                 move || {
-                    store.settle_native_offer_cleanup_with_wait(
+                    let mut wake = connect_store::NativeRecoveryWait::default();
+                    let settled = store.settle_native_offer_cleanup_recovering(
                         &owner.lease,
                         &Closed(&owner),
                         &wait,
-                    )
+                        &mut wake,
+                    );
+                    (settled, wake)
                 },
             )
             .await;
+            let mut wake = None;
             let code = match settled {
-                Ok(Ok(())) => {
+                Ok((Ok(()), _)) => {
                     if let Some(token) = &retirement {
                         token.committed();
                     }
@@ -151,7 +155,28 @@ impl Runtime {
                     );
                     break;
                 }
-                Ok(Err(error)) => error.code,
+                // A forbidden or invalid settlement cannot become valid by
+                // waiting: end this custodian and report it.
+                Ok((Err(error), _))
+                    if matches!(error.code.as_str(), "forbidden" | "invalid-request") =>
+                {
+                    tracing::debug!(
+                        target: "connect_service::runtime_retention",
+                        stage = "durable-retirement-refused",
+                        connection = ?owned.id,
+                        code = %error.code,
+                        retries = cleanup_retries,
+                        elapsed_ms = cleanup_started.elapsed().as_millis(),
+                        "RTC offer cleanup stage"
+                    );
+                    return Err(error);
+                }
+                Ok((Err(error), released)) => {
+                    if error.code == "authority-busy" && released.blocked() {
+                        wake = Some(released);
+                    }
+                    error.code
+                }
                 Err(_) => "join-error".into(),
             };
             cleanup_retries = cleanup_retries.saturating_add(1);
@@ -169,7 +194,21 @@ impl Runtime {
                 retry_diagnostics += 1;
             }
             previous_code = Some(code);
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            match wake.as_mut() {
+                // Busy: park on exactly the contended release. A stop narrows
+                // the wait to the custodian's stop cutoff, never a timer.
+                Some(released) => {
+                    let stops: &[&CancellationToken] = if cleanup_cutoff.is_some() {
+                        &[]
+                    } else {
+                        &[&self.stop]
+                    };
+                    super::recovery::park(released, stops, cleanup_cutoff).await;
+                }
+                // Storage-unavailable or a join error has no release source;
+                // this keeps its previous bounded retry (left for a decision).
+                None => tokio::time::sleep(Duration::from_millis(200)).await,
+            }
         }
         Ok(())
     }

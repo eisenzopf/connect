@@ -1494,6 +1494,17 @@ impl Store {
     /// or fallback when a foreign/insufficient/different intent proof is supplied.
     /// Seal committed WAL metadata under that same proof, independently of
     /// unrelated command SQL custody. Observer contention remains immediate.
+    /// As `native_media_read_with_peer`; a busy refusal also leaves the exact
+    /// contended release in `wake`, armed and rechecked.
+    pub fn native_media_read_with_peer_recovering(
+        &self,
+        target: &NativeMediaOrigin,
+        source: Option<&NativeMediaOrigin>,
+        proof: &PeerAuthorityGuard,
+        wake: &mut crate::NativeRecoveryWait,
+    ) -> Result<NativeMediaRead> {
+        wake.recording(|| self.native_media_read_with_peer(target, source, proof))
+    }
     pub fn native_media_read_with_peer(
         &self,
         target: &NativeMediaOrigin,

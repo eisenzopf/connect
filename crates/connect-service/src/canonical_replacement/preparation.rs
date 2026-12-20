@@ -126,7 +126,7 @@ struct NativeReplayCustody {
     runtime: std::sync::Weak<Runtime>,
     root: std::sync::Weak<PreparedReplacement>,
     #[cfg(feature = "test-support")]
-    identity_probe: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    identity_probe: Option<Arc<crate::canonical_media::registry_probe::RegistryProbe>>,
 }
 impl Drop for NativeReplayCustody {
     fn drop(&mut self) {

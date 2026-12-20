@@ -7,7 +7,6 @@ use super::{
 };
 mod cold;
 pub(super) mod cold_metadata;
-mod commit_admission;
 mod final_current;
 mod managed_final;
 use connect_store::{NativeReplacementCommitNotSubmitted, NativeReplacementCommitUncertain};

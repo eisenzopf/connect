@@ -10,6 +10,8 @@ fn subject() -> Subject {
     Subject::register(SUBJECT_CONVERSATION_CLOSE).unwrap()
 }
 
+#[path = "conversation_close/align004.rs"]
+mod align004;
 #[path = "conversation_close/mixed.rs"]
 mod mixed;
 

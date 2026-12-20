@@ -1,6 +1,8 @@
 //! One current native audience application and observed native human completion.
 //! AI provider context readiness remains a separate initialization boundary.
 #[cfg(test)]
+mod movement_wait_tests;
+#[cfg(test)]
 mod scheduling_tests;
 mod session_owner;
 
@@ -542,7 +544,12 @@ impl Runtime {
             events.arm()?;
             let store = self.media.store.clone();
             let proof = receipt.clone();
-            match store_call(move || store.record_native_consultation_applied(&proof)).await {
+            match events
+                .turn(store_call(move || {
+                    store.record_native_consultation_applied(&proof)
+                }))
+                .await
+            {
                 Ok(_) => break,
                 Err(e)
                     if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
@@ -594,14 +601,15 @@ impl Runtime {
             events.arm()?;
             let store = self.media.store.clone();
             let proof = receipt.clone();
-            let result = store_call(move || match failure {
-                Some(reason) => store.record_native_consultation_interrupted(&proof, reason),
-                None => {
-                    store.record_native_consultation_decoded(&proof)?;
-                    store.complete_native_consultation(&proof).map(|_| ())
-                }
-            })
-            .await;
+            let result = events
+                .turn(store_call(move || match failure {
+                    Some(reason) => store.record_native_consultation_interrupted(&proof, reason),
+                    None => {
+                        store.record_native_consultation_decoded(&proof)?;
+                        store.complete_native_consultation(&proof).map(|_| ())
+                    }
+                }))
+                .await;
             match result {
                 Ok(()) => break,
                 Err(e)
@@ -682,15 +690,28 @@ pub(super) fn store_call<T: Send + 'static>(
     }
 }
 
-/// Sample before looking at readiness. Allow one fresh lookup for a
-/// contention race. Further reads require a new event or a guard release.
-/// Subscribe to guard releases only after dropping our own guards.
+/// Run one attempt's blocking Store work inside its release capture.
+pub(super) fn in_scope<T>(scope: Option<connect_store::ReleaseScope>, f: impl FnOnce() -> T) -> T {
+    match scope {
+        Some(scope) => scope.enter(f),
+        None => f(),
+    }
+}
+
+/// Sample before looking at readiness. An attempt run through `turn`,
+/// `turn_sync` or inside `release_scope` captures the Store release
+/// generation first and counts its own guard releases, so contention parks
+/// until another holder releases, including a release between the busy
+/// refusal and the park. A refusal by none of the Store's own locks (SQLite
+/// busy has no in-process release signal), or an untracked attempt, keeps one
+/// fresh lookup first and then waits for a new event or a guard release.
 pub(super) enum MovementWait<'a> {
     Store {
         store: &'a connect_store::Store,
         cursor: Option<connect_store::NativeWorkCursor>,
         rechecked: bool,
         refused: rvoip_core::staged_streams::metadata_release::Refused,
+        release: Option<connect_store::ReleaseScope>,
     },
     #[cfg(test)]
     Inject(bool),
@@ -702,6 +723,20 @@ impl<'a> MovementWait<'a> {
             cursor: None,
             rechecked: false,
             refused: Default::default(),
+            release: None,
+        }
+    }
+    /// Capture immediately before one attempt. Run each part of the attempt
+    /// that touches the Store, on any thread, inside the returned scope.
+    pub(super) fn release_scope(&mut self) -> Option<connect_store::ReleaseScope> {
+        match self {
+            Self::Store { store, release, .. } => {
+                let scope = store.release_scope();
+                *release = Some(scope.clone());
+                Some(scope)
+            }
+            #[cfg(test)]
+            Self::Inject(_) => None,
         }
     }
     pub(super) fn arm(&mut self) -> Result<()> {
@@ -721,7 +756,12 @@ impl<'a> MovementWait<'a> {
     /// Record only locks refused by this turn. A release before the future
     /// yields remains visible through the lock's generation.
     pub(super) fn turn_sync<T>(&mut self, call: impl FnOnce() -> T) -> T {
-        let (value, held) = rvoip_core::staged_streams::metadata_release::recording(call);
+        let scope = self.release_scope();
+        let record = || rvoip_core::staged_streams::metadata_release::recording(call);
+        let (value, held) = match scope {
+            Some(scope) => scope.enter(record),
+            None => record(),
+        };
         match self {
             Self::Store { refused, .. } => *refused = held,
             #[cfg(test)]
@@ -730,8 +770,11 @@ impl<'a> MovementWait<'a> {
         value
     }
     pub(super) async fn turn<F: std::future::Future>(&mut self, call: F) -> F::Output {
-        let (value, held) =
-            rvoip_core::staged_streams::metadata_release::recording_async(call).await;
+        let record = rvoip_core::staged_streams::metadata_release::recording_async(call);
+        let (value, held) = match self.release_scope() {
+            Some(scope) => scope.scoped(record).await,
+            None => record.await,
+        };
         match self {
             Self::Store { refused, .. } => *refused = held,
             #[cfg(test)]
@@ -746,7 +789,13 @@ impl<'a> MovementWait<'a> {
                 cursor,
                 rechecked,
                 refused,
+                release,
             } => {
+                // One capture serves exactly one attempt. It is used only when
+                // a Store lock refused that attempt: such an attempt holds no
+                // guard, while an admitted read dropped after its turn would
+                // otherwise count as another holder's release and spin.
+                let release = release.take().filter(|scope| scope.refused());
                 if !refused.is_empty() {
                     std::mem::take(refused).released().await;
                     *rechecked = false;
@@ -757,6 +806,15 @@ impl<'a> MovementWait<'a> {
                 };
                 if !contention {
                     changes.changed().await;
+                    return;
+                }
+                if let Some(scope) = release {
+                    // The attempt has returned and dropped its guards. Arm
+                    // now; a release by another holder since the capture,
+                    // including one after the busy refusal, resolves at once.
+                    let released = scope.busy();
+                    *rechecked = false;
+                    tokio::select! {_=changes.changed()=>(),_=released=>()}
                     return;
                 }
                 if !*rechecked {

@@ -124,7 +124,14 @@ struct Published {
     backfilled: AtomicBool,
     wal_restarts: AtomicI64,
     period_close_failures: AtomicI64,
+    /// Test fault: the next group whose Session batch matches fails its
+    /// COMMIT once, with the rollback proven. Absent from production builds.
+    #[cfg(feature = "fault-injection")]
+    commit_fault: std::sync::Mutex<Option<CommitFault>>,
 }
+
+#[cfg(feature = "fault-injection")]
+pub(crate) type CommitFault = Box<dyn Fn(&[crate::session_journal::Fact]) -> bool + Send>;
 
 // The closure owns admission leases. It is called once, and stays alive
 // in the ready group until the commit or rollback callback returns.
@@ -157,6 +164,10 @@ pub struct Tx<'c> {
     pub(crate) appended: Vec<i64>,
     pub(crate) bytes: usize,
     poisoned: Option<Error>,
+    #[cfg(feature = "fault-injection")]
+    pub(crate) commit_fault: &'c std::sync::Mutex<Option<CommitFault>>,
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fault_hit: bool,
 }
 
 impl Tx<'_> {
@@ -248,6 +259,23 @@ impl Tx<'_> {
             deliveries,
             in_period,
         });
+    }
+
+    /// Mark this job's group for the armed one-shot commit fault.
+    #[cfg(feature = "fault-injection")]
+    pub(crate) fn arm_commit_fault(
+        &mut self,
+        facts: &[crate::session_journal::Fact],
+    ) -> Result<()> {
+        if self.fault_hit {
+            return Ok(());
+        }
+        let mut armed = self.commit_fault.lock().map_err(|_| Error::Storage)?;
+        if armed.as_ref().is_some_and(|hit| hit(facts)) {
+            *armed = None;
+            self.fault_hit = true;
+        }
+        Ok(())
     }
 
     /// Test fault: abort the whole transaction from inside a job, as an I/O
@@ -375,6 +403,22 @@ impl<R> Pending<R> {
 }
 
 impl Durable {
+    /// Test fault: the next write group containing a Session batch that
+    /// `hit` selects is rolled back instead of committed, exactly once. Its
+    /// guarded jobs observe a proven rollback (`Busy`), as after a lost
+    /// group. Later groups commit normally.
+    #[cfg(feature = "fault-injection")]
+    pub fn fault_fail_next_commit(
+        &self,
+        hit: impl Fn(&[crate::session_journal::Fact]) -> bool + Send + 'static,
+    ) {
+        *self
+            .published
+            .commit_fault
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hit));
+    }
+
     /// Exposes no owner or operation data. This is only a veto for a
     /// preparation that might reuse an active or retired device name.
     pub fn device_name_taken(&self, id: &str) -> Result<bool> {
