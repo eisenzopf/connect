@@ -307,3 +307,21 @@ async fn a_mutation_cut_off_inside_its_write_is_uncertain_under_its_original_id(
     );
     finish(client, host).await;
 }
+#[tokio::test]
+async fn a_write_that_expires_before_its_first_byte_is_not_submitted() {
+    let (mut peer, host, _ready) =
+        controlled(Fault::SdkWorker(Traffic::Retired(Case::Closed))).await;
+    peer.deadline = Duration::from_millis(200);
+    let pause = Arc::new(WritePause::default());
+    peer.write_pause = Some(pause.clone());
+    pause.arm();
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let (error, ()) = tokio::join!(biased; mutate(&client), pause.held());
+    assert_eq!(error.kind, sdk::ErrorKind::Deadline);
+    assert_eq!(error.certainty, sdk::Certainty::NotSubmitted);
+    assert_eq!(
+        error.operation.unwrap().operation_id.as_str(),
+        "original-send"
+    );
+    finish(client, host).await;
+}
