@@ -639,8 +639,23 @@ fn update_historical_capture_defers_original_read_and_records_after_revocation_w
             .store
             .try_native_assistant_update_read(&update, &applied)
             .is_err());
-        assert_eq!(f.count("native_assistant_context_updates"), 1);
-        assert_eq!(f.count("native_assistant_providers"), 1);
+        // One provider lifecycle and its one update, each with one outcome.
+        let c = f.store.connection().unwrap();
+        let original = crate::assistant_lifecycle::get(&c, context.delivery_id())
+            .unwrap()
+            .unwrap();
+        assert!(original.delivered);
+        let updates = crate::assistant_lifecycle::updates(&c, context.delivery_id()).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].id, update.delivery_id());
+        assert_eq!(
+            (
+                updates[0].delivered,
+                updates[0].rejected,
+                updates[0].uncertain
+            ),
+            (mode == "delivered", mode == "rejected", mode == "uncertain")
+        );
     }
 }
 

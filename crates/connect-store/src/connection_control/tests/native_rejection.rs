@@ -263,29 +263,35 @@ fn failed_wire_target_does_not_retarget_a_later_valid_slot_and_survives_reopen()
         ..
     } = f;
     drop((offers, signal_writer, store));
-    drop(_session_host.unwrap().stop_for_restart());
+    let saved = _session_host.unwrap().stop_for_restart();
     let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
-    let proof = store
-        .admit_peer_authority(
-            &request,
-            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-        )
-        .unwrap();
+    let _host = store.restored_session_host_for_test(saved, &credential);
+    // The later offer holds the name now, so the failed one is refused before
+    // it can name that slot. Its own outcome is still the original.
     assert_eq!(
         store
-            .prepare_native_offer_with_peer(
-                &credential,
-                &proof,
-                Some(connect_protocol::provisioning::EndpointTransport::Quic)
+            .admit_peer_authority(
+                &request,
+                &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
             )
-            .unwrap(),
-        original
+            .err()
+            .unwrap()
+            .code,
+        "conflict"
     );
-    assert!(store
-        .begin_native_offer_with_peer(&credential, &proof)
-        .unwrap()
-        .is_none());
-    drop(proof);
+    let get = |operation: &str| {
+        store
+            .execute_operation_action(
+                &credential,
+                OperationAction::Get {
+                    operation_id: operation.into(),
+                },
+            )
+            .unwrap()
+    };
+    assert_eq!(get("prepare-native"), original);
+    assert_eq!(get("later-valid-offer"), accepted);
+    drop(get);
     drop(store);
     drop(_dir);
 }
