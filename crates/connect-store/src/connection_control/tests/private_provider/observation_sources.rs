@@ -38,9 +38,10 @@ fn page(f: &Fixture, n: usize) -> ObservationPage {
 
 #[test]
 fn captured_private_source_keeps_exact_pair_and_closes_without_retiring_native_metadata() {
-    let (f, sources, candidate, origin, _, endpoint, native) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = Arc::new(delivered(&f, &context));
+    let native = established(&f, &sources, &candidate, &origin);
     f.store.record_native_consultation_decoded(&native).unwrap();
     f.store.complete_native_consultation(&native).unwrap();
     let publisher = publisher(&f);
@@ -85,7 +86,7 @@ fn captured_private_source_keeps_exact_pair_and_closes_without_retiring_native_m
 }
 #[test]
 fn private_source_requires_committed_exact_receipt_and_reuses_interval_before_waiting_writer() {
-    let (f, sources, candidate, origin, _, endpoint, native) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     created(&f, &context, "captured-private");
     let applied = Arc::new(export_attempt(&f, &context).delivered());
@@ -95,6 +96,7 @@ fn private_source_requires_committed_exact_receipt_and_reuses_interval_before_wa
         .bind_private_provider_observation_source(&publisher, &context, applied.clone(), caps())
         .is_err());
     f.store.record_private_provider_delivered(&applied).unwrap();
+    let native = established(&f, &sources, &candidate, &origin);
     f.store.record_native_consultation_decoded(&native).unwrap();
     f.store.complete_native_consultation(&native).unwrap();
     let source = f
@@ -170,9 +172,10 @@ fn private_source_requires_committed_exact_receipt_and_reuses_interval_before_wa
 #[test]
 fn private_source_rejects_uncertain_memory_and_stale_generation_before_buffer_replay() {
     for uncertainty in [true, false] {
-        let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+        let (f, sources, candidate, origin, _, endpoint) = fixture();
         let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
         let applied = Arc::new(delivered(&f, &context));
+        let _native = established(&f, &sources, &candidate, &origin);
         let source = f
             .store
             .bind_private_provider_observation_source(
@@ -217,7 +220,7 @@ fn private_source_rejects_uncertain_memory_and_stale_generation_before_buffer_re
 #[test]
 fn private_buffer_is_hidden_when_original_human_listener_loses_exported_history() {
     use connect_protocol::{membership::*, messages::*, Operation, Outcome};
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let Outcome::Accepted { message_id, .. } = f
         .store
         .execute(
@@ -310,9 +313,10 @@ fn private_buffer_is_hidden_when_original_human_listener_loses_exported_history(
 
 #[test]
 fn final_callback_try_does_not_queue_writer_behind_current_media_interval() {
-    let (f, sources, candidate, origin, _, endpoint, native) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = delivered(&f, &context);
+    let native = established(&f, &sources, &candidate, &origin);
     f.store.record_native_consultation_decoded(&native).unwrap();
     f.store.complete_native_consultation(&native).unwrap();
     let read = f
@@ -371,9 +375,10 @@ fn final_callback_try_does_not_queue_writer_behind_current_media_interval() {
 }
 #[test]
 fn final_callback_try_refuses_foreign_sql_writer_without_holding_process_sql_mutex() {
-    let (f, sources, candidate, origin, _, endpoint, native) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = delivered(&f, &context);
+    let native = established(&f, &sources, &candidate, &origin);
     f.store.record_native_consultation_decoded(&native).unwrap();
     f.store.complete_native_consultation(&native).unwrap();
     let c = rusqlite::Connection::open(f.store.path()).unwrap();

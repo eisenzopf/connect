@@ -47,6 +47,7 @@ fn fixture_with_reference(
             .payload_extensions
             .insert("policy_ref".into(), json!(reference));
     }
+    f.engage_session();
     f.store
         .admit_transition_command(&f.keys[0], command.clone())
         .unwrap();
@@ -176,7 +177,7 @@ fn handoff_read_requires_current_target_permission_beyond_the_reference_and_call
 #[test]
 fn handoff_read_rechecks_bilateral_ceilings_and_each_intended_receiver_permission() {
     for actor in 0..3 {
-        for restriction in ["recipients", "subscribe", "observe"] {
+        for restriction in ["member", "subscribe", "observe"] {
             if restriction == "observe" && actor != 0 {
                 continue;
             }
@@ -187,13 +188,9 @@ fn handoff_read_rechecks_bilateral_ceilings_and_each_intended_receiver_permissio
                 .unwrap()
                 .into_selection()
                 .unwrap();
-            if restriction == "recipients" {
-                let c = f.change_fixture();
-                c.execute(
-                    "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                    [&f.keys[actor]],
-                )
-                .changed();
+            if restriction == "member" {
+                // Recipients are fixed at issue. The person's membership can end.
+                drop(f.remove_member(actor));
             } else {
                 let mut scope = f.store.revalidate(&f.keys[actor]).unwrap().scope;
                 let removed = if restriction == "observe" {
@@ -202,15 +199,7 @@ fn handoff_read_rechecks_bilateral_ceilings_and_each_intended_receiver_permissio
                     "stream.subscribe"
                 };
                 scope.operations.retain(|op| op != removed);
-                let c = f.change_fixture();
-                c.execute(
-                    "UPDATE credentials SET operations=?2 WHERE id=?1",
-                    params![
-                        f.keys[actor],
-                        serde_json::to_string(&scope.operations).unwrap()
-                    ],
-                )
-                .changed();
+                f.set_operations(&f.keys[actor], &scope.operations);
             }
             assert!(
                 selection.read(&f.store).is_err(),
@@ -230,52 +219,40 @@ fn handoff_read_rechecks_current_member_device_endpoint_and_physical_key_lifetim
             .unwrap()
             .into_selection()
             .unwrap();
-        let c = f.change_fixture();
         match change {
-            "member" => {
-                c.execute(
-                    "UPDATE participants SET active=0 WHERE participant_id=?1",
-                    [&f.pids[2]],
-                )
-                .changed();
-            }
-            "device" => {
-                c.execute("UPDATE devices SET revoked=1 WHERE id='device-2'", [])
-                    .changed();
-            }
+            "member" => drop(f.remove_member(2)),
+            "device" => provision(
+                &f,
+                ProvisioningCommand::RevokeDevice {
+                    operation_id: "retire-target-device".into(),
+                    device_id: "device-2".into(),
+                    expected_revision: 0,
+                },
+            ),
             "endpoint" => {
-                c.execute(
-                    "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                    [&f.endpoints[2]],
-                )
-                .changed();
+                crate::provisioning::endpoint_fixture::withdraw(&f.store, &f.admin, &f.endpoints[2])
             }
-            "key" => {
-                c.execute(
-                    "UPDATE peer_signing_keys SET revoked=1 WHERE key_id='native-key-2'",
-                    [],
-                )
-                .changed();
-            }
+            "key" => provision(
+                &f,
+                ProvisioningCommand::RevokeSigningKey {
+                    operation_id: "retire-target-key".into(),
+                    key_id: "native-key-2".into(),
+                    expected_revision: 0,
+                },
+            ),
             _ => unreachable!(),
         }
-        drop(c);
         assert!(selection.read(&f.store).is_err(), "{change}");
     }
 }
 
+fn provision(f: &Fixture, command: ProvisioningCommand) {
+    f.store.execute_provisioning(&f.admin, command).unwrap();
+}
 pub(super) fn add_policy(f: &Fixture, actor: usize) {
     let mut scope = f.store.revalidate(&f.keys[actor]).unwrap().scope;
     scope.operations.push("session.handoff".into());
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET operations=?2 WHERE id=?1",
-            params![
-                f.keys[actor],
-                serde_json::to_string(&scope.operations).unwrap()
-            ],
-        )
-        .changed();
+    f.set_operations(&f.keys[actor], &scope.operations);
 }
 #[test]
 fn handoff_read_applies_the_outgoing_disposition_to_every_current_source_connection() {
@@ -318,12 +295,7 @@ fn handoff_read_applies_the_outgoing_disposition_to_every_current_source_connect
                 .is_none());
         }
         let selection = read.into_selection().unwrap();
-        f.change_fixture()
-            .execute(
-                "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                [additional.connection_id()],
-            )
-            .changed();
+        f.retire_offer(&additional);
         assert!(selection.read(&f.store).is_err());
     }
 }
@@ -351,6 +323,7 @@ fn handoff_read_cannot_take_an_unrelated_consultations_held_remote() {
         .id;
     let incoming = consultation_reads::ready(&f, 3);
     let selected = vec![public[2].clone(), public[1].clone(), incoming.clone()];
+    f.engage_session();
     let command = command(&f, &selected, OutgoingDisposition::Observe, 4);
     f.store
         .admit_transition_command(&f.keys[0], command.clone())
@@ -381,6 +354,7 @@ fn handoff_private_candidate_can_be_the_outgoing_observer_without_lending_privat
         add_policy(&f, 0);
         add_policy(&f, 2);
         let selected = vec![candidate.clone(), public[1].clone(), public[0].clone()];
+        f.engage_session();
         let mut command = command(&f, &selected, disposition, 4);
         command
             .payload_extensions
@@ -411,8 +385,11 @@ fn handoff_private_candidate_can_be_the_outgoing_observer_without_lending_privat
 #[test]
 fn handoff_read_requires_its_own_private_reference_and_preserves_private_ai_history() {
     for private_ai in [false, true] {
-        let (f, public, candidate, private, _, receipt) =
-            consultation_audiences::established_fixture();
+        let (f, public, candidate, private, _, receipt) = if private_ai {
+            private_provider::established_fixture()
+        } else {
+            consultation_audiences::established_fixture()
+        };
         f.store
             .record_native_consultation_decoded(&receipt)
             .unwrap();
@@ -422,16 +399,8 @@ fn handoff_read_requires_its_own_private_reference_and_preserves_private_ai_hist
             .unwrap();
         add_policy(&f, 0);
         add_policy(&f, 2);
-        if private_ai {
-            f.change_fixture().execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).changed();
-            f.change_fixture()
-                .execute(
-                    "UPDATE participants SET kind='ai' WHERE participant_id=?1",
-                    [&f.pids[2]],
-                )
-                .changed();
-        }
         let selected = vec![public[0].clone(), public[1].clone(), candidate.clone()];
+        f.engage_session();
         let mut command = command(&f, &selected, OutgoingDisposition::Observe, 4);
         f.store
             .admit_transition_command(&f.keys[0], command.clone())
@@ -484,7 +453,7 @@ fn handoff_read_requires_its_own_private_reference_and_preserves_private_ai_hist
 }
 #[test]
 fn handoff_private_reference_can_select_a_separate_public_target_in_the_original_member_epoch() {
-    let (f, public, candidate, private, _, receipt) = consultation_audiences::established_fixture();
+    let (f, public, candidate, private, _, receipt) = private_provider::established_fixture();
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
@@ -494,13 +463,7 @@ fn handoff_private_reference_can_select_a_separate_public_target_in_the_original
         .unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
-    f.change_fixture().execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).changed();
-    f.change_fixture()
-        .execute(
-            "UPDATE participants SET kind='ai' WHERE participant_id=?1",
-            [&f.pids[2]],
-        )
-        .changed();
+    f.engage_session();
     let mut command = command(&f, &public, OutgoingDisposition::Observe, 4);
     command
         .payload_extensions
@@ -547,12 +510,7 @@ fn handoff_read_refuses_incomplete_duplicate_stale_and_foreign_scene_bindings() 
     let foreign = Store::open_administration(f.store.path(), Limits::default()).unwrap();
     assert!(foreign.try_native_handoff_read(&origin, &sources).is_err());
     drop(foreign);
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET generation=generation+1 WHERE id=?1",
-            [sources[2].connection_id()],
-        )
-        .changed();
+    f.retire_offer(&sources[2]);
     assert!(f.store.try_native_handoff_read(&origin, &sources).is_err());
 }
 #[test]
@@ -588,16 +546,9 @@ fn native_session_owner_reservation_replays_original_and_cancel_denies_begin() {
     add_policy(&f, 2);
     // The generic consultation fixture also has another unselected public
     // port for the candidate. Only the three live handoff endpoints transfer.
-    {
-        let writer = f.controlled_conversation_writer(2);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [public[2].connection_id()],
-        )
-        .changed();
-    }
+    f.retire_offer(&public[2]);
     let sources = vec![public[0].clone(), public[1].clone(), candidate];
+    f.engage_session();
     let mut command = command(&f, &sources, OutgoingDisposition::Observe, 4);
     command
         .payload_extensions
@@ -746,16 +697,9 @@ fn native_session_owner_enrollment_preserves_an_already_accepted_sql_original() 
         .unwrap();
     add_policy(&f, 0);
     add_policy(&f, 2);
-    {
-        let writer = f.controlled_conversation_writer(2);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [public[2].connection_id()],
-        )
-        .changed();
-    }
+    f.retire_offer(&public[2]);
     let sources = vec![public[0].clone(), public[1].clone(), candidate];
+    f.engage_session();
     let mut command = command(&f, &sources, OutgoingDisposition::Observe, 4);
     command.payload_extensions.insert(
         "consultation_record_id".into(),

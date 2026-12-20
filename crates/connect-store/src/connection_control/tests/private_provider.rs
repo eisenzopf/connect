@@ -14,22 +14,30 @@ type ProviderFixture = (
     NativeConsultationOrigin,
     String,
     String,
-    crate::NativeConsultationApplied,
 );
+/// An AI consultant with its own execution credential. Nothing is prepared.
 fn fixture() -> ProviderFixture {
-    let (f, sources, candidate, origin, execution, native_receipt) =
-        consultation_audiences::established_fixture_as(IdentityKind::Ai);
-    let endpoint_id = ai_endpoint(&f, &candidate);
-
-    (
-        f,
-        sources,
-        candidate,
-        origin,
-        execution,
-        endpoint_id,
-        native_receipt,
-    )
+    let (f, sources, candidate, origin, execution) =
+        consultation_audiences::unprepared_fixture(IdentityKind::Ai, false);
+    let endpoint = ai_endpoint(&f, &candidate);
+    (f, sources, candidate, origin, execution, endpoint)
+}
+/// The private audio, which the Store admits only after `delivered`.
+fn established(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &NativeConsultationOrigin,
+) -> crate::NativeConsultationApplied {
+    consultation_audiences::establish(f, sources, candidate, origin, |_, _, _, _, _| ()).0
+}
+/// A private consultation with an AI: its context delivered, its audio recorded.
+pub(super) fn established_fixture() -> consultation_audiences::EstablishedFixture {
+    let (f, sources, candidate, origin, execution, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    delivered(&f, &context);
+    let receipt = established(&f, &sources, &candidate, &origin);
+    (f, sources, candidate, origin, execution, receipt)
 }
 fn ai_endpoint(f: &Fixture, candidate: &Arc<NativeMediaOrigin>) -> String {
     ai_endpoint_profile(f, candidate, true)
@@ -500,7 +508,7 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
         "delegate-permission",
         "public-provider-profile",
     ] {
-        let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+        let (f, sources, candidate, origin, _, endpoint) = fixture();
         let mut key = f.keys[0].clone();
         let mut target = endpoint.clone();
         match refusal {
@@ -556,7 +564,7 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
 }
 #[test]
 fn private_provider_exact_selection_and_one_attempt_cannot_complete_through_generic_context_api() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     f.store
         .execute(
             &f.keys[0],
@@ -650,7 +658,7 @@ fn private_provider_exact_selection_and_one_attempt_cannot_complete_through_gene
 #[test]
 fn private_provider_final_transcripts_keep_original_audience_and_never_enter_public_provider_memory(
 ) {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
     assert!(f
@@ -820,7 +828,7 @@ fn private_provider_final_transcripts_keep_original_audience_and_never_enter_pub
 }
 #[test]
 fn private_provider_captured_delivery_survives_revocation_but_cannot_authorize_new_transcripts() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "captured-before-revocation");
     let receipt = export_attempt(&f, &context).delivered();
@@ -843,7 +851,7 @@ fn private_provider_captured_delivery_survives_revocation_but_cannot_authorize_n
 
 #[test]
 fn private_provider_uncertainty_reserves_the_original_context_and_never_reexports() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let read = f.store.try_private_provider_read(&context).unwrap();
     let attempt = f
@@ -869,22 +877,29 @@ fn private_provider_uncertainty_reserves_the_original_context_and_never_reexport
 #[test]
 fn private_ai_completion_requires_independent_context_and_decoded_audio_then_follows_current_physical_grants(
 ) {
-    let (f, sources, candidate, origin, execution, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, execution, endpoint) = fixture();
+    let refused = || {
+        f.store
+            .prepare_native_consultation(
+                read(&f, &sources, &candidate, &origin),
+                media_plan(&origin, &sources, &candidate),
+            )
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(refused(), "not-ready");
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    assert_eq!(refused(), "not-ready");
+    let proof = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
+    assert!(f
+        .store
+        .complete_native_consultation(&native_receipt)
+        .unwrap()
+        .is_none());
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
-    assert!(f
-        .store
-        .complete_native_consultation(&native_receipt)
-        .unwrap()
-        .is_none());
-    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
-    assert!(f
-        .store
-        .complete_native_consultation(&native_receipt)
-        .unwrap()
-        .is_none());
-    let proof = delivered(&f, &context);
     let completed = f
         .store
         .complete_native_consultation(&native_receipt)
@@ -1114,7 +1129,7 @@ fn private_provider_context_source_loss_recovery_distinguishes_unstarted_from_po
 }
 #[test]
 fn private_provider_capture_rolls_back_recording_failure_then_records_exact_result_once() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "captured-controlled-context");
     let receipt = export_attempt(&f, &context).delivered();
@@ -1140,7 +1155,7 @@ fn private_provider_capture_rolls_back_recording_failure_then_records_exact_resu
 
 #[test]
 fn private_provider_current_export_reader_blocks_revocation_then_releases_it_without_idle_grants() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "before-export-writer-ordering");
     let read = f.store.try_private_provider_read(&context).unwrap();
@@ -1173,7 +1188,7 @@ fn private_provider_current_export_reader_blocks_revocation_then_releases_it_wit
 
 #[test]
 fn private_provider_reused_public_memory_refuses_before_private_json_is_exportable() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let owner = f.store.revalidate(&f.keys[0]).unwrap();
     f.change_fixture().execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,provider_ref,created_at,updated_at,sequence,owner_id) VALUES('old-public-context',?1,'session','vapi',0,'{}','delivered','public-memory',?2,?2,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?3)",params![f.cid,crate::now(),owner.identity_id]).unwrap();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
@@ -1225,7 +1240,7 @@ fn private_provider_reused_public_memory_refuses_before_private_json_is_exportab
 #[test]
 fn private_provider_late_export_ack_records_only_the_original_reserved_instance_after_uncertainty()
 {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "one-fresh-private-instance");
     let export = export_attempt(&f, &context);
@@ -1383,9 +1398,10 @@ fn ready_named(f: &Fixture, actor: usize, name: &str) -> Arc<NativeMediaOrigin> 
 #[test]
 fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_it_to_public_memory(
 ) {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
@@ -1501,7 +1517,7 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
 
 #[test]
 fn private_provider_opaque_memory_and_new_transcripts_require_current_history_recipient_policy() {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     f.store
         .execute(
             &f.keys[1],
@@ -1529,6 +1545,7 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
         )
         .unwrap();
     let receipt = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
@@ -1586,7 +1603,7 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
 
 #[test]
 fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry() {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     f.store
         .execute(
             &f.keys[1],
@@ -1611,6 +1628,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
         .prepare_private_provider_context(read(&f, &sources, &candidate, &origin), &key, &endpoint)
         .unwrap();
     let _receipt = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
@@ -1727,7 +1745,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
 
 #[test]
 fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     use connect_protocol::messages::*;
     for (operation, to, body) in [
         (
@@ -1869,7 +1887,7 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
 #[test]
 fn private_context_receipt_keeps_original_native_generation_and_private_audience() {
     use connect_protocol::{ContextDeliveryPurpose, Operation, Outcome};
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = delivered(&f, &context);
     f.store.record_private_provider_closed(&applied).unwrap();
@@ -1932,7 +1950,7 @@ mod observation_sources;
 #[test]
 fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contention() {
     for revoked in [false, true] {
-        let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+        let (f, sources, candidate, origin, _, endpoint) = fixture();
         let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
         let c = f.change_fixture();
         std::thread::scope(|threads| {
@@ -1974,7 +1992,7 @@ fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contentio
 
 #[test]
 fn private_provider_metadata_cancelled_wait_cannot_start_or_export() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
     wait.cancel();
@@ -2327,7 +2345,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
 fn private_provider_lifecycle_preserves_unrelated_identity_readers_and_exact_cid_exclusion() {
     for completed in [false, true] {
         let (f, sources, candidate, origin, endpoint) = if completed {
-            let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+            let (f, sources, candidate, origin, _, endpoint) = fixture();
             (f, sources, candidate, origin, endpoint)
         } else {
             fresh_fixture()

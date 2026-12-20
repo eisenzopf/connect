@@ -19,10 +19,13 @@ fn handoff_same_started_attempt_purpose_writer_preserves_modes_currentness_and_o
         assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     }
     for disposition in [OutgoingDisposition::Observe, OutgoingDisposition::Leave] {
-        for denial in ["none", "cancel", "observed", "provider"] {
+        for denial in ["none", "cancel", "observed"] {
             let (f, sources, origin) = fixture(disposition.clone());
             let selected = prepare(&f, &sources, &origin, disposition);
-            assert_eq!(selected.has_prepared_writer_scopes(), disposition == OutgoingDisposition::Observe);
+            assert_eq!(
+                selected.has_prepared_writer_scopes(),
+                disposition == OutgoingDisposition::Observe
+            );
 
             let planning = f.store.native_handoff_attempt_read(&selected).unwrap();
             let original_until = planning.expires_at();
@@ -38,20 +41,30 @@ fn handoff_same_started_attempt_purpose_writer_preserves_modes_currentness_and_o
                 f.store.try_native_media_read(&sources[0], None).is_err(),
                 "ordinary packet cannot borrow pending handoff authority"
             );
+            let admission = attempt.admission();
+            let binding = attempt.attempt_binding().1.to_owned();
             match denial {
                 "cancel" => cancel(&f, &origin),
-                "observed" | "provider" => {
-                    let c = f.change_fixture();
-                    let sql = if denial == "observed" {
-                        "UPDATE operation_effects SET observation_json='{}' WHERE id=?1"
-                    } else {
-                        "UPDATE operation_effects SET provider_ref='observed-provider-reference' WHERE id=?1"
-                    };
+                // The attempt's own signed observation is its only legal
+                // attribution. A row edit finds nothing to change.
+                "observed" => {
+                    let plan = attempt.plan().unwrap();
+                    let observed = observation(&sources, &origin, &plan);
+                    let metadata =
+                        crate::native_stream_projection::unchanged_audience_metadata_for_test(
+                            &observed,
+                        );
                     assert_eq!(
-                        c.execute(sql, [attempt.attempt_binding().2]).unwrap(),
-                        1,
-                        "legal first attribution needs no immutable-trigger bypass"
+                        f.change_fixture()
+                            .execute(
+                                "UPDATE operation_effects SET observation_json='{}' WHERE id=?1",
+                                [attempt.attempt_binding().2],
+                            )
+                            .unwrap(),
+                        0
                     );
+                    let receipt = attempt.applied(observed, metadata).unwrap();
+                    f.store.record_native_handoff_applied(&receipt).unwrap();
                 }
                 _ => {}
             }
@@ -63,10 +76,7 @@ fn handoff_same_started_attempt_purpose_writer_preserves_modes_currentness_and_o
                 OutgoingDisposition::Observe,
             );
             let foreign_attempt = begin(&foreign, foreign_lease);
-            assert_ne!(
-                attempt.attempt_binding().1,
-                foreign_attempt.attempt_binding().1
-            );
+            assert_ne!(binding, foreign_attempt.attempt_binding().1);
             let before = Store::inspect_snapshot(f.store.path()).unwrap();
             assert!(
                 f.store
@@ -80,7 +90,7 @@ fn handoff_same_started_attempt_purpose_writer_preserves_modes_currentness_and_o
             let wait = crate::AuthorityWait::new(std::time::Duration::from_millis(100));
             let (read, resolutions) = crate::NativeHandoffSelection::count_resolutions(|| {
                 f.store
-                    .try_native_handoff_started_scene_write(&attempt.admission(), &wait)
+                    .try_native_handoff_started_scene_write(&admission, &wait)
             });
             if denial != "none" {
                 assert!(read.is_err(), "{denial}");
@@ -190,13 +200,12 @@ fn pilot_begin_revalidates_one_scene_and_preserves_the_original_attempt() {
     assert_eq!(record.state, OperationState::Unknown);
     assert_eq!(record.effects.len(), 1);
     assert_eq!(record.effects[0].attempt, 1);
-    assert!(
-        f.store
-            .try_begin_prepared_native_handoff(&lease, until, &wait, || {
-                panic!("an uncertain original cannot dispatch again")
-            })
-            .is_err()
-    );
+    assert!(f
+        .store
+        .try_begin_prepared_native_handoff(&lease, until, &wait, || {
+            panic!("an uncertain original cannot dispatch again")
+        })
+        .is_err());
 }
 
 #[test]
@@ -213,13 +222,12 @@ fn pilot_prepared_scope_names_cannot_authorize_a_revoked_candidate() {
     f.store.revoke(&admin, &f.keys[2]).unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(3));
-    assert!(
-        f.store
-            .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || {
-                panic!("a stale preparation must never reach the first effect write")
-            })
-            .is_err()
-    );
+    assert!(f
+        .store
+        .try_begin_prepared_native_handoff(&lease, lease.expires_at(), &wait, || {
+            panic!("a stale preparation must never reach the first effect write")
+        })
+        .is_err());
     assert_eq!(before, Store::inspect_snapshot(f.store.path()).unwrap());
 }
 
@@ -242,14 +250,17 @@ fn pilot_begin_sql_compares_equivalent_current_and_prepared_originals() {
     run.reset_after_calibration();
     for (candidate, f, sources, origin, intent) in setups {
         let read = f.store.try_native_handoff_read(&origin, &sources).unwrap();
-        let (reservation, resolutions) = crate::NativeHandoffSelection::count_resolutions(|| if candidate {
-            scope("candidate_prepare", || {
-                f.store.prepare_native_handoff(read, intent)
-            })
-        } else {
-            scope("current_prepare", || {
-                f.store.prepare_native_handoff_unoptimized_for_test(read, intent)
-            })
+        let (reservation, resolutions) = crate::NativeHandoffSelection::count_resolutions(|| {
+            if candidate {
+                scope("candidate_prepare", || {
+                    f.store.prepare_native_handoff(read, intent)
+                })
+            } else {
+                scope("current_prepare", || {
+                    f.store
+                        .prepare_native_handoff_unoptimized_for_test(read, intent)
+                })
+            }
         });
         // The unprepared path admits twice. Its second resolution is skipped
         // while nothing was committed and the clock second has not passed.

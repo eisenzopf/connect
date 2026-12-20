@@ -136,11 +136,6 @@ fn installed_handoff_routes_outlive_command_reader_and_matching_writer_without_r
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
-    tx.execute(
-        "UPDATE conversations SET metadata_json='{}' WHERE id=?1",
-        [&f.cid],
-    )
-    .changed();
     while crate::now() <= cutoff {
         for route in &routes {
             assert!(route.admit().is_ok() && route.packet_epoch().current());
@@ -161,14 +156,11 @@ fn installed_handoff_routes_outlive_command_reader_and_matching_writer_without_r
     }
     // Force a real affected credential recheck after operation.cancel without
     // removing the endpoint's connection/handoff/subscription rights.
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','unused.probe') WHERE id=?1",[&f.keys[2]]).changed();
-    }
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE credentials SET operations=(SELECT json_group_array(value) FROM json_each(credentials.operations) WHERE value!='unused.probe') WHERE id=?1",[&f.keys[2]]).changed();
-    }
+    let original = f.store.revalidate(&f.keys[2]).unwrap().scope.operations;
+    let mut probed = original.clone();
+    probed.push("unused.probe".into());
+    f.set_operations(&f.keys[2], &probed);
+    f.set_operations(&f.keys[2], &original);
     for route in &routes {
         assert!(
             route.admit().is_ok(),

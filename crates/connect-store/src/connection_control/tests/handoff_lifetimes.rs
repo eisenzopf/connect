@@ -77,31 +77,16 @@ fn handoff_lifetime_keeps_current_audio_pairs_without_reusing_the_old_caller_gra
 }
 #[test]
 fn handoff_lifetime_current_permissions_do_not_retire_a_healthy_retained_peer() {
-    for restriction in ["handoff", "recipients", "subscribe"] {
+    for restriction in ["handoff", "member", "subscribe"] {
         let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
         let receipt = handoff_roles::capture(&f, &sources, &origin, OutgoingDisposition::Observe);
         f.store.complete_native_handoff(&receipt).unwrap().unwrap();
-        let mut scope = f.store.revalidate(&f.keys[2]).unwrap().scope;
-        if restriction == "recipients" {
-            scope.recipients.clear();
-        } else {
-            let op = if restriction == "handoff" {
-                "session.handoff"
-            } else {
-                "stream.subscribe"
-            };
-            scope.operations.retain(|s| s != op);
+        match restriction {
+            "handoff" => f.drop_operation(&f.keys[2], "session.handoff"),
+            "subscribe" => f.drop_operation(&f.keys[2], "stream.subscribe"),
+            // Recipients are fixed at issue. The person's membership can end.
+            _ => drop(f.remove_member(2)),
         }
-        f.change_fixture()
-            .execute(
-                "UPDATE credentials SET operations=?2,recipients=?3 WHERE id=?1",
-                params![
-                    f.keys[2],
-                    serde_json::to_string(&scope.operations).unwrap(),
-                    serde_json::to_string(&scope.recipients).unwrap()
-                ],
-            )
-            .changed();
         assert!(f.store.try_native_media_read(&sources[1], None).is_ok());
         let receive = f
             .store
@@ -140,7 +125,7 @@ fn handoff_lifetime_unknown_submission_denies_packets_without_claiming_physical_
         .connection()
         .unwrap()
         .query_row(
-            "SELECT state FROM connections WHERE id=?1",
+            "SELECT state FROM current_native_connections WHERE id=?1",
             [sources[1].connection_id()],
             |r| r.get(0),
         )
@@ -161,15 +146,7 @@ fn handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenan
     for index in [0, 2] {
         let mut scope = f.store.revalidate(&f.keys[index]).unwrap().scope;
         scope.operations.push("session.handoff".into());
-        f.change_fixture()
-            .execute(
-                "UPDATE credentials SET operations=?2 WHERE id=?1",
-                params![
-                    f.keys[index],
-                    serde_json::to_string(&scope.operations).unwrap()
-                ],
-            )
-            .changed();
+        f.set_operations(&f.keys[index], &scope.operations);
     }
     let sources = vec![
         public[0].clone(),
@@ -177,6 +154,7 @@ fn handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenan
         candidate.clone(),
         public[2].clone(),
     ];
+    f.engage_session();
     let command = TransitionCommand {
         operation_id: "private-human-takes-over".into(),
         conversation_id: f.cid.clone(),
@@ -203,12 +181,7 @@ fn handoff_lifetime_promotes_only_current_human_audio_and_keeps_private_provenan
     let origin = f.store.native_handoff_origin(&f.keys[0], command).unwrap();
     let receipt = handoff_roles::capture(&f, &sources, &origin, OutgoingDisposition::Leave);
     f.store.complete_native_handoff(&receipt).unwrap().unwrap();
-    f.change_fixture()
-        .execute(
-            "UPDATE participants SET active=0 WHERE participant_id=?1",
-            [&f.pids[0]],
-        )
-        .changed();
+    drop(f.remove_member(0));
     for (to, from) in [(1, 2), (2, 1)] {
         assert!(f
             .store

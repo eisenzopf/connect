@@ -154,6 +154,16 @@ fn handoff_preparation_metadata_is_target_only_until_attributed_handoff_without_
     grant(&mut f, 1);
     grant(&mut f, 2);
     grant(&mut f, 3);
+    let anchors: Vec<_> = f
+        .keys
+        .iter()
+        .map(|key| {
+            f.store
+                .conversation_events(key, &f.cid, Default::default())
+                .unwrap()
+                .cursor
+        })
+        .collect();
     let target = request(&f, 1);
     let target = consultation_reads::ready_request(&f, 1, target);
     let sources = vec![
@@ -162,22 +172,38 @@ fn handoff_preparation_metadata_is_target_only_until_attributed_handoff_without_
         target,
     ];
     let connection = sources[2].connection_id();
+    // Everyone's history from before the offer, as each reader is served it.
     let preparation_events = || {
-        let c = f.store.connection().unwrap();
-        let mut q = c.prepare("SELECT id,recipient FROM journal WHERE json_extract(data_json,'$.connection_id')=?1 AND kind='connection_preparing' ORDER BY id").unwrap();
-        q.query_map([connection], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap()
+        let mut seen = Vec::new();
+        for (index, key) in f.keys.iter().enumerate() {
+            let page = f
+                .store
+                .conversation_events(
+                    key,
+                    &f.cid,
+                    connect_protocol::events::EventQuery {
+                        after: Some(anchors[index].clone()),
+                        limit: Some(100),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(!page.resync_required && !page.has_more);
+            seen.extend(
+                page.events
+                    .into_iter()
+                    .filter(|event| {
+                        event.kind == "connection_preparing"
+                            && event.connection_id.as_deref() == Some(connection)
+                    })
+                    .map(|event| (event.event_id, index)),
+            );
+        }
+        seen
     };
     let before_events = preparation_events();
     assert!(!before_events.is_empty());
-    let target_identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    assert!(before_events
-        .iter()
-        .all(|(_, recipient)| *recipient == target_identity));
+    assert!(before_events.iter().all(|(_, reader)| *reader == 1));
     let selected = |index: usize| vec![(f.pids[index].clone(), 1)];
     let visible = |index: usize| {
         let allowed = super::super::private_consultation::observation_allowed(
@@ -201,6 +227,7 @@ fn handoff_preparation_metadata_is_target_only_until_attributed_handoff_without_
     for i in 0..4 {
         assert_eq!(visible(i), i == 1);
     }
+    f.engage_session();
     let command = TransitionCommand {
         operation_id: "admit-prepared-target".into(),
         conversation_id: f.cid.clone(),
@@ -333,6 +360,7 @@ fn handoff_preparation_is_not_opened_by_an_unrelated_handoffs_complete_scene_rea
         prepared,
         unrelated,
     ];
+    f.engage_session();
     let command = TransitionCommand {
         operation_id: "unrelated-handoff-scene".into(),
         conversation_id: f.cid.clone(),

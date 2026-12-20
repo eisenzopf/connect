@@ -1,5 +1,18 @@
 use super::*;
 
+impl SessionMembership {
+    /// Integration-test fixtures only (feature `test-support`, never on in
+    /// production): take one decision directly, without a journal proposal.
+    #[cfg(feature = "test-support")]
+    pub fn decide_for_test(
+        &mut self,
+        session: &mut Session,
+        request: &MembershipRequest,
+    ) -> Result<Answer, Refusal> {
+        request.decide(self, session)
+    }
+}
+
 impl MembershipRequest {
     pub(super) fn decide(
         &self,

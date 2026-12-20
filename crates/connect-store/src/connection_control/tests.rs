@@ -65,6 +65,11 @@ fn verify_endpoint(store: &Store, admin: &str, endpoint: &str) {
         .unwrap();
 }
 
+struct Restarted {
+    _host: native_stream_authority::TaskSessionHost,
+    store: Store,
+    _dir: tempfile::TempDir,
+}
 struct Fixture {
     // Original offer leases, kept as the runtime keeps them, so a test can
     // retire one physical slot with the real cleanup observation.
@@ -87,8 +92,7 @@ struct Fixture {
 /// in its journal, where the old table would always count zero.
 fn stored(store: &Store, table: &str) -> u64 {
     let source = match table {
-        "operations" => "current_native_operations",
-        "operation_effects" => "current_native_effects",
+        "native_handoffs" => "issued_native_handoffs",
         "native_offer_operations" => "current_native_admissions",
         "native_stream_operations" => "current_native_stream_ops",
         "native_connection_lifetimes" => "current_native_lifetimes",
@@ -103,6 +107,38 @@ fn stored(store: &Store, table: &str) -> u64 {
         c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
     };
+    // Consultations, returns and handoffs each have their own merged view.
+    // Every view repeats the rows of the old table, so count each id once.
+    let distinct = |id: &str, views: [&str; 3]| -> u64 {
+        let union = views
+            .map(|view| format!("SELECT {id} FROM {view}"))
+            .join(" UNION ");
+        c.query_row(&format!("SELECT COUNT(*) FROM ({union})"), [], |r| r.get(0))
+            .unwrap()
+    };
+    match table {
+        "operations" => {
+            return distinct(
+                "record_id",
+                [
+                    "current_native_operations",
+                    "private_execution_operations",
+                    "handoff_operations",
+                ],
+            )
+        }
+        "operation_effects" => {
+            return distinct(
+                "id",
+                [
+                    "current_native_effects",
+                    "issued_consultation_effects",
+                    "handoff_effects",
+                ],
+            )
+        }
+        _ => {}
+    }
     let messages =
         || crate::messages::journal::index(&c).map_or((0, 0), |index| index.stored_for_test());
     rows(source) + match table {
@@ -192,6 +228,32 @@ impl Fixture {
             .unwrap()
             .republish(&self.keys[0], &self.cid, "session")
             .unwrap();
+    }
+    /// End this process and open the installation again. The Session host is
+    /// rebuilt as the service does it, before any command is accepted.
+    fn restart(self) -> Restarted {
+        self.restart_after(|_| ()).unwrap()
+    }
+    /// The same, with a change to the closed installation in between.
+    fn restart_after(self, change: impl FnOnce(&std::path::Path)) -> Result<Restarted> {
+        let path = self.store.path().to_path_buf();
+        let Fixture {
+            _dir,
+            store,
+            offers,
+            signal_writer,
+            packet_scope,
+            _session_host,
+            admin,
+            ..
+        } = self;
+        drop((offers, packet_scope, signal_writer, store));
+        // The host's reader also holds this installation.
+        let saved = _session_host.unwrap().stop_for_restart();
+        change(&path);
+        let store = Store::open_owned_for_test(&path, Limits::default())?;
+        let _host = store.restored_session_host_for_test(saved, &admin);
+        Ok(Restarted { _host, store, _dir })
     }
     /// The published Rust Session projection (the retired `sessions` row's
     /// owner): its view and initiator Identity.

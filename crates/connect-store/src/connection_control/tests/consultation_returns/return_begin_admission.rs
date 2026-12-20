@@ -51,7 +51,7 @@ fn native_return_prebegin_reader_drain_retains_same_reservation_and_first_read_c
     assert!(cut.current() && cut.expires_at() <= first_until);
     let sql = f.store.connection().unwrap();
     let actual:(bool,u64,u64,String,u64)=sql.query_row(
-        "SELECT n.started,e.attempt,e.submission_generation,e.state,(SELECT COUNT(*) FROM operation_effects WHERE operation_record_id=n.operation_record_id) FROM native_consultation_returns n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
+        "SELECT n.started,e.attempt,e.submission_generation,e.state,(SELECT COUNT(*) FROM issued_consultation_effects WHERE operation_record_id=n.operation_record_id) FROM issued_native_returns n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
         [origin.record_id()], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
     assert_eq!(actual, (true, 1, 1, "submitting".into(), 1));
     drop(sql);
@@ -231,7 +231,7 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
         }
         let sql = f.store.connection().unwrap();
         let counts: (bool, u64) = sql.query_row(
-            "SELECT started,(SELECT attempt FROM operation_effects e WHERE e.id=r.effect_id) FROM native_consultation_returns r WHERE operation_record_id=?1",
+            "SELECT started,(SELECT attempt FROM issued_consultation_effects e WHERE e.id=r.effect_id) FROM issued_native_returns r WHERE operation_record_id=?1",
             [lease.record_id()], |r| Ok((r.get(0)?, r.get(1)?)),
         ).unwrap();
         assert_eq!(counts, (false, 0));
@@ -319,7 +319,13 @@ fn return_control_begin_waits_for_sql_without_any_authority_then_keeps_one_attem
     assert_eq!(attempt.plan().unwrap(), lease.plan().unwrap());
     assert!(control.current() && control.expires_at() <= cap);
     let sql = f.store.connection().unwrap();
-    let count: u64 = sql.query_row("SELECT count(*) FROM native_consultation_returns WHERE operation_record_id=?1 AND started=1", [lease.record_id()], |r|r.get(0)).unwrap();
+    let count: u64 = sql
+        .query_row(
+            "SELECT count(*) FROM issued_native_returns WHERE operation_record_id=?1 AND started=1",
+            [lease.record_id()],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 1);
     drop(sql);
     drop(control);
@@ -367,7 +373,7 @@ fn return_control_begin_never_waits_for_writer_while_holding_sql() {
     assert!(early.is_ok() && sql_released);
     assert!(joined.unwrap().is_none());
     let sql = f.store.connection().unwrap();
-    let state: (bool,u64) = sql.query_row("SELECT started,(SELECT attempt FROM operation_effects e WHERE e.id=r.effect_id) FROM native_consultation_returns r WHERE operation_record_id=?1",[lease.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let state: (bool,u64) = sql.query_row("SELECT started,(SELECT attempt FROM issued_consultation_effects e WHERE e.id=r.effect_id) FROM issued_native_returns r WHERE operation_record_id=?1",[lease.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(state, (false, 0));
 }
 

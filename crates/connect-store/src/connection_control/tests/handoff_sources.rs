@@ -63,6 +63,7 @@ fn fixture() -> (
         )
         .unwrap();
     let key = handoff_key(&f);
+    f.engage_session();
     let command = command(&f, &sources, 3);
     (f, sources, key, command)
 }
@@ -338,20 +339,10 @@ fn handoff_source_replay_rechecks_generation_membership_cancellation_and_worker_
             .unwrap();
         match change {
             "generation" => {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                        [sources[2].connection_id()],
-                    )
-                    .changed();
+                f.retire_offer(&sources[2]);
             }
             "membership" => {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE participants SET active=0 WHERE participant_id=?1",
-                        [&f.pids[2]],
-                    )
-                    .changed();
+                drop(f.remove_member(2));
             }
             "cancel" => {
                 f.store
@@ -423,6 +414,7 @@ fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execu
     f.store.revoke(&operator, &execution).unwrap();
     sources[2] = candidate;
     let key = handoff_key(&f);
+    f.engage_session();
     let mut command = command(&f, &sources, 4);
     command.connection_id = None;
     if let TransitionIntent::Handoff {
@@ -452,11 +444,6 @@ fn handoff_source_resolves_its_original_private_pair_without_borrowing_old_execu
         context.consultation_record_id.as_deref(),
         Some(private.record_id())
     );
-    f.change_fixture()
-        .execute(
-            "UPDATE connections SET generation=generation+1 WHERE id=?1",
-            [sources[2].connection_id()],
-        )
-        .changed();
+    f.retire_offer(&sources[2]);
     assert!(f.store.native_handoff_context(&origin).is_err());
 }

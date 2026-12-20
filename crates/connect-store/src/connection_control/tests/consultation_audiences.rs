@@ -229,6 +229,24 @@ fn capture_started_fixture_in<T>(
         &mut crate::NativeConsultationRead,
     ) -> T,
 ) -> (EstablishedFixture, T) {
+    let (f, sources, candidate, origin, controller) = unprepared_fixture(consultant, observe);
+    let (receipt, captured) = establish(&f, &sources, &candidate, &origin, capture);
+    (
+        (f, sources, candidate, origin, controller, receipt),
+        captured,
+    )
+}
+/// The consultation and its candidate, before any native preparation.
+pub(super) fn unprepared_fixture(
+    consultant: IdentityKind,
+    observe: bool,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    Arc<NativeMediaOrigin>,
+    crate::NativeConsultationOrigin,
+    String,
+) {
     let (f, sources, command, _) = consultation_reads::fixture_with_consultant(consultant, observe);
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -247,11 +265,28 @@ fn capture_started_fixture_in<T>(
         .native_consultation_origin(&controller, command)
         .unwrap();
     let candidate = candidate(&f, &origin);
-    let lease = prepare(&f, &sources, &candidate, &origin);
+    (f, sources, candidate, origin, controller)
+}
+/// Prepare, start and record the private audio. An AI consultant's provider
+/// context must be confirmed first; the Store refuses any other order.
+pub(super) fn establish<T>(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &crate::NativeConsultationOrigin,
+    capture: impl FnOnce(
+        &Fixture,
+        &[Arc<NativeMediaOrigin>],
+        &Arc<NativeMediaOrigin>,
+        &crate::NativeConsultationAttempt,
+        &mut crate::NativeConsultationRead,
+    ) -> T,
+) -> (crate::NativeConsultationApplied, T) {
+    let lease = prepare(f, sources, candidate, origin);
     let plan = lease.plan().unwrap();
     let read = f.store.native_consultation_attempt_read(&lease).unwrap();
     let (attempt, mut read) = f.store.begin_native_consultation(lease, read).unwrap();
-    let captured = capture(&f, &sources, &candidate, &attempt, &mut read);
+    let captured = capture(f, sources, candidate, &attempt, &mut read);
     drop(read);
     let revisions = plan["expected_receiver_revisions"]
         .as_object()
@@ -263,10 +298,7 @@ fn capture_started_fixture_in<T>(
     f.store
         .record_native_consultation_applied(&receipt)
         .unwrap();
-    (
-        (f, sources, candidate, origin, controller, receipt),
-        captured,
-    )
+    (receipt, captured)
 }
 
 #[test]

@@ -119,6 +119,9 @@ impl Fixture {
         self.retire_runtime(origin.runtime_connection_id());
     }
     fn retire_runtime(&self, runtime: &str) {
+        self.try_retire_runtime(runtime).unwrap();
+    }
+    fn try_retire_runtime(&self, runtime: &str) -> Result<()> {
         struct Retired<'a>(&'a crate::NativeOfferLease);
         impl NativeOfferRuntimeObservation for Retired<'_> {
             fn observe(&self) -> Result<NativeOfferObservation> {
@@ -135,11 +138,17 @@ impl Fixture {
             .expect("the original lease was retained");
         self.store
             .settle_native_offer_cleanup(lease, &Retired(lease))
-            .unwrap();
+            .map(drop)
     }
 
     /// `retire_offer` for the retained lease of this public connection id.
     pub(in crate::connection_control::tests) fn retire_connection(&self, connection: &str) {
+        self.try_retire_connection(connection).unwrap();
+    }
+    pub(in crate::connection_control::tests) fn try_retire_connection(
+        &self,
+        connection: &str,
+    ) -> Result<()> {
         let runtime = self
             .offers
             .lock()
@@ -150,7 +159,7 @@ impl Fixture {
             .expect("the original lease was retained")
             .runtime_connection_id()
             .to_owned();
-        self.retire_runtime(&runtime);
+        self.try_retire_runtime(&runtime)
     }
     /// Revoke one credential with the administrator's command.
     pub(in crate::connection_control::tests) fn revoke_key(&self, key: &str) {
@@ -225,7 +234,7 @@ impl Fixture {
             },
         );
     }
-    fn change_member(
+    pub(in crate::connection_control::tests) fn change_member(
         &self,
         manager: &str,
         operation_id: String,

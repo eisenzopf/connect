@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 mod movement;
 mod native_finish;
 mod registration;
+mod topology;
 pub(super) use registration::{native_pair, CodecPair};
 
 pub(super) struct Setup {
@@ -747,6 +748,13 @@ impl Owner {
     }
 
     fn projection(&self, proof: &RuntimeSessionAdmission, now: i64) -> Result<RuntimeRoster> {
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        self.published(&proof.directory(), now)
+    }
+
+    fn published(&self, proof: &crate::RuntimeSessionDirectory, now: i64) -> Result<RuntimeRoster> {
         let invitation = self.invitation.as_ref().unwrap();
         let Action::Invite {
             medium,
@@ -1208,6 +1216,7 @@ impl Store {
             result.map(|_| ())
         })
         .unwrap();
+        topology::install(self, &reader, &owners);
         host
     }
 }
