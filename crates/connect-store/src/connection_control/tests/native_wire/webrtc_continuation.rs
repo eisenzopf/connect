@@ -685,3 +685,91 @@ fn native_offer_activation_preserves_sibling_media_readers_and_commits_once() {
         assert_eq!(f.count("native_connection_lifetimes"), 1);
     }
 }
+
+/// Each recovering variant, on the original lease and proof: the refusal
+/// leaves exactly its contended lock's release armed, and the same call
+/// succeeds after that release.
+#[tokio::test]
+async fn recovering_variants_keep_the_exact_release_of_a_real_lease_attempt() {
+    use crate::{NativeOfferObservation, NativeOfferRuntimeObservation, NativeRecoveryWait};
+    struct Absent(String, u64);
+    impl NativeOfferRuntimeObservation for Absent {
+        fn observe(&self) -> connect_protocol::Result<NativeOfferObservation> {
+            Ok(NativeOfferObservation::Retired {
+                runtime_connection_id: self.0.clone(),
+                generation: self.1,
+            })
+        }
+    }
+    async fn pending(wake: &mut NativeRecoveryWait) -> bool {
+        tokio::select! {
+            biased;
+            _ = wake.released() => false,
+            _ = std::future::ready(()) => true,
+        }
+    }
+    let until = Duration::from_secs(5);
+    let (f, _, request) = fixture();
+    let (origin, attempt) = begun(&f, &request, None);
+    let mut wake = NativeRecoveryWait::default();
+
+    // Media read: every packet observer slot is in use.
+    let writer = f
+        .store
+        .resume_native_offer_activation_authority(
+            &f.keys[0],
+            &origin,
+            &attempt,
+            &AuthorityWait::new(Duration::from_secs(1)),
+        )
+        .unwrap();
+    let observation = f.store.packet_connections.observe().unwrap();
+    let mut slots = Vec::new();
+    while let Ok(slot) = f.store.try_packet_connection(&observation) {
+        slots.push(slot);
+    }
+    assert!(!slots.is_empty());
+    let refused = f
+        .store
+        .native_media_read_with_peer_recovering(&origin, None, &writer, &mut wake)
+        .map(drop);
+    assert_eq!(refused.unwrap_err().code, "authority-busy");
+    assert!(wake.blocked());
+    assert!(pending(&mut wake).await);
+    // An unrelated SQL release is not the observer slot it waits for.
+    drop(f.store.connection().unwrap());
+    assert!(pending(&mut wake).await);
+    slots.pop();
+    tokio::time::timeout(until, wake.released()).await.unwrap();
+    f.store
+        .native_media_read_with_peer_recovering(&origin, None, &writer, &mut wake)
+        .map(drop)
+        .unwrap();
+    assert!(!wake.blocked());
+    drop(slots);
+    drop(writer);
+
+    // Settlement: the primary SQL connection is in use past the budget.
+    let absent = Absent(attempt.runtime_connection_id().into(), attempt.generation());
+    let held = f.store.connection().unwrap();
+    let refused = f.store.settle_native_offer_cleanup_recovering(
+        &attempt,
+        &absent,
+        &AuthorityWait::new(Duration::from_millis(30)),
+        &mut wake,
+    );
+    assert_eq!(refused.unwrap_err().code, "authority-busy");
+    assert!(wake.blocked());
+    assert!(pending(&mut wake).await);
+    drop(held);
+    tokio::time::timeout(until, wake.released()).await.unwrap();
+    f.store
+        .settle_native_offer_cleanup_recovering(
+            &attempt,
+            &absent,
+            &AuthorityWait::new(Duration::from_secs(1)),
+            &mut wake,
+        )
+        .unwrap();
+    assert!(!wake.blocked());
+}

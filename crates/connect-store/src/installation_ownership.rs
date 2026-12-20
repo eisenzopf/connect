@@ -17,7 +17,8 @@ use std::{
 
 mod native_work;
 pub(crate) use native_work::{
-    changed as native_work_changed, expired as native_work_expired, recheck as native_work_recheck,
+    changed as native_work_changed, expired as native_work_expired,
+    note_own as native_work_note_own, recheck as native_work_recheck,
 };
 pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
 
@@ -824,11 +825,8 @@ impl Store {
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connect = || self.packet_connections.connection(observation, original);
         // A recording attempt keeps the release of these exact observer slots.
-        let connection = native_work::recheck(
-            connect(),
-            || self.packet_connections.changed().0.listen(),
-            &connect,
-        )?;
+        let connection =
+            native_work::recheck(connect(), self.packet_connections.changed().0, &connect)?;
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
@@ -965,7 +963,7 @@ impl Store {
             })
         };
         // A recording attempt keeps the release of exactly this mutex.
-        let connection = native_work::recheck(lock(), || self.sql_released.listen(), &lock)?;
+        let connection = native_work::recheck(lock(), &self.sql_released, &lock)?;
         let timing = SqlCustodyTiming::capture();
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
