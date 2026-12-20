@@ -359,9 +359,6 @@ impl Store {
         if let CommittedOutcome::Ice { generation } = &receipt.outcome {
             return ice::settle(self, &receipt.lease, Some(*generation), false, None);
         }
-        if self.issued_command(&receipt.lease.record)? {
-            return self.complete_native_stream_with(receipt, None);
-        }
         if let Some(record) = self.complete_data_control_native_stream(receipt)? {
             return Ok(record);
         }
