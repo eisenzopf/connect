@@ -46,6 +46,7 @@ pub use sms_authority::{
     synchronize as synchronize_sms_policy, Authority as HttpSmsPolicy, SmsPolicy,
 };
 mod startup;
+mod store_wait;
 mod worker;
 
 mod conversation_policy;

@@ -20,9 +20,7 @@ impl Store {
             &context.attempt,
             &origin.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -148,9 +146,7 @@ impl Store {
             self.connection()?
         };
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         bound(self, &tx, context)?;
         let facts = resolve(self, &tx, context)?;
         let mut needed = scopes(self, &tx, context, true)?;
@@ -306,9 +302,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -487,9 +481,7 @@ impl Store {
             &context.attempt,
             &origin.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -540,9 +532,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,
@@ -597,9 +587,7 @@ impl Store {
             &receipt.attempt,
             &receipt.runtime,
         )?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         self.require_private_provider_history(
             &tx,
             &held,

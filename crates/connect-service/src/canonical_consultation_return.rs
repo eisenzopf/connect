@@ -227,22 +227,27 @@ impl Runtime {
             let captured_cap = planning_until.clone();
             let current_wait = planning_wait.clone();
             let stop = self.stop.clone();
-            let resolved =
-                joined_return_control(self, &planning_wait, planning_deadline, move || {
-                    if stop.is_cancelled() {
-                        return Err(Error::forbidden());
-                    }
-                    let mut cap = captured_cap.load(Ordering::Acquire);
-                    let result = store.native_return_planning_read_with_wait(
-                        &read_origin,
-                        &read_sources,
-                        &read_sips,
-                        &mut cap,
-                        &current_wait,
-                    );
-                    captured_cap.fetch_min(cap, Ordering::AcqRel);
-                    result
-                })
+            let resolved = changes
+                .turn(joined_return_control(
+                    self,
+                    &planning_wait,
+                    planning_deadline,
+                    move || {
+                        if stop.is_cancelled() {
+                            return Err(Error::forbidden());
+                        }
+                        let mut cap = captured_cap.load(Ordering::Acquire);
+                        let result = store.native_return_planning_read_with_wait(
+                            &read_origin,
+                            &read_sources,
+                            &read_sips,
+                            &mut cap,
+                            &current_wait,
+                        );
+                        captured_cap.fetch_min(cap, Ordering::AcqRel);
+                        result
+                    },
+                ))
                 .await;
             let read = match resolved {
                 Ok(read) => read,
@@ -314,18 +319,23 @@ impl Runtime {
             let original_until = planning_until.load(Ordering::Acquire);
             let reserve_wait = planning_wait.clone();
             let stop = self.stop.clone();
-            let reservation =
-                joined_return_control(self, &planning_wait, planning_deadline, move || {
-                    if stop.is_cancelled() || tokio::time::Instant::now() >= planning_deadline {
-                        return Err(Error::forbidden());
-                    }
-                    store.prepare_native_consultation_return_with_wait(
-                        read,
-                        intent,
-                        original_until,
-                        &reserve_wait,
-                    )
-                })
+            let reservation = changes
+                .turn(joined_return_control(
+                    self,
+                    &planning_wait,
+                    planning_deadline,
+                    move || {
+                        if stop.is_cancelled() || tokio::time::Instant::now() >= planning_deadline {
+                            return Err(Error::forbidden());
+                        }
+                        store.prepare_native_consultation_return_with_wait(
+                            read,
+                            intent,
+                            original_until,
+                            &reserve_wait,
+                        )
+                    },
+                ))
                 .await?;
             match reservation {
                 connect_store::NativeConsultationReturnPreparation::Deferred(error) => {
@@ -435,23 +445,26 @@ impl Runtime {
             events.arm()?;
             let store = self.media.store.clone();
             let proof = receipt.clone();
-            let contention = match self
-                .owned_store_call(move || store.complete_native_consultation_return(&proof))
-                .await
-            {
-                Ok(Some(_)) => return Ok(()),
-                Ok(None) => false,
-                // Same retained historical receipt, never another Core restore.
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                    ) =>
+            let contention =
+                match events
+                    .turn(self.owned_store_call(move || {
+                        store.complete_native_consultation_return(&proof)
+                    }))
+                    .await
                 {
-                    error.code != "capacity-exceeded"
-                }
-                Err(error) => return Err(error),
-            };
+                    Ok(Some(_)) => return Ok(()),
+                    Ok(None) => false,
+                    // Same retained historical receipt, never another Core restore.
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "authority-busy" | "storage-unavailable" | "capacity-exceeded"
+                        ) =>
+                    {
+                        error.code != "capacity-exceeded"
+                    }
+                    Err(error) => return Err(error),
+                };
             if tokio::time::Instant::now() >= deadline {
                 return Err(Error::new(
                     "reconciliation-required",
@@ -515,7 +528,7 @@ where
             return Err(Error::forbidden());
         }
         changes.arm()?;
-        match record().await {
+        match changes.turn(record()).await {
             Err(error)
                 if matches!(
                     error.code.as_str(),

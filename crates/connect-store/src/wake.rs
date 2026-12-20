@@ -35,7 +35,6 @@ impl Signal {
             *epoch = epoch.wrapping_add(1);
         }
         crate::release_wait::note_own(self);
-        crate::installation_ownership::native_work_note_own(self);
         self.changed.notify_all();
         if let Some(waiters) = self.async_waiters.get() {
             waiters.notify(usize::MAX);

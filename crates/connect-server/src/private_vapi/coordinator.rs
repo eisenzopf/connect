@@ -197,10 +197,10 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                                     let store = store.clone();
                                     let origin = origin.clone();
                                     let code = code.clone();
-                                    store_call(move || {
+                                    move || {
                                         store
                                             .fail_native_consultation_initialization(&origin, &code)
-                                    })
+                                    }
                                 },
                                 &cleanup,
                             )
