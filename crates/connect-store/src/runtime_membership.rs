@@ -264,14 +264,14 @@ impl Index {
 
 #[cfg(test)]
 impl Store {
-    /// The restart scan over this Store's own migrated schema and the rows
-    /// its real writers produced.
+    /// Both sources a restart reads: the scan of this Store's own migrated
+    /// rows, and the calls its installed owner journaled.
     pub(crate) fn restart_obligations(&self) -> Vec<String> {
-        assistant::restore_providers(&self.connection().unwrap(), 16)
-            .unwrap()
-            .into_iter()
-            .map(|(_, _, key)| key)
-            .collect()
+        let mut pending = assistant::restore_providers(&self.connection().unwrap(), 16).unwrap();
+        if let Some(bound) = self.require_runtime_owner().unwrap().session_writer.get() {
+            pending.extend(bound.private_executions.initial_releases().unwrap());
+        }
+        pending.into_iter().map(|(_, _, key)| key).collect()
     }
 }
 
