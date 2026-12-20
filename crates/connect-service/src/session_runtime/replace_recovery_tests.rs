@@ -103,6 +103,23 @@ fn open(path: &std::path::Path, epoch: u64) -> Arc<durable::Durable> {
     )
 }
 
+/// The journal writer of a real start: its append checks rooms, identities
+/// and members through this Store's installed owner, not through SQL rows.
+fn open_bound(
+    path: &std::path::Path,
+    epoch: u64,
+    world: &crate::session_runtime::durable_open::TestStore,
+) -> Arc<durable::Durable> {
+    let mut config = crate::session_runtime::durable_open::test_config(epoch);
+    config.transition_journal = Some(
+        world
+            .store
+            .session_capacity(connect_store::runtime_transition_journal())
+            .unwrap(),
+    );
+    Arc::new(durable::Durable::open(path, config).unwrap())
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -593,7 +610,7 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
     let world = crate::session_runtime::durable_open::TestStore::create(&path);
     let start = world.cursor();
     {
-        let durable = open(&path, 1);
+        let durable = open_bound(&path, 1, &world);
         world.provision_owner(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
@@ -649,7 +666,7 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
         drop(sink);
         Arc::try_unwrap(durable).ok().unwrap().close();
     }
-    let durable = open(&path, 2);
+    let durable = open_bound(&path, 2, &world);
     world.install_history(&durable, &runtime);
     let recovered = runtime
         .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
@@ -690,8 +707,8 @@ fn a_restart_with_a_begun_dial_closes_unknown_and_tears_down_by_call_id() {
     // A second restart before reconciliation hands the same call back again
     // (the teardown is idempotent); it is never a dial.
     Arc::try_unwrap(durable).ok().unwrap().close();
-    let durable = open(&path, 3);
     let world = world.reopen();
+    let durable = open_bound(&path, 3, &world);
     world.install_history(&durable, &runtime);
     let again = runtime
         .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
