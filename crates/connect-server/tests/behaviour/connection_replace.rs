@@ -886,6 +886,177 @@ async fn replace_interrupted_by_restart_does_not_complete_and_clients_rejoin() {
     host.finish().await;
 }
 
+/// A live departure notice is only a hint. It can be withdrawn while it waits
+/// to be written, because the same participant rejoining replaces it. A client
+/// that rejoins after a restart must still learn that the old appearance ended.
+///
+/// The first participant to return keeps its appearance, so the order is fixed
+/// here: the owner's audio flows both ways while the remote still hears nothing.
+/// Only after the remote's departure is journaled does the remote return, which
+/// replaces the hint. It then reads the departure from the journal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_rejoining_after_a_restart_reads_its_old_departure_from_the_journal() {
+    use connect_client::canonical::CanonicalClient;
+    let mut host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let old_before = journal_position(&mut call.old.client, &call.cid).await;
+    // The same person returns on a device that may also read the journal and
+    // the Session's facts in it.
+    let (returning, _) = host.device(
+        &host.peer.identity_id,
+        "back-remote",
+        &["stream.subscribe", "conversation.subscribe", "session_get"],
+    );
+    // A journal position holds only for the credential that read it.
+    let mut reader = CanonicalClient::open(returning.clone()).await.unwrap();
+    let remote_before = journal_position(&mut reader, &call.cid).await;
+    let _ = reader.shutdown().await;
+    host.restart().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    let cid = &call.cid;
+    let gone = &call.remote_participant;
+    let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
+    let mut remote = CanonicalClient::open(returning.clone()).await.unwrap();
+    let old_handle = join_audio(
+        &mut old,
+        cid,
+        "back-old-offer",
+        "back-old",
+        "back-old-voice",
+    )
+    .await;
+    let remote_handle = join_audio(
+        &mut remote,
+        cid,
+        "back-remote-offer",
+        "back-remote",
+        "back-remote-voice",
+    )
+    .await;
+    wait_completed(&host, &host.owner.credential, cid, "back-old-offer").await;
+    wait_completed(&host, &returning.credential, cid, "back-remote-offer").await;
+    subscribe(
+        &mut old,
+        cid,
+        "back-old",
+        "back-old-hears",
+        1,
+        "back-remote-voice",
+    )
+    .await;
+    let mut old = Party::new(old, "back-old", old_handle, 0x6f6c_6403);
+    let mut remote = Party::new(remote, "back-remote", remote_handle, 0x7265_6d03);
+    assert!(hears(&mut remote, &mut old).await, "returned remote→old");
+    assert!(
+        !hears(&mut old, &mut remote).await,
+        "the remote has not subscribed yet"
+    );
+    journaled_presence(&mut old.client, cid, &old_before, gone, &["left"]).await;
+    subscribe(
+        &mut remote.client,
+        cid,
+        "back-remote",
+        "back-remote-hears",
+        1,
+        "back-old-voice",
+    )
+    .await;
+    assert!(hears(&mut old, &mut remote).await, "returned old→remote");
+    journaled_presence(
+        &mut remote.client,
+        cid,
+        &remote_before,
+        gone,
+        &["left", "joined"],
+    )
+    .await;
+    let _ = old.client.shutdown().await;
+    let _ = remote.client.shutdown().await;
+    host.finish().await;
+}
+
+async fn journal_position(
+    client: &mut connect_client::canonical::CanonicalClient,
+    cid: &str,
+) -> String {
+    client
+        .conversation_snapshot(
+            cid,
+            serde_json::from_value(serde_json::json!({"limit":100})).unwrap(),
+        )
+        .await
+        .unwrap()
+        .cursor
+}
+
+/// Resume the journal at `after` and read `participant`'s presence facts until
+/// the `expected` ones have arrived, in exactly that order.
+async fn journaled_presence(
+    client: &mut connect_client::canonical::CanonicalClient,
+    cid: &str,
+    after: &str,
+    participant: &str,
+    expected: &[&str],
+) {
+    use connect_protocol::events::{JournalData, JournalEvent};
+    let reading = async {
+        let batch = client
+            .subscribe_conversation(
+                cid,
+                serde_json::from_value(serde_json::json!({"after":after,"live":true,"limit":100}))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let details = batch
+            .frames
+            .iter()
+            .find(|frame| frame.kind() == "ack")
+            .map(|ack| &ack.original()["payload"]["details"])
+            .expect("the journal subscription was not acknowledged");
+        assert_eq!(
+            details["resync_required"], false,
+            "the saved journal position was not accepted"
+        );
+        let mut frames = std::collections::VecDeque::from(batch.frames);
+        let mut seen = Vec::new();
+        while seen.len() < expected.len() {
+            let frame = match frames.pop_front() {
+                Some(frame) => frame,
+                None => match client.receive().await {
+                    Ok(frame) => frame,
+                    Err(error) => panic!("journal read ended with {error:?} after {seen:?}"),
+                },
+            };
+            if frame.kind() != "conversation.event" {
+                continue;
+            }
+            let event: JournalEvent =
+                serde_json::from_value(frame.original()["payload"]["data"].clone()).unwrap();
+            match event.data {
+                JournalData::SessionParticipantLeft(left) if left.participant_id == participant => {
+                    assert_eq!(left.session.id, SESSION);
+                    assert_eq!(left.reason, "disconnected");
+                    seen.push("left");
+                }
+                JournalData::SessionParticipantJoined(joined)
+                    if joined.participant.participant_id == participant =>
+                {
+                    assert_eq!(joined.session.id, SESSION);
+                    seen.push("joined");
+                }
+                _ => {}
+            }
+        }
+        seen
+    };
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(60), reading)
+        .await
+        .expect("the journal never recorded the expected presence facts");
+    assert_eq!(seen, expected);
+}
+
 /// A completed move is durable: after a restart the original operation still
 /// reports the same completed result, and replaying it moves nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

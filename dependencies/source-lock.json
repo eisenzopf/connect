@@ -4148,6 +4148,12 @@
       "path": "patches/rvoip/connect-test-vetoed-audience-cut.patch",
       "sha256": "1cb1d8965fe4567586e68f918866dcfb37b16ac486a779a311127f3db8ba66fb",
       "source": "Test that a cut vetoed between its reservation and its decision records a release signal. The step between them is compiled for unit tests only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-refuse-withdrawn-route-submission.patch",
+      "sha256": "c70b9c98a969166e4df11873e27c270c07687e69e2ee80f025e3bf39005e8e51",
+      "source": "Refuse a route submission whose authority was withdrawn before any IO, let the drive judge the peer, and keep a healthy peer writing. Stale command replies and partial writes still retire the peer."
     }
   ]
 }
