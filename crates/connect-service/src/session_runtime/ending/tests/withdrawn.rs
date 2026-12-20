@@ -44,6 +44,12 @@ fn ended_events(world: &TestStore, key: &str, cursor: &str) -> usize {
         .count()
 }
 
+// Which guards cover for each other here (found by removing them in a copy).
+// Each of these alone still refuses the withdrawn and the readmitted reader:
+// the epoch in the delivery query (`d.membership_epoch=?3`),
+// `Recipient::included`, and the original-member check in `session_access`.
+// `Recipient::current` alone does NOT: with only it left, the readmitted
+// identity reads the old end. Keep at least one epoch-bound guard.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recipient_withdrawn_before_recovery_cannot_read_the_recovered_end() {
     let directory = tempfile::tempdir().unwrap();
