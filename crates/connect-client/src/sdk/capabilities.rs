@@ -75,7 +75,7 @@ impl Capabilities {
             return Err(self.client.shared.closed.error(None, false));
         }
         if chrono::Utc::now() >= self.client.shared.authority_expires {
-            return Err(fail(ErrorKind::Authentication));
+            return Err(Error::ended(ErrorKind::Authentication, None, false));
         }
         let mut supported = vec![
             features::NATIVE_PROGRAMMATIC_MEDIA,

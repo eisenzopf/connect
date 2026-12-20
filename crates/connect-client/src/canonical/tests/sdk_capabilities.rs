@@ -97,10 +97,7 @@ async fn expired_authenticated_profile_cannot_return_a_live_capability_snapshot(
     let e = client.capabilities().refresh(options()).await.unwrap_err();
     // The native owner may already have observed expiry and retired by this
     // local check. Both observations refuse; neither fabricates a live profile.
-    assert!(matches!(
-        e.kind,
-        sdk::ErrorKind::Authentication | sdk::ErrorKind::Cancelled
-    ));
-    assert_eq!(e.certainty, sdk::Certainty::ReadOnly);
+    assert_eq!(e.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(e.certainty, sdk::Certainty::Refused);
     finish(&client, host).await;
 }
