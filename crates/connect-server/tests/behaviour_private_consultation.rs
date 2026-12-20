@@ -51,6 +51,7 @@ const CALLER: u8 = 0x33;
 const PUBLIC: u8 = 0x11;
 const PRIVATE: u8 = 0x22;
 const CONSULTED: u8 = 0x44;
+const RETURNING: u8 = 0x2a;
 const AGAIN: u8 = 0x55;
 const SECOND: u8 = 0x66;
 const TAKEN: u8 = 0x77;
@@ -128,6 +129,10 @@ async fn two_ordinary_callers_consult_return_and_hand_off_without_leaking_privat
                 .filter(|at| **at > opened + Duration::from_millis(200))
                 .count();
             assert_eq!(late, 0, "a held caller was heard");
+            // The call is public again before the agent learns of it. All that
+            // was said before the request is private for good; what is said
+            // while it runs may be heard.
+            agent.store(RETURNING, Ordering::Release);
             desk.give_back(&call, &leg, "return-one").await;
         })
         .await;

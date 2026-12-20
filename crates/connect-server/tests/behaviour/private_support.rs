@@ -229,6 +229,7 @@ impl Desk {
         let mut scope = Scope::collaboration(vec!["*".into()]);
         scope.operations.extend([
             "session.consult".into(),
+            "session.consult.return".into(),
             "session.handoff".into(),
             "operation.cancel".into(),
         ]);
