@@ -47,6 +47,8 @@ mod canonical_stdio;
 mod credential_installation;
 #[path = "support/credential_issuance.rs"]
 mod credential_issuance;
+#[path = "support/revision6_sdk_targets.rs"]
+mod revision6_sdk_targets;
 
 fn payload(kind: &str, value: Value) -> Payload {
     serde_json::from_value(json!({"type":kind,"payload":value})).unwrap()

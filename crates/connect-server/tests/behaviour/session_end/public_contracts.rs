@@ -612,3 +612,263 @@ async fn history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appe
     owner.close(options()).await.unwrap();
     f.server.shutdown().await.unwrap();
 }
+
+/// A refusal of a revoked bearer on the HTTP dispatcher. It names no
+/// original outcome and is never an accepted reply.
+fn revoked_http<T>(reply: connect_client::Result<T>, call: &str) -> String {
+    match reply {
+        Ok(_) => panic!("{call}: revoked credential received an HTTP result"),
+        Err(ClientError::Authentication) => "authentication".into(),
+        Err(ClientError::Application(problem)) => {
+            assert!(
+                ["unauthorized", "forbidden"].contains(&problem.code.as_str()),
+                "{call}: unexpected refusal {}",
+                problem.code
+            );
+            problem.code
+        }
+        Err(error) => panic!("{call}: revoked credential got {error:?}"),
+    }
+}
+
+/// A refusal of a revoked credential on the signed dispatcher, whether the
+/// SDK refuses the call or its first wait.
+async fn revoked_signed<T>(
+    reply: std::result::Result<sdk::Operation<T>, sdk::Error>,
+    call: &str,
+) -> sdk::Error {
+    let error = match reply {
+        Err(error) => error,
+        Ok(pending) => match pending.wait(options()).await {
+            Err(error) => error,
+            Ok(_) => panic!("{call}: revoked credential replayed the original outcome"),
+        },
+    };
+    assert_eq!(error.kind, sdk::ErrorKind::Authentication, "{call}");
+    assert_eq!(error.certainty, sdk::Certainty::Refused, "{call}");
+    error
+}
+
+async fn revoke(f: &Fixture, credential: &str) {
+    let store = f.server.store.clone();
+    let admin = store.authenticate(&f.admin).unwrap();
+    let id = store.authenticate(credential).unwrap().credential_id;
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || store.revoke(&admin, &id)),
+    )
+    .await
+    .expect("revocation is bounded")
+    .unwrap()
+    .unwrap();
+    assert!(f.server.store.authenticate(credential).is_err());
+}
+
+/// RTEST-772 (proposed; ALIGN-013). RTEST-508 narrows scope and withdraws
+/// membership but never revokes the credential itself. Here both credentials
+/// that issued the three revision 6 originals (conversation.close,
+/// message.history, message.read) are revoked. Neither dispatcher replays an
+/// original, serves history or restores a status to them. Current authority
+/// still reads the same records and no replay adds a journal fact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoked_credentials_cannot_replay_revision_6_originals_on_either_route() {
+    let (f, owner, room, guest, target) = setup().await;
+    let cid = room.id().as_str().to_owned();
+    let closer = identities::party_with_scope(
+        &f,
+        &f.client.identity_id,
+        209,
+        vec!["audio".into()],
+        Scope::collaboration(vec!["*".into()]),
+    );
+    let peer = sdk::Client::connect(guest.clone(), "tnt_default".parse().unwrap())
+        .await
+        .unwrap();
+    let closing = sdk::Client::connect(closer.clone(), "tnt_default".parse().unwrap())
+        .await
+        .unwrap();
+    let view = peer.conversation_by_id(room.id().clone());
+    let id: sdk::MessageId = "revoked-message".parse().unwrap();
+    room.send(
+        id.clone(),
+        one(target.clone()),
+        "revocation target".into(),
+        mutation("send-revoked"),
+    )
+    .await
+    .unwrap()
+    .wait(options())
+    .await
+    .unwrap();
+    let query = || sdk::MessageHistoryQuery {
+        limit: Some(1),
+        ..Default::default()
+    };
+    // Allowed: each original commits once under the current credential.
+    assert_eq!(
+        view.history(query(), options()).await.unwrap().messages[0].message_id,
+        id
+    );
+    let at = chrono::Utc::now();
+    let read = view
+        .report_read(id.clone(), at.to_rfc3339(), mutation("revoked-read"))
+        .await
+        .unwrap();
+    let read_saved = read.reference_json();
+    let read_record = read.wait(options()).await.unwrap().snapshot.record_id;
+    let mut bearer = http(&f, &guest.credential).await;
+    assert_eq!(
+        bearer
+            .history(&cid, serde_json::from_value(json!({"limit":1})).unwrap())
+            .await
+            .unwrap()
+            .messages
+            .len(),
+        1
+    );
+    bearer
+        .report_read("revoked-read-http", &cid, id.as_str(), at)
+        .await
+        .unwrap();
+    let close = closing
+        .conversation_by_id(room.id().clone())
+        .close(
+            sdk::ConversationCloseOptions {
+                reason: Some("revocation".into()),
+                reason_code: Some(200),
+                expected_revision: None,
+            },
+            mutation("revoked-close"),
+        )
+        .await
+        .unwrap();
+    let close_saved = close.reference_json();
+    let close_record = close.wait(options()).await.unwrap().snapshot.record_id;
+    let cursor = position(&f, &f.client.credential, &cid).await;
+    revoke(&f, &guest.credential).await;
+    revoke(&f, &closer.credential).await;
+
+    // Signed route, on the clients that issued the originals.
+    assert!(matches!(view.history(query(), options()).await,
+        Err(e) if e.kind == sdk::ErrorKind::Authentication && e.certainty == sdk::Certainty::Refused));
+    let replayed = view
+        .report_read(id.clone(), at.to_rfc3339(), mutation("revoked-read"))
+        .await;
+    let refused = revoked_signed(replayed, "message.read replay").await;
+    assert!(
+        refused.observation.is_none(),
+        "refusal disclosed the original"
+    );
+    let replayed = closing
+        .conversation_by_id(room.id().clone())
+        .close(
+            sdk::ConversationCloseOptions {
+                reason: Some("revocation".into()),
+                reason_code: Some(200),
+                expected_revision: None,
+            },
+            mutation("revoked-close"),
+        )
+        .await;
+    let refused = revoked_signed(replayed, "conversation.close replay").await;
+    assert!(
+        refused.observation.is_none(),
+        "refusal disclosed the original"
+    );
+    let restored = peer
+        .restore(read_saved.clone(), peer.operation_kinds().message_read)
+        .unwrap();
+    assert!(
+        matches!(restored.status(options()).await,
+        Err(e) if e.kind == sdk::ErrorKind::Authentication),
+        "message.read restore"
+    );
+    let restored = closing
+        .restore(
+            close_saved.clone(),
+            closing.operation_kinds().conversation_close,
+        )
+        .unwrap();
+    assert!(
+        matches!(restored.status(options()).await,
+        Err(e) if e.kind == sdk::ErrorKind::Authentication),
+        "conversation.close restore"
+    );
+    // A fresh signed connection cannot borrow the revoked credential.
+    if let Ok(fresh) = sdk::Client::connect(guest.clone(), "tnt_default".parse().unwrap()).await {
+        let fresh_view = fresh.conversation_by_id(room.id().clone());
+        assert!(matches!(fresh_view.history(query(), options()).await,
+            Err(e) if e.kind == sdk::ErrorKind::Authentication));
+        let _ = fresh.close(options()).await;
+    }
+
+    // HTTP route with each revoked bearer.
+    let mut codes = vec![revoked_http(
+        bearer
+            .history(&cid, serde_json::from_value(json!({"limit":1})).unwrap())
+            .await,
+        "HTTP message.history",
+    )];
+    for original in ["revoked-read", "revoked-read-http"] {
+        codes.push(revoked_http(
+            bearer.report_read(original, &cid, id.as_str(), at).await,
+            "HTTP message.read replay",
+        ));
+        codes.push(revoked_http(
+            bearer
+                .operation_get(
+                    original,
+                    CommandScope {
+                        conversation_id: Some(cid.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await,
+            "HTTP operation.get",
+        ));
+    }
+    let mut closer_bearer = http(&f, &closer.credential).await;
+    codes.push(revoked_http(
+        closer_bearer
+            .close_conversation(
+                "revoked-close",
+                &cid,
+                connect_protocol::conversations::CloseOptions {
+                    reason_code: Some(200),
+                    reason: Some("revocation".into()),
+                    expected_revision: None,
+                },
+            )
+            .await,
+        "HTTP conversation.close replay",
+    ));
+    eprintln!("revoked HTTP refusals {codes:?}");
+
+    // Current authority: the same records and no new fact.
+    assert!(resume(&f, &f.client.credential, &cid, &cursor)
+        .await
+        .is_empty());
+    let current = identities::party_with_scope(
+        &f,
+        &f.client.identity_id,
+        210,
+        vec!["audio".into()],
+        Scope::collaboration(vec!["*".into()]),
+    );
+    let authority = sdk::Client::connect(current, "tnt_default".parse().unwrap())
+        .await
+        .unwrap();
+    let close_status = authority
+        .restore(close_saved, authority.operation_kinds().conversation_close)
+        .unwrap()
+        .status(options())
+        .await
+        .unwrap();
+    assert_eq!(close_status.record_id, close_record);
+    assert!(read_record.is_some());
+    authority.close(options()).await.unwrap();
+    let _ = peer.close(options()).await;
+    let _ = closing.close(options()).await;
+    owner.close(options()).await.unwrap();
+    f.server.shutdown().await.unwrap();
+}
