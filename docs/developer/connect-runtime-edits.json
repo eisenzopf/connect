@@ -165,7 +165,7 @@
     {
       "area": "Managed Rust reader",
       "sources": [
-        "crates/connect-client/src/sdk/helper/managed/events.rs:98",
+        "crates/connect-client/src/sdk/helper/managed/events.rs:140",
         "crates/connect-client/src/sdk/helper/managed.rs:144"
       ],
       "edit": "Stop returning empty 25 ms replies. Take a reader handle, release the map lock and await a peek, revocation, closure or deadline. Preserve unacknowledged results on cancellation. Ensure the control channel can cancel a blocked wait."
@@ -176,7 +176,7 @@
         "sdk/typescript/src/browser_sdk_events.ts:276",
         "sdk/typescript/src/browser_sdk_events.ts:320",
         "sdk/typescript/src/browser_sdk_events.ts:359",
-        "sdk/typescript/src/browser_sdk_events.ts:625"
+        "sdk/typescript/src/browser_sdk_events.ts:635"
       ],
       "edit": "The browser shares a signed live lease. Check loss, expiry and renewal using the saved cursor. Pushed data may wake a finite authorized read and must never bypass it."
     },

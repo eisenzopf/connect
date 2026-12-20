@@ -98,6 +98,7 @@ def scan():
         # The grammar cannot parse cfg attributes on destructured fields.
         # Erase just the test probe there and keep the original line numbers.
         source = re.sub(rb'#\[cfg\(feature = "test-support"\)\]\n +control_probe,', b'\n', source)
+        source = re.sub(rb'#\[cfg\(feature = "fault-injection"\)\]\n +fault_hit,', b'\n', source)
         tree = PARSER.parse(source)
         if tree.root_node.has_error:
             raise ValueError(f'Rust parse failed in {file}')

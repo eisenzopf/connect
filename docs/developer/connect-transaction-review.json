@@ -17,7 +17,7 @@
         "crates/connect-service/src/canonical_sessions.rs:108",
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:205",
         "crates/connect-durable/src/session_journal.rs:1064",
-        "crates/connect-durable/src/session_journal.rs:1131",
+        "crates/connect-durable/src/session_journal.rs:1146",
         "crates/connect-service/src/session_runtime/membership_journal.rs:482"
       ],
       "authority": {
@@ -61,7 +61,7 @@
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:77",
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs:188",
         "crates/connect-durable/src/session_journal.rs:1064",
-        "crates/connect-durable/src/session_journal.rs:1131",
+        "crates/connect-durable/src/session_journal.rs:1146",
         "crates/connect-service/src/session_runtime/membership_journal.rs:482"
       ],
       "authority": {
@@ -103,7 +103,7 @@
         "crates/connect-service/src/canonical_session_codecs/aggregate/coordinator.rs:244",
         "crates/connect-service/src/canonical_session_codecs/runtime.rs:236",
         "crates/connect-durable/src/session_journal.rs:1064",
-        "crates/connect-durable/src/session_journal.rs:1131",
+        "crates/connect-durable/src/session_journal.rs:1146",
         "crates/connect-service/src/session_runtime/membership_journal.rs:482"
       ],
       "authority": {
@@ -147,7 +147,7 @@
         "crates/connect-service/src/canonical_sessions.rs:197",
         "crates/connect-service/src/session_runtime/membership_journal/host.rs:92",
         "crates/connect-durable/src/session_journal.rs:1064",
-        "crates/connect-durable/src/session_journal.rs:1131"
+        "crates/connect-durable/src/session_journal.rs:1146"
       ],
       "authority": {
         "model": "Session end · Connection terminate · Stream close",
@@ -207,7 +207,7 @@
         "crates/connect-durable/src/transition_capacity.rs:215",
         "crates/connect-durable/src/transition_capacity.rs:221",
         "crates/connect-store/src/session_control/ending/budget/shared.rs:21",
-        "crates/connect-store/src/tasks/budget.rs:6"
+        "crates/connect-store/src/tasks/budget.rs:8"
       ],
       "authority": {
         "model": "Connection establish and negotiate · Session start · Stream open",
@@ -268,7 +268,7 @@
         "crates/connect-durable/src/transition_capacity.rs:215",
         "crates/connect-durable/src/transition_capacity.rs:221",
         "crates/connect-store/src/session_control/ending/budget/shared.rs:21",
-        "crates/connect-store/src/tasks/budget.rs:6"
+        "crates/connect-store/src/tasks/budget.rs:8"
       ],
       "authority": {
         "model": "Connection negotiate and renegotiate · Stream pause · Session upgrade",
@@ -306,7 +306,7 @@
       "refs": [
         "contracts/webrtc-ice-restart.md:132",
         "crates/connect-store/migrations/116_webrtc_ice_custody.sql:49",
-        "crates/connect-store/src/transitions/native_streams.rs:649"
+        "crates/connect-store/src/transitions/native_streams.rs:653"
       ],
       "authority": {
         "model": "Connection renegotiate · transport repair or path migration",
@@ -368,7 +368,7 @@
         "crates/connect-durable/src/transition_capacity.rs:215",
         "crates/connect-durable/src/transition_capacity.rs:221",
         "crates/connect-store/src/session_control/ending/budget/shared.rs:21",
-        "crates/connect-store/src/tasks/budget.rs:6"
+        "crates/connect-store/src/tasks/budget.rs:8"
       ],
       "authority": {
         "model": "Stream open, flow and close · receiver selection",
@@ -428,7 +428,7 @@
         "crates/connect-durable/src/transition_capacity.rs:215",
         "crates/connect-durable/src/transition_capacity.rs:221",
         "crates/connect-store/src/session_control/ending/budget/shared.rs:21",
-        "crates/connect-store/src/tasks/budget.rs:6"
+        "crates/connect-store/src/tasks/budget.rs:8"
       ],
       "authority": {
         "model": "Connection renegotiate · device replacement",
@@ -555,13 +555,13 @@
         "crates/connect-store/src/membership/journal/opening_rule.rs:100",
         "crates/connect-store/src/membership/journal/opening_rule.rs:127",
         "crates/connect-store/src/operations/mod.rs:305",
-        "crates/connect-store/src/membership/journal/opening.rs:265",
-        "crates/connect-store/src/artifacts/command.rs:46",
-        "crates/connect-store/src/artifacts/command.rs:105",
+        "crates/connect-store/src/membership/journal/opening.rs:326",
+        "crates/connect-store/src/artifacts/command.rs:47",
+        "crates/connect-store/src/artifacts/command.rs:117",
         "crates/connect-durable/src/movement.rs:254",
-        "crates/connect-durable/src/session_journal.rs:1071",
-        "crates/connect-durable/src/session_journal.rs:1131",
-        "crates/connect-store/src/membership/journal/opening.rs:132",
+        "crates/connect-durable/src/session_journal.rs:1086",
+        "crates/connect-durable/src/session_journal.rs:1146",
+        "crates/connect-store/src/membership/journal/opening.rs:147",
         "crates/connect-service/src/idle_policy.rs:170",
         "crates/connect-store/src/conversation_control/idle.rs:36",
         "crates/connect-store/src/voice/journal.rs:276",
@@ -570,9 +570,9 @@
         "crates/connect-store/src/membership/journal/idle_rule.rs:55",
         "crates/connect-store/src/membership/journal/idle.rs:190",
         "crates/connect-store/src/membership/journal/idle_rule.rs:111",
-        "crates/connect-store/src/membership/journal/opening.rs:218",
+        "crates/connect-store/src/membership/journal/opening.rs:282",
         "crates/connect-store/src/membership/journal/idle.rs:134",
-        "crates/connect-store/src/membership/journal/opening.rs:465",
+        "crates/connect-store/src/membership/journal/opening.rs:526",
         "crates/connect-store/src/membership/journal/idle_rule.rs:198",
         "crates/connect-store/src/membership/journal/idle_rule.rs:160"
       ],
@@ -647,8 +647,8 @@
       "saving": "Avoid repeat audience expansion and one queued projection per eligible recipient. The delivery rows and validation still scale with audience.",
       "guard": "Retry a private message after membership changes. Verify identical original recipients, current read permission and no duplicate queued receipts.",
       "refs": [
-        "crates/connect-store/src/messages.rs:125",
-        "crates/connect-store/src/messages.rs:128",
+        "crates/connect-store/src/messages.rs:126",
+        "crates/connect-store/src/messages.rs:129",
         "crates/connect-store/migrations/024_recipient_receipts.sql:24"
       ],
       "authority": {
@@ -766,8 +766,8 @@
       "saving": "Eliminate content UPDATEs and revision triggers. Target zero journal work for a recoverable staging-only chunk.",
       "guard": "Retry the same chunk after interruption. Reject a different payload at the same offset and stale upload generations. Verify final digest.",
       "refs": [
-        "crates/connect-store/src/artifacts/command.rs:420",
-        "crates/connect-store/src/artifacts/command.rs:423",
+        "crates/connect-store/src/artifacts/command.rs:441",
+        "crates/connect-store/src/artifacts/command.rs:444",
         "crates/connect-store/migrations/027_event_provenance.sql:11",
         "crates/connect-store/migrations/027_event_provenance.sql:13"
       ],
@@ -808,9 +808,9 @@
       "saving": "The reserved link removes the former journal UPDATE. Retire the operation, decision and effect table writes and batch all recipients.",
       "guard": "Restore both IDs after a lost reply. Cover missing, pending, refused and already-settled targets across peer and HTTP transports.",
       "refs": [
-        "crates/connect-store/src/transitions/actions.rs:509",
+        "crates/connect-store/src/transitions/actions.rs:510",
         "crates/connect-store/src/transitions/rows.rs:722",
-        "crates/connect-store/src/transitions/actions.rs:788",
+        "crates/connect-store/src/transitions/actions.rs:815",
         "crates/connect-service/src/canonical_operations.rs:108"
       ],
       "authority": {
@@ -846,8 +846,8 @@
       "saving": "Reduce sensitive payload storage. Do not assume fewer writes for an externally submitted signal.",
       "guard": "Verify that replay binds the original without disclosing tones or sending again after an uncertain attempt.",
       "refs": [
-        "crates/connect-store/src/transitions/native_streams.rs:481",
-        "crates/connect-store/src/transitions/native_streams.rs:651"
+        "crates/connect-store/src/transitions/native_streams.rs:485",
+        "crates/connect-store/src/transitions/native_streams.rs:655"
       ],
       "authority": {
         "model": "Cross-cutting Connection signals · DTMF and quality",
@@ -967,7 +967,7 @@
       "saving": "Remove idle wakeups. Separate local IPC timeouts from status SQL and count dispatch as zero additional appends.",
       "guard": "Drop a wake, disconnect, revoke and reconnect. Require ordered catch-up, bounded cancellation and no idle polling.",
       "refs": [
-        "crates/connect-client/src/sdk/helper/managed/events.rs:98",
+        "crates/connect-client/src/sdk/helper/managed/events.rs:140",
         "crates/connect-client/src/sdk/operation.rs:584",
         "sdk/typescript/src/node_events.ts:375"
       ],
@@ -1164,12 +1164,12 @@
         "crates/connect-service/src/session_runtime/membership_journal/routed.rs:9",
         "crates/connect-service/src/canonical_sessions.rs:888",
         "crates/connect-service/src/session_runtime/membership_journal.rs:504",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:784",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:791",
         "crates/connect-store/src/tasks/effects/journal/session.rs:68",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:206",
-        "crates/connect-durable/src/session_journal.rs:856",
-        "crates/connect-durable/src/session_journal.rs:926",
-        "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:122",
+        "crates/connect-durable/src/session_journal.rs:867",
+        "crates/connect-durable/src/session_journal.rs:941",
+        "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:197",
         "crates/connect-store/src/tasks/effects/journal/session.rs:115",
         "crates/connect-store/src/tasks/effects/journal/session.rs:354",
         "crates/connect-store/src/tasks/effects/journal.rs:223",
@@ -1187,8 +1187,8 @@
         "crates/connect-store/src/sip_legs/tests.rs:91",
         "crates/connect-store/src/records/mutations/journal.rs:265",
         "crates/connect-store/src/records/retention/policy.rs:140",
-        "crates/connect-durable/src/session_journal.rs:1071",
-        "crates/connect-durable/src/session_journal.rs:1131"
+        "crates/connect-durable/src/session_journal.rs:1086",
+        "crates/connect-durable/src/session_journal.rs:1146"
       ],
       "authority": {
         "model": "Cross-cutting administrative policy, tasks and records",
@@ -1227,7 +1227,7 @@
       "refs": [
         "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:63",
         "crates/connect-service/src/session_runtime/membership_journal/recovery.rs:113",
-        "crates/connect-store/src/membership/journal/opening.rs:218",
+        "crates/connect-store/src/membership/journal/opening.rs:282",
         "crates/connect-store/src/membership/journal/idle.rs:134",
         "crates/connect-store/src/tasks/effects/journal.rs:223",
         "crates/connect-store/src/tasks/effects/journal.rs:290",
@@ -1333,8 +1333,8 @@
             "crates/connect-store/src/conversation_control.rs:21",
             "crates/connect-store/src/conversation_control.rs:109",
             "crates/connect-store/src/operations/mod.rs:305",
-            "crates/connect-store/src/membership/journal/opening.rs:265",
-            "crates/connect-store/src/artifacts/command.rs:46"
+            "crates/connect-store/src/membership/journal/opening.rs:326",
+            "crates/connect-store/src/artifacts/command.rs:47"
           ]
         },
         {
@@ -1345,12 +1345,12 @@
           "refs": [
             "crates/connect-store/src/operations/mod.rs:181",
             "crates/connect-store/src/operations/mod.rs:305",
-            "crates/connect-store/src/artifacts/command.rs:105",
+            "crates/connect-store/src/artifacts/command.rs:117",
             "crates/connect-durable/src/movement.rs:254",
-            "crates/connect-durable/src/session_journal.rs:1071",
-            "crates/connect-durable/src/session_journal.rs:1131",
-            "crates/connect-store/src/membership/journal/opening.rs:132",
-            "crates/connect-store/src/membership/journal/opening.rs:218",
+            "crates/connect-durable/src/session_journal.rs:1086",
+            "crates/connect-durable/src/session_journal.rs:1146",
+            "crates/connect-store/src/membership/journal/opening.rs:147",
+            "crates/connect-store/src/membership/journal/opening.rs:282",
             "crates/connect-service/src/canonical.rs:945"
           ]
         },
@@ -1381,7 +1381,7 @@
           ]
         }
       ],
-      "route_sha256": "b33b5cab56d38b5fdfd6bf9d4540c2c4323c02c884c03fc782c73089d542c8f8"
+      "route_sha256": "81a00e9a42cf195561479eca0cf284da40b0dac15f4e9cf95ca4fbd748fe22c8"
     },
     "message.private": {
       "stages": [
@@ -1588,7 +1588,7 @@
           ]
         }
       ],
-      "route_sha256": "28c97ceed054551c378ad7befa3e9aa92a378d23771112d3af97580d4d5a9370"
+      "route_sha256": "bb972693ba065ea4510993a7320a69e5dea0b8e1e93aec77ac91da619a599cc6"
     },
     "participant.add": {
       "stages": [
@@ -2135,7 +2135,7 @@
             "crates/connect-service/src/canonical_sessions.rs:888",
             "crates/connect-service/src/canonical_sessions.rs:976",
             "crates/connect-service/src/session_runtime/membership_journal.rs:504",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:791"
           ]
         },
         {
@@ -2230,9 +2230,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -2256,7 +2256,7 @@
           "why": "Only a completed invite with a registry, pending batch and worker capacity can schedule delivery. Show fanout as separate work.",
           "guard": "An exact retry must not create a new issue. Verify no delivery to a removed or readmitted target.",
           "refs": [
-            "crates/connect-service/src/canonical_invitations/delivery.rs:83",
+            "crates/connect-service/src/canonical_invitations/delivery.rs:85",
             "crates/connect-service/src/canonical_invitations/delivery.rs:95",
             "crates/connect-service/src/canonical_invitations/delivery.rs:111"
           ]
@@ -2286,7 +2286,7 @@
           ]
         }
       ],
-      "route_sha256": "38e07fd9c5d0c3fd5bd722e8e9ac0bbf835a35580a0e7a00803015ec9fb0ab63"
+      "route_sha256": "b661f11d4bb33afff9ad9a5fb66bce63db867d771111832e3f1ae478b9e8a1c2"
     },
     "session.accept": {
       "stages": [
@@ -2460,7 +2460,7 @@
             "crates/connect-service/src/canonical_sessions.rs:888",
             "crates/connect-service/src/canonical_sessions.rs:976",
             "crates/connect-service/src/session_runtime/membership_journal.rs:504",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:791"
           ]
         },
         {
@@ -2565,9 +2565,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -2610,7 +2610,7 @@
           ]
         }
       ],
-      "route_sha256": "c36e8223659b94be83cf613976e1180f25b673d698fff8e127906d8e05583003"
+      "route_sha256": "b34325e2c32d2fe584d9b003ea2bc702d17e88201f1a3fdece08dd2e82846036"
     },
     "session.reject": {
       "stages": [
@@ -2794,7 +2794,7 @@
             "crates/connect-service/src/canonical_sessions.rs:888",
             "crates/connect-service/src/canonical_sessions.rs:976",
             "crates/connect-service/src/session_runtime/membership_journal.rs:504",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:791"
           ]
         },
         {
@@ -2899,9 +2899,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -2944,7 +2944,7 @@
           ]
         }
       ],
-      "route_sha256": "b2b41ae154fa1677f961c25c2eaa6e6578e891845f843faf2c4da8d1462b9205"
+      "route_sha256": "123df801c3a67795648157558c5a01ffc7617bd2e50652bdb3ee491be35279b6"
     },
     "session.cancel": {
       "stages": [
@@ -3117,7 +3117,7 @@
             "crates/connect-service/src/canonical_sessions.rs:888",
             "crates/connect-service/src/canonical_sessions.rs:976",
             "crates/connect-service/src/session_runtime/membership_journal.rs:504",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:791"
           ]
         },
         {
@@ -3211,9 +3211,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -3256,7 +3256,7 @@
           ]
         }
       ],
-      "route_sha256": "3f633d9a84b727c10448a0189c2f7f891e32b1640c644dc60ea358f39cf984b8"
+      "route_sha256": "40944f14cd7ee57bc55ffbfe4c1a0d43a3328b77879add6a23dcfa3aab888584"
     },
     "session.consult": {
       "stages": [
@@ -3340,7 +3340,7 @@
             "crates/connect-service/src/canonical_consultation.rs:315",
             "crates/connect-store/src/transitions/native_consultations.rs:536",
             "crates/connect-store/src/transitions/native_consultations.rs:693",
-            "crates/connect-service/src/canonical_consultation.rs:458",
+            "crates/connect-service/src/canonical_consultation.rs:460",
             "crates/connect-service/src/canonical_consultation.rs:521"
           ]
         },
@@ -3365,7 +3365,7 @@
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
             "crates/connect-durable/src/session_journal.rs:1064",
-            "crates/connect-durable/src/session_journal.rs:1131"
+            "crates/connect-durable/src/session_journal.rs:1146"
           ]
         },
         {
@@ -3393,7 +3393,7 @@
           ]
         }
       ],
-      "route_sha256": "39494dfd3e66c40dbde9f7d70be4b878ae5f107ddb2c8456a92b7fe0fa500798"
+      "route_sha256": "fff5b333f29244bbba318523573f278ac8a41be75941ae7325dc44bf28615706"
     },
     "session.consult.return": {
       "stages": [
@@ -3502,7 +3502,7 @@
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
             "crates/connect-durable/src/session_journal.rs:1064",
-            "crates/connect-durable/src/session_journal.rs:1131"
+            "crates/connect-durable/src/session_journal.rs:1146"
           ]
         },
         {
@@ -3530,7 +3530,7 @@
           ]
         }
       ],
-      "route_sha256": "3f6fefa6f20bc7a3b092cc2fa5890515b7ee9ff61e8ef386cdeea746ae78db8c"
+      "route_sha256": "4721af51c8d3c98d18b67d039678646957d1ba368ad63dd7b673005ebe6828bc"
     },
     "session.handoff": {
       "stages": [
@@ -3639,7 +3639,7 @@
           "refs": [
             "crates/connect-durable/src/session_journal.rs:87",
             "crates/connect-durable/src/session_journal.rs:1064",
-            "crates/connect-durable/src/session_journal.rs:1131"
+            "crates/connect-durable/src/session_journal.rs:1146"
           ]
         },
         {
@@ -3667,7 +3667,7 @@
           ]
         }
       ],
-      "route_sha256": "8653d7f5a918828001d784782a31a636f71bbba1962b8282034756f87aacd80f"
+      "route_sha256": "53b7034a2dbd43e8c20f6294dd9b6975f4a776ec84e9702ff1bad3e3f62ed34b"
     },
     "session.update": {
       "stages": [
@@ -3830,7 +3830,7 @@
             "crates/connect-service/src/canonical_sessions.rs:888",
             "crates/connect-service/src/canonical_sessions.rs:976",
             "crates/connect-service/src/session_runtime/membership_journal.rs:504",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:791"
           ]
         },
         {
@@ -3936,9 +3936,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -3993,7 +3993,7 @@
           ]
         }
       ],
-      "route_sha256": "db0db40123bb79ba9e7787e9cbbd4e2b28fb9e3226c309bc78b6f7311fa1de95"
+      "route_sha256": "655ff9651db7a5262f4f719eebe3c4435a26b122843be31a29c051832da302e7"
     },
     "session.end": {
       "stages": [
@@ -4176,7 +4176,7 @@
             "crates/connect-service/src/canonical_sessions.rs:888",
             "crates/connect-service/src/canonical_sessions.rs:976",
             "crates/connect-service/src/session_runtime/membership_journal.rs:504",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:784"
+            "crates/connect-service/src/session_runtime/membership_journal.rs:791"
           ]
         },
         {
@@ -4282,9 +4282,9 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:48",
             "crates/connect-session-runtime/src/membership/lifecycle/staging.rs:394",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
-            "crates/connect-service/src/session_runtime/membership_journal.rs:758",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
+            "crates/connect-service/src/session_runtime/membership_journal.rs:765",
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:315"
           ]
         },
@@ -4327,7 +4327,7 @@
           ]
         }
       ],
-      "route_sha256": "c36cf5ae6150b04282c3e3e4bea920b5063fe931e8e664453951fb0493a798ee"
+      "route_sha256": "746c009a18462ed1aa815a36766f609ecb35c96d39bc3dcf9eddac96ee2dffa4"
     },
     "connection.offer": {
       "stages": [
@@ -4433,7 +4433,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1020"
           ]
         },
         {
@@ -4459,7 +4459,7 @@
           ]
         }
       ],
-      "route_sha256": "b96b1ed2e62b542585f0113fd8879f8c8b1871d974b1f97a832df738eab9a9ff"
+      "route_sha256": "0f65a3f4045b4b162787cdc74846548c0ab089c508bc455c9ce1574b5caec7c6"
     },
     "connection.update": {
       "stages": [
@@ -4587,7 +4587,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1020"
           ]
         },
         {
@@ -4612,7 +4612,7 @@
           ]
         }
       ],
-      "route_sha256": "ecfbf8e8d8bdd8e65f3fdeadd1b43c80aaf36aa4810841c770d3f878f8169aaf"
+      "route_sha256": "abe7b734e4861bcb81845e65a44231838e7387485df6404cde82092ea05bdfb8"
     },
     "connection.replace": {
       "stages": [
@@ -4746,7 +4746,7 @@
           "guard": "Deduplicate existing event IDs and preserve ordering. A failed append must roll back the result and effect settlement.",
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
-            "crates/connect-durable/src/session_journal.rs:1005",
+            "crates/connect-durable/src/session_journal.rs:1020",
             "crates/connect-store/src/events/movement_inbox.rs:7"
           ]
         },
@@ -4773,7 +4773,7 @@
           ]
         }
       ],
-      "route_sha256": "0ab6a83adfcc27867c8534d6b0228bdf858e94883bc5bb3496d90f561e8c3c6b"
+      "route_sha256": "119fac8ccf1926569226330bf11405b3449ef77946263dba5cc30b12a53a9700"
     },
     "connection.end": {
       "stages": [
@@ -4901,7 +4901,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1020"
           ]
         },
         {
@@ -4926,7 +4926,7 @@
           ]
         }
       ],
-      "route_sha256": "b3b373119c4bcbd67e221a03e580972164292838c34a6dac3636d179ca53bf3b"
+      "route_sha256": "e9edd29d8bbdd1f66d2eca804c9795e10e00adbc2f3b7f6950a11694ab6e538d"
     },
     "stream.subscribe": {
       "stages": [
@@ -5075,7 +5075,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1020"
           ]
         },
         {
@@ -5099,7 +5099,7 @@
           ]
         }
       ],
-      "route_sha256": "66022e98643a5bc62e265ee7464e8e084013b0a81a62b63fe427680dce1b40ee"
+      "route_sha256": "874a50047b4e20263dc47b1c19572cce40496a3fa00968777dee139c2e79b39c"
     },
     "stream.unsubscribe": {
       "stages": [
@@ -5248,7 +5248,7 @@
           "refs": [
             "crates/connect-durable/src/movement_ledger/write.rs:337",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
-            "crates/connect-durable/src/session_journal.rs:1005"
+            "crates/connect-durable/src/session_journal.rs:1020"
           ]
         },
         {
@@ -5272,7 +5272,7 @@
           ]
         }
       ],
-      "route_sha256": "1c2d9d1610b5c610cf12983a77e304638a402c9e0804a8f8b293abac334a6bc4"
+      "route_sha256": "bf868b6a8ccf56ea73ab665a74b0930b45e475263a902a21117b56b2c4e74e0b"
     },
     "operation.status": {
       "stages": [
@@ -5488,7 +5488,7 @@
             "crates/connect-service/src/session_runtime/replace_submit.rs:498",
             "crates/connect-client/src/sdk/decisions.rs:16",
             "crates/connect-service/src/session_runtime/replace_submit.rs:485",
-            "crates/connect-store/src/transitions/actions.rs:769"
+            "crates/connect-store/src/transitions/actions.rs:796"
           ]
         },
         {
@@ -5510,7 +5510,7 @@
           "refs": [
             "crates/connect-store/src/transitions/actions.rs:624",
             "crates/connect-store/src/transitions/actions.rs:651",
-            "crates/connect-store/src/transitions/actions.rs:788"
+            "crates/connect-store/src/transitions/actions.rs:815"
           ]
         },
         {
@@ -5559,12 +5559,12 @@
           "refs": [
             "crates/connect-service/src/session_runtime/replace/decisions.rs:514",
             "crates/connect-durable/src/session_journal.rs:873",
-            "crates/connect-durable/src/session_journal.rs:926",
+            "crates/connect-durable/src/session_journal.rs:941",
             "crates/connect-durable/src/session_journal.rs:1125"
           ]
         }
       ],
-      "route_sha256": "d99a2d336d5a65b60012a64dc87a1e136b226df7225e8fbd2b9aac5883669316"
+      "route_sha256": "cf1161ee6a0154236a88aceb40846a22826efbfdbecd11b9cc817e152a706e3e"
     },
     "operation.reconcile": {
       "stages": [
@@ -5710,7 +5710,7 @@
           ]
         }
       ],
-      "route_sha256": "8c2b6dbdb3098b0124a00576b8934ac2ed5e98df6d0c81c9c7865d3260e8658e"
+      "route_sha256": "b177c74198c155e5428ce247d04317ed206598ce5b7b08a6f94dd3a2d1170c27"
     },
     "events": {
       "stages": [
@@ -5838,7 +5838,7 @@
           ]
         }
       ],
-      "route_sha256": "c0bb622a37d094919c896d290cdbd28b8886f7c9f8d3c1065b8ce8ffec0eda4f"
+      "route_sha256": "f50e6997314f644709e4ccdbe585b7a5e1266135064641ad4ceb77a43836eb68"
     },
     "conversation.close": {
       "stages": [
@@ -5891,7 +5891,7 @@
             "sdk/typescript/src/sdk_helper.ts:142",
             "sdk/python/connect_sdk/client.py:555",
             "sdk/python/connect_sdk/client.py:661",
-            "sdk/python/connect_sdk/_sdk_helper.py:218"
+            "sdk/python/connect_sdk/_sdk_helper.py:219"
           ]
         },
         {
@@ -5925,7 +5925,7 @@
           "why": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper.",
           "guard": "Replay with the same ID and reason. A blocked child must keep the Conversation closing.",
           "refs": [
-            "sdk/typescript/src/browser_sdk.ts:2605",
+            "sdk/typescript/src/browser_sdk.ts:2629",
             "sdk/typescript/src/browser_sdk.ts:2140",
             "sdk/typescript/src/browser_sdk.ts:1225",
             "sdk/typescript/src/browser_sdk.ts:2254",
@@ -5962,10 +5962,10 @@
           "why": "An empty roster closes in one append. Otherwise persist the reservation before child work and retain confirmed joins through a failed terminal append.",
           "guard": "Replay with the same ID and reason. A blocked child must keep the Conversation closing.",
           "refs": [
-            "crates/connect-service/src/session_runtime/membership_journal/close_journal/installed.rs:204",
-            "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:490",
-            "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:578",
-            "crates/connect-service/src/session_runtime/membership_journal/close_journal/installed.rs:99"
+            "crates/connect-service/src/session_runtime/membership_journal/close_journal/installed.rs:230",
+            "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:517",
+            "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:605",
+            "crates/connect-service/src/session_runtime/membership_journal/close_journal/installed.rs:125"
           ]
         },
         {
@@ -6002,7 +6002,7 @@
           ]
         }
       ],
-      "route_sha256": "45bae247fd98116a84e905d5faa7347f22ad540bfcc1f5ab38860cf35880f63a"
+      "route_sha256": "0bb731876a8064114e4d995fec3ff034830dc01afff2c36daf0600416a6886a3"
     },
     "message.history": {
       "stages": [
@@ -6050,7 +6050,7 @@
             "sdk/typescript/src/node_sdk.ts:1304",
             "sdk/typescript/src/sdk_helper.ts:142",
             "sdk/python/connect_sdk/client.py:559",
-            "sdk/python/connect_sdk/_sdk_helper.py:218"
+            "sdk/python/connect_sdk/_sdk_helper.py:219"
           ]
         },
         {
@@ -6084,7 +6084,7 @@
           "why": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper.",
           "guard": "Reject an unauthorized cursor after revocation. A history read must never advance a receipt.",
           "refs": [
-            "sdk/typescript/src/browser_sdk.ts:2622",
+            "sdk/typescript/src/browser_sdk.ts:2646",
             "sdk/typescript/src/browser_sdk.ts:1225",
             "sdk/typescript/src/browser_sdk.ts:2642",
             "sdk/typescript/src/sdk_conversation_commands.ts:151"
@@ -6138,7 +6138,7 @@
           ]
         }
       ],
-      "route_sha256": "9f05591e11e89355f0273ac983f85b5e843f628af96cd5f45aadd57e78ceacf0"
+      "route_sha256": "e1938f8aab501f6517c59441ac9e0e18cdf17acfe2caea459405fbc692c0334d"
     },
     "message.read": {
       "stages": [
@@ -6191,7 +6191,7 @@
             "sdk/typescript/src/sdk_helper.ts:142",
             "sdk/python/connect_sdk/client.py:563",
             "sdk/python/connect_sdk/client.py:661",
-            "sdk/python/connect_sdk/_sdk_helper.py:218"
+            "sdk/python/connect_sdk/_sdk_helper.py:219"
           ]
         },
         {
@@ -6225,7 +6225,7 @@
           "why": "The browser sends directly through the signed peer and checks the result. It bypasses the managed helper.",
           "guard": "Deny a later epoch and any provider spoof. A duplicate never advances the cursor twice.",
           "refs": [
-            "sdk/typescript/src/browser_sdk.ts:2649",
+            "sdk/typescript/src/browser_sdk.ts:2673",
             "sdk/typescript/src/browser_sdk.ts:2140",
             "sdk/typescript/src/browser_sdk.ts:1225",
             "sdk/typescript/src/browser_sdk.ts:2254",
@@ -6306,7 +6306,7 @@
           ]
         }
       ],
-      "route_sha256": "72607c2333d63864d4a467eba2a9f6526ba5c17a1404c8d000558ede84d123df"
+      "route_sha256": "628d34c91766199e2d7c2a7665bd1f40e8d08c0dba42af420dd19935d152f580"
     }
   }
 }

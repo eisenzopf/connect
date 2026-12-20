@@ -173,7 +173,7 @@ AGGREGATE_METHODS=['session.update','operation.status','operation.cancel']
 AGGREGATE_BINDINGS={
     'sdk/python/connect_sdk/sdk_sessions.py:123':'def codec_reconciliation(',
     'sdk/typescript/src/node_sessions.ts:194':'codecReconciliation(',
-    'sdk/typescript/src/browser_sdk.ts:3229':'codecReconciliation(',
+    'sdk/typescript/src/browser_sdk.ts:3253':'codecReconciliation(',
     SDK+'operation.rs:182':'session_codec_reconcile:',
     'sdk/python/connect_sdk/client.py:358':'session_codec_reconcile:',
     'sdk/typescript/src/node_sdk.ts:839':'session_codec_reconcile:',
@@ -725,12 +725,12 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:1071',['invite','reply','change','handoff','consult','decision']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1131',['invite','reply','change','handoff','consult']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:1086',['invite','reply','change','handoff','consult','decision']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1146',['invite','reply','change','handoff','consult']),
         ('durable_operations',DURABLE+'operations.rs:650',['offer','control','select','replace']),
         ('durable_operation_outcomes',DURABLE+'operations.rs:312',['offer','control','select','replace']),
         ('durable_external_effects',DURABLE+'external_effects.rs:231',['offer','control','select','replace']),
-        ('journal',STORE+'journal_append.rs:73',['member','room','message','handoff','consult','offer','control','select','replace']),
+        ('journal',STORE+'journal_append.rs:86',['member','room','message','handoff','consult','offer','control','select','replace']),
         ('journal',STORE+'transitions/rows.rs:722',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else

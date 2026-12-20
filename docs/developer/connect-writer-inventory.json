@@ -67,7 +67,7 @@
           "symbol": "definitions"
         },
         {
-          "source": "crates/connect-store/src/authority_writer_boundary/route_changes.rs:325",
+          "source": "crates/connect-store/src/authority_writer_boundary/route_changes.rs:333",
           "symbol": "State::before_commit"
         },
         {
@@ -189,7 +189,7 @@
           "symbol": "append_all"
         },
         {
-          "source": "crates/connect-store/src/journal_append.rs:128",
+          "source": "crates/connect-store/src/journal_append.rs:141",
           "symbol": "append_new"
         },
         {
@@ -310,15 +310,15 @@
           "symbol": "Tx<'_>::append_session_facts"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:926",
+          "source": "crates/connect-durable/src/session_journal.rs:941",
           "symbol": "Tx<'_>::append_session_batch"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:975",
+          "source": "crates/connect-durable/src/session_journal.rs:990",
           "symbol": "Tx<'_>::write_batch"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1005",
+          "source": "crates/connect-durable/src/session_journal.rs:1020",
           "symbol": "append"
         },
         {
@@ -342,19 +342,19 @@
           "symbol": "Sequence::commit_group"
         },
         {
-          "source": "crates/connect-durable/src/worker_commit.rs:108",
+          "source": "crates/connect-durable/src/worker_commit.rs:110",
           "symbol": "State::run_group"
         },
         {
-          "source": "crates/connect-store/src/session_control/ending/budget.rs:167",
+          "source": "crates/connect-store/src/session_control/ending/budget.rs:196",
           "symbol": "Limits::claim_writer"
         },
         {
-          "source": "crates/connect-store/src/session_control/ending/budget.rs:246",
+          "source": "crates/connect-store/src/session_control/ending/budget.rs:275",
           "symbol": "Limits::record_deliveries"
         },
         {
-          "source": "crates/connect-store/src/session_control/ending/budget.rs:254",
+          "source": "crates/connect-store/src/session_control/ending/budget.rs:283",
           "symbol": "Limits::rollback_deliveries"
         },
         {
@@ -366,15 +366,15 @@
           "symbol": "Durable::append_application_group"
         },
         {
-          "source": "crates/connect-store/src/artifacts/command.rs:46",
+          "source": "crates/connect-store/src/artifacts/command.rs:47",
           "symbol": "Store::stage_application"
         },
         {
-          "source": "crates/connect-store/src/artifacts/command.rs:105",
+          "source": "crates/connect-store/src/artifacts/command.rs:117",
           "symbol": "Transaction<'s, 'c>::commit"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:856",
+          "source": "crates/connect-durable/src/session_journal.rs:867",
           "symbol": "Tx<'_>::append_task_session"
         }
       ],
@@ -408,7 +408,7 @@
           "symbol": "Service::activate_session_journal"
         },
         {
-          "source": "crates/connect-store/src/session_control/ending/budget.rs:175",
+          "source": "crates/connect-store/src/session_control/ending/budget.rs:204",
           "symbol": "Limits::restore_deliveries"
         },
         {
@@ -454,11 +454,11 @@
           "symbol": "Store::take_close_enrollment"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/close_journal/installed.rs:204",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/close_journal/installed.rs:230",
           "symbol": "Service::runtime_close_conversation"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:578",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs:605",
           "symbol": "Writer::finish_children"
         },
         {
@@ -547,7 +547,7 @@
           "symbol": "Store::withdraw_runtime_roster"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:122",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:197",
           "symbol": "issue"
         },
         {
@@ -585,7 +585,7 @@
           "symbol": "register"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:83",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/catalog.rs:109",
           "symbol": "Catalog::load_registered"
         },
         {
@@ -704,7 +704,7 @@
           "symbol": "retire_legacy"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:946",
+          "source": "crates/connect-durable/src/session_journal.rs:961",
           "symbol": "Tx<'_>::append_expiries"
         },
         {
@@ -2609,7 +2609,7 @@
           "symbol": "mutate"
         },
         {
-          "source": "crates/connect-store/src/artifacts/command.rs:105",
+          "source": "crates/connect-store/src/artifacts/command.rs:117",
           "symbol": "Transaction<'s, 'c>::commit"
         },
         {
@@ -2751,7 +2751,7 @@
       "responsibility": "Publish the signed opening, roster, idle close and grants through the same immutable appearance directory. Recheck the armed timer, capacity, live Sessions and external work under the writer guard. Select YAML-239 for eligible idle expiry. Check exact participant and epoch before retry or delivery.",
       "owners": [
         {
-          "source": "crates/connect-store/src/membership/journal/opening.rs:265",
+          "source": "crates/connect-store/src/membership/journal/opening.rs:326",
           "symbol": "open"
         },
         {
@@ -2797,7 +2797,7 @@
           "symbol": "Index::recover"
         },
         {
-          "source": "crates/connect-store/src/membership/journal/opening.rs:218",
+          "source": "crates/connect-store/src/membership/journal/opening.rs:282",
           "symbol": "fold"
         },
         {
@@ -7566,7 +7566,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/journal_append.rs:73",
+          "source": "crates/connect-store/src/journal_append.rs:86",
           "symbol": "APPEND_SQL"
         }
       ],
@@ -7687,7 +7687,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/messages.rs:152",
+          "source": "crates/connect-store/src/messages.rs:153",
           "symbol": "write_members"
         }
       ],
@@ -7724,7 +7724,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/messages.rs:128",
+          "source": "crates/connect-store/src/messages.rs:129",
           "symbol": "write_members"
         },
         {
@@ -7822,7 +7822,7 @@
         },
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/messages.rs:125",
+          "source": "crates/connect-store/src/messages.rs:126",
           "symbol": "write_members"
         },
         {
@@ -9045,7 +9045,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/native_streams.rs:654",
+          "source": "crates/connect-store/src/transitions/native_streams.rs:658",
           "symbol": "Store::accept_native_stream_at"
         },
         {
@@ -11963,7 +11963,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-durable/src/session_journal.rs:1131",
+          "source": "crates/connect-durable/src/session_journal.rs:1146",
           "symbol": "append"
         }
       ],
@@ -11977,7 +11977,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-durable/src/session_journal.rs:1071",
+          "source": "crates/connect-durable/src/session_journal.rs:1086",
           "symbol": "append"
         }
       ],
