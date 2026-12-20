@@ -747,6 +747,190 @@ mod tests {
         assert_eq!(rows, (0, 1));
     }
 
+    struct Room {
+        _dir: tempfile::TempDir,
+        store: Store,
+        alice: String,
+        bob: String,
+        key: String,
+        cid: String,
+    }
+    impl Room {
+        /// A Conversation whose members are SQL rows from before any journal.
+        fn seeded() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store =
+                Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            let alice = store.create_identity("alice").unwrap().id;
+            let bob = store.create_identity("bob").unwrap().id;
+            let key = store
+                .issue(&alice, crate::Scope::operator(), crate::now() + 600)
+                .unwrap()
+                .id;
+            let Outcome::Conversation(room) = store
+                .execute(
+                    &key,
+                    &Operation::Create {
+                        request_id: "seeded".into(),
+                        request: CreateRequest::persistent(vec![bob.clone()]),
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("conversation")
+            };
+            Self {
+                _dir: dir,
+                store,
+                alice,
+                bob,
+                key,
+                cid: room.id,
+            }
+        }
+        fn member(&self, identity: &str) -> connect_protocol::membership::MemberView {
+            self.store
+                .membership_snapshot(&self.key, &self.cid)
+                .unwrap()
+                .participants
+                .into_iter()
+                .find(|m| m.identity_id == identity)
+                .unwrap()
+        }
+        fn change(&self, id: &str, change: connect_protocol::membership::MembershipAction) {
+            let revision = self
+                .store
+                .membership_snapshot(&self.key, &self.cid)
+                .unwrap()
+                .revision;
+            self.store
+                .execute_membership(
+                    &self.key,
+                    connect_protocol::membership::MembershipRequest {
+                        operation_id: id.into(),
+                        conversation_id: self.cid.clone(),
+                        expected_revision: revision,
+                        change,
+                    },
+                )
+                .unwrap();
+        }
+        fn readmit_bob(&self) {
+            use connect_protocol::membership::MembershipAction;
+            let bob = self.member(&self.bob);
+            self.change(
+                "remove-bob",
+                MembershipAction::Remove {
+                    participant_id: bob.participant_id,
+                    reason: None,
+                },
+            );
+            self.change(
+                "readmit-bob",
+                MembershipAction::Add {
+                    identity_id: self.bob.clone(),
+                    kind: bob.kind,
+                    role: bob.role,
+                },
+            );
+        }
+    }
+
+    /// ALIGN-021 M-021a: once a journal grant covers an identity, its older
+    /// SQL participant row is never read beside the journaled appearance.
+    #[test]
+    fn a_journaled_grant_replaces_the_older_sql_participant_in_the_view() {
+        let r = Room::seeded();
+        let before = r.member(&r.bob);
+        let _writer = crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]);
+        let epochs = |source: &str, identity: &str| -> Vec<u64> {
+            r.store
+                .connection()
+                .unwrap()
+                .prepare(&format!(
+                    "SELECT membership_epoch FROM {source}
+                     WHERE conversation_id=?1 AND identity_id=?2"
+                ))
+                .unwrap()
+                .query_map([&r.cid, identity], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(epochs(VIEW, &r.bob), [before.membership_epoch]);
+        r.readmit_bob();
+        let after = r.member(&r.bob);
+        assert_ne!(after.membership_epoch, before.membership_epoch);
+        // The old row is still stored, so only the view can hide it.
+        assert_eq!(
+            epochs("main.participants", &r.bob),
+            [before.membership_epoch]
+        );
+        assert_eq!(epochs(VIEW, &r.bob), [after.membership_epoch]);
+        // An identity without a journal grant keeps its one SQL row.
+        assert_eq!(epochs(VIEW, &r.alice).len(), 1);
+    }
+
+    /// ALIGN-021 M-021b: a message audience row names the participant's exact
+    /// current epoch, whether SQL or the journal owns the membership.
+    #[test]
+    fn a_message_audience_row_requires_the_exact_participant_epoch() {
+        for journaled in [false, true] {
+            let r = Room::seeded();
+            // A message addressed to nobody but its sender leaves the
+            // audience row for bob free to insert.
+            let mut message = connect_protocol::messages::MessageDraft::text_all("source");
+            message.msg_id = Some("source".into());
+            message.to = connect_protocol::messages::MessageAudience::Participants(vec![
+                r.member(&r.alice).participant_id,
+            ]);
+            r.store
+                .execute(
+                    &r.key,
+                    &Operation::Send {
+                        request_id: "source".into(),
+                        conversation_id: r.cid.clone(),
+                        message,
+                    },
+                )
+                .unwrap();
+            let _writer = journaled
+                .then(|| crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]));
+            r.readmit_bob();
+            let bob = r.member(&r.bob);
+            assert!(bob.membership_epoch > 1);
+            // The coordinated writer, so only the parent guard can refuse.
+            let held = {
+                let c = r.store.connection().unwrap();
+                let scopes = crate::authority_admission::conversation_scopes(
+                    &c,
+                    &r.cid,
+                    crate::AuthorityMode::Write,
+                )
+                .unwrap();
+                drop(c);
+                r.store.try_acquire_authority(&scopes).unwrap()
+            };
+            let mut c = r.store.connection_with_authority(&held).unwrap();
+            let tx = c.transaction().unwrap();
+            let insert = |epoch: u64| {
+                tx.execute(
+                    "INSERT INTO message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose)
+                     VALUES('source',?1,?2,?3,'sender')",
+                    rusqlite::params![r.cid, bob.participant_id, epoch],
+                )
+            };
+            for stale in [bob.membership_epoch - 1, bob.membership_epoch + 1] {
+                let refused = insert(stale).unwrap_err().to_string();
+                assert!(
+                    refused.contains("participant parent mismatch"),
+                    "journaled={journaled} epoch={stale}: {refused}"
+                );
+            }
+            assert_eq!(insert(bob.membership_epoch).unwrap(), 1);
+        }
+    }
+
     #[test]
     fn stored_reads_keep_the_credential_predicate_and_the_exact_epoch() {
         let original="SELECT p.participant_id FROM participants p JOIN credential_signing_keys k ON k.credential_id=NEW.credential_id WHERE p.membership_epoch=NEW.membership_epoch";
