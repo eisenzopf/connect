@@ -190,6 +190,15 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
+    // Blocking work started inside a tracked attempt keeps counting its own
+    // Store releases as that attempt's (see `MovementWait`).
+    let original = {
+        let scope = connect_store::ReleaseScope::current();
+        move || match scope {
+            Some(scope) => scope.enter(original),
+            None => original(),
+        }
+    };
     // Test-only SQL accounting; the call itself is unchanged.
     #[cfg(feature = "test-support")]
     let original =

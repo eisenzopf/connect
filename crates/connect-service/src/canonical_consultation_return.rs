@@ -87,9 +87,10 @@ impl Runtime {
             let original_until = until.clone();
             let stop = self.stop.clone();
             let wait = admission_wait.clone();
+            let scope = changes.release_scope();
             // Actual blocking owner is retained and joined. No metadata SQL,
             // validation or five-ms file drain runs on the async media thread.
-            let pending = self.owned_store_call(move || {
+            let pending = self.owned_store_call(move || crate::canonical_consultation::in_scope(scope, || {
                 if stop.is_cancelled() || tokio::time::Instant::now() >= cutoff {
                     return Err(Error::forbidden());
                 }
@@ -116,7 +117,7 @@ impl Runtime {
                 // errors after entry return immediately, never replaying begin.
                 store.try_begin_native_consultation_return_with_wait(
                     original, read, original_until.load(Ordering::Acquire), &wait)
-            });
+            }));
             tokio::pin!(pending);
             let result = tokio::select! { biased;
                 result = &mut pending => result,

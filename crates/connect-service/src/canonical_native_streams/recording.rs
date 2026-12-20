@@ -57,11 +57,14 @@ pub(super) async fn settle_completed_native_end(
         let wait = connect_store::AuthorityWait::new(Duration::from_millis(10));
         let blocking_wait = wait.clone();
         let store = store.clone();
+        let scope = events.release_scope();
         let mut original = crate::runtime_retention::spawn_blocking(
             crate::runtime_retention::Kind::NativeRetirement,
             move || {
-                let outcome = store.complete_native_end_with_wait(&receipt, &blocking_wait);
-                (receipt, outcome)
+                crate::canonical_consultation::in_scope(scope, || {
+                    let outcome = store.complete_native_end_with_wait(&receipt, &blocking_wait);
+                    (receipt, outcome)
+                })
             },
         );
         let completed = tokio::select! {
