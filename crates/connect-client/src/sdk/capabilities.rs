@@ -15,7 +15,6 @@
 //! ```
 use super::*;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::Ordering;
 /// Interface support only. These names never stand for permission or readiness.
 pub mod features {
     pub const NATIVE_PROGRAMMATIC_MEDIA: &str = "native-programmatic-media";
@@ -69,11 +68,14 @@ impl Capabilities {
         let fail = |kind| Error::request(kind, None, false);
         options.validate().map_err(|e| fail(e.kind))?;
         let expires = tokio::time::Instant::now() + options.timeout;
-        if options.signal.is_cancelled() || self.client.shared.closed.load(Ordering::Acquire) {
+        if options.signal.is_cancelled() {
             return Err(fail(ErrorKind::Cancelled));
         }
+        if self.client.shared.closed.is_closed() {
+            return Err(self.client.shared.closed.error(None, false));
+        }
         if chrono::Utc::now() >= self.client.shared.authority_expires {
-            return Err(fail(ErrorKind::Authentication));
+            return Err(Error::ended(ErrorKind::Authentication, None, false));
         }
         let mut supported = vec![
             features::NATIVE_PROGRAMMATIC_MEDIA,

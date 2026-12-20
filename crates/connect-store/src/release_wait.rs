@@ -93,6 +93,8 @@ impl Capture {
             .signals
             .each_ref()
             .map(|signal| signal.as_ref().map(|signal| signal.listen()));
+        #[cfg(test)]
+        tests::between_listen_and_compare();
         let changed = self.total().wrapping_sub(self.seen);
         StoreReleaseWait {
             released: changed > self.attempt.own.load(Ordering::Acquire),

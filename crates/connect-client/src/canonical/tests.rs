@@ -303,6 +303,12 @@ pub(super) async fn controlled(
         }
         if let Fault::SdkWorker(traffic) = fault {
             sdk_worker::emit(traffic, request, &mut writer, &mut reader, &signer, &signal).await;
+            if matches!(
+                traffic,
+                sdk_worker::Traffic::Retired(sdk_worker::retirement::Case::NoticeThenClose)
+            ) {
+                connection.close(0u32.into(), b"notice acknowledged");
+            }
             connection.closed().await;
             server.close(0u32.into(), b"SDK worker fixture complete");
             return;

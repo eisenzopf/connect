@@ -856,7 +856,7 @@ async fn schema_invalid_resource_changing_hint_fences_the_peer_without_adopting_
     assert_eq!(cause.kind, sdk::ErrorKind::Protocol);
     assert_eq!(
         c.native_negotiation().unwrap_err().kind,
-        sdk::ErrorKind::Cancelled
+        sdk::ErrorKind::TransportUncertain
     );
     let error = selector.wait(options()).await.err().unwrap();
     // A late waiter retains the cause that fenced the signed reader.

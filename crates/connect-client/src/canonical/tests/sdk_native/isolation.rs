@@ -341,16 +341,17 @@ async fn exercise(case: Case) {
         } else {
             if matches!(case, Case::Bye) { audio.send_rtp(sdk::RtpPacket::new(102, raw_rtp(0)).unwrap(), options()).await.unwrap(); }
             let ended = video.receive_packet(RequestOptions::new(Duration::from_secs(5)).unwrap()).await.unwrap_err();
-            // Existing ended-Inbox public API is Cancelled; raw native cause
-            // Authentication is checked separately below that API boundary.
-            assert_eq!(ended.kind, sdk::ErrorKind::Cancelled);
+            // Authority ended, by notice or expiry. The caller cancelled nothing.
+            assert_eq!(ended.kind, sdk::ErrorKind::Authentication);
+            assert_eq!(ended.certainty, sdk::Certainty::Refused);
             assert!(physical_closed.load(Ordering::Acquire));
             let control_error = control.as_mut().unwrap().await.err().expect("original control must stop with its physical peer");
             assert!(matches!(control_error.kind, sdk::ErrorKind::Cancelled | sdk::ErrorKind::Authentication | sdk::ErrorKind::TransportUncertain));
             client.close(options()).await.unwrap();
             let ended = audio.send_rtp(sdk::RtpPacket::new(901, raw_rtp(0)).unwrap(), options()).await.unwrap_err();
-            assert_eq!(ended.kind, sdk::ErrorKind::Cancelled);
-            assert_eq!(ended.certainty, sdk::Certainty::NotSubmitted);
+            // A later close by the caller does not hide why the peer ended.
+            assert_eq!(ended.kind, sdk::ErrorKind::Authentication);
+            assert_eq!(ended.certainty, sdk::Certainty::Refused);
         }
     }).await;
     // Even an OLD intended media failure must qualify ORIGINAL cleanup first.
@@ -532,7 +533,7 @@ async fn exercise_late_read(case: Case) {
         if matches!(case, Case::LateReadForeign) {
             assert_eq!(next.err().unwrap().kind,sdk::ErrorKind::Protocol);
             let packet = sdk::RtpPacket::new(490,raw_rtp(0)).unwrap();
-            assert_eq!(audio.send_rtp(packet,options()).await.unwrap_err().kind,sdk::ErrorKind::Cancelled);
+            assert_eq!(audio.send_rtp(packet,options()).await.unwrap_err().kind,sdk::ErrorKind::TransportUncertain);
         } else {
             assert_eq!(next.unwrap().state,sdk::OperationState::Completed);
         }

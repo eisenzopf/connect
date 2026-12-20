@@ -44,11 +44,11 @@ impl Shared {
         until: Instant,
     ) -> Result<()> {
         let check = || {
-            if signal.is_cancelled()
-                || self.stop.is_cancelled()
-                || self.closed.load(Ordering::Acquire)
-            {
+            if signal.is_cancelled() {
                 return Err(fail(ErrorKind::Cancelled));
+            }
+            if self.stop.is_cancelled() || self.closed.is_closed() {
+                return Err(self.closed.error(Some(key), true));
             }
             if Instant::now() >= until {
                 return Err(fail(ErrorKind::Deadline));
@@ -75,7 +75,7 @@ impl Shared {
             };
             tokio::select! {biased;
                 _ = signal.cancelled() => return Err(fail(ErrorKind::Cancelled)),
-                _ = self.stop.cancelled() => return Err(fail(ErrorKind::Cancelled)),
+                _ = self.stop.cancelled() => return Err(self.closed.error(Some(key), true)),
                 _ = tokio::time::sleep_until(until) => return Err(fail(ErrorKind::Deadline)),
                 _ = changed => (),
             }

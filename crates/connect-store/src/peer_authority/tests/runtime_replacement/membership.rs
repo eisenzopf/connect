@@ -141,6 +141,48 @@ fn rollback_preserves_but_commit_fences_before_the_writer_returns() {
     );
 }
 
+/// The commit that suspended a presence has already released SQL. Only the
+/// later publication makes it readable again, so that must wake the wait.
+#[test]
+fn installing_a_changed_roster_wakes_a_read_refused_for_the_suspended_presence() {
+    for publish in [true, false] {
+        let (f, original) = setup();
+        let owner = f.store.require_runtime_owner().unwrap();
+        let presence = owner
+            .memberships
+            .presence_for_test(&original.session, &original.participant);
+        assert!(presence.active());
+        // Read before the revocation, which also ends this reader's access.
+        let mut next = roster(&f, &original, 2);
+        next.members
+            .retain(|entry| entry.member.participant_id != original.participant);
+        change(&f, &original, |c| revoke(c, &original));
+        assert!(!presence.active(), "committed change did not suspend");
+        // As a reader whose attempt starts now, after the commit's release.
+        let scope = f.store.release_scope();
+        scope.enter(|| assert!(!presence.active()));
+        let mut wait = scope.busy();
+        assert!(!wait.already_released());
+        let waker = std::task::Waker::noop();
+        let mut poll = || {
+            std::pin::Pin::new(&mut wait)
+                .poll(&mut std::task::Context::from_waker(waker))
+                .is_ready()
+        };
+        use std::future::Future;
+        assert!(!poll(), "nothing was installed");
+        if publish {
+            f.store.publish_runtime_roster(next).unwrap();
+        } else {
+            f.store.withdraw_runtime_roster(&original.session).unwrap();
+        }
+        assert!(
+            !presence.active() && poll(),
+            "publish {publish}: the settled presence woke nobody"
+        );
+    }
+}
+
 #[test]
 fn first_session_after_startup_is_indexed_and_does_not_evict_an_unrelated_grant() {
     let (f, first) = setup();

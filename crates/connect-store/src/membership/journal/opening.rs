@@ -107,6 +107,20 @@ impl Opening {
             deliveries: self.addresses.iter().map(Address::delivery).collect(),
         })
     }
+    /// The seal proves which installation wrote this, not who issued it. Live
+    /// folding and early replay ask the same question.
+    fn issued_by_its_principal(
+        &self,
+        identities: &crate::identity::directory::Directory,
+    ) -> Result<()> {
+        let issuer = identities.get(&self.issuer).map_err(storage)?;
+        if issuer.keys != Some((self.tenant, self.principal))
+            || issuer.tenant_id != self.conversation.tenant_id
+        {
+            return Err(Error::storage());
+        }
+        Ok(())
+    }
     fn saved(&self) -> Saved {
         Saved {
             digest: self.digest.clone(),
@@ -262,11 +276,7 @@ pub(crate) fn inspect(
     let Some(v) = verified(e, verifier)? else {
         return Ok(false);
     };
-    let issuer = identities.get(&v.issuer).map_err(storage)?;
-    if issuer.keys != Some((v.tenant, v.principal)) || issuer.tenant_id != v.conversation.tenant_id
-    {
-        return Err(Error::storage());
-    }
+    v.issued_by_its_principal(identities)?;
     Ok(v.conversation.id == id && v.conversation.tenant_id == tenant)
 }
 pub(super) fn fold(
@@ -281,11 +291,7 @@ pub(super) fn fold(
     if v.seal(w)? != env.seal {
         return Err(Error::storage());
     }
-    let issuer = originals.identities.get(&v.issuer).map_err(storage)?;
-    if issuer.keys != Some((v.tenant, v.principal)) || issuer.tenant_id != v.conversation.tenant_id
-    {
-        return Err(Error::storage());
-    }
+    v.issued_by_its_principal(&originals.identities)?;
     for a in &v.addresses {
         let person = originals.identities.get(&a.identity).map_err(storage)?;
         if person.keys != Some((v.tenant, a.principal))

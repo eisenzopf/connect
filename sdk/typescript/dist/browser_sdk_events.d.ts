@@ -38,7 +38,9 @@ interface Context {
     reserve(retire: () => void): () => void;
     arm(): (cursor: BrowserCursor, signal: AbortSignal) => Promise<void>;
     error(kind: "validation" | "cancelled" | "conflict" | "resync-required"): Error;
-    translated(error: unknown): Error;
+    translated(error: unknown): Error & {
+        readonly kind?: string;
+    };
     bad(): never;
 }
 export declare function isBrowserCursor(v: unknown): v is BrowserCursor;

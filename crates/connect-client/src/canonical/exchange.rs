@@ -69,11 +69,22 @@ impl CanonicalClient {
             },
         ))
     }
-    pub(crate) fn with_owned_signaling_cause(&self, error: ClientError) -> ClientError {
+    /// A retired peer accepts no further command, so none may be written.
+    pub(crate) fn authority_ended(&self) -> bool {
         self.owned_signaling
             .as_ref()
             .and_then(|reader| reader.terminal_error())
-            .unwrap_or(error)
+            .is_some_and(|error| matches!(error, ClientError::Authentication))
+    }
+    pub(crate) async fn with_owned_signaling_cause(&self, error: ClientError) -> ClientError {
+        match &self.owned_signaling {
+            Some(reader) => {
+                let status = reader.native_status();
+                let error = status.settled_error(&self.connection, error).await;
+                status.terminal_error().unwrap_or(error)
+            }
+            None => error,
+        }
     }
     /// The SDK owns this peer and the one signature-verifying reader. A dropped
     /// wait cannot consume a partial frame or abandon another request's reply.
