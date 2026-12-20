@@ -20,8 +20,14 @@ async fn two_participants_ending_at_once_commit_one_end_and_only_a_manager_learn
     );
     match (first, second) {
         // The guest was judged either while still present or after the End.
-        (Ok(_), lost) => assert!(matches!(refusal(lost).0.as_str(), "conflict" | "forbidden")),
-        (lost, Ok(_)) => assert_eq!(refusal(lost).0, "conflict"),
+        (Ok(_), lost) => {
+            let lost = refusal(lost);
+            assert!(
+                matches!(lost.0.as_str(), "conflict" | "forbidden"),
+                "guest {lost:?}"
+            );
+        }
+        (lost, Ok(_)) => assert_eq!(refusal(lost).0, "conflict", "host"),
         (first, second) => panic!("neither End committed: {first:?} {second:?}"),
     }
     let ended = guest
