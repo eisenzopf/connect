@@ -32,21 +32,26 @@ use std::sync::{Arc, Mutex, Weak};
 /// Park a Core metadata observation refused `MetadataBusy` until the exact
 /// refusing lock is released (its epoch was captured at the refusal, so a
 /// release before this await is not lost), stop, cancellation or `until`.
-/// A refusal from a source that does not signal records nothing; only that
-/// case keeps the original short recheck.
+/// Every lock behind these observations records its refusal. One that names no
+/// lock has no event to wait for, so it ends this observation.
 pub(crate) async fn busy_metadata_wait(
     refused: rvoip_core::staged_streams::metadata_release::Refused,
     until: tokio::time::Instant,
     stop: &tokio_util::sync::CancellationToken,
     cancel: &tokio_util::sync::CancellationToken,
 ) -> Result<()> {
-    let recheck = refused.is_empty();
+    if refused.is_empty() {
+        return Err(participant_observation_error(
+            rvoip_core::orchestrator::participant_control::ParticipantControlError::Media(
+                rvoip_core::staged_streams::StreamControlError::MetadataBusy,
+            ),
+        ));
+    }
     tokio::select! { biased;
         _ = stop.cancelled() => Err(Error::forbidden()),
         _ = cancel.cancelled() => Err(Error::forbidden()),
         _ = tokio::time::sleep_until(until) => Err(Error::forbidden()),
         _ = refused.released() => Ok(()),
-        _ = tokio::time::sleep(std::time::Duration::from_millis(5)), if recheck => Ok(()),
     }
 }
 pub(crate) fn participant_observation_busy(
