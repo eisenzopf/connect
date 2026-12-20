@@ -709,8 +709,9 @@ async fn replacement_with_av_transfer_body(
             ] {
                 assert_eq!(ended.original()[field], expected);
             }
-            assert_eq!(ended.original()["payload"]["code"], 400);
-            assert_eq!(ended.original()["payload"]["reason"], "operation_rejected");
+            // The retired provisional offer ("offer-replaced") is superseded.
+            assert_eq!(ended.original()["payload"]["code"], 409);
+            assert_eq!(ended.original()["payload"]["reason"], "revision_conflict");
         }
         // Real ticket ownership retains no idle Store grant. A bounded writer
         // may temporarily deny fresh polling without destroying the ticket.

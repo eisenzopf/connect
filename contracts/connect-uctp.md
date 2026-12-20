@@ -182,8 +182,18 @@ status or a new cancellation. Saved decisions keep their own IDs. Storage failur
 503 `state/session_unavailable` (nothing recorded; retry with the same logical
 operation ID), a request whose deadline passed while it waited for admission
 504 `timeout/deadline_exceeded` (nothing recorded; SDKs raise the Deadline kind),
-capacity refusal 429 `capacity/capacity_exceeded`
-and other refusals 400 `state/operation_rejected`. Replies preserve correlation
+capacity refusal 429 `capacity/capacity_exceeded`. Every server error code has
+one public problem in the shared table `PROBLEMS`
+(`crates/connect-protocol/src/canonical_http.rs`), which also maps a received
+problem back to its code: temporary refusals are 503 `state/temporarily_unavailable`
+or `state/operation_pending`; an effect that may have happened is 409
+`state/reconciliation_required`; terminal states are 409 `state/conversation_closed`,
+`state/resource_closed`, `state/operation_cancelled` or `state/resource_expired`;
+an upstream media or provider failure is 502 `provider/upstream_failed`; and an
+unknown or internal code is 500 `internal/internal_error`, never a validation
+refusal. SDKs choose the error kind by the problem's reason first and status
+second, identically, and treat a 5xx other than 501 on a keyed mutation as
+uncertain ([shared table](fixtures/problem-status-kinds.json)). Replies preserve correlation
 and scope. They never echo Store errors, credentials or private payloads.
 
 The schema-34 canonical receipt continuation adds `message.read` through the
