@@ -5900,7 +5900,8 @@
           "why": "Managed clients select conversation_close and call the Rust handle once.",
           "guard": "Replay with the same ID and reason. A blocked child must keep the Conversation closing.",
           "refs": [
-            "crates/connect-server/src/cli/sdk_stdio.rs:116",
+            "crates/connect-server/src/cli/sdk_stdio.rs:253",
+            "crates/connect-server/src/cli/sdk_stdio.rs:177",
             "crates/connect-client/src/sdk/helper/managed.rs:82",
             "crates/connect-client/src/sdk/helper.rs:339"
           ]
@@ -6002,7 +6003,7 @@
           ]
         }
       ],
-      "route_sha256": "10e30270922ac4f908de08f1ae88734331317d0b600da30fa35cff7ca953502f"
+      "route_sha256": "fc435efe1d35e3a2f867efb9270da087ecb65db864611f8e23b8884c699f043c"
     },
     "message.history": {
       "stages": [
@@ -6059,7 +6060,8 @@
           "why": "Managed clients select message_history and call the Rust handle once.",
           "guard": "Reject an unauthorized cursor after revocation. A history read must never advance a receipt.",
           "refs": [
-            "crates/connect-server/src/cli/sdk_stdio.rs:116",
+            "crates/connect-server/src/cli/sdk_stdio.rs:253",
+            "crates/connect-server/src/cli/sdk_stdio.rs:177",
             "crates/connect-client/src/sdk/helper/managed.rs:82",
             "crates/connect-client/src/sdk/helper.rs:361"
           ]
@@ -6138,7 +6140,7 @@
           ]
         }
       ],
-      "route_sha256": "d65a498f4e4050d1c09cc8285bd64b89bcbe2ee501ecebab6daa3358e235fafe"
+      "route_sha256": "057668fb44bd4ffb26c6f9bba622d47b6b75239650f61dcbf8e8cdcfbfa21a2b"
     },
     "message.read": {
       "stages": [
@@ -6200,7 +6202,8 @@
           "why": "Managed clients select message_read and call the Rust handle once.",
           "guard": "Deny a later epoch and any provider spoof. A duplicate never advances the cursor twice.",
           "refs": [
-            "crates/connect-server/src/cli/sdk_stdio.rs:116",
+            "crates/connect-server/src/cli/sdk_stdio.rs:253",
+            "crates/connect-server/src/cli/sdk_stdio.rs:177",
             "crates/connect-client/src/sdk/helper/managed.rs:82",
             "crates/connect-client/src/sdk/helper.rs:348"
           ]
@@ -6306,7 +6309,7 @@
           ]
         }
       ],
-      "route_sha256": "4df8071db8c79a0708523d365805abb29b4bdb2d63e8811d436c1bcee5864fdd"
+      "route_sha256": "4871bb8900974d2d53ca6976bb6b738534e4a12253e62c23c49c93b6c715e859"
     }
   }
 }

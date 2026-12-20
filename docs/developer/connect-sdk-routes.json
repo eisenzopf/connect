@@ -6510,9 +6510,9 @@
       },
       {
         "layer": "server",
-        "fn": "Backend::execute",
-        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:116",
-        "note": "Managed clients select conversation_close and call the Rust handle once."
+        "fn": "Backend::decode",
+        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:253",
+        "note": "Managed clients select conversation_close and call the Rust handle once. Backend::run then executes the decoded job (sdk_stdio.rs:177)."
       },
       {
         "layer": "client",
@@ -6846,9 +6846,9 @@
       },
       {
         "layer": "server",
-        "fn": "Backend::execute",
-        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:116",
-        "note": "Managed clients select message_history and call the Rust handle once."
+        "fn": "Backend::decode",
+        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:253",
+        "note": "Managed clients select message_history and call the Rust handle once. Backend::run then executes the decoded job (sdk_stdio.rs:177)."
       },
       {
         "layer": "client",
@@ -7056,9 +7056,9 @@
       },
       {
         "layer": "server",
-        "fn": "Backend::execute",
-        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:116",
-        "note": "Managed clients select message_read and call the Rust handle once."
+        "fn": "Backend::decode",
+        "ref": "crates/connect-server/src/cli/sdk_stdio.rs:253",
+        "note": "Managed clients select message_read and call the Rust handle once. Backend::run then executes the decoded job (sdk_stdio.rs:177)."
       },
       {
         "layer": "client",

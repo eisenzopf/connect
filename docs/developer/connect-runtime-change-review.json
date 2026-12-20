@@ -10631,6 +10631,7 @@
       "requirements": [
         "CO-R023",
         "CO-R034",
+        "CO-R035",
         "CO-R053"
       ],
       "obligations": [
@@ -10668,9 +10669,17 @@
         [
           "crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs",
           "an_external_leg_settles_only_after_its_absence_is_proven"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs",
+          "a_tampered_attempt_audience_or_release_class_fails_recovery"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs",
+          "no_device_attaches_once_an_end_is_reserved"
         ]
       ],
-      "remaining": "Open conditions to be supplied by the reviewer."
+      "remaining": "Conditions from the 0a4513318 review. Release class read inside the fence turn: met (host.rs:110-127). Tampered Attempt: met by a_tampered_attempt_audience_or_release_class_fails_recovery. Withdrawn recipient: open; no test yet withdraws a recipient between issue and restart settlement and checks that the settlement audience excludes them. Adapter refusing owner \"unknown\": met only because production passes absent = |_| false (catalog.rs:72). Standing condition: any future absent adapter must return false for \"unknown\", with a test that proves it."
     }
   },
   "sha256": {
@@ -13425,7 +13434,9 @@
         "RTEST-761": "Unrun",
         "RTEST-762": "Unrun",
         "RTEST-772": "Unrun",
-        "RTEST-773": "Unrun"
+        "RTEST-773": "Unrun",
+        "RTEST-774": "Unrun",
+        "RTEST-775": "Unrun"
       },
       "modules": {
         "RTEST-610": "incoming_contacts::tests",
@@ -13724,7 +13735,9 @@
         "RTEST-761": "canonical_media::published::tests",
         "RTEST-762": "session_runtime::replace::tests::publication",
         "RTEST-772": "session_runtime::membership_journal::tests::physical_end",
-        "RTEST-773": "session_runtime::membership_journal::tests::physical_end"
+        "RTEST-773": "session_runtime::membership_journal::tests::physical_end",
+        "RTEST-774": "session_runtime::membership_journal::tests::physical_end",
+        "RTEST-775": "session_runtime::membership_journal::tests::physical_end"
       },
       "inputs_sha256": "2e1460f63f94153923558fadeb58c47c9fc3675bd48768160ab557378e7014a4"
     },
