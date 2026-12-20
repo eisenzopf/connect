@@ -208,7 +208,11 @@ impl<S: DurableSink, M: ReplaceMedia> Carriers for ReplaceCarriers<S, M> {
 impl<S: DurableSink, M: ReplaceMedia> OwnerEvents for ReplaceCarriers<S, M> {
     fn deliver(&self, slot: SlotRef, event: OwnerEvent) {
         if let OwnerEvent::CutResult { attempt, outcome } = &event {
-            let Some(owner) = self.owner.get().and_then(Weak::upgrade) else {
+            let Some(owner) = self
+                .owner
+                .get()
+                .and_then(crate::back_reference::BackRef::upgrade)
+            else {
                 return;
             };
             if !matches!(owner.complete_cut(slot, attempt, *outcome), Ok(Ok(()))) {

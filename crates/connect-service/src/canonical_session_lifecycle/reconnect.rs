@@ -37,7 +37,7 @@ impl Runtime {
             inputs,
             rx,
             stop: self.stop.clone(),
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             agenda: Agenda::default(),
             claims: HashSet::new(),
             cursor: String::new(),

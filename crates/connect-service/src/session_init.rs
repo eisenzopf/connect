@@ -505,7 +505,7 @@ mod tests {
         let runtime = Arc::downgrade(service.canonical_runtime.get().unwrap());
         let stop = service.canonical_runtime.get().unwrap().stop.clone();
         let host = Arc::new(RetainingHost {
-            runtime: runtime.clone(),
+            runtime: runtime.clone().into(),
             stop: stop.child_token(),
             entered: Arc::new(tokio::sync::Notify::new()),
             jobs: Mutex::new(tokio::task::JoinSet::new()),

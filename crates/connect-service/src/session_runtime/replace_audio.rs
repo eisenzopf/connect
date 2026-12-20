@@ -19,8 +19,8 @@ pub(crate) struct AudioOwner {
 impl AudioOwner {
     pub(crate) fn new(root: &Arc<NativeMove>, owner: &Arc<ServiceReplacer>) -> Arc<Self> {
         Arc::new(Self {
-            root: Arc::downgrade(root),
-            owner: Arc::downgrade(owner),
+            root: Arc::downgrade(root).into(),
+            owner: Arc::downgrade(owner).into(),
         })
     }
 

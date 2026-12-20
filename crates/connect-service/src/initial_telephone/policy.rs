@@ -597,7 +597,7 @@ impl MediaPolicy for Leg {
         let owner = self.owner(&i.read)?;
         MediaControl::new(
             Box::new(Lease {
-                leg: Arc::downgrade(&i.leg),
+                leg: Arc::downgrade(&i.leg).into(),
                 owner,
                 read: i.read.clone(),
             }),

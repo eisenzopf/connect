@@ -15,7 +15,7 @@ use connect_store::{
 use rvoip_core::ids::ConnectionId;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Weak,
+    Arc,
 };
 
 struct Activity {
@@ -158,7 +158,7 @@ impl Service {
             .assistant_source(read.connection_id(), read.generation())?;
         let owner = Owner(Arc::new(Activity {
             closed: AtomicBool::new(false),
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             entry,
         }));
         owner.0.check()?;

@@ -13,7 +13,7 @@ use rvoip_core::{capability::CodecInfo, ids::StreamId, staged_streams::*, stream
 use std::{
     any::Any,
     collections::BTreeSet,
-    sync::{Mutex, OnceLock, Weak},
+    sync::{Mutex, OnceLock},
 };
 
 fn refused(stage: &'static str, error: StreamControlError) -> Error {

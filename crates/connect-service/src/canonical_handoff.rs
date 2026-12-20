@@ -268,7 +268,7 @@ impl Runtime {
         };
         let runtime = self.clone();
         let job = Job {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             record: record.clone(),
         };
         work.spawn(async move {
