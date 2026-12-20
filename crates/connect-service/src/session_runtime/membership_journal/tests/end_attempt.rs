@@ -239,7 +239,7 @@ async fn an_owner_that_cannot_answer_leaves_an_external_leg_fenced() {
 }
 
 #[tokio::test]
-async fn a_recipient_withdrawn_after_issue_is_not_in_the_recovered_settlement() {
+async fn a_recipient_withdrawn_after_issue_stays_in_the_frozen_settlement_audience() {
     use connect_session_runtime::membership::RevocationCause;
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("withdrawn.sqlite");
@@ -279,16 +279,15 @@ async fn a_recipient_withdrawn_after_issue_is_not_in_the_recovered_settlement() 
         .iter()
         .find(|e| matches!(e.fact.phase, Phase::Settlement { terminal: true, .. }))
         .expect("one recovered Settlement");
-    let audience: Vec<_> = settlement
-        .fact
-        .deliveries
-        .iter()
-        .map(|x| x.recipient_k)
-        .collect();
-    assert!(
-        !audience.contains(&2),
-        "withdrawn recipient still addressed: {audience:?}"
-    );
+    // OPS-005: the Settlement carries the audience signed at issue, never a
+    // recovered roster. Whether a withdrawn recipient can still read it is a
+    // question for the authorized read path, tested at the server.
+    let recipients = |deliveries: &[connect_durable::session_journal::Delivery]| {
+        deliveries.iter().map(|x| x.recipient_k).collect::<Vec<_>>()
+    };
+    let audience = recipients(&settlement.fact.deliveries);
+    assert_eq!(audience, recipients(&fact.deliveries), "frozen audience");
+    assert!(audience.contains(&2), "{audience:?}");
 }
 
 #[tokio::test]

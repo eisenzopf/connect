@@ -222,6 +222,24 @@ async fn signed_end_recovers_one_original_receipt_and_one_event_through_http_and
         .unwrap();
     let denied = historical.status(options()).await;
     assert_refused(denied, sdk::ErrorKind::Authentication, ID);
+    // The End is still addressed to this guest. The history read every
+    // recipient uses checks current authorization, so it serves nothing now.
+    let history = http(&f, &guest_config.credential)
+        .await
+        .subscribe_conversation(
+            &cid,
+            serde_json::from_value(json!({"after": &cursor, "live": false, "limit": 64})).unwrap(),
+        )
+        .await;
+    assert!(
+        matches!(&history, Err(ClientError::Application(e)) if e.code == "forbidden"),
+        "a removed recipient read its history: {:?}",
+        history.map(|batch| batch
+            .frames
+            .iter()
+            .map(|f| f.kind().to_owned())
+            .collect::<Vec<_>>())
+    );
     let denied = restored
         .value
         .end(
