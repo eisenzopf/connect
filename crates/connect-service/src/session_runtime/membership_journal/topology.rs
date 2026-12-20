@@ -204,6 +204,19 @@ impl Movement {
     }
 }
 
+/// Topology publication runs inside the Store's Durable movement transaction.
+/// Receipt writers (withdrawal, close) await the Durable writer while holding
+/// receipts, so waiting here would invert receipts -> Durable writer. Only try:
+/// a held cut is temporary contention, commits nothing and may be retried.
+fn movement_permit(
+    dir: &Arc<Directory>,
+) -> connect_protocol::Result<tokio::sync::OwnedRwLockReadGuard<()>> {
+    dir.receipts
+        .clone()
+        .try_read_owned()
+        .map_err(|_| Error::new("authority-busy", "Session receipts are changing"))
+}
+
 impl Writer {
     fn movement(
         &self,
@@ -217,11 +230,7 @@ impl Writer {
         let active = room.as_ref().ok_or_else(Error::forbidden)?;
         let dir = active.directory.clone();
         let proof = active.provision.clone();
-        let permit = dir
-            .receipts
-            .clone()
-            .try_read_owned()
-            .map_err(|_| Error::forbidden())?;
+        let permit = movement_permit(&dir)?;
         drop(room);
         self.stage_movement(dir, effect, permit, move || {
             proof.current() && server.upgrade().is_some_and(|s| !s.stop.is_cancelled())
@@ -234,11 +243,7 @@ impl Writer {
         directory: &Arc<Directory>,
         change: ConfirmedTopology,
     ) -> connect_protocol::Result<connect_store::MovementPublication> {
-        let permit = directory
-            .receipts
-            .clone()
-            .try_read_owned()
-            .map_err(|_| Error::forbidden())?;
+        let permit = movement_permit(directory)?;
         self.stage_movement(directory.clone(), change, permit, || true)
     }
 
@@ -435,6 +440,16 @@ mod movement_tests {
             d.receipts.clone().try_read_owned().unwrap(),
             current,
         )
+    }
+
+    #[tokio::test]
+    async fn a_held_receipt_cut_makes_topology_publication_busy_not_forbidden() {
+        let d = room();
+        let held = d.receipts.clone().write_owned().await;
+        let busy = movement_permit(&d).unwrap_err();
+        assert_eq!(busy.code, "authority-busy");
+        drop(held);
+        assert!(movement_permit(&d).is_ok());
     }
 
     #[tokio::test]
