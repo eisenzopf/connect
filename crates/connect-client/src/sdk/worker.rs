@@ -420,12 +420,22 @@ impl Shared {
             // also cancels this token to interrupt a blocked write, so cancellation
             // alone cannot establish the failure retained for late waiters.
             let mut control_failure = work.as_ref().copied().unwrap_or(ErrorKind::Protocol);
-            if control_failure == ErrorKind::TransportUncertain {
-                // Any control path can see the close before the signed cause.
+            if matches!(
+                control_failure,
+                ErrorKind::TransportUncertain | ErrorKind::Deadline
+            ) {
+                // Any control path can see the close before the signed cause. A
+                // request deadline never outlasts this peer's authority, so the
+                // two can also expire together.
                 let cause = peer
                     .with_owned_signaling_cause(crate::ClientError::Transport)
                     .await;
-                control_failure = Error::transport(cause, None).kind;
+                let cause = Error::transport(cause, None).kind;
+                if cause == ErrorKind::Authentication
+                    || control_failure == ErrorKind::TransportUncertain
+                {
+                    control_failure = cause;
+                }
             }
             if control_failure != ErrorKind::Cancelled {
                 owned_closed.record(control_failure);
