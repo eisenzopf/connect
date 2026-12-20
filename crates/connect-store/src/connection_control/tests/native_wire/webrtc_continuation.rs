@@ -1394,3 +1394,46 @@ fn restart_settles_a_begun_stream_as_unknown() {
 fn restart_interrupts_a_stream_that_was_never_begun() {
     restart_settles_a_stream(false);
 }
+
+/// A settlement whose BEGIN lost to a Session journal turn is contention: it
+/// parks on that turn and then records the original retirement.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_settlement_refused_by_a_journal_turn_waits_for_that_turn() {
+    let (f, _, request) = fixture();
+    let (origin, attempt) = begun(&f, &request, None);
+    drop(origin);
+    let absent = Absent(
+        attempt.runtime_connection_id().to_owned(),
+        attempt.generation(),
+    );
+    let settle = |wake: &mut crate::NativeRecoveryWait| {
+        f.store.settle_native_offer_cleanup_recovering(
+            &attempt,
+            &absent,
+            &AuthorityWait::new(Duration::from_secs(1)),
+            wake,
+        )
+    };
+    let (entered, running) = std::sync::mpsc::channel();
+    let (release, hold) = std::sync::mpsc::channel();
+    let job = f
+        .signal_writer
+        .as_ref()
+        .unwrap()
+        .try_write(move |_| {
+            entered.send(()).unwrap();
+            hold.recv_timeout(Duration::from_secs(30)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    running.recv_timeout(Duration::from_secs(10)).unwrap();
+    let mut wake = crate::NativeRecoveryWait::default();
+    assert_eq!(settle(&mut wake).unwrap_err().code, "authority-busy");
+    assert!(wake.blocked(), "the journal turn must leave its release");
+    release.send(()).unwrap();
+    assert!(job.wait().await.is_ok());
+    tokio::time::timeout(Duration::from_secs(10), wake.released())
+        .await
+        .unwrap();
+    settle(&mut wake).unwrap();
+}
