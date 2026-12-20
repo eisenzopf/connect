@@ -270,8 +270,15 @@ impl State {
         if issuer.tenant_id != f.tenant || issuer.keys != Some((f.tenant_key, f.actor)) {
             return Err(Error::storage());
         }
-        // Conversations are restored after this ledger. The seal binds the
-        // conversation to the key its admission read.
+        if let Some(room) = &f.room {
+            let at = (f.tenant_key, room.key);
+            if !private.original_room(c, entry.seq, &room.conversation, &f.tenant, at)? {
+                return crate::ephemeral_journal::recovering(
+                    "finished-command-room",
+                    Err(Error::storage()),
+                );
+            }
+        }
         self.admits(&f)?;
         self.finish(f);
         Ok(())
