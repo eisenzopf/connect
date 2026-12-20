@@ -277,6 +277,41 @@ async fn owned_reader_credential_or_server_key_expiry_retires_an_idle_peer() {
     }
 }
 
+// The reader can see a close just before its own expiry timer fires. A
+// control failure observed after the authority's instant is then the expiry,
+// whichever of the credential or the server key ended it; before that instant
+// the failure stays what it was.
+#[tokio::test]
+async fn a_failure_seen_after_the_authority_instant_reports_its_expiry() {
+    for key in [false, true] {
+        let (mut client, server, ready) = controlled(Fault::Owned(Traffic::Idle)).await;
+        client.own_signaling().unwrap();
+        client.keepalive().await.unwrap();
+        ready.notified().await;
+        assert!(matches!(
+            client
+                .with_owned_signaling_cause(ClientError::Transport)
+                .await,
+            ClientError::Transport
+        ));
+        // The reader's own timer still runs for the original instant.
+        let ended = chrono::Utc::now() - chrono::Duration::seconds(1);
+        if key {
+            client.server_key_expires_at = ended;
+        } else {
+            client.authenticated_until = ended;
+        }
+        assert!(!client.closed.load(Ordering::Acquire));
+        assert!(matches!(
+            client
+                .with_owned_signaling_cause(ClientError::Transport)
+                .await,
+            ClientError::Authentication
+        ));
+        close(client, server).await;
+    }
+}
+
 #[tokio::test]
 async fn owned_reader_validated_refresh_replaces_original_expiry_without_replacing_reader() {
     let (mut client, server, _) = controlled(Fault::Refresh(RefreshReply::Valid)).await;
