@@ -1,5 +1,6 @@
 //! Controlled Store writer boundaries; no physical signaling IO is claimed.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::native_dtmf::{SourceObservation, SubmissionDisposition as D};
 use connect_protocol::transitions::{OperationAction, OperationState};
 use std::{collections::BTreeSet, sync::Arc};
@@ -22,43 +23,7 @@ pub(super) fn target(
         f.keys[actor] = f.store.issue(&owner, scope, crate::now() + 600).unwrap().id;
     }
     let request = f.native_request_for(actor, 600, &format!("dtmf-target-{actor}"));
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    // Preparation owns an actual Read. Release it before independent
-    // controlled readiness setup; retained origins/writer tokens are metadata.
-    drop(proof);
-    {
-        let setup_writer = f.controlled_conversation_writer(actor);
-        let c = f.store.connection_with_authority(&setup_writer).unwrap();
-        c.execute(
-            "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-            [lease.effect_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-            [lease.record_id()],
-        )
-        .unwrap();
-        c.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![origin.connection_id(),f.store.runtime_epoch(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-        c.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),origin.connection_id(),f.store.runtime_epoch(),origin.generation()]).unwrap();
-    }
-    origin
+    f.observed_offer(actor, &request).1
 }
 fn fixture(receive: bool, count: usize) -> Signals {
     let (mut f, mut request, _, source) =
@@ -293,7 +258,7 @@ fn dtmf_captured_fact_survives_revocation_and_retirement_without_reviving_io() {
         "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
         [s.targets[0].connection_id()],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert!(s.f.store.try_native_dtmf_read(&b.targets()[0]).is_err());
     s.f.store
@@ -567,7 +532,7 @@ fn dtmf_queued_target_cannot_borrow_removed_signal_scope_key_device_endpoint_or_
             "device"=>c.execute("UPDATE devices SET revoked=1 WHERE id='device-1'",[]),
             "endpoint"=>c.execute("UPDATE endpoints SET verification_state='revoked' WHERE id=?1",[&s.f.endpoints[1]]),
             "member"=>c.execute("UPDATE participants SET active=0 WHERE participant_id=?1",[&s.f.pids[1]]),
-            _=>{c.execute("UPDATE participants SET active=0 WHERE participant_id=?1",[&s.f.pids[1]]).unwrap();c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&s.f.pids[1]])},
+            _=>{c.execute("UPDATE participants SET active=0 WHERE participant_id=?1",[&s.f.pids[1]]).changed();c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&s.f.pids[1]])},
         }.unwrap();
         drop(c);
         assert!(
@@ -701,7 +666,7 @@ fn dtmf_signal_only_source_and_receiver_keep_pair_ceilings_without_media_grants(
             json!([source_id, target_id]).to_string()
         ],
     )
-    .unwrap();
+    .changed();
     for key in &s.f.keys[1..=2] {
         c.execute(
             "UPDATE credentials SET operations=?2,recipients=?3 WHERE id=?1",
@@ -711,7 +676,7 @@ fn dtmf_signal_only_source_and_receiver_keep_pair_ceilings_without_media_grants(
                 json!([source_id]).to_string()
             ],
         )
-        .unwrap();
+        .changed();
     }
     drop(c);
     assert!(s.f.store.try_native_media_read(&s.source, None).is_err());
@@ -747,7 +712,7 @@ fn dtmf_signal_only_source_and_receiver_keep_pair_ceilings_without_media_grants(
         "UPDATE credentials SET operations='[\"connect:control\"]' WHERE id=?1",
         [&s.f.keys[1]],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert!(s.f.store.try_native_dtmf_read(&b.targets()[0]).is_err());
 }

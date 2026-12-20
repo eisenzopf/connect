@@ -1,5 +1,6 @@
 //! Controlled ledger custody and source authorization, not physical readiness.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{OperationAction, OperationState};
 #[test]
 fn native_reconciliation_successor_keeps_unknown_custody_and_refuses_old_origins_and_receipts() {
@@ -540,7 +541,7 @@ fn native_reconciliation_fresh_source_keeps_subscription_permission_separate_and
         "UPDATE credentials SET operations=?2 WHERE id=?1",
         params![f.keys[0], serde_json::to_string(&operations).unwrap()],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert!(f.store.try_native_media_read(&origin, None).is_ok());
     assert_eq!(
@@ -556,7 +557,7 @@ fn native_reconciliation_fresh_source_keeps_subscription_permission_separate_and
         "UPDATE credentials SET operations=?2 WHERE id=?1",
         params![f.keys[0], original],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert!(f.store.try_native_reconciliation_read(&origin).is_ok());
     let c = f.change_fixture();
@@ -564,7 +565,7 @@ fn native_reconciliation_fresh_source_keeps_subscription_permission_separate_and
         "UPDATE connections SET generation=generation+1,state='retiring' WHERE id=?1",
         [origin.connection_id()],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert_eq!(
         f.store

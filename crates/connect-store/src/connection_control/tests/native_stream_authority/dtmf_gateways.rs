@@ -1,5 +1,6 @@
 //! Controlled Store custody, not a claim of SIP/native physical delivery.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{NativeDtmfBatch, NativeDtmfGatewayRecipient, NativeDtmfRecipient};
 use connect_protocol::{
     native_dtmf::{SourceObservation, SubmissionDisposition as D},
@@ -391,7 +392,7 @@ fn native_gateway_dtmf_captured_outcome_survives_revocation_without_new_signal_a
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.f.keys[1]],
         )
-        .unwrap();
+        .changed();
     assert!(s
         .f
         .store
@@ -418,7 +419,8 @@ fn native_gateway_dtmf_restart_recovers_reserved_uncertainty_and_never_replays_a
         let key = s.f.keys[0].clone();
         drop(s.f.signal_writer);
         drop(s.f.store);
-        let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
+        let successor =
+            Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         successor.recover_native_streams(256).unwrap();
         assert_eq!(successor.recover_native_dtmf(1).unwrap(), 1);
         assert_eq!(successor.recover_native_dtmf(1).unwrap(), 0);
@@ -463,17 +465,17 @@ fn native_gateway_dtmf_selected_pair_does_not_require_unrelated_session_recipien
         "UPDATE credentials SET recipients=?2 WHERE id=?1",
         params![s.f.keys[0], json!([source, phone]).to_string()],
     )
-    .unwrap();
+    .changed();
     c.execute(
         "UPDATE credentials SET recipients=?2 WHERE id=?1",
         params![s.f.keys[1], json!([source]).to_string()],
     )
-    .unwrap();
+    .changed();
     c.execute(
         "UPDATE credentials SET recipients=?2 WHERE id=?1",
         params![s.f.admin, json!([source, phone]).to_string()],
     )
-    .unwrap();
+    .changed();
     drop(c);
     let b = freeze(&s);
     assert_eq!(b.gateway_targets().len(), 1);

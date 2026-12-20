@@ -28,7 +28,7 @@ fn readiness(f: &Fixture) -> serde_json::Value {
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get(0),
         )
@@ -101,20 +101,11 @@ fn native_quality_interval_is_part_of_immutable_intent_and_the_captured_receipt(
 fn native_quality_captured_completion_recovers_storage_and_never_revives_retired_media() {
     let (f, request) = fixture();
     let receipt = begin(&f, &request).quality_configured(400).unwrap();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER controlled_quality_record_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='native-quality' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled quality recording failure'); END;").unwrap();
+    f.fail_native_facts();
     assert!(f.store.complete_native_stream(&receipt).is_err());
     assert!(readiness(&f).get("quality_interval_ms").is_none());
-    let c = f.change_fixture();
-    // Trusted retirement fixture facts, not a claim of actual media teardown.
-    c.execute(
-        "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id='connection-native'",
-        [],
-    )
-    .unwrap();
-    c.execute("UPDATE connections SET state='retired',generation=generation+1,readiness_json=NULL WHERE id='connection-native'", []).unwrap();
-    c.execute_batch("DROP TRIGGER controlled_quality_record_failure")
-        .unwrap();
-    drop(c);
+    f.restore_native_facts();
+    f.retire_connection("connection-native");
     let done = f.store.complete_native_stream(&receipt).unwrap();
     assert_eq!(done.state, OperationState::Completed);
     assert_eq!(done.result.unwrap()["quality_interval_ms"], 400);
@@ -123,7 +114,7 @@ fn native_quality_captured_completion_recovers_storage_and_never_revives_retired
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get(0),
         )

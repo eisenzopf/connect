@@ -1,5 +1,6 @@
 //! Controlled Store/Core-result witnesses, never actual native rotation evidence.
 use super::*;
+use crate::changed_rows::Changed as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 fn setup() -> (
@@ -35,16 +36,8 @@ fn bind_successor(f: &Fixture, request: &mut PeerAuthorityRequest) -> String {
             &request.algorithm,
         )
         .unwrap();
-    let revision: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT revision FROM peer_signing_keys WHERE key_id=?1",
-            [&request.key_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    // This binding is the enrolled key's first change.
+    let revision = 0;
     use base64::Engine;
     f.store
         .execute_provisioning(
@@ -671,7 +664,7 @@ fn credential_refresh_signal_only_epoch_does_not_need_or_restore_media_permissio
             "UPDATE credentials SET operations='[\"connect:control\",\"dtmf.send\"]' WHERE id=?1",
             [credential],
         )
-        .unwrap();
+        .changed();
     }
     drop(c);
     assert!(f.store.try_native_media_read(&origin, None).is_err());
