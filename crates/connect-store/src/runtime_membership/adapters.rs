@@ -81,6 +81,24 @@ pub(crate) fn require(c: &Connection, sid: &str, pid: &str, epoch: u64) -> Resul
     present(c, sid, pid, epoch)?.ok_or_else(Error::forbidden)
 }
 
+/// The member's appearance with the live grant of the role it shows.
+pub(crate) fn granted(
+    c: &Connection,
+    sid: &str,
+    pid: &str,
+    epoch: u64,
+) -> Result<(AdapterMember, RoleGrant)> {
+    inspect(c, sid, |s| {
+        let member = s.original.get(pid).filter(|m| m.epoch == epoch);
+        Ok(member.and_then(|m| {
+            let shown = appearance(pid, m)?;
+            let grant = m.grant(s, &shown.role);
+            Some((shown, grant))
+        }))
+    })?
+    .ok_or_else(Error::forbidden)
+}
+
 pub(crate) fn roster(c: &Connection, sid: &str) -> Result<Vec<AdapterMember>> {
     let mut rows = inspect(c, sid, |s| {
         Ok(s.original

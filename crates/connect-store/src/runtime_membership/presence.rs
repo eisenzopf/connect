@@ -17,9 +17,66 @@ pub(crate) struct Presence {
     suspended: AtomicBool,
     settling: std::sync::Mutex<Option<Generation>>,
     roles: ArcSwap<Roles>,
+    /// The role a movement is about to give, and the grant it will carry.
+    next: std::sync::Mutex<Option<(String, Generation)>>,
+}
+
+/// One physical presence in exactly one role. Media granted under it ends
+/// with that role, whichever kind of offer opened the connection.
+#[derive(Clone)]
+pub(crate) struct RoleGrant {
+    presence: Arc<Presence>,
+    role: Generation,
+}
+
+impl RoleGrant {
+    pub(crate) fn current(&self) -> bool {
+        self.role.current() && self.presence.active()
+    }
+    pub(crate) fn terminal(&self) -> bool {
+        !self.role.current() || !self.presence.life.current()
+    }
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.presence, &other.presence) && self.role.same(&other.role)
+    }
+
+    /// The grant this presence holds once it has `role`. A cut seals its
+    /// routes before the Session owner publishes the role it gives. If any
+    /// other role is published first, this grant ends with it.
+    pub(crate) fn given(&self, role: &str) -> Self {
+        let mut overtaken = Withdrawals::default();
+        let mut next = self.presence.next.lock().unwrap_or_else(|e| e.into_inner());
+        let roles = self.presence.roles.load();
+        let generation = if roles.presence == role {
+            roles.grant.clone()
+        } else {
+            match next.as_ref().filter(|(expected, _)| expected == role) {
+                Some((_, grant)) => grant.clone(),
+                None => {
+                    let grant = Generation::default();
+                    if let Some((_, old)) = next.replace((role.into(), grant.clone())) {
+                        overtaken.invalidate(&old);
+                    }
+                    grant
+                }
+            }
+        };
+        drop(next);
+        Self {
+            presence: self.presence.clone(),
+            role: generation,
+        }
+    }
 }
 
 impl Member {
+    /// The caller holds the directory, so the role cannot change meanwhile.
+    pub(super) fn grant(&self, session: &Session, role: &str) -> RoleGrant {
+        let presence = self.presence(session, role);
+        let role = presence.role_generation();
+        RoleGrant { presence, role }
+    }
+
     pub(super) fn presence(&self, session: &Session, role: &str) -> Arc<Presence> {
         self.presence
             .get_or_init(|| {
@@ -33,6 +90,7 @@ impl Member {
                         presence: role.into(),
                         grant: Generation::default(),
                     }),
+                    next: std::sync::Mutex::default(),
                 })
             })
             .clone()
@@ -80,7 +138,10 @@ impl Presence {
         }
     }
 
-    pub(crate) fn project(&self, view: &mut crate::PeerConnectionProjection) -> Result<Generation> {
+    pub(crate) fn project(
+        self: &Arc<Self>,
+        view: &mut crate::PeerConnectionProjection,
+    ) -> Result<RoleGrant> {
         if !self.life.current() {
             return Err(Error::forbidden());
         }
@@ -95,7 +156,10 @@ impl Presence {
         if !self.active() || !roles.grant.current() {
             return Err(Error::new("authority-busy", "Session role is changing"));
         }
-        Ok(roles.grant.clone())
+        Ok(RoleGrant {
+            presence: self.clone(),
+            role: roles.grant.clone(),
+        })
     }
 }
 
@@ -181,12 +245,21 @@ impl Session {
                 shared.settle(withdrawals);
                 continue;
             }
+            let mut next = shared.next.lock().unwrap_or_else(|e| e.into_inner());
             let old = shared.roles.load();
             let grant = if role == &old.presence && member.role == old.room {
                 old.grant.clone()
             } else {
                 withdrawals.invalidate(&old.grant);
-                Generation::default()
+                match next.take() {
+                    Some((given, grant)) if given == *role => grant,
+                    overtaken => {
+                        if let Some((_, grant)) = overtaken {
+                            withdrawals.invalidate(&grant);
+                        }
+                        Generation::default()
+                    }
+                }
             };
             shared.roles.store(Arc::new(Roles {
                 session: new.view.clone(),
@@ -194,6 +267,7 @@ impl Session {
                 presence: role.clone(),
                 grant,
             }));
+            drop(next);
             shared.settle(withdrawals);
         }
     }

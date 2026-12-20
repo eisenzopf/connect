@@ -11,6 +11,14 @@ pub(in crate::connection_control::tests::native_stream_authority) fn native_pair
     (Arc::try_unwrap(room.f).ok().unwrap(), request, leases)
 }
 
+/// The same pair with its room's command handler still installed.
+pub(in crate::connection_control::tests::native_stream_authority) fn commanded_pair(
+) -> (Arc<Fixture>, [SessionOfferLease; 2]) {
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    let (_, leases) = registered(&room);
+    (room.f, leases)
+}
+
 fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
     let f = &room.f;
     let mut request = room.request.clone();

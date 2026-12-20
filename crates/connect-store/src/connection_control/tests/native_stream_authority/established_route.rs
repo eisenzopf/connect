@@ -587,3 +587,79 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
     );
     assert!(unary.admit().is_ok());
 }
+
+/// Both offers belong to the Session owner, as every mounted public offer
+/// does, so each route carries the live role its media was granted under.
+#[test]
+fn a_demoted_session_publisher_loses_its_installed_routes() {
+    use connect_protocol::session_control::{Action, Request};
+    let (f, leases) = signal_fixture::commanded_pair();
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let origins = [leases[0].origin(), leases[1].origin()];
+    let audio =
+        std::collections::BTreeSet::from([
+            crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+        ]);
+    let publish = crate::EstablishedRtpFootprint {
+        target: audio,
+        source: None,
+    };
+    let install = |of: usize| {
+        f.store
+            .try_install_native_selected_rtp(origins[of], None, &publish, |_| Ok(()))
+            .unwrap()
+    };
+    let (demoted, other) = (install(1), install(0));
+    assert!(demoted.admit().is_ok() && demoted.packet_epoch().current());
+    assert!(other.admit().is_ok() && other.packet_epoch().current());
+    let queued = demoted.packet_epoch();
+    let set = |id: &str, role: &str| {
+        let revision = f
+            .store
+            .session_view(&f.keys[0], &f.cid, "session")
+            .unwrap()
+            .topology_revision;
+        f.store
+            .run_routed_session_command(
+                &f.keys[0],
+                Request {
+                    operation_id: id.into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: "session".into(),
+                    by_participant: None,
+                    expected_revision: Some(revision),
+                    action: Action::Role {
+                        participant_id: origins[1].participant_id().into(),
+                        role: role.into(),
+                    },
+                },
+            )
+            .unwrap();
+    };
+    set("demote", "observer");
+    assert!(
+        !queued.current(),
+        "queued media outlived the publisher role"
+    );
+    assert!(demoted.admit().is_err());
+    assert!(
+        other.admit().is_ok(),
+        "an unchanged publisher lost its route"
+    );
+    assert!(install(1).admit().is_err(), "an observer may not publish");
+    set("restore", "participant");
+    assert!(!queued.current(), "a restored role revived queued media");
+    assert!(demoted.admit().is_err());
+    assert!(install(1).admit().is_ok());
+    // The role changes after this installation read the old one.
+    let late = f
+        .store
+        .try_install_native_selected_rtp(origins[1], None, &publish, |_| {
+            set("demote-during-installation", "observer");
+            Ok(())
+        });
+    assert!(
+        late.map_or(true, |route| route.admit().is_err()),
+        "an installation outlived the role it read"
+    );
+}

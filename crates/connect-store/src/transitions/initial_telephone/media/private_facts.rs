@@ -30,6 +30,7 @@ impl Store {
         }
         Ok(PhoneFacts {
             role: p.role,
+            grant: p.grant,
             member: p.member,
             may_receive: p.endpoint_actor.permits("stream.subscribe"),
             expires_at: expiry,
@@ -267,7 +268,7 @@ fn projection(
 ) -> Result<InitialTelephoneProjection> {
     let original = origin.signal.origin();
     let s = origin.source();
-    let appearance = crate::runtime_membership::adapters::require(
+    let (appearance, grant) = crate::runtime_membership::adapters::granted(
         c,
         &s.session_id,
         &s.target.participant_id,
@@ -289,6 +290,7 @@ fn projection(
         member: s.target.clone(),
         session: crate::session_control::view(c, &s.conversation_id, &s.session_id)?,
         role,
+        grant,
         accepted: json!({"audio":[origin.codec]}),
         conversation_revision: revision,
         expires,

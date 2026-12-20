@@ -17,6 +17,7 @@ impl EstablishedSipPeer {
         self.view.runtime_connection_id == current.view.runtime_connection_id
             && self.view.connection.generation == current.view.connection.generation
             && self.view.presence_role == current.view.presence_role
+            && self.view.session_lifetime == current.view.session_lifetime
             && self.view.session.actor == current.view.session.actor
             && self.view.endpoint_address == current.view.endpoint_address
             && self.view.endpoint_transport == current.view.endpoint_transport

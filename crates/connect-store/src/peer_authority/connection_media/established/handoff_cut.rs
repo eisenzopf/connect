@@ -210,6 +210,7 @@ impl HandoffSeal {
         // The exact typed cut, not a fresh generic admission, replaces this
         // operation's preparation/private audience with its selected public one.
         if let Some(role) = &life.role {
+            view.session_lifetime = view.session_lifetime.given(role);
             view.presence_role.clone_from(role);
         }
         scopes.extend(life.scopes.iter().cloned());

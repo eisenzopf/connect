@@ -94,6 +94,7 @@ impl OwnerSealFacts {
         } else if selected["retained"].as_str() != Some(runtime) {
             return Err(Error::forbidden());
         }
+        view.session_lifetime = view.session_lifetime.given(&view.presence_role);
         Ok(view)
     }
 

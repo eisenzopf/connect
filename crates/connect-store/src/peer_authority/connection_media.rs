@@ -771,6 +771,7 @@ fn resolve_facts(
             ReadPurpose::Signal | ReadPurpose::Presence => returns::signal_facts(store, c, origin)?,
         };
         if let Some(role) = life.role {
+            view.session_lifetime = view.session_lifetime.given(&role);
             view.presence_role = role;
         }
         scopes.extend(life.scopes);

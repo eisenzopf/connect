@@ -353,7 +353,7 @@ pub(crate) fn current_projection(
     )?;
         row.ok_or_else(Error::forbidden)?
     };
-    let appearance = crate::runtime_membership::adapters::require(
+    let (appearance, grant) = crate::runtime_membership::adapters::granted(
         c,
         &intent.session_id,
         &member.participant_id,
@@ -391,7 +391,7 @@ pub(crate) fn current_projection(
         endpoint_capabilities.retain(|v| v == "audio");
     }
     Ok(PeerConnectionProjection {
-        session_lifetime: Default::default(),
+        session_lifetime: super::connection_media::SessionLifetime::role(grant),
         private_consultation: private.map(|p| p.record),
         handoff_preparation,
         publication_suspended,

@@ -22,7 +22,7 @@ mod movement;
 mod native_finish;
 mod registration;
 mod topology;
-pub(super) use registration::{native_pair, CodecPair};
+pub(super) use registration::{commanded_pair, native_pair, CodecPair};
 
 pub(super) struct Setup {
     pub f: Arc<Fixture>,
@@ -615,7 +615,7 @@ impl Owner {
                     .map_err(|_| Error::forbidden())?;
                 None
             }
-            Action::Leave { participant_id } if self.phone.is_none() => {
+            Action::Leave { participant_id } => {
                 let target = ParticipantId::new(participant_id).map_err(|_| Error::forbidden())?;
                 let answer = self
                     .roster
@@ -628,12 +628,15 @@ impl Owner {
                     )
                     .map_err(|_| Error::forbidden())?;
                 unobserved(&answer)?;
+                // Nothing else observes the departed member's phone here.
+                self.phone
+                    .take_if(|flow| flow.connection.participant_id == *participant_id);
                 None
             }
             Action::Role {
                 participant_id,
                 role,
-            } if self.phone.is_none() => {
+            } => {
                 let target = ParticipantId::new(participant_id).map_err(|_| Error::forbidden())?;
                 let answer = self
                     .roster
