@@ -29,13 +29,14 @@ pub(super) fn is_opening(body: &[u8]) -> bool {
     body.starts_with(b"{\"opening\":")
 }
 impl Opening {
-    fn seal(&self, w: &Durable) -> Result<[u8; 32]> {
+    fn canonical(&self) -> Result<Vec<u8>> {
         let mut canonical = serde_json::to_value(("room-opening/v1", self)).map_err(storage)?;
         canonical.sort_all_objects();
-        Ok(w.ids().close_witness(
-            &w.installation_id(),
-            &serde_json::to_vec(&canonical).map_err(storage)?,
-        ))
+        serde_json::to_vec(&canonical).map_err(storage)
+    }
+    fn seal(&self, w: &Durable) -> Result<[u8; 32]> {
+        Ok(w.ids()
+            .close_witness(&w.installation_id(), &self.canonical()?))
     }
     fn fact(&self, body: Vec<u8>) -> Result<Fact> {
         let v = &self.conversation;
@@ -214,6 +215,59 @@ pub(super) fn decode(e: &Entry) -> Result<Signed> {
         return Err(Error::storage());
     }
     Ok(env)
+}
+fn verified(
+    e: &Entry,
+    verifier: &connect_durable::InstallationVerifier,
+) -> Result<Option<Opening>> {
+    if !is_opening(&e.fact.body) {
+        return Ok(None);
+    }
+    let env = decode(e)?;
+    if !verifier.verify(&env.opening.canonical()?, &env.seal) {
+        return Err(Error::storage());
+    }
+    Ok(Some(env.opening))
+}
+/// Start-up close-outs run before the room directory is installed. Name the
+/// room from its signed opening when it has no parent row.
+pub(crate) fn id_at(c: &Connection, address: i64) -> Result<Option<String>> {
+    let journal: bool = c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='durable_journal_facts')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(storage)?;
+    if !journal {
+        return Ok(None);
+    }
+    let Some(entry) =
+        connect_durable::session_journal::room_opening_at(c, address).map_err(storage)?
+    else {
+        return Ok(None);
+    };
+    let verifier = connect_durable::installation_verifier(c).map_err(storage)?;
+    Ok(verified(&entry, &verifier)?.map(|opening| opening.conversation.id))
+}
+/// Read-only replay runs before the room directory is installed. Verify the
+/// signed opening and its issuer without publishing a room.
+pub(crate) fn inspect(
+    e: &Entry,
+    verifier: &connect_durable::InstallationVerifier,
+    identities: &crate::identity::directory::Directory,
+    id: &str,
+    tenant: &str,
+) -> Result<bool> {
+    let Some(v) = verified(e, verifier)? else {
+        return Ok(false);
+    };
+    let issuer = identities.get(&v.issuer).map_err(storage)?;
+    if issuer.keys != Some((v.tenant, v.principal)) || issuer.tenant_id != v.conversation.tenant_id
+    {
+        return Err(Error::storage());
+    }
+    Ok(v.conversation.id == id && v.conversation.tenant_id == tenant)
 }
 pub(super) fn fold(
     _c: &Connection,

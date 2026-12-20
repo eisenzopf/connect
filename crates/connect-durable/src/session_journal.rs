@@ -1558,6 +1558,41 @@ pub fn native_attempts(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
     )
 }
 
+/// The first membership fact at one conversation address, whichever tenant
+/// owns it. Start-up close-outs know only the address in their durable row.
+/// A journaled tenant may have no parent row, so seek each one in the index.
+pub fn room_opening_at(sql: &Connection, conversation_k: i64) -> Result<Option<Entry>> {
+    Ok(page_in(
+        sql,
+        "WHERE f.tenant_k IN (WITH RECURSIVE owner(k) AS (
+            SELECT min(tenant_k) FROM durable_journal_facts
+            UNION ALL SELECT (SELECT min(tenant_k) FROM durable_journal_facts WHERE tenant_k>owner.k)
+            FROM owner WHERE owner.k IS NOT NULL) SELECT k FROM owner WHERE k IS NOT NULL)
+        AND f.conversation_k=?1 AND f.subject_kind=?2 ORDER BY f.seq LIMIT 1",
+        [conversation_k, SUBJECT_MEMBERSHIP],
+        None,
+    )?
+    .pop())
+}
+
+/// The first membership fact of one room before a journal cut. A room opened
+/// by the mounted writer has its signed opening here and no parent row.
+pub fn room_opening(
+    sql: &Connection,
+    tenant_k: i64,
+    conversation_k: i64,
+    before: i64,
+) -> Result<Option<Entry>> {
+    Ok(page_in(
+        sql,
+        "WHERE f.tenant_k=?1 AND f.conversation_k=?2 AND f.seq<?3 AND f.subject_kind=?4
+        ORDER BY f.seq LIMIT 1",
+        [tenant_k, conversation_k, before, SUBJECT_MEMBERSHIP],
+        None,
+    )?
+    .pop())
+}
+
 /// A role transfer is one sealed topology change followed by issuer
 /// progress and its two addressed default role notices.
 pub fn membership_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {

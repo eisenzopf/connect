@@ -173,3 +173,58 @@ fn mounted_room_cursor_preserves_high_water_and_checks_current_scope() {
     query.filter.state = ConversationState::Closed;
     assert!(store.list_conversations(&key, query).is_err());
 }
+
+/// A successor replays signed work before it installs the room directory. A
+/// room opened through the journal has no parent row to read at that point.
+#[test]
+fn cold_replay_finds_a_journal_room_only_after_its_signed_opening() {
+    use crate::identity::History;
+    let (_dir, store, writer, key) = setup();
+    let cid = create(&store, &key, "cold-room");
+    let found = room(&store.connection().unwrap(), &cid).unwrap();
+    let (tenant, address) = (found.tenant.clone(), found.key);
+    let db = store.path().to_owned();
+    drop(store);
+    drop(writer);
+    let c = Connection::open(&db).unwrap();
+    assert!(!c
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.conversations WHERE id=?1)",
+            [&cid],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+    let (seq, owner): (i64, i64) = c
+        .query_row(
+            "SELECT seq,tenant_k FROM durable_journal_facts WHERE subject_kind=26 AND conversation_k=?1",
+            [address],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let named = |key| crate::runtime_journal::conversation_id_in(&c, key);
+    assert_eq!(named(address).unwrap().as_deref(), Some(cid.as_str()));
+    assert_eq!(named(address + 1).unwrap(), None);
+    let mut history = History::default();
+    let at = (owner, address);
+    assert!(!history.matches_room(&c, seq, &cid, &tenant, at).unwrap());
+    let mut matches =
+        |id: &str, tenant: &str, at| history.matches_room(&c, seq + 1, id, tenant, at).unwrap();
+    assert!(matches(&cid, &tenant, at));
+    assert!(!matches("conv_other", &tenant, at));
+    assert!(!matches(&cid, "other-tenant", at));
+    assert!(!matches(&cid, &tenant, (owner, address + 1)));
+    assert!(!matches(&cid, &tenant, (owner + 1, address)));
+    assert_eq!(
+        c.execute(
+            "UPDATE durable_journal_facts SET body=CAST(json_set(CAST(body AS TEXT),
+             '$.opening.conversation.id','conv_other') AS BLOB) WHERE seq=?1",
+            [seq],
+        )
+        .unwrap(),
+        1
+    );
+    assert!(History::default()
+        .matches_room(&c, seq + 1, "conv_other", &tenant, at)
+        .is_err());
+    assert!(named(address).is_err());
+}
