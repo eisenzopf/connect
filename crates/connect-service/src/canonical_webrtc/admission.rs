@@ -151,7 +151,7 @@ impl Runtime {
         tokio::select! { biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
             _=operation_stop.cancelled()=>return Err(Error::forbidden()),
-            _=pending::withdrawn(&entry.origin)=>return Err(Error::forbidden()),
+            _=pending::revoked(&self.media, &entry)=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=attempt.closed()=>return Err(Error::new("closed","Original RTC owner retired during resource preparation")),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","RTC resource deadline")),
