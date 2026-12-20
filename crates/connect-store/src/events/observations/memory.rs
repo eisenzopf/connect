@@ -40,29 +40,14 @@ impl Memory {
         }
     }
     pub(super) fn contains_question(&self, c: &Connection, question: &str) -> Result<bool> {
-        let delivery = self.identity().1;
-        // An installed owner keeps the provider lifecycle in its journal.
-        let rows = if let Some(row) = crate::assistant_lifecycle::get(c, delivery)? {
-            let mut rows = vec![row.seed.selection.clone()];
-            rows.extend(
-                crate::assistant_lifecycle::updates(c, delivery)?
-                    .iter()
-                    .filter(|u| u.delivered)
-                    .map(|u| u.seed.selection.clone()),
-            );
-            rows
-        } else {
-            let mut statement=c.prepare("SELECT selection_json FROM context_deliveries WHERE id=?1 UNION ALL SELECT d.selection_json FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 AND u.delivered_at IS NOT NULL AND d.state='delivered'").map_err(|_|Error::storage())?;
-            let rows = statement
-                .query_map([delivery], |r| r.get::<_, String>(0))
-                .map_err(|_| Error::storage())?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(|_| Error::storage())?;
-            rows
-        };
+        let mut statement=c.prepare("SELECT selection_json FROM context_deliveries WHERE id=?1 UNION ALL SELECT d.selection_json FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?1 AND u.delivered_at IS NOT NULL AND d.state='delivered'").map_err(|_|Error::storage())?;
+        let rows = statement
+            .query_map([self.identity().1], |r| r.get::<_, String>(0))
+            .map_err(|_| Error::storage())?;
         for encoded in rows {
             let view: connect_protocol::ContextView =
-                serde_json::from_str(&encoded).map_err(|_| Error::storage())?;
+                serde_json::from_str(&encoded.map_err(|_| Error::storage())?)
+                    .map_err(|_| Error::storage())?;
             if view
                 .items
                 .iter()

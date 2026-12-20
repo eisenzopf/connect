@@ -341,17 +341,27 @@ fn original_memory_interval_publishes_without_reentering_behind_a_waiting_writer
         "new message append must not invalidate or queue behind original memory"
     );
     assert!(read.current());
-    // Each original is a signed fact. No row exists for SQL to change.
-    assert!(f.count("messages") > 0);
     {
         let c = f.store.connection().unwrap();
-        for sql in [
-            "UPDATE messages SET body='changed captured body' WHERE conversation_id=?1",
-            "DELETE FROM message_audiences WHERE message_id IN
-                (SELECT id FROM messages WHERE conversation_id=?1)",
-        ] {
-            assert_eq!(c.execute(sql, [&f.cid]).unwrap(), 0, "{sql}");
-        }
+        let original: String = c
+            .query_row(
+                "SELECT id FROM messages WHERE conversation_id=?1 ORDER BY sequence LIMIT 1",
+                [&f.cid],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(c
+            .execute(
+                "UPDATE messages SET body='changed captured body' WHERE id=?1",
+                [&original]
+            )
+            .is_err());
+        assert!(c
+            .execute(
+                "DELETE FROM message_audiences WHERE message_id=?1",
+                [&original]
+            )
+            .is_err());
     }
     let write = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
     std::thread::scope(|threads| {

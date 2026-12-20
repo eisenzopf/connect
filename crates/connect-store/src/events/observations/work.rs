@@ -21,8 +21,6 @@ pub(super) fn current(store: &Store, c: &Connection, route: &Route) -> Result<bo
         Err(e) => Err(e),
     }
 }
-/// The caller proved this exact delivery through its memory custody in the same
-/// transaction. An owner's delivery is in the journal and has no row to name.
 pub(super) fn contract(store: &Store, c: &Connection, route: &Route) -> Result<()> {
     let Some(memory) = &route.memory else {
         // A native provider context ID is reserved even after its transient
