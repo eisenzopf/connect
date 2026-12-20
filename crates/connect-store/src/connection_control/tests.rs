@@ -18,6 +18,7 @@ mod handoff_reads;
 mod handoff_roles;
 mod handoff_sources;
 mod native_operation_writer;
+mod observation_routes;
 mod private_consultation;
 mod private_provider;
 mod replacement_sources;
@@ -281,6 +282,25 @@ impl Fixture {
         let store =
             Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
                 .unwrap();
+        Self::provisioned_in(
+            (dir, store),
+            capabilities,
+            kinds,
+            signal_transport,
+            medium,
+            offer,
+            accept,
+        )
+    }
+    fn provisioned_in(
+        (dir, store): (tempfile::TempDir, Store),
+        capabilities: Vec<String>,
+        kinds: [IdentityKind; 3],
+        signal_transport: Option<EndpointTransport>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
+    ) -> Self {
         let host = store.create_identity("host").unwrap().id;
         let admin = store
             .issue(&host, Scope::operator(), crate::now() + 3600)

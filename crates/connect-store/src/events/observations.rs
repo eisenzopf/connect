@@ -111,6 +111,15 @@ struct Token {
     sequence: i64,
     expires_at: i64,
 }
+/// An endpoint enrolled by the installed owner has no row in main: its
+/// directory answers. Without an owner the row and its device still do.
+fn endpoint_current(c: &Connection, endpoint: &str, identity: &str) -> Result<bool> {
+    if let Some(owner) = crate::operations::application::installed(c) {
+        let endpoint = owner.resources.endpoint(endpoint)?;
+        return Ok(endpoint.is_some_and(|e| e.verified() && e.device.identity == identity));
+    }
+    c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE e.id=?1 AND e.verification_state='verified')",[endpoint],|r|r.get(0)).map_err(|_|Error::storage())
+}
 fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
     if !memory::current(store, c, route)? || !work::current(store, c, route)? {
         return Ok(false);
@@ -136,18 +145,8 @@ fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
     )? {
         return Ok(false);
     }
-    let Some(actor) = c
-        .query_row(
-            "SELECT id FROM credentials WHERE id=?1 AND revoked=0 AND expires_at>?2",
-            params![route.credential, crate::now()],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|_| Error::storage())?
-    else {
-        return Ok(false);
-    };
-    let actor = match actor_from_connection(c, &actor) {
+    // Refuses a missing, revoked or expired grant wherever it was issued.
+    let actor = match actor_from_connection(c, &route.credential) {
         Ok(a) => a,
         Err(e) if matches!(e.code.as_str(), "unauthorized" | "forbidden") => return Ok(false),
         Err(e) => return Err(e),
@@ -175,7 +174,11 @@ fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
     {
         return Err(Error::forbidden());
     }
-    let valid:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN endpoints e ON e.id=v.endpoint_id AND e.verification_state='verified' JOIN devices d ON d.id=e.device_id AND d.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND v.state IN ('ready','active','held') )",params![route.connection,route.sid,route.pid,route.epoch,route.generation,store.runtime_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let endpoint:Option<(String,String)>=crate::authority_facts::row(c,"SELECT v.endpoint_id,p.identity_id FROM current_native_connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND v.state IN ('ready','active','held')",params![route.connection,route.sid,route.pid,route.epoch,route.generation,store.runtime_epoch()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let valid = match endpoint {
+        Some((endpoint, identity)) => endpoint_current(c, &endpoint, &identity)?,
+        None => false,
+    };
     if !valid || crate::session_media::fenced(c, &route.cid)? {
         return Ok(false);
     }
@@ -356,7 +359,7 @@ impl Store {
         let actor = actor_from_connection(&tx, credential)?;
         actor.require("session.observation.publish")?;
         actor.require("session_get")?;
-        let (cid,sid,pid,epoch,generation,owner):(String,String,String,u64,u64,String)=tx.query_row("SELECT s.conversation_id,v.session_id,v.participant_id,v.membership_epoch,v.generation,v.identity_id FROM connections v JOIN participants s ON s.participant_id=v.participant_id WHERE v.id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let (cid,sid,pid,epoch,generation,owner):(String,String,String,u64,u64,String)=tx.query_row("SELECT s.conversation_id,v.session_id,v.participant_id,v.membership_epoch,v.generation,v.identity_id FROM current_native_connections v JOIN participants s ON s.participant_id=v.participant_id WHERE v.id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
         if owner != actor.identity_id {
             actor.require("session.observation.publish.any")?;
         }
