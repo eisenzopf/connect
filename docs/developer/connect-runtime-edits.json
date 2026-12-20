@@ -183,16 +183,16 @@
     {
       "area": "Node readers",
       "sources": [
-        "sdk/typescript/src/node_events.ts:398",
-        "sdk/typescript/src/node_incoming.ts:163"
+        "sdk/typescript/src/node_events.ts:412",
+        "sdk/typescript/src/node_incoming.ts:177"
       ],
       "edit": "Replace 5 ms retries with one owned helper request, abort notification, reader closure and a genuine request deadline."
     },
     {
       "area": "Python readers",
       "sources": [
-        "sdk/python/connect_sdk/_sdk_readers.py:77",
-        "sdk/python/connect_sdk/_sdk_readers.py:133"
+        "sdk/python/connect_sdk/_sdk_readers.py:94",
+        "sdk/python/connect_sdk/_sdk_readers.py:159"
       ],
       "edit": "Use a thread-safe event to race the owned helper reply with cancellation, close or expiry. Eliminate flag checks and retry sleeps. An abandoned reply never advances the cursor."
     },
@@ -209,17 +209,17 @@
       "sources": [
         "sdk/typescript/src/operation_watch.ts:41",
         "sdk/typescript/src/operation_watch.ts:127",
-        "sdk/typescript/src/browser_sdk.ts:1566",
-        "sdk/typescript/src/browser_sdk.ts:2793"
+        "sdk/typescript/src/browser_sdk.ts:1585",
+        "sdk/typescript/src/browser_sdk.ts:2817"
       ],
       "edit": "Browser status and pre-cut video readiness now use registered notices, decoder events, disconnects and actual deadlines. Verify zero idle probes and bounded cancellation."
     },
     {
       "area": "Managed incoming and cancellation",
       "sources": [
-        "crates/connect-client/src/sdk/helper/managed.rs:211",
-        "sdk/typescript/src/sdk_helper.ts:293",
-        "sdk/python/connect_sdk/_sdk_helper.py:188"
+        "crates/connect-client/src/sdk/helper/managed.rs:250",
+        "sdk/typescript/src/sdk_helper.ts:298",
+        "sdk/python/connect_sdk/_sdk_helper.py:189"
       ],
       "edit": "Replace IncomingPoll and its repeated capability refresh with one owned wait. Multiplex reader events and cancellation by request ID over a bounded control channel. Eliminate the Python 10 ms cancellation loop. Leave the command queue available to close, submit and revoke while a reader is parked."
     },

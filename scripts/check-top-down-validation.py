@@ -713,6 +713,15 @@ def build(numbers):
         ('crates/connect-durable/src/session_journal.rs#crate::Durable::append_confirmed_movement',
          'crates/connect-durable/src/movement.rs#Durable::append_confirmed_movement',
          'Moved to the shared movement sequence and transaction implementation.'),
+        ('crates/connect-store/src/tasks/budget.rs#outstanding',
+         'crates/connect-store/src/tasks/budget.rs#fold',
+         '8f7c8ca7a: cold reconstruction of outstanding work moved into the one Rust journal capacity budget. Pending review under ALIGN-050.'),
+        ('crates/connect-store/src/tasks/budget.rs#journal_usage',
+         'crates/connect-store/src/tasks/budget.rs#occupancy',
+         '8f7c8ca7a: admissions read the resident Rust budget count instead of counting SQLite. Pending review under ALIGN-050.'),
+        ('crates/connect-service/src/session_runtime/membership_journal.rs#Turn::stage',
+         'crates/connect-service/src/session_runtime/membership_journal.rs#Turn::stage_bound',
+         '303dab80b: production staging is Turn::stage_bound; Turn::stage remains a test-only wrapper.'),
     ):
         active = names[current]
         former = add('code','RS',previous,previous.split('#')[1],'Former function name',

@@ -1028,7 +1028,7 @@
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
   "batch_checks_sha256": "07171d649b55da4ecb434a21a0dce9aadd1df305da403258417719feaafa39f8",
-  "journal_sha256": "4124257d84813ec0bbf2b9e2952c6999370d574e91d7e1b968ba6bad94b3a238",
+  "journal_sha256": "5979779ed49e785ce3829fedf017119f4e2cf97a03a8a0c2e79cd30e8e414323",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

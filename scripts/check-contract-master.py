@@ -150,20 +150,20 @@ def normalize(owner,name):
 
 def supplemental():
     return {
-       'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:76','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1240','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+       'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:74','OwnedReads::receipts'),
+           (SERVICE+'lib.rs:1258','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:153','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
-           (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:192','execute_provisioning_with_authority')]),
-       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:698','request')]),
+           (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
+       'RawCanonical.request':('transport',[(SDK+'raw.rs:88','raw::intent'),(SDK+'worker.rs:719','request')]),
        'Client.incoming_invitations':('notice',[(SDK+'invitations.rs:160','frame'),(SDK+'invitations.rs:319','InvitationStream::next')]),
        'InvitationStream.next':('notice',[(SDK+'invitations.rs:262','receive')]),
-       'Client.close':('transport',[(SDK+'worker.rs:792','close')]),
-       'Stream.send_rtp':('notice',[(SDK+'worker.rs:540','send_media')]),
-       'Stream.send_clock':('notice',[(SDK+'worker.rs:540','send_media')]),
-       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:557','request_keyframe')]),
-       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:572','receive_video_feedback')]),
-       'Stream.receive_packet':('notice',[(SDK+'worker.rs:516','receive_media')]),
+       'Client.close':('transport',[(SDK+'worker.rs:813','close')]),
+       'Stream.send_rtp':('notice',[(SDK+'worker.rs:553','send_media')]),
+       'Stream.send_clock':('notice',[(SDK+'worker.rs:553','send_media')]),
+       'Stream.request_keyframe':('notice',[(SDK+'worker.rs:573','request_keyframe')]),
+       'Stream.receive_video_feedback':('notice',[(SDK+'worker.rs:591','receive_video_feedback')]),
+       'Stream.receive_packet':('notice',[(SDK+'worker.rs:527','receive_media')]),
     }
 
 
@@ -299,11 +299,11 @@ def graph():
             add(f'{key}/{i:02d}','Call · '+x['layer'],x['fn'],x['ref'],[key],[flow],
                 'Source',x['note'],[x['ref']])
     for label,refs in [
-        ('Node managed',['sdk/typescript/src/node_sdk.ts:954','sdk/typescript/src/sdk_helper.ts:110']),
-        ('Python managed',['sdk/python/connect_sdk/client.py:637','sdk/python/connect_sdk/_sdk_helper.py:143']),
-        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:137',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:311',SDK+'helper.rs:260']),
-        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2214','sdk/typescript/src/browser_sdk.ts:2239','sdk/typescript/src/browser_sdk.ts:1235']),
-        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:674','sdk/typescript/src/browser_sdk.ts:3833']),
+        ('Node managed',['sdk/typescript/src/node_sdk.ts:954','sdk/typescript/src/sdk_helper.ts:115']),
+        ('Python managed',['sdk/python/connect_sdk/client.py:637','sdk/python/connect_sdk/_sdk_helper.py:144']),
+        ('Managed IPC',['crates/connect-server/src/cli/sdk_stdio.rs:139',SDK+'helper/managed.rs:82',SDK+'helper/managed.rs:350',SDK+'helper.rs:270']),
+        ('Browser peer',['sdk/typescript/src/browser_sdk.ts:2238','sdk/typescript/src/browser_sdk.ts:2263','sdk/typescript/src/browser_sdk.ts:1254']),
+        ('Local wait and transport close',['sdk/python/connect_sdk/client.py:674','sdk/typescript/src/browser_sdk.ts:3857']),
         ('Explicit Python HTTP',['sdk/python/connect_sdk/sdk_http.py:103'])]:
         add('Adapter/'+label,'SDK transport',label,refs[0],[],['transport'],'Boundary',
             'Check transport-specific support before using the signed native path as evidence.',refs)
@@ -450,7 +450,7 @@ def graph():
                     note='Saved command descriptor on Client.operation_kinds. No command is issued by reading this property.'
         elif owner=='Cancellation':
             note='CancellationToken is re-exported by the Rust crate. Cancelling a local wait cannot cancel a durable operation.'
-            refs=[CLIENT+'sdk.rs:119']
+            refs=[CLIENT+'sdk.rs:120']
             if name=='wait_cancelled':
                 refs.append('sdk/python/connect_sdk/sdk_types.py:112')
                 note='An asynchronous local cancellation signal wakes current and late waiters without cancelling the durable operation.'
@@ -464,7 +464,7 @@ def graph():
             refs=[]
             bound,flows,state=[],[],'Open'
         add('Decl/'+path+'.'+name,'SDK declaration',owner+'.'+name,ref,bound,flows,state,note,refs)
-    for name,ref in [('BrowserConnection','browser_sdk.ts:3854'),('BrowserVoiceSession','browser_voice.ts:488'),
+    for name,ref in [('BrowserConnection','browser_sdk.ts:3878'),('BrowserVoiceSession','browser_voice.ts:488'),
                      ('BrowserVideoSession','browser_video.ts:34')]:
         add('ICE/'+name,'SDK variant',name+'.restartIce',FROZEN+'#/webrtc_ice_restart',[],['repair'],'Boundary',
             'Browser adapter signals a restart. Historical result decoding in other bindings does not grant restart capability.',
@@ -557,7 +557,7 @@ def graph():
                 refs=rows['Rust/Session.codec_reconciliation']['refs']
             elif group=='webrtc_ice_restart':
                 flows=['repair']
-                refs=['sdk/typescript/src/browser_sdk.ts:3858']
+                refs=['sdk/typescript/src/browser_sdk.ts:3882']
             elif group in ('saved_reference','operation_states','operation_semantics','operation_scope'):
                 bound=['operation.status','operation.cancel','operation.reconcile']
                 refs=[SDK+'operation.rs:249',SDK+'operation.rs:547',SDK+'decisions.rs:56']

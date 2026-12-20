@@ -248,7 +248,7 @@
     },
     "fallback_snapshot": {
       "path": "crates/connect-service/src/canonical_media/native_snapshots.rs",
-      "line": 858,
+      "line": 861,
       "symbol_or_literal": "pub(super) fn snapshot_read_for(",
       "file_sha256": "34ccd34060c73f7deb28677d99307054f0a721f068ea689e620c616105f62a1d"
     },
@@ -6579,7 +6579,7 @@
       "direct_literal_writer_sites": [
         {
           "path": "crates/connect-store/src/messages.rs",
-          "line": 143,
+          "line": 144,
           "symbol_hint": "write_members",
           "action": "insert",
           "source_role": "literal-site; verify call graph at migration"
@@ -6854,14 +6854,14 @@
         },
         {
           "path": "crates/connect-store/src/private_provider/observations.rs",
-          "line": 232,
+          "line": 228,
           "symbol_hint": "record_private_provider_transcript_attempt",
           "action": "insert",
           "source_role": "literal-site; verify call graph at migration"
         },
         {
           "path": "crates/connect-store/src/provider_context.rs",
-          "line": 196,
+          "line": 197,
           "symbol_hint": "append_session_observation",
           "action": "insert",
           "source_role": "literal-site; verify call graph at migration"

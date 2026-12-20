@@ -30,7 +30,7 @@ QUERY = ts.Query(LANG, '''
 DML = re.compile(r'\b(INSERT(?:\s+OR\s+\w+)?\s+INTO|UPDATE(?:\s+OR\s+\w+)?|REPLACE\s+INTO|DELETE\s+FROM)\s+(?:(?:main|temp)\.)?["\x60]?(\w+|\{[^}]*\})', re.I)
 # Discover all append delegates, including local imports, typed entries,
 # trait calls and the shared flush. A new append name needs no regex edit.
-EVENT = re.compile(r'append(?:_\w+)?|write_batch|runtime_transition_journal|stage_confirmed_topology(?:_with_custody)?|stage_application|stage_directory_fact|stage_move|flush_moves|insert_batch')
+EVENT = re.compile(r'append(?:_\w+)?|write_batch|runtime_transition_journal|stage_confirmed_topology(?:_with_custody)?|stage_application|stage_message|stage_directory_fact|stage_move|flush_moves|insert_batch')
 HOOK = {'create_scalar_function', 'commit_hook', 'rollback_hook', 'update_hook', 'preupdate_hook'}
 
 def attrs(node):
@@ -189,6 +189,8 @@ HOOKS = {
     'connect_identity_column_v1': (45, 'Read a field of the installed identity, including signed numeric ownership.'),
     'connect_identity_ready_v1': (45, 'Exclude installation rows when the Rust directory is authoritative.'),
     'connect_identity_parent_v161': (45, 'Require a live, assigned Conversation creator in the same tenant.'),
+    # 61efa376a: journal recipients and pairing owners resolve through the installed owner.
+    'connect_journal_identity_v1': (45, 'Resolve a journal recipient or pairing owner in the installed identity directory.'),
     'connect_issued_endpoint_v1': (45, 'Check the installed endpoint parent.'),
     'connect_issued_device_v1': (45, 'Check the installed device parent.'),
     'connect_issued_credential_v1': (45, 'Check the installed credential parent.'),
@@ -207,6 +209,12 @@ HOOKS = {
     'commit_hook': (1, 'Suspend affected authority before commit.'),
     'rollback_hook': (2, 'Unwind suspended changes without publishing success.'),
     'update_hook': (2, 'Record pending row changes inside the active unit.'),
+}
+
+# Append callers classified after their owner's last review. Recorded on each row.
+UNREVIEWED_CALLERS = {
+    'runtime_membership/topology/attempts/control/finished': 'Needs independent review: caller added by 9ba179632.',
+    'S/session_runtime/membership_journal/catalog': 'Needs independent review: caller added by 0a4513318.',
 }
 
 # Entry into the shared append functions. Dynamic SQL and callbacks are handled separately.
@@ -228,7 +236,8 @@ EMITTERS = {
     53:'tasks/grants/journal',
     54:'protected_sdp/parent',
     55:'transitions/private_execution transitions/private_execution/links transitions/private_execution/provider transitions/private_execution/sip',
-    56:'runtime_membership/topology/attempts/control',
+    # finished: 9ba179632 journals the answer to a late cancel of a finished command (needs independent review).
+    56:'runtime_membership/topology/attempts/control runtime_membership/topology/attempts/control/finished',
     57:'transitions/native_command',
     58:'transitions/provider_sessions/journal transitions/provider_sessions/journal/incoming transitions/provider_sessions/journal/routes',
     59:'identity/grants',
@@ -244,7 +253,8 @@ EMITTERS = {
        'S/session_runtime/replace_recovery_journal S/session_runtime/replace_recovery_lifetimes'),
     4:'D/session_journal D/movement D/movement_ledger/write D/worker_commit',
     5:'S/session_runtime/membership_journal/close_journal/driver S/session_runtime/membership_journal/close_journal/installed',
-    6:'S/session_runtime/membership_journal/receipt S/session_runtime/membership_journal/recovery S/session_runtime/membership_journal/withdrawal S/session_runtime/membership_journal/end_attempt',
+    # catalog: 0a4513318 settles an interrupted end at restart (needs independent review).
+    6:'S/session_runtime/membership_journal/receipt S/session_runtime/membership_journal/recovery S/session_runtime/membership_journal/withdrawal S/session_runtime/membership_journal/end_attempt S/session_runtime/membership_journal/catalog',
     7:'S/session_runtime/membership_journal/delivery/lifecycle/receipt S/session_runtime/membership_journal/delivery/lifecycle/reconcile',
     8:'S/session_runtime/replace/decisions',
     9:'D/operations',
@@ -341,7 +351,11 @@ def emitters(scan):
             group = code(18 if symbol == 'insert_session_events' else 13)
         if file == rust('D/movement_ledger/write') and symbol.split('::')[-1] in ('accept_move', 'begin_move'):
             group = code(11)
-        rows.append(dict(group=group,method=method,**location(file,symbol,line)))
+        row = dict(group=group,method=method,**location(file,symbol,line))
+        review = next((note for path, note in UNREVIEWED_CALLERS.items() if rust(path) == file), None)
+        if review:
+            row['review'] = review
+        rows.append(row)
     require(set(groups)=={r['source'].split(':')[0] for r in rows}, 'An append path disappeared')
     return sorted(rows,key=lambda r:(r['group'],r['source']))
 
@@ -461,8 +475,20 @@ def participant_schema(store, binding, digest):
          ' FOREIGN KEY(conversation_id,tenant_id)'): 'migrations/019_gate6.sql',
         (' owner_id TEXT NOT NULL REFERENCES identities(id),\n PRIMARY KEY(kind,id), UNIQUE(kind,id,conversation_id)',
          ' owner_id TEXT NOT NULL,\n PRIMARY KEY(kind,id), UNIQUE(kind,id,conversation_id)'): 'migrations/021_membership_audiences.sql',
+        # 61efa376a resolves journal, pairing and mutation-context parents through
+        # the installed owner, so these four foreign keys are dropped on fresh
+        # installs. 3960cd0e1 then checks journal parents inside the one append
+        # and drops the pairing and actor triggers. Both are reviewed changes.
+        ('    recipient TEXT NOT NULL REFERENCES identities(id),\n    conversation_id TEXT NOT NULL REFERENCES conversations(id),\n    kind TEXT NOT NULL,',
+         '    recipient TEXT NOT NULL,\n    conversation_id TEXT NOT NULL,\n    kind TEXT NOT NULL,'): 'migrations/002_conversations.sql',
+        (' id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES identities(id),\n peer TEXT NOT NULL REFERENCES identities(id), credential TEXT NOT NULL REFERENCES credentials(id),',
+         ' id TEXT PRIMARY KEY, owner TEXT NOT NULL,\n peer TEXT NOT NULL, credential TEXT NOT NULL,'): 'migrations/017_contacts.sql',
+        (' peer_credential TEXT REFERENCES credentials(id)\n',' peer_credential TEXT\n'): 'migrations/017_contacts.sql',
+        ('actor TEXT NOT NULL REFERENCES identities(id),operation_id TEXT NOT NULL);',
+         'actor TEXT NOT NULL,operation_id TEXT NOT NULL);'): 'migrations/027_event_provenance.sql',
     }
-    require(set(parent_pairs.values()) <= adapted and len(clauses)==declarations.count('.replace(')==10 and
+    # Ten declarations before 61efa376a; fourteen with its four owner-resolved parents.
+    require(set(parent_pairs.values()) <= adapted and len(clauses)==declarations.count('.replace(')==14 and
             set((a,b) for a,b in clauses if b)==set(parent_pairs) and
             all(' REFERENCES participants(' in a for a,b in clauses if not b),
             'Review parent declaration transformation')
@@ -493,7 +519,16 @@ def participant_schema(store, binding, digest):
                                 ('media_end_intents','credential_id','credentials','id'),
                                 ('audience_resources','owner_id','identities','id'),
                                 ('operations','owner_id','identities','id'),
-                                ('operations','tenant_id','identities','tenant_id')))
+                                ('operations','tenant_id','identities','tenant_id'),
+                                # 61efa376a: owner-resolved journal, pairing and
+                                # mutation-context parents (see parent_pairs).
+                                ('journal','recipient','identities','id'),
+                                ('journal','conversation_id','conversations','id'),
+                                ('contact_pairings','owner','identities','id'),
+                                ('contact_pairings','peer','identities','id'),
+                                ('contact_pairings','credential','credentials','id'),
+                                ('contact_pairings','peer_credential','credentials','id'),
+                                ('journal_context','actor','identities','id')))
         require(replacements.issubset(old) and
                 sorted(keys(db))==sorted(row for row in old if row[2]!='participants' and row not in replacements),
                 'Unexpected foreign key change during participant, creator, media or contact binding')
@@ -763,6 +798,8 @@ EXACT_APPEND_PATHS = {
     (4, 'append_task_session', 'append_session_batch'): ['D/session_journal'],
     (6, 'submit', 'append_task_session'): ['S/session_runtime/membership_journal/receipt'],
     (6, 'submit', 'append_session_facts'): ['S/session_runtime/membership_journal/receipt'],
+    # 0a4513318: restart settlement of an interrupted end (needs independent review).
+    (6, 'load_installed_with', 'append_session_facts'): ['S/session_runtime/membership_journal/catalog'],
     (43, 'commit', 'append_application'): ['membership/journal/idle'],
     (55, 'commit_if', 'append_application'): ['transitions/private_execution', 'transitions/private_execution/sip'],
     (66, 'commit', 'append_application'): ['voice/journal', 'sip_legs/journal'],
@@ -822,7 +859,10 @@ def validate(data):
         (4, 'append_store_group', 'append'),
         (35, 'append', 'append_session_facts'),
         (38, 'commit_message', 'append_application'),
-        (38, 'stage_send', 'stage_application'),
+        # c60c0b525 stages a message with its body bytes through stage_message,
+        # the staging primitive stage_application now delegates to.
+        (38, 'stage_send', 'stage_message'),
+        (40, 'stage_application', 'stage_message'),
         (40, 'commit', 'append_application_group'),
         (42, 'stage', 'stage_application'),
         (43, 'stage', 'stage_application'),
@@ -855,6 +895,7 @@ def validate(data):
         (66, 'commit', 'append_application'),
         (66, 'stage', 'stage_application'),
         (6, 'submit', 'append_session_facts'),
+        (6, 'load_installed_with', 'append_session_facts'),
         (6, 'submit', 'append_task_session'),
         (4, 'append_task_session', 'append_session_batch'),
         (4, 'append_session_facts', 'append_session_batch'),
@@ -970,7 +1011,7 @@ article:target,tr:target{background:#fff4c6}small{color:#345c64}summary{cursor:p
             ((esc(r['name'] + (f"/{r['arity']}" if 'arity' in r else '')),source(r),esc(r['responsibility']),group(r['group'])) for r in data['callbacks']))
     parts.append('<p>Each append link identifies a call site in a writer, delegate or batch. Several sites can lead to the same SQL statement. Use measured traces for the number of writes. Calls to append are checked across all four libraries. The scanner excludes unrelated collection, capacity and attachment operations by exact module and function.</p>')
     section('append','Append, staging and delegation calls',['Owner','Caller','Append boundary'],
-            ((group(r['group']),source(r),esc(r['method'])) for r in data['emitters']))
+            ((group(r['group']),source(r),esc(r['method'] + (' · ' + r['review'] if 'review' in r else ''))) for r in data['emitters']))
     section('temporary','Connection-local change staging',['Temporary table','Write','Recipient'],
             ((esc(r['table']),write(r),group(r['group'])) for r in data['temporary']))
     parts.append('''<section id="tables"><h2>Table ownership and SQL writes</h2>

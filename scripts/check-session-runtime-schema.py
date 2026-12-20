@@ -369,8 +369,17 @@ def verify():
                     ('operations','owner_id'), ('audience_resources','owner_id')}
         if replaced.intersection((table, column) for table,column,_,_ in keys):
             raise ValueError('Ordinary media or receipt FK still blocks a runtime owner')
-        if ('journal_context','actor','identities','id') not in keys:
-            raise ValueError('Missing journal event provenance parent')
+        # 61efa376a resolves journal, pairing and mutation-context parents through the
+        # installed owner and drops these foreign keys on fresh installs; 3960cd0e1
+        # checks journal parents inside the one append and drops the actor trigger.
+        # Both are reviewed changes. parent_schema.rs refuses a schema that keeps any.
+        owner_resolved = {('journal','recipient'), ('journal','conversation_id'), ('journal_context','actor'),
+                          ('contact_pairings','owner'), ('contact_pairings','peer'),
+                          ('contact_pairings','credential'), ('contact_pairings','peer_credential')}
+        if owner_resolved.intersection((table, column) for table,column,_,_ in keys):
+            raise ValueError('Journal, pairing or provenance parent still uses an ordinary FK')
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='journal_context'").fetchone():
+            raise ValueError('Missing journal event provenance context')
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='operation_intent_immutable' AND type='trigger'").fetchone():
             raise ValueError('Missing immutable operation ownership')
         births = (STORE / 'src/authority_writer_boundary/schema.rs').read_text()
