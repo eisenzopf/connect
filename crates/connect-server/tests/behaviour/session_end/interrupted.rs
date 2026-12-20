@@ -102,11 +102,14 @@ async fn a_guest_withdrawn_before_a_recovered_end_cannot_read_it() {
     );
     // The restart settled the End: the observer reads exactly one.
     let observer = resume(&f, &f.client.credential, &cid, &observer_cursor).await;
-    let ends = observer
+    // The observer is the host, a current participant the End addresses.
+    // Its read serves only deliveries addressed to it.
+    let ends: Vec<_> = observer
         .iter()
         .filter(|e| matches!(e.data, JournalData::SessionEnded(_)))
-        .count();
-    assert_eq!(ends, 1, "one recovered End");
+        .collect();
+    assert_eq!(ends.len(), 1, "one recovered End for the current host");
+    assert_eq!(ends[0].session_id.as_deref(), Some(SESSION));
     // The withdrawn guest reads through the path every recipient uses, with
     // current authorization, and receives no frame for that End.
     let history = http(&f, &guest_config.credential)

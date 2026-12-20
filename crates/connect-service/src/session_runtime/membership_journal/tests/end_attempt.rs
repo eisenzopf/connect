@@ -257,6 +257,17 @@ async fn a_recipient_withdrawn_after_issue_stays_in_the_frozen_settlement_audien
     )
     .await
     .unwrap();
+    // Someone invited who tries to join after the issue is not admitted,
+    // so nobody can be added to the audience after it was signed.
+    let late = w
+        .execute(
+            admission(&d, 3, false),
+            req("late-join", Some(1), accept()),
+            || true,
+            |_, _| {},
+        )
+        .await;
+    assert!(late.is_err(), "a late join was admitted after the issue");
     let withdrawn = w
         .withdraw(
             &d,
@@ -286,6 +297,7 @@ async fn a_recipient_withdrawn_after_issue_stays_in_the_frozen_settlement_audien
         deliveries.iter().map(|x| x.recipient_k).collect::<Vec<_>>()
     };
     let audience = recipients(&settlement.fact.deliveries);
+    // Exactly the signed audience: nobody dropped, nobody added.
     assert_eq!(audience, recipients(&fact.deliveries), "frozen audience");
     assert!(audience.contains(&2), "{audience:?}");
 }
