@@ -493,11 +493,15 @@ impl Store {
             .find(|r| r.identity == sender)
             .cloned()
             .ok_or_else(Error::forbidden)?;
+        // Read the budget before the index lock. A rebuild issues SQL.
+        let stored = crate::tasks::budget::message_bytes(
+            &tx,
+            self.limits.message_storage_bytes,
+            body.len() as u64,
+        )?;
         {
             let s = index.0.read().map_err(storage)?;
-            if s.bytes.saturating_add(body.len() as u64) > self.limits.message_storage_bytes
-                || s.originals.len() as u64 >= self.limits.operation_receipts
-            {
+            if !stored || s.originals.len() as u64 >= self.limits.operation_receipts {
                 return Err(Error::new(
                     "capacity-exceeded",
                     "Durable provider observation capacity exceeded",

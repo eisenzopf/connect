@@ -15,6 +15,9 @@ mod signing;
 mod sql;
 
 fn open(f: &Fixture) -> Arc<durable::Durable> {
+    if let Some(writer) = f.store.test_writer() {
+        return writer;
+    }
     let config = durable::Config {
         meter: true,
         owner_epoch: 1,

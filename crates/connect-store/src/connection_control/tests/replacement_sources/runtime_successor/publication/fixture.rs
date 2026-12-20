@@ -2,6 +2,9 @@
 use super::*;
 
 fn open(s: &Scene) -> Arc<d::Durable> {
+    if let Some(writer) = s.f.store.test_writer() {
+        return writer;
+    }
     let writer = Arc::new(
         d::Durable::open(
             s.f.store.path(),

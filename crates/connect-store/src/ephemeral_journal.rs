@@ -327,6 +327,21 @@ impl Store {
             .map_err(|_| Error::storage())
     }
 
+    /// The one writer this installation already has. A second cannot open.
+    #[cfg(test)]
+    pub(crate) fn test_writer(&self) -> Option<Arc<connect_durable::Durable>> {
+        self.connector_journal.get().cloned()
+    }
+
+    /// The bound writer keeps the limits it opened with. Open again after a
+    /// fixture changes them, as an operator restarts with a new setting.
+    #[cfg(test)]
+    pub(crate) fn reopened_for_test(self) -> Self {
+        let (path, limits) = (self.path().to_owned(), self.limits().clone());
+        drop(self);
+        Self::open_owned_for_test(&path, limits).unwrap()
+    }
+
     /// Open an installation as every serving or operator process does: with
     /// its own Session writer bound. A fixture without one can only read.
     #[cfg(any(test, feature = "test-support"))]

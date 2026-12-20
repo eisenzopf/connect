@@ -28,6 +28,7 @@ pub(crate) fn require_empty(c: &Connection) -> Result<()> {
 /// installation, writable_schema, foreign_keys toggle or data copy.
 pub(crate) fn declarations(source: &'static str) -> String {
     source
+      .replace("    recipient TEXT NOT NULL REFERENCES identities(id),\n    conversation_id TEXT NOT NULL REFERENCES conversations(id),\n    kind TEXT NOT NULL,","    recipient TEXT NOT NULL,\n    conversation_id TEXT NOT NULL,\n    kind TEXT NOT NULL,")
       .replace(",\n FOREIGN KEY(participant_id,conversation_id) REFERENCES participants(participant_id,conversation_id)","")
       .replace(",\n FOREIGN KEY(participant_id,identity_id,tenant_id) REFERENCES participants(participant_id,identity_id,tenant_id)","")
       .replace(" REFERENCES participants(participant_id)","")
@@ -411,8 +412,44 @@ fn media_parents(definitions: &mut BTreeMap<String, String>) {
     }
 }
 
+/// A Conversation or identity opened by the installed owner has no row in
+/// main. Its directory answers for the journal's two parents; a Store with no
+/// owner still reads the rows. An unknown parent is refused either way.
+fn journal_parents(definitions: &mut BTreeMap<String, String>) {
+    let name = "connect_parent_v161_journal_source";
+    definitions.insert(
+        name.into(),
+        format!(
+            "CREATE TRIGGER {name} BEFORE INSERT ON journal
+        WHEN COALESCE(connect_room_column_v1(NEW.conversation_id,1),
+              (SELECT conversation_k FROM conversations WHERE id=NEW.conversation_id)) IS NULL
+          OR CASE WHEN connect_identity_ready_v1()
+              THEN connect_identity_column_v1(NEW.recipient,3) IS NULL
+              ELSE NOT EXISTS(SELECT 1 FROM identities WHERE id=NEW.recipient) END
+        BEGIN SELECT RAISE(ABORT,'journal parent missing'); END"
+        ),
+    );
+    for (table, column) in [("conversations", "conversation_id"), ("identities", "recipient")] {
+        for (suffix, event, condition) in [
+            ("delete", "DELETE", "1"),
+            ("move", "UPDATE OF id", "NEW.id IS NOT OLD.id"),
+        ] {
+            let name = format!("connect_parent_v161_journal_{column}_{suffix}");
+            definitions.insert(
+                name.clone(),
+                format!(
+                    "CREATE TRIGGER {name} BEFORE {event} ON {table}
+                WHEN ({condition}) AND EXISTS(SELECT 1 FROM journal WHERE {column}=OLD.id)
+                BEGIN SELECT RAISE(ABORT,'journal parent still referenced'); END"
+                ),
+            );
+        }
+    }
+}
+
 fn programs() -> BTreeMap<String, String> {
     let mut definitions = BTreeMap::new();
+    journal_parents(&mut definitions);
     incoming_actors(&mut definitions);
     media_parents(&mut definitions);
     // SQLite cannot declare a foreign key to the runtime directory. Its
@@ -617,6 +654,7 @@ pub(crate) fn validate(c: &Connection) -> Result<()> {
     let stale:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema t, pragma_foreign_key_list(t.name,'main') fk
         WHERE t.type='table' AND (fk.\"table\"='participants' OR
         (t.name='conversations' AND fk.\"from\"='creator_identity') OR
+        (t.name='journal' AND fk.\"from\" IN('recipient','conversation_id')) OR
         (t.name='sip_legs' AND fk.\"from\" IN('actor_id','credential_id')) OR
         (t.name='media_end_intents' AND fk.\"from\"='credential_id') OR
         (t.name IN('audience_resources','operations') AND fk.\"from\"='owner_id') OR

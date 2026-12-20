@@ -241,8 +241,8 @@ fn signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
 
 pub(super) fn open_signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
     // The fixture's installation already has its one writer.
-    if let Some(writer) = store.connector_journal.get() {
-        return writer.clone();
+    if let Some(writer) = store.test_writer() {
+        return writer;
     }
     crate::identity::test_installation(store.path());
     std::sync::Arc::new(

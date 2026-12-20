@@ -33,6 +33,7 @@ fn every_unowned_commit_preempts_ordinary_permits_before_the_guard_is_dropped() 
         .unwrap();
     let (_dir, mut store, id, _, cid) = fixture();
     store.limits.journal_events = count(&store) + 3;
+    store = store.reopened_for_test();
     let db = writer(&store);
     let admin = Store::open_administration(store.path(), Limits::default()).unwrap();
     let mut c = admin.connection().unwrap();

@@ -433,8 +433,10 @@ impl Store {
         membership::journal::parent_schema::require_empty(&tx)?;
         tx.execute_batch(include_str!("../migrations/001_identity.sql"))
             .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!("../migrations/002_conversations.sql"))
-            .map_err(|_| Error::storage())?;
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/002_conversations.sql"),
+        ))
+        .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/003_providers.sql"))
             .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/004_voice.sql"))

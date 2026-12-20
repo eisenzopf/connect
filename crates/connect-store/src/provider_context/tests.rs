@@ -184,6 +184,8 @@ fn provider_report_corrections_and_gaps_keep_source_metadata_and_original_identi
         .store
         .record_session_context_gap(&f.session, "metadata-gap", "end_report")
         .unwrap();
+    let stored = original.body.len() + correction.body.len() + gap.body.len();
+    assert_eq!(f.store.audit_message_bytes(), (0, stored as u64));
     for id in [&original.id, &correction.id, &gap.id] {
         metadata(&f, id, &f.agent);
     }

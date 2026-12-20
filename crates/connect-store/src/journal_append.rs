@@ -157,8 +157,57 @@ fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<
     // aborts the entire audience even before the caller rolls back.
     let sql = statement(skip_present);
     let mut insert = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
-    let envelope = serde_json::to_string(rows).map_err(|_| Error::storage())?;
+    let envelope = match addressed(c, rows)? {
+        Some(rows) => serde_json::to_string(&rows),
+        None => serde_json::to_string(rows),
+    }
+    .map_err(|_| Error::storage())?;
     insert_batch(&mut insert, [envelope], rows.len(), skip_present)
+}
+
+/// With an installed owner the directory is in memory and the parent tables
+/// the statement would join are empty. Resolve an omitted current member or
+/// Conversation revision there. A recipient with no active appearance stays
+/// unaddressed, as the statement left it.
+fn addressed(c: &Connection, rows: &[JournalRow<'_>]) -> Result<Option<Vec<serde_json::Value>>> {
+    let open = |row: &JournalRow<'_>| {
+        row.recipient_participant_id.is_none()
+            || row.recipient_epoch.is_none()
+            || row.resource_revision.is_none()
+    };
+    if !rows.iter().any(open) || crate::membership::journal::index(c).is_none() {
+        return Ok(None);
+    }
+    rows.iter()
+        .map(|row| {
+            let mut value = serde_json::to_value(row).map_err(|_| Error::storage())?;
+            if !open(row) {
+                return Ok(value);
+            }
+            if row.recipient_participant_id.is_none() || row.recipient_epoch.is_none() {
+                match crate::audience::member(c, row.recipient, row.conversation_id, true) {
+                    Ok(member) => {
+                        if row.recipient_participant_id.is_none() {
+                            value["recipient_participant_id"] = member.participant_id.into();
+                        }
+                        if row.recipient_epoch.is_none() {
+                            value["recipient_epoch"] = member.membership_epoch.into();
+                        }
+                    }
+                    Err(error) if error.code == "forbidden" => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            if row.resource_revision.is_none() {
+                value["resource_revision"] =
+                    crate::membership::journal::room(c, row.conversation_id)?
+                        .revision
+                        .into();
+            }
+            Ok(value)
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
 }
 
 fn insert_batch(
@@ -172,7 +221,12 @@ fn insert_batch(
         insert
             .query_map(params, |r| r.get::<_, i64>(0))
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-            .map_err(|_| Error::storage())?
+            .map_err(|_error| {
+                // Callers see one storage error. Name the refusing check here.
+                #[cfg(test)]
+                eprintln!("journal append refused: {_error}");
+                Error::storage()
+            })?
     };
     // AUTOINCREMENT gave each row a sequence above every earlier one; the
     // statement named none. One distinct sequence for each row.

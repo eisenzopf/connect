@@ -8,7 +8,9 @@ mod holds;
 
 fn fixture() -> (tempfile::TempDir, Store, String, String, String) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     let owner = store.create_identity("owner").unwrap().id;
     let peer = store.create_identity("peer").unwrap().id;
     let key = store
@@ -88,6 +90,7 @@ fn operation_events(store: &Store, key: &str, cid: &str, after: &str) -> Vec<ser
 #[test]
 fn a_runtime_finish_entry_is_appended_once_and_delivered() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
     let entries = [entry("rt-7-1-0", &owner, &cid)];
     assert_eq!(store.append_runtime_journal(&entries).unwrap(), 1);
@@ -112,6 +115,7 @@ fn a_runtime_finish_entry_is_appended_once_and_delivered() {
 #[test]
 fn an_operation_event_rechecks_the_action_and_both_recipient_ceilings() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
     let both = ["id-initiator", "id-retained"];
     let read = |grant: bool, ids: &[&str]| {
@@ -139,6 +143,7 @@ fn an_operation_event_rechecks_the_action_and_both_recipient_ceilings() {
 #[test]
 fn a_wildcard_grant_does_not_restore_missing_original_subjects() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
     let mut missing = entry("rt-unscoped", &owner, &cid);
     let mut body: serde_json::Value = serde_json::from_str(&missing.data_json).unwrap();
@@ -156,6 +161,7 @@ fn a_wildcard_grant_does_not_restore_missing_original_subjects() {
 #[test]
 fn a_non_recipient_member_cannot_read_a_runtime_entry() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let peer = store
         .conversation_snapshot(
             &key,
@@ -197,6 +203,7 @@ fn a_non_recipient_member_cannot_read_a_runtime_entry() {
 #[test]
 fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let original = store
         .membership_snapshot(&key, &cid)
         .unwrap()
@@ -277,6 +284,7 @@ fn a_revoked_or_rejoined_recipient_cannot_read_a_runtime_entry() {
 #[test]
 fn a_runtime_entry_must_be_an_operation_entry_that_names_its_operation() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
     let mut wrong_kind = entry("rt-a", &owner, &cid);
     wrong_kind.kind = "message_created".into();
@@ -309,6 +317,7 @@ fn foreign(store: &Store) -> rusqlite::Connection {
 #[test]
 fn a_runtime_entry_commits_or_rolls_back_with_the_foreign_transaction() {
     let (_dir, store, owner, key, cid) = fixture();
+    let _host = store.task_media_host_observed_for_test();
     let before = cursor(&store, &key, &cid);
     let mut c = foreign(&store);
     {
@@ -346,7 +355,6 @@ fn the_foreign_guard_admits_only_the_journal_append() {
         "installation",
         "journal_retention",
         "record_retention_settings",
-        "session_reconnect_policy",
     ] {
         let present: i64 = tx
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))

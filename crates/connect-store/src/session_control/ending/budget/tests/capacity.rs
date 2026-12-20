@@ -37,7 +37,8 @@ impl Room {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("room.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("room.sqlite3"), Default::default())
+                .unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let key = store
@@ -79,6 +80,53 @@ impl Room {
             },
         )
     }
+    /// Store a body as installations did before the journal. No command
+    /// writes this table now, but its bytes still count.
+    fn history(&self, id: &str, body: &str) {
+        let scopes = {
+            let c = self.store.connection().unwrap();
+            crate::authority_admission::conversation_scopes(
+                &c,
+                &self.cid,
+                crate::AuthorityMode::Write,
+            )
+            .unwrap()
+        };
+        let held = self.store.try_acquire_authority(&scopes).unwrap();
+        let mut c = self.store.connection_with_authority(&held).unwrap();
+        c.pragma_update(None, "foreign_keys", false).unwrap();
+        let tx = c.transaction_with_behavior(Immediate).unwrap();
+        self.insert(&tx, id, body);
+        tx.commit().unwrap();
+    }
+    fn insert(&self, tx: &Connection, id: &str, body: &str) {
+        let sender = crate::audience::member(tx, &self.owner, &self.cid, true).unwrap();
+        // A historical body predates this room's journaled opening. Its
+        // audience source would name a Conversation row that is not there.
+        let source: String = tx
+            .query_row(
+                "SELECT sql FROM main.sqlite_schema WHERE name='register_message_source'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        tx.execute_batch("DROP TRIGGER main.register_message_source")
+            .unwrap();
+        tx.execute(
+            "INSERT INTO messages(id,conversation_id,sender,body,sender_participant_id,accepted_at,
+             audience_mode) VALUES(?1,?2,?3,?4,?5,?6,'explicit')",
+            rusqlite::params![
+                id,
+                self.cid,
+                self.owner,
+                body,
+                sender.participant_id,
+                crate::now()
+            ],
+        )
+        .unwrap();
+        tx.execute_batch(&source).unwrap();
+    }
     fn budget(&self) -> ((u64, u64), u64) {
         budget(&self.store)
     }
@@ -114,13 +162,11 @@ fn table_and_journal_bodies_share_one_ledger_that_a_restart_rebuilds_exactly() {
     }
     let room = Room::new();
     // Nine bytes in seven characters. Only the byte length is correct.
-    room.send("early", "café né").unwrap();
+    room.history("early", "café né");
     room.activate();
     assert_eq!(room.budget().1, 9);
-    room.send("table", "12345").unwrap();
+    room.history("table", "12345");
     assert_eq!(room.budget().1, 14, "a table commit debits its own body");
-    let writer = crate::artifacts::bind_test_writer(&room.store, &[&room.owner]);
-    assert_eq!(room.budget().1, 14);
     room.send("journal", "héllo").unwrap();
     assert_eq!(
         room.table_bytes(),
@@ -136,13 +182,12 @@ fn table_and_journal_bodies_share_one_ledger_that_a_restart_rebuilds_exactly() {
     let Room {
         store, key, dir, ..
     } = room;
-    drop(writer);
     drop(store);
-    let store = Store::open(&dir.path().join("room.sqlite3"), Default::default()).unwrap();
+    let store =
+        Store::open_owned_for_test(&dir.path().join("room.sqlite3"), Default::default()).unwrap();
     store
         .session_capacity(crate::runtime_transition_journal())
         .unwrap();
-    let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     assert_eq!(budget(&store), spent);
     let c = Connection::open(store.path()).unwrap();
     let fold = crate::tasks::budget::fold(&c).unwrap();
@@ -173,16 +218,23 @@ fn an_aborted_group_leaves_both_parts_of_the_byte_ledger_unchanged() {
     }
     let room = Room::new();
     room.activate();
-    room.send("table", "12345").unwrap();
+    room.history("table", "12345");
     let before = room.budget();
     {
-        let mut c = room.store.connection_for_local_mutation().unwrap();
-        let tx = c.transaction_with_behavior(Immediate).unwrap();
-        let actor = crate::identity::actor_from_connection(&tx, &room.key).unwrap();
-        let write = |body: &str| {
-            let draft = MessageDraft::text_all(body);
-            crate::messages::write(&tx, &actor, &room.cid, draft, &room.store).unwrap()
+        let scopes = {
+            let c = room.store.connection().unwrap();
+            crate::authority_admission::conversation_scopes(
+                &c,
+                &room.cid,
+                crate::AuthorityMode::Write,
+            )
+            .unwrap()
         };
+        let held = room.store.try_acquire_authority(&scopes).unwrap();
+        let mut c = room.store.connection_with_authority(&held).unwrap();
+        c.pragma_update(None, "foreign_keys", false).unwrap();
+        let tx = c.transaction_with_behavior(Immediate).unwrap();
+        let write = |body: &str| room.insert(&tx, body, body);
         let mark = room
             .store
             .authority_writer_boundary
@@ -203,7 +255,6 @@ fn an_aborted_group_leaves_both_parts_of_the_byte_ledger_unchanged() {
     }
     assert_eq!(room.budget(), before);
 
-    let _writer = crate::artifacts::bind_test_writer(&room.store, &[&room.owner]);
     let before = room.budget();
     let raw = room.raw();
     raw.execute_batch(
@@ -240,8 +291,7 @@ fn two_writers_race_for_the_last_message_bytes_and_table_admission_counts_journa
     }
     let mut room = Room::new();
     room.activate();
-    room.send("table", "12345").unwrap();
-    let _writer = crate::artifacts::bind_test_writer(&room.store, &[&room.owner]);
+    room.history("table", "12345");
     room.store.limits.message_storage_bytes = 10;
     assert_eq!(
         room.send("over", "123456").unwrap_err().code,
@@ -281,9 +331,9 @@ fn two_writers_race_for_the_last_journal_permit() {
     }
     let mut f = Fixture::new(1);
     let _config = config(&f.store);
-    f.store.limits.operation_receipts = budget(&f.store).0 .1;
+    f.store.limits.operation_receipts = durable_usage(&f.store).1;
     let full = f.limits.journal;
-    assert_eq!(budget(&f.store).0 .0, full - 1);
+    assert_eq!(durable_usage(&f.store).0, full - 1);
     let c = f.store.connection().unwrap();
     assert!(!crate::tasks::budget::receipts(&c, f.store.limits.operation_receipts, 1).unwrap());
     assert!(crate::tasks::budget::receipts(&c, f.store.limits.operation_receipts, 0).unwrap());
@@ -316,9 +366,12 @@ fn two_writers_race_for_the_last_journal_permit() {
         results.into_iter().find_map(|r| r.err()).unwrap().code,
         "capacity-exceeded"
     );
-    assert_eq!(budget(&f.store).0 .0, full);
+    assert_eq!(durable_usage(&f.store).0, full);
     let raw = Connection::open(f.store.path()).unwrap();
-    assert_eq!(crate::tasks::budget::fold(&raw).unwrap().events, full);
+    assert_eq!(
+        crate::tasks::budget::fold(&raw).unwrap().events + ROOM.0,
+        full
+    );
     let c = f.store.connection().unwrap();
     assert!(!crate::tasks::budget::journal(&c, full, 1).unwrap());
 }
@@ -331,7 +384,7 @@ fn every_phase_answers_from_the_resident_budget_without_reading_the_database() {
     thread_local! { static SQL: Cell<u64> = const { Cell::new(0) }; }
     let room = Room::new();
     room.activate();
-    room.send("table", "12345").unwrap();
+    room.history("table", "12345");
     let (store, limits) = (&room.store, &room.store.limits);
     let mut c = store.connection_for_local_mutation().unwrap();
     let answers = |c: &Connection| {
@@ -397,8 +450,8 @@ fn a_changed_or_deleted_table_body_transfers_exactly_its_own_bytes() {
     }
     let room = Room::new();
     room.activate();
-    room.send("table", "12345").unwrap();
-    room.send("other", "1").unwrap();
+    room.history("table", "12345");
+    room.history("other", "1");
     let before = room.budget();
     assert_eq!(before.1, 6);
     let scopes = {
@@ -427,14 +480,12 @@ fn a_private_voice_transcript_charges_its_body_once_and_only_when_it_commits() {
     }
     let mut room = Room::new();
     room.activate();
-    room.send("table", "12345").unwrap();
+    room.history("table", "12345");
     let members = room
         .store
         .membership_snapshot(&room.key, &room.cid)
         .unwrap()
         .participants;
-    let ids: Vec<_> = members.iter().map(|m| m.identity_id.as_str()).collect();
-    let _writer = crate::artifacts::bind_test_writer(&room.store, &ids);
     let audience: Vec<_> = members
         .iter()
         .map(|m| {

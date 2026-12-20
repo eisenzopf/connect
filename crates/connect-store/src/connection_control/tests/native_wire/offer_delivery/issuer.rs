@@ -119,6 +119,9 @@ pub(super) async fn dispatch_to(
 }
 
 pub(super) fn writer(f: &Fixture) -> Arc<d::Durable> {
+    if let Some(writer) = f.store.test_writer() {
+        return writer;
+    }
     let config = d::Config {
         // The fixture's Session host already journals to this installation.
         installation_id: [4; 16],

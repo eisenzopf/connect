@@ -6,36 +6,33 @@ mod offers;
 mod replace;
 mod unowned;
 
-fn writer(store: &Store) -> d::Durable {
+fn writer(store: &Store) -> std::sync::Arc<d::Durable> {
+    if let Some(writer) = store.test_writer() {
+        return writer;
+    }
     let journal = d::TransitionJournal::new(
         register_runtime_journal_writer,
         |c, k| conversation_id_in(c, k).map_err(|_| d::Error::Storage),
         |c, rows| append_runtime_journal_in(c, rows).map_err(|_| d::Error::Storage),
         RuntimeJournalEntry::bound_bytes,
     );
-    d::Durable::open(
-        store.path(),
-        d::Config {
-            installation_id: [4; 16],
-            id_secret: [3; 32],
-            meter: true,
-            transition_journal: Some(store.session_capacity(journal).unwrap()),
-            ..Default::default()
-        },
+    std::sync::Arc::new(
+        d::Durable::open(
+            store.path(),
+            d::Config {
+                installation_id: [4; 16],
+                id_secret: [3; 32],
+                meter: true,
+                transition_journal: Some(store.session_capacity(journal).unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
     )
-    .unwrap()
 }
 
 fn count(store: &Store) -> u64 {
-    store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events)",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
+    crate::session_control::ending::budget::durable_usage(store).0
 }
 
 fn fits_one(store: &Store) -> bool {
@@ -50,6 +47,7 @@ fn fits_one(store: &Store) -> bool {
 async fn committed_append_counts_before_the_receiver_drops_its_unit() {
     let (_dir, mut store, owner, _, cid) = fixture();
     store.limits.journal_events = count(&store) + 1;
+    store = store.reopened_for_test();
     let db = writer(&store);
     assert!(fits_one(&store));
     let unit = store.runtime_journal_unit().unwrap();
@@ -73,6 +71,7 @@ async fn committed_append_counts_before_the_receiver_drops_its_unit() {
 async fn ordinary_appends_observe_a_store_commit_and_rollback_without_overbooking() {
     let (_dir, mut store, owner, _, cid) = fixture();
     store.limits.journal_events = count(&store) + 3;
+    store = store.reopened_for_test();
     let db = writer(&store);
     let first = entry("rt-first", &owner, &cid);
     db.write(move |tx| tx.append_transition_journal(&[first]))
@@ -132,6 +131,7 @@ fn rolled_back_retention_never_publishes_a_lower_journal_count() {
         tx.commit().unwrap();
     }
     store.limits.journal_events = count(&store);
+    store = store.reopened_for_test();
     let mut c = store.connection_for_local_mutation().unwrap();
     let tx = c.transaction_with_behavior(Immediate).unwrap();
     let (rows, permit) = store
@@ -153,6 +153,7 @@ fn each_store_commit_preempts_the_ordered_writer_before_store_guard_release() {
     let (_dir, mut store, owner, _, cid) = fixture();
     let before = count(&store);
     store.limits.journal_events = before + 4;
+    store = store.reopened_for_test();
     let db = writer(&store);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

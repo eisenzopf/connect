@@ -72,6 +72,27 @@ pub(crate) fn pending(c: &Connection) -> (u64, u64) {
     })
 }
 
+/// Every durable event and receipt: the retired tables, then the journal.
+/// Promises for unfinished work are not included.
+#[cfg(test)]
+pub(crate) fn durable_usage(store: &Store) -> (u64, u64) {
+    let c = store.connection().unwrap();
+    let (events, receipts): (u64, u64) = c
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM journal)+(SELECT COUNT(*) FROM task_events),
+                (SELECT COUNT(*) FROM operations)+(SELECT COUNT(*) FROM task_requests)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let owner = store.require_runtime_owner().unwrap();
+    let book = owner.facts().session_budget().totals();
+    (
+        events + book.addressed,
+        receipts + book.application_receipts,
+    )
+}
+
 struct Limits {
     // A cloned journal configuration never keeps the installation alive.
     owner: Weak<InstallationOwnership>,
