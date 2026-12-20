@@ -222,32 +222,73 @@ impl Client {
         Ok(batch)
     }
 }
+/// The SDK kind and certainty of a terminal public problem. Every SDK tests
+/// this table against `contracts/fixtures/problem-status-kinds.json`.
+fn problem_error(problem: CanonicalProblem, key: Option<&OperationKey>) -> Error {
+    Error {
+        kind: match problem.code {
+            401 | 403 => ErrorKind::Authentication,
+            409 => ErrorKind::Conflict,
+            404 | 410 => ErrorKind::ReceiptUnavailable,
+            400 => ErrorKind::Validation,
+            501 => ErrorKind::Unsupported,
+            504 => ErrorKind::Deadline,
+            _ => ErrorKind::Application,
+        },
+        certainty: if key.is_some() && problem.code >= 500 && problem.code != 501 {
+            Certainty::Uncertain
+        } else {
+            Certainty::Refused
+        },
+        operation: key.cloned(),
+        problem: Some(problem),
+        observation: None,
+    }
+}
+
+#[cfg(test)]
+mod problem_vectors {
+    use super::*;
+
+    #[test]
+    fn problem_statuses_map_to_the_shared_kind_and_certainty_table() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/problem-status-kinds.json"
+        ))
+        .unwrap();
+        let key = OperationKey {
+            operation_id: "original".parse().unwrap(),
+            command: "message.send".into(),
+            scope: Default::default(),
+        };
+        let rows = table["rows"].as_array().unwrap();
+        assert!(rows.len() >= 10);
+        for row in rows {
+            let problem = CanonicalProblem {
+                code: row["code"].as_u64().unwrap(),
+                category: row["category"].as_str().unwrap().into(),
+                reason: row["reason"].as_str().unwrap().into(),
+            };
+            let error = problem_error(problem, Some(&key));
+            let json = helper::error_json(&error);
+            assert_eq!(json["kind"], row["kind"], "{row}");
+            assert_eq!(json["certainty"], row["keyed"], "{row}");
+        }
+    }
+}
+
 fn check_batch(batch: &crate::canonical::ReplyBatch, key: Option<&OperationKey>) -> Result<()> {
     use crate::canonical::Payload;
     match batch.frames.last().map(|e| e.payload()) {
         Some(Payload::Ack(_)) => Ok(()),
-        Some(Payload::Error(p)) => Err(Error {
-            kind: match p.code {
-                401 | 403 => ErrorKind::Authentication,
-                409 => ErrorKind::Conflict,
-                404 | 410 => ErrorKind::ReceiptUnavailable,
-                400 => ErrorKind::Validation,
-                501 => ErrorKind::Unsupported,
-                _ => ErrorKind::Application,
-            },
-            certainty: if key.is_some() && p.code >= 500 && p.code != 501 {
-                Certainty::Uncertain
-            } else {
-                Certainty::Refused
-            },
-            operation: key.cloned(),
-            problem: Some(CanonicalProblem {
+        Some(Payload::Error(p)) => Err(problem_error(
+            CanonicalProblem {
                 code: p.code,
                 category: p.category.clone(),
                 reason: p.reason.clone(),
-            }),
-            observation: None,
-        }),
+            },
+            key,
+        )),
         Some(Payload::IdentityStepUpRequest(_)) => Err(Error {
             kind: ErrorKind::Authentication,
             certainty: if key.is_some() {

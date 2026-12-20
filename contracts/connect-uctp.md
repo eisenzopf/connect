@@ -180,7 +180,9 @@ invalid input or cursor, 501 `unsupported/unsupported_feature` for missing featu
 status or a new cancellation. Saved decisions keep their own IDs. Storage failure returns
 503 `storage/storage_unavailable`, a fenced, reloading or stopping Session owner
 503 `state/session_unavailable` (nothing recorded; retry with the same logical
-operation ID), capacity refusal 429 `capacity/capacity_exceeded`
+operation ID), a request whose deadline passed while it waited for admission
+504 `timeout/deadline_exceeded` (nothing recorded; SDKs raise the Deadline kind),
+capacity refusal 429 `capacity/capacity_exceeded`
 and other refusals 400 `state/operation_rejected`. Replies preserve correlation
 and scope. They never echo Store errors, credentials or private payloads.
 

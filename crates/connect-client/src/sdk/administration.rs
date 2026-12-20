@@ -199,6 +199,7 @@ pub(super) fn application_error(error: crate::ClientError, key: Option<&Operatio
             404 | 410 => ErrorKind::ReceiptUnavailable,
             400 | 413 => ErrorKind::Validation,
             501 => ErrorKind::Unsupported,
+            504 => ErrorKind::Deadline,
             _ => ErrorKind::Application,
         };
         let certainty = if problem.code >= 500 && problem.code != 501 {

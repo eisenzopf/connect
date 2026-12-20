@@ -1,0 +1,15 @@
+{
+  "description": "Public problem status to SDK error kind and certainty, for a keyed mutation and for a read. Every SDK (Rust, browser, Node, Python) tests against these rows. A 5xx other than 501 on a keyed mutation is uncertain: it may have taken effect.",
+  "rows": [
+    {"code": 400, "category": "validation", "reason": "invalid_request", "kind": "validation", "keyed": "refused"},
+    {"code": 401, "category": "auth", "reason": "authentication_failed", "kind": "authentication", "keyed": "refused"},
+    {"code": 403, "category": "auth", "reason": "forbidden", "kind": "authentication", "keyed": "refused"},
+    {"code": 409, "category": "conflict", "reason": "operation_conflict", "kind": "conflict", "keyed": "refused"},
+    {"code": 429, "category": "capacity", "reason": "capacity_exceeded", "kind": "application", "keyed": "refused"},
+    {"code": 500, "category": "internal", "reason": "internal_error", "kind": "application", "keyed": "uncertain"},
+    {"code": 501, "category": "unsupported", "reason": "unsupported_feature", "kind": "unsupported", "keyed": "refused"},
+    {"code": 503, "category": "state", "reason": "session_unavailable", "kind": "application", "keyed": "uncertain"},
+    {"code": 503, "category": "storage", "reason": "storage_unavailable", "kind": "application", "keyed": "uncertain"},
+    {"code": 504, "category": "timeout", "reason": "deadline_exceeded", "kind": "deadline", "keyed": "uncertain"}
+  ]
+}

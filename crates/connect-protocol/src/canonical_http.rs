@@ -38,6 +38,9 @@ impl Problem {
             // A fenced, reloading or stopping Session owner. Nothing was
             // recorded; retry with the same logical operation ID.
             "unavailable" => (503, "state", "session_unavailable"),
+            // The request deadline passed while it waited for admission.
+            // Nothing was recorded; retry with the same logical operation ID.
+            "deadline-exceeded" => (504, "timeout", "deadline_exceeded"),
             "capacity-exceeded" => (429, "capacity", "capacity_exceeded"),
             "conflict" | "request-conflict" | "revision-conflict" => {
                 (409, "conflict", "operation_conflict")

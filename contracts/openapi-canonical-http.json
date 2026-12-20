@@ -233,6 +233,23 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "The request deadline passed while it waited for admission (timeout/deadline_exceeded); nothing was recorded. Retry with the original logical ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ReplyBatch"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Rejection"
+                    }
+                  ]
+                }
+              }
+            }
           }
         },
         "x-max-encoded-request-bytes": 65536,
@@ -9037,7 +9054,8 @@
               429,
               488,
               501,
-              503
+              503,
+              504
             ]
           },
           "category": {
@@ -9050,7 +9068,8 @@
               "authorization",
               "capacity",
               "conflict",
-              "media"
+              "media",
+              "timeout"
             ]
           },
           "reason": {
