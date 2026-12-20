@@ -316,14 +316,16 @@ impl Runtime {
                     _=stop.cancelled()=>return,
                     _=next.wait(&facts)=>{},
                 }
-                next = Next::Retry;
+                let read = store.release_scope();
                 let saved = store.clone();
+                let attempt = read.clone();
                 let loaded = crate::runtime_retention::spawn_blocking(
                     crate::runtime_retention::Kind::LifecycleScan,
-                    move || saved.record_ready_notices(cursor),
+                    move || attempt.enter(|| saved.record_ready_notices(cursor)),
                 )
                 .await;
                 let Ok(Ok(page)) = loaded else {
+                    next = Next::failed(&read);
                     continue;
                 };
                 next = Next::after(page.len());
@@ -333,7 +335,7 @@ impl Runtime {
                     }
                     let frame = record_ready_hint(&cid, &data, None);
                     let Ok(template) = frame else {
-                        next = Next::Retry;
+                        next = Next::Retry(None);
                         break;
                     };
                     let mut pending = tokio::task::JoinSet::new();
