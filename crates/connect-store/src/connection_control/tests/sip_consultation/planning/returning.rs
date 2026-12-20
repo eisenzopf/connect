@@ -569,9 +569,11 @@ fn restored_private_sip_candidate_loses_signal_context_before_physical_cleanup()
         assert!(s.signal(0, direction).unwrap().current());
     }
     let receipt = r.applied(true);
+    let commits = super::phase::Commits::watch(&s.f.store);
     s.f.store
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
+    assert!(commits.take() > 0, "closed without a commit");
     assert!(s.packets().is_err());
     assert!(s.packet_pair(0).is_err());
     assert_eq!(

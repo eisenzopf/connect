@@ -233,8 +233,9 @@ pub(super) async fn wait_private(
     let origin = leg.origin().map_err(|_| Error::forbidden())?;
     let mut received = None;
     let session = SessionId::from_string(leg.signal.origin().source().session_id.clone());
+    let mut changes = changes::CallChanges::new(runtime, &session, leg.admitted_dialog_ended());
     loop {
-        runtime.enroll_selected_media_routes(&session, &leg.connection(), &leg.enrollment);
+        changes.arm()?;
         if !leg.admitted_dialog_is_live() {
             return Ok(());
         }
@@ -242,71 +243,114 @@ pub(super) async fn wait_private(
         // call; every packet/signal still obtains its own purpose-bound grant.
         let store = runtime.media.store.clone();
         let original = origin.clone();
+        let scope = runtime.media.store.release_scope();
+        let attempt = scope.clone();
         let phase = crate::canonical_consultation::store_call(move || {
-            store.private_initial_telephone_phase(&original)
+            crate::canonical_consultation::in_scope(Some(attempt), || {
+                store.private_initial_telephone_phase_until(&original)
+            })
         })
         .await;
-        let phase = match phase {
-            Ok(PrivateInitialTelephonePhase::Closed) => return Ok(()),
-            Ok(phase) => {
-                let ready = policy::Ready { leg: leg.clone() };
-                let observed = if phase == PrivateInitialTelephonePhase::Quarantined {
-                    connect_store::PrivateInitialTelephoneRuntimeObservation::observe_private(
-                        &ready,
-                    )
-                    .map(|_| ())
-                } else {
-                    ready.observe_private_lifetime()
-                };
-                match observed {
-                    Ok(()) => Some(phase),
-                    Err(error) if retryable_metadata(&error) => None,
-                    Err(error) => return Err(error),
-                }
-            }
-            // Busy metadata is not an end/withdrawal observation. Keep only
-            // this already closed original call; every packet guard still
-            // refuses IO until a fresh interval can be obtained.
-            Err(error) if retryable_metadata(&error) => None,
-            Err(error) => return Err(error),
+        let turn = changes.turn(async {
+            private_turn(
+                runtime,
+                adapter,
+                leg,
+                &session,
+                (phase, scope),
+                &mut received,
+            )
+        });
+        let Some(open) = turn.await? else {
+            return Ok(());
         };
-        if matches!(
-            phase,
-            Some(PrivateInitialTelephonePhase::Applied | PrivateInitialTelephonePhase::Established)
-        ) {
-            leg.dtmf_registration
-                .get_or_init(|| format!("dtmfsip_{}", uuid::Uuid::new_v4().simple()));
-            if received.is_none() {
-                if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
-                    if let Ok(subscription) = adapter.subscribe_managed_dtmf_source(
-                        &runtime.core,
-                        leg.connection(),
-                        &controller,
-                        leg.target.principal.clone(),
-                    ) {
-                        received = Some(subscription);
-                    }
-                }
+        let input = async {
+            match received.as_mut() {
+                Some(subscription) => subscription.recv().await,
+                None => std::future::pending().await,
             }
-        }
-        if let Some(subscription) = received.as_mut() {
-            tokio::select! {biased;
-                _=runtime.stop.cancelled()=>return Ok(()),
-                _=leg.cancel.cancelled()=>return Ok(()),
-                input=subscription.recv()=>match input {
-                    Some(observed)=>if let Err(error)=runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed) {
-                        tracing::debug!(code=%error.code,"Received private SIP signal refused before journal admission");
-                    },
-                    None=>received=None,
-                },
-                _=tokio::time::sleep(Duration::from_millis(100))=>{},
-            }
-            continue;
-        }
+        };
         tokio::select! {biased;
             _=runtime.stop.cancelled()=>return Ok(()),
             _=leg.cancel.cancelled()=>return Ok(()),
-            _=tokio::time::sleep(Duration::from_millis(100))=>{},
+            input=input=>match input {
+                Some(observed)=>if let Err(error)=runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed) {
+                    tracing::debug!(code=%error.code,"Received private SIP signal refused before journal admission");
+                },
+                None=>received=None,
+            },
+            _=changes.changed(open)=>{},
         }
     }
+}
+
+/// One pass over an established private call; `None` means it is closed.
+fn private_turn(
+    runtime: &Arc<Runtime>,
+    adapter: &Arc<SipAdapter>,
+    leg: &Arc<policy::Leg>,
+    session: &SessionId,
+    (phase, scope): (
+        Result<(PrivateInitialTelephonePhase, Option<i64>)>,
+        connect_store::ReleaseScope,
+    ),
+    received: &mut Option<rvoip_core::orchestrator::dtmf_routing::DtmfSourceSubscription>,
+) -> Result<Option<changes::Open>> {
+    let mut open = changes::Open::default();
+    open.busy |= runtime
+        .try_enroll_selected_media_routes(session, &leg.connection(), &leg.enrollment)
+        .is_err();
+    let phase = match phase {
+        Ok((PrivateInitialTelephonePhase::Closed, _)) => return Ok(None),
+        Ok((phase, expires)) => {
+            if let Some(expires) = expires {
+                open.until(expires);
+            }
+            let ready = policy::Ready { leg: leg.clone() };
+            let observed = if phase == PrivateInitialTelephonePhase::Quarantined {
+                connect_store::PrivateInitialTelephoneRuntimeObservation::observe_private(&ready)
+                    .map(|_| ())
+            } else {
+                ready.observe_private_lifetime()
+            };
+            match observed {
+                Ok(()) => Some(phase),
+                Err(error) if retryable_metadata(&error) => {
+                    open.busy = true;
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        // Busy metadata is not an end/withdrawal observation. Keep only
+        // this already closed original call; every packet guard still
+        // refuses IO until a fresh interval can be obtained.
+        Err(error) if retryable_metadata(&error) => {
+            open.recording = Some(scope);
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    if matches!(
+        phase,
+        Some(PrivateInitialTelephonePhase::Applied | PrivateInitialTelephonePhase::Established)
+    ) {
+        leg.dtmf_registration
+            .get_or_init(|| format!("dtmfsip_{}", uuid::Uuid::new_v4().simple()));
+        if received.is_none() {
+            if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
+                open.publication = leg.snapshot_changes();
+                match adapter.subscribe_managed_dtmf_source(
+                    &runtime.core,
+                    leg.connection(),
+                    &controller,
+                    leg.target.principal.clone(),
+                ) {
+                    Ok(subscription) => *received = Some(subscription),
+                    Err(_) => open.busy = true,
+                }
+            }
+        }
+    }
+    Ok(Some(open))
 }

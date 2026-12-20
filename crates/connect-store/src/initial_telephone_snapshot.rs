@@ -60,8 +60,9 @@ impl InitialTelephoneMediaSnapshotEpoch {
     }
 }
 impl InitialTelephoneMediaSnapshot {
-    #[cfg(test)]
-    pub(crate) fn changes(&self) -> event_listener::EventListener {
+    /// The next publication, refusal or revocation of this one route. Listen
+    /// before reading, or a change in between is missed.
+    pub fn changes(&self) -> event_listener::EventListener {
         self.handle.changes()
     }
 

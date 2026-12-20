@@ -35,6 +35,18 @@ pub(super) fn scopes(
     required.extend(source(store, c, origin)?.1);
     AuthorityScope::merged(&required)
 }
+/// The checks of `scopes`, returning when the credentials they read expire.
+pub(super) fn current_until(
+    store: &Store,
+    c: &Connection,
+    origin: &InitialTelephoneMediaOrigin,
+) -> Result<i64> {
+    let mut required = current_scopes(c, origin.signal.origin(), false)?;
+    let ((_, _, expires), scopes) = source(store, c, origin)?;
+    required.extend(scopes);
+    AuthorityScope::merged(&required)?;
+    Ok(expires)
+}
 pub(super) fn projection(
     store: &Store,
     c: &Connection,
