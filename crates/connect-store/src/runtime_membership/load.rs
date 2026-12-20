@@ -131,6 +131,10 @@ impl Store {
             return Err(Error::forbidden());
         }
         let mut next = roster.build(owner.session_media.get().cloned())?;
+        // Reads of a changing presence are refused as busy until this
+        // installs it. Nothing else here releases SQL or a guard, so tell
+        // the waiters once the directory is unlocked.
+        let _settled = crate::wake::Released(self.authority.release_signal().clone());
         let id = next.id.clone();
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
@@ -226,6 +230,7 @@ impl Store {
     pub fn withdraw_runtime_roster(&self, sid: &str) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let _settled = crate::wake::Released(self.authority.release_signal().clone());
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
         entries.bindings.retire(sid);

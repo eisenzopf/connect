@@ -99,6 +99,19 @@ impl Presence {
     }
 }
 
+#[cfg(test)]
+impl Index {
+    pub(crate) fn presence_for_test(&self, sid: &str, pid: &str) -> Arc<Presence> {
+        self.inspect(sid, |live| {
+            let member = live.original.get(pid).ok_or_else(Error::forbidden)?;
+            let role = member.present_role.as_ref().ok_or_else(Error::forbidden)?;
+            Ok(member.presence(live, role))
+        })
+        .unwrap()
+        .unwrap()
+    }
+}
+
 impl Session {
     pub(super) fn suspend_presence(&self) {
         for old in self.original.values().filter_map(|m| m.presence.get()) {
