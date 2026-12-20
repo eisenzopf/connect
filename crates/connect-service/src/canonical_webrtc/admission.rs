@@ -151,7 +151,7 @@ impl Runtime {
         tokio::select! { biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
             _=operation_stop.cancelled()=>return Err(Error::forbidden()),
-            _=pending::withdrawn(&entry.origin)=>return Err(Error::forbidden()),
+            _=pending::revoked(&self.media, &entry)=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=attempt.closed()=>return Err(Error::new("closed","Original RTC owner retired during resource preparation")),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","RTC resource deadline")),
@@ -188,7 +188,6 @@ impl Runtime {
                 "authority-busy",
                 "RTC original observation metadata is busy",
             ),
-            |_| false,
             || {
                 let (store, owner, credential, origin, wait) = (
                     store.clone(),
@@ -410,20 +409,9 @@ impl Runtime {
                 _ = ready.physical.lifetime.cancelled() => return Err(Error::forbidden()),
                 _ = attempt.closed() => return Err(Error::forbidden()),
                 // The enclosing select owns every stop.
-                installed = super::recovery::retry(
-                    &[],
-                    deadline,
-                    Error::new(
-                        "authority-busy",
-                        "RTC established media publication did not settle",
-                    ),
-                    // Core's stream-controller metadata lock has no release
-                    // notice. A contended Store lock parks on its release.
-                    |error| error.code == "authority-busy",
-                    || std::future::ready(super::recovery::recorded(|| {
-                        entry.install_established_unary(&self.media.store, &ready.controller)
-                    })),
-                ) => if !installed? {
+                installed = super::recovery::metadata(deadline, || {
+                    entry.install_established_unary(&self.media.store, &ready.controller)
+                }) => if !installed? {
                     return Err(Error::forbidden());
                 },
             }
