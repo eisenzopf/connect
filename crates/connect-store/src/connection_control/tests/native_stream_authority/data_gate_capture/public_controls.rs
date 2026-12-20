@@ -389,8 +389,8 @@ fn immutable_data_gate_attempt_forgeries_are_refused_and_original_receipt_still_
             "UPDATE native_stream_operations SET attempt_id='foreign-attempt' WHERE operation_record_id=?1",
             "UPDATE native_stream_operations SET attempt_runtime='foreign-runtime' WHERE operation_record_id=?1",
         ] {
-            // The attempt is a signed fact. No row exists for SQL to forge.
-            assert_eq!(c.execute(sql, [&record]).unwrap(), 0, "{sql}");
+            let refused = c.execute(sql, [&record]).unwrap_err();
+            assert!(refused.to_string().contains("native stream origin is immutable"));
         }
     }
     assert_eq!(database(&f.store), before);
