@@ -22,24 +22,33 @@ pub(super) fn statement(rows: usize) -> Result<String> {
     // Use the identical destination column list and observation time as
     // APPEND_SQL. No user-provided text participates in assembling the SQL.
     let (destination, _) = APPEND_SQL.split_once('\n').ok_or_else(Error::storage)?;
-    const VALUES: &str =
-        "(?,?,?,?,NULL,NULL,NULL,NULL,NULL,?,?,CAST(strftime('%s','now') AS INTEGER),?,?,?)";
+    const VALUES: &str = "(?,?,?,?,?,?,?,?,?)";
     let mut sql =
         String::with_capacity(destination.len() + ROWS_OVERHEAD + rows * (VALUES.len() + 1));
     sql.push_str(destination);
-    sql.push_str("\n VALUES ");
+    sql.push_str(ROWS);
     for i in 0..rows {
         if i > 0 {
             sql.push(',');
         }
         sql.push_str(VALUES);
     }
+    sql.push_str(SELECTED);
     sql.push_str(SKIP_PRESENT);
     sql.push_str(RETURNING);
     Ok(sql)
 }
 
-const ROWS_OVERHEAD: usize = 10 + SKIP_PRESENT.len() + RETURNING.len();
+const ROWS: &str = "
+ WITH v(id,recipient,conversation_id,kind,member,epoch,revision,source,data) AS (VALUES ";
+const SELECTED: &str = concat!(
+    ")
+ SELECT id,",
+    parents!(),
+    ",kind,NULL,NULL,NULL,NULL,NULL,member,epoch,CAST(strftime('%s','now') AS INTEGER),revision,source,data
+ FROM v WHERE true"
+);
+const ROWS_OVERHEAD: usize = ROWS.len() + SELECTED.len() + SKIP_PRESENT.len() + RETURNING.len();
 
 pub(super) fn append(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usize> {
     // Normal deliveries use nine scalar parameters per row. Pack oversized
@@ -50,11 +59,14 @@ pub(super) fn append(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usize> {
         let (destination, _) = APPEND_SQL.split_once('\n').ok_or_else(Error::storage)?;
         let sql = format!(
             "{destination}
-             SELECT value->>'id', value->>'recipient', value->>'conversation_id', value->>'kind',
+             WITH v AS (SELECT key,value->>'id' AS id,value->>'recipient' AS recipient,
+                    value->>'conversation_id' AS conversation_id,value FROM json_each(?1))
+             SELECT id,{},value->>'kind',
                     NULL, NULL, NULL, NULL, NULL, value->>'recipient_participant_id',
                     value->>'recipient_epoch', CAST(strftime('%s','now') AS INTEGER),
                     value->>'resource_revision', value->>'source_json', value->>'data_json'
-             FROM json_each(?1) WHERE true ORDER BY key{SKIP_PRESENT}{RETURNING}"
+             FROM v WHERE true ORDER BY key{SKIP_PRESENT}{RETURNING}",
+            parents!()
         );
         let mut insert = c.prepare_cached(&sql).map_err(|_| Error::storage())?;
         let envelope = serde_json::to_string(rows).map_err(|_| Error::storage())?;

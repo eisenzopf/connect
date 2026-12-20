@@ -82,7 +82,7 @@ impl Room {
     fn budget(&self) -> ((u64, u64), u64) {
         budget(&self.store)
     }
-    /// Read without the budget, and without its triggers.
+    /// Read without the budget.
     fn raw(&self) -> Connection {
         Connection::open(self.store.path()).unwrap()
     }
@@ -390,17 +390,19 @@ fn a_connection_without_an_installation_owner_is_refused_in_every_phase() {
     refused(&tx);
 }
 
+/// The insert charges its own body; nothing watches the table. A rollback
+/// returns exactly that charge, and a commit keeps it.
 #[test]
-fn a_changed_or_deleted_table_body_transfers_exactly_its_own_bytes() {
-    if !isolated("a_changed_or_deleted_table_body_transfers_exactly_its_own_bytes") {
+fn a_table_insert_charges_its_own_bytes_until_its_transaction_rolls_back() {
+    if !isolated("a_table_insert_charges_its_own_bytes_until_its_transaction_rolls_back") {
         return;
     }
     let room = Room::new();
     room.activate();
-    room.send("table", "12345").unwrap();
     room.send("other", "1").unwrap();
     let before = room.budget();
-    assert_eq!(before.1, 6);
+    assert_eq!(before.1, 1);
+    let actor = room.store.revalidate(&room.key).unwrap();
     let scopes = {
         let c = room.store.connection().unwrap();
         crate::authority_admission::conversation_scopes(&c, &room.cid, crate::AuthorityMode::Write)
@@ -408,16 +410,43 @@ fn a_changed_or_deleted_table_body_transfers_exactly_its_own_bytes() {
     };
     let held = room.store.try_acquire_authority(&scopes).unwrap();
     let mut c = room.store.connection_with_authority(&held).unwrap();
-    c.pragma_update(None, "foreign_keys", false).unwrap();
-    let tx = c.transaction_with_behavior(Immediate).unwrap();
-    tx.execute("UPDATE messages SET body='né' WHERE body='12345'", [])
-        .unwrap();
+    for keep in [false, true] {
+        let tx = c.transaction_with_behavior(Immediate).unwrap();
+        let draft = MessageDraft::text_all("n\u{e9}");
+        crate::messages::write(&tx, &actor, &room.cid, draft, &room.store).unwrap();
+        assert_eq!(room.budget().1, 4, "two letters, three bytes");
+        if keep {
+            tx.commit().unwrap();
+        } else {
+            tx.rollback().unwrap();
+            assert_eq!(room.budget(), before);
+        }
+    }
+    drop(c);
+    drop(held);
     assert_eq!(room.budget().1, 4);
-    tx.execute("DELETE FROM messages WHERE body='né'", [])
-        .unwrap();
-    assert_eq!(room.budget().1, 1);
-    tx.rollback().unwrap();
-    assert_eq!(room.budget(), before);
+    assert_eq!(room.table_bytes(), 4);
+}
+
+/// Its count is still resident, so only the owner check can refuse.
+#[test]
+fn a_retired_owner_admits_nothing_on_its_resident_budget() {
+    let room = Room::new();
+    room.activate();
+    let limits = &room.store.limits;
+    let owner = room.store.require_runtime_owner().unwrap();
+    let c = room.store.connection().unwrap();
+    let ask = || {
+        [
+            crate::tasks::budget::journal(&c, limits.journal_events, 1),
+            crate::tasks::budget::receipts(&c, limits.operation_receipts, 1),
+            crate::tasks::budget::message_bytes(&c, limits.message_storage_bytes, 1),
+        ]
+    };
+    owner.retire();
+    for answer in ask() {
+        assert_eq!(answer.unwrap_err().code, "forbidden");
+    }
 }
 
 #[test]

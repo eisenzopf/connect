@@ -125,20 +125,13 @@ pub(crate) fn stage(
         settlement: None,
         incoming: None,
     };
-    // Read the budget before the index lock. A rebuild issues SQL.
-    let stored = crate::tasks::budget::message_bytes(
-        c,
-        store.limits.message_storage_bytes,
-        change.body_bytes(),
-    )?;
     {
         let state = index.0.read().map_err(storage)?;
         state.check(&change)?;
-        if !stored
-            || state
-                .deliveries
-                .saturating_add(change.recipients.len() as u64)
-                > store.limits.journal_events
+        if state
+            .deliveries
+            .saturating_add(change.recipients.len() as u64)
+            > store.limits.journal_events
         {
             return Err(Error::new(
                 "capacity-exceeded",
