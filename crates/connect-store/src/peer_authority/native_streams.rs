@@ -568,15 +568,22 @@ impl Store {
         intent: &Intent,
     ) -> Result<(NativeStreamProjection, Vec<AuthorityScope>, i64)> {
         let meta = crate::peer_credentials::credential_metadata(c, credential)?;
-        let algorithm: String = c
-            .query_row(
+        // A key enrolled by the installed owner has no row in main.
+        let algorithm = if let Some(owner) = crate::operations::application::installed(c) {
+            owner
+                .resources
+                .signing(key_id)?
+                .map(|key| key.algorithm.as_str().to_owned())
+        } else {
+            c.query_row(
                 "SELECT algorithm FROM peer_signing_keys WHERE key_id=?1",
                 [key_id],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?;
+        }
+        .ok_or_else(Error::forbidden)?;
         let key = crate::peer_credentials::peer_signing_key(
             c,
             credential,
