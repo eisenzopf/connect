@@ -318,14 +318,20 @@ pub(crate) fn authorized_conversation(
     })
 }
 pub(crate) fn capacity(c: &Connection, events: u64, bytes: u64, store: &Store) -> Result<bool> {
-    let fits = crate::tasks::budget::journal(c, store.limits.journal_events, events)?;
-    let stored_bytes: u64 = crate::authority_facts::one(
-        c,
-        "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
-        &[],
-        |r| r.get(0),
-    )?;
-    Ok(fits && stored_bytes.saturating_add(bytes) <= store.limits.message_storage_bytes)
+    Ok(
+        crate::tasks::budget::journal(c, store.limits.journal_events, events)?
+            && crate::tasks::budget::message_bytes(c, store.limits.message_storage_bytes, bytes)?,
+    )
+}
+/// Ask as a writer does, so an unrelated test's unowned commit cannot leave
+/// the resident count awaiting a rebuild.
+#[cfg(test)]
+pub(crate) fn writer_capacity(store: &Store, events: u64) -> bool {
+    let mut c = store.connection_for_local_mutation().unwrap();
+    let tx = c
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    capacity(&tx, events, 0, store).unwrap()
 }
 #[cfg(test)]
 pub(crate) fn insert_event(

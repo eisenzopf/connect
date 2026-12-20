@@ -130,9 +130,7 @@ async fn failed_terminal_append_rolls_back_the_actual_store_and_same_signal_can_
         crate::session_control::ending::budget::pending(&c)
     };
     assert_eq!(promised(), (5, 0));
-    let c = store.connection().unwrap();
-    assert!(!crate::conversations::capacity(&c, 1, 0, &store).unwrap());
-    drop(c);
+    assert!(!crate::conversations::writer_capacity(&store, 1));
     let other = writer
         .write(|tx| {
             tx.append_transition_journal(&[RuntimeJournalEntry::operation(

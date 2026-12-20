@@ -10,6 +10,8 @@ use durable::{Error, OpKey, ServerKey, TransitionCapacity};
 use rusqlite::TransactionBehavior::Immediate;
 use std::cell::Cell;
 
+mod capacity;
+
 struct Fixture {
     store: Store,
     writer: Connection,
@@ -117,6 +119,8 @@ fn warm_permits_cover_both_holds_and_the_single_immediate_append_without_sql() {
     let mut f = Fixture::new(10);
     f.writer.trace(Some(|_| SQL.set(SQL.get() + 1)));
     let b = &f.limits;
+    // The fixture's own admissions have already built the shared budget.
+    b.book.invalidate_occupancy();
     let tx = f.writer.transaction_with_behavior(Immediate).unwrap();
     SQL.set(0);
     b.reserve_replace(&tx, OpKey::from_raw(1), 1, 3, 1).unwrap();
@@ -131,6 +135,8 @@ fn warm_permits_cover_both_holds_and_the_single_immediate_append_without_sql() {
     assert_eq!(b.append(&tx, 1, &[], None).unwrap(), 0);
     assert_eq!(SQL.get(), 0, "warm holds and acceptance need no SQL reads");
     assert_eq!(append_runtime_journal_in(&tx, &[f.row]).unwrap(), 1);
+    // The ordered writer reports each inserted row to the shared budget.
+    b.record_ordinary(1).unwrap();
     let address: (String, u64) = tx
         .query_row(
             "SELECT recipient_participant_id, recipient_epoch FROM journal WHERE id='offer-accept'",

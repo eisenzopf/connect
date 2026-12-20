@@ -430,6 +430,30 @@ fn native_data_capacity_refusal_leaves_no_partial_message_or_identity() {
     );
 }
 #[test]
+fn journaled_native_data_charges_its_body_once_and_refuses_at_the_shared_byte_ceiling() {
+    let (mut f, request, _) = data_request(true);
+    f.install_signal_writer();
+    let (table, journaled) = f.store.audit_message_bytes();
+    let body = "{\"hello\":true}".len() as u64;
+    let proof = admit(&f, &request).unwrap();
+    f.store.limits.message_storage_bytes = table + journaled + body - 1;
+    assert_eq!(
+        f.store
+            .accept_native_stream_with_peer(&f.keys[0], &proof)
+            .unwrap_err()
+            .code,
+        "capacity-exceeded"
+    );
+    assert_eq!(f.store.audit_message_bytes(), (table, journaled));
+    f.store.limits.message_storage_bytes += 1;
+    for _ in 0..2 {
+        f.store
+            .accept_native_stream_with_peer(&f.keys[0], &proof)
+            .unwrap();
+        assert_eq!(f.store.audit_message_bytes(), (table, journaled + body));
+    }
+}
+#[test]
 fn native_data_successor_preserves_uncertainty_message_and_original_effect_without_resubmission() {
     let (f, request, _) = data_request(true);
     let proof = admit(&f, &request).unwrap();
