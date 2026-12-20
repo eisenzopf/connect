@@ -4136,6 +4136,12 @@
       "path": "patches/rvoip/connect-signal-route-delivery-release.patch",
       "sha256": "47345a15c910cb234edb1e2e8d943343b6a939d701cea1c1a1b9c957a00dc0de",
       "source": "Signal a refused route cut when the last in-flight delivery of the busy generation ends. The arming bit shares the delivery word, so the media path adds no lock or fence."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-executor-join-ownership.patch",
+      "sha256": "f6c570ea099198a77ade1b132720e0ceb66f75799d3ce8090f54969c534efa3e",
+      "source": "Keep a native media executor owned while its blocking join is queued. A stopping scheduler drops the queued closure in async code, where dropping a bare runtime panics."
     }
   ]
 }

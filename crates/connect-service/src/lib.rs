@@ -22,6 +22,8 @@ mod credential_binding;
 mod heap_diagnostics;
 mod idle_policy;
 mod record_context;
+#[doc(hidden)]
+pub mod runtime_join;
 mod runtime_retention;
 mod store_commits;
 pub use credential_binding::{StoreCredentialBinding, StoreInvocationAuthority};
