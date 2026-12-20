@@ -78,7 +78,7 @@ index 88e0129..6d2d8ac 100644
          });
      }
 diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
-index 43b3a4b..b5c6baa 100644
+index 43b3a4b..7d2326f 100644
 --- a/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
 +++ b/crates/foundation/rvoip-core/src/staged_streams/tests/media_scene/subscriptions/av_observation.rs
 @@ -337,8 +337,9 @@ async fn routing_data_commit_observation_preserves_real_original_av_and_exact_in
@@ -113,12 +113,12 @@ index 43b3a4b..b5c6baa 100644
 +            };
 +            let original = identities(&f.b.active_bindings());
 +            assert_eq!(original.len(), 4);
-+            let (held, holding) = std::sync::mpsc::channel();
++            let (entered, holding) = std::sync::mpsc::channel();
 +            let (release, released) = std::sync::mpsc::channel::<()>();
 +            let owner = f.b.clone();
 +            let holder = std::thread::spawn(move || {
 +                let _state = owner.state.lock().unwrap();
-+                held.send(()).unwrap();
++                entered.send(()).unwrap();
 +                released.recv().unwrap();
 +            });
 +            holding.recv().unwrap();

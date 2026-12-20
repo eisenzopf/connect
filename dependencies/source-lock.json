@@ -4140,7 +4140,7 @@
     {
       "target": "rvoip",
       "path": "patches/rvoip/connect-committed-subscription-bindings.patch",
-      "sha256": "aad64a5521ba4c36ffd0faff167537f4556111ed6ddc4d5cff0407f701b71cfa",
+      "sha256": "a0ab9b2c6465e43ba1f46c922f81b2834b5602e04fed83f794f437ab8b609e4b",
       "source": "Keep the complete bindings a subscription commit already copied under its own state guard, so a host can record that exact commit without taking the controller's lock again."
     }
   ]
