@@ -192,9 +192,7 @@ impl Drop for NativeReplayCustody {
                     registry.insert(root.origin.record_id().into(), shadow.clone());
                 }
             }
-            registry.retain(|_, current| {
-                !std::sync::Weak::ptr_eq(&Arc::downgrade(current), &self.root)
-            });
+            registry.retain(|_, current| !self.root.is(current));
             #[cfg(feature = "test-support")]
             if let (Some(shadow), Some(probe)) = (&shadow, &self.identity_probe) {
                 let key = root.origin.record_id();
@@ -229,8 +227,8 @@ impl Runtime {
             super::webrtc::ReplacementLifecycle::Native(_)
         )
         .then(|| NativeReplayCustody {
-            runtime: Arc::downgrade(self),
-            root: Arc::downgrade(&root),
+            runtime: Arc::downgrade(self).into(),
+            root: Arc::downgrade(&root).into(),
             #[cfg(feature = "test-support")]
             identity_probe: self
                 .media

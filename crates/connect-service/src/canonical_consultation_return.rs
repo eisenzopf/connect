@@ -48,7 +48,7 @@ impl Runtime {
         };
         let runtime = self.clone();
         let job = Job {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             record: record.clone(),
         };
         work.spawn(async move {let _job=job;if let Err(error)=runtime.apply_consultation_return(credential,command,record).await{tracing::debug!(target:"connect_service::canonical_consultation",code=%error.code,"Native return did not complete");}});

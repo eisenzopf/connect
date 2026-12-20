@@ -4,7 +4,7 @@ use rvoip_sip_core::{Message, Method};
 use rvoip_sip_dialog::transaction::egress::{
     ClientRequestWriteAuthority, ClientRequestWriteFuture, ClientRequestWriteScope,
 };
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 pub(crate) struct InviteAuthority {
     pub runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,

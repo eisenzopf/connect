@@ -178,7 +178,7 @@ impl Interests {
             owner: owner.into(),
             operation: operation.into(),
             provisional: true,
-            peer: Weak::new(),
+            peer: Weak::new().into(),
             lifetime: CancellationToken::new(),
             missed: ArcSwapOption::empty(),
             visibility: Watch::default(),
@@ -279,7 +279,7 @@ impl Interests {
             &physical.operation_reads,
             owner,
             operation,
-            Arc::downgrade(physical),
+            Arc::downgrade(physical).into(),
             &physical.lifetime,
         )
     }
@@ -405,7 +405,7 @@ mod tests {
         assert!(registry.targets(&done).is_none());
         assert!(registry.take().is_empty());
         let mut read = registry
-            .arm_reader(&readers, "one", "op", Weak::new(), &peer)
+            .arm_reader(&readers, "one", "op", Weak::new().into(), &peer)
             .unwrap();
         registry.inherit(&admission, &read, "record");
         read.observed(false);
@@ -421,10 +421,10 @@ mod tests {
         let readers = Readers::default();
         let peer = CancellationToken::new();
         let first = registry
-            .arm_reader(&readers, "one", "op", Weak::new(), &peer)
+            .arm_reader(&readers, "one", "op", Weak::new().into(), &peer)
             .unwrap();
         let mut second = registry
-            .arm_reader(&readers, "one", "op", Weak::new(), &peer)
+            .arm_reader(&readers, "one", "op", Weak::new().into(), &peer)
             .unwrap();
         second.observed(false);
         drop(second);
@@ -441,7 +441,7 @@ mod tests {
         let peer = CancellationToken::new();
         let arm = || {
             registry
-                .arm_reader(&readers, "one", "op", Weak::new(), &peer)
+                .arm_reader(&readers, "one", "op", Weak::new().into(), &peer)
                 .unwrap()
         };
         let change = notice("one", "op", "completed");
@@ -471,7 +471,7 @@ mod tests {
         let two = CancellationToken::new();
         let arm = |owner, token, reader| {
             registry
-                .arm_reader(reader, owner, "op", Weak::new(), token)
+                .arm_reader(reader, owner, "op", Weak::new().into(), token)
                 .unwrap()
         };
         let mut first = arm("one", &one, &a);

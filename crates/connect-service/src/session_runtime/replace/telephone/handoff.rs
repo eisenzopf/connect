@@ -183,7 +183,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         if let Some((sender, registration)) = delivery {
             // Drop on send failure returns the exact token outside both locks.
             let _ = sender.send(Issued {
-                owner: Arc::downgrade(&self.owner),
+                owner: Arc::downgrade(&self.owner).into(),
                 registration,
                 slot,
                 plan: plan.clone(),

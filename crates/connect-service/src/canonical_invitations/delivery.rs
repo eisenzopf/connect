@@ -1,7 +1,6 @@
 //! Resolve committed invitation targets and issue at most one exchange per target.
 use super::*;
 use rvoip_uctp::v2::Identifier;
-use std::sync::Weak;
 mod queue;
 
 pub(crate) fn invitation_frame(source: &Source) -> Result<Envelope> {

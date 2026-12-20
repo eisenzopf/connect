@@ -2,7 +2,6 @@
 use super::*;
 use crate::canonical_runtime::Physical;
 use rvoip_uctp::v2::auth_dispatch::AuthorizedEnvelope;
-use std::sync::Weak;
 
 pub(super) struct AllocatedReplacement {
     pub receipt: Arc<connect_store::NativeReplacementAllocated>,

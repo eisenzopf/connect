@@ -415,7 +415,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     fn owner(&self) -> Option<Arc<SessionRuntime>> {
-        self.owner.get().and_then(Weak::upgrade)
+        self.owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
     }
 }
 
@@ -435,7 +437,7 @@ pub(crate) struct Replacer<S: DurableSink, M: ReplaceMedia> {
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn new(owner: Arc<SessionRuntime>, carriers: Arc<ReplaceCarriers<S, M>>) -> Self {
-        let _ = carriers.owner.set(Arc::downgrade(&owner));
+        let _ = carriers.owner.set(Arc::downgrade(&owner).into());
         Self { owner, carriers }
     }
 

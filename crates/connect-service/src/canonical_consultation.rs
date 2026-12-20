@@ -45,7 +45,7 @@ impl Job {
             .ok()?
             .start_consultation_check(record, runtime.media.store.limits().connections);
         started.then(|| Self {
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             record: Some(record.to_owned()),
         })
     }

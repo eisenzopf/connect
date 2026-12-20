@@ -150,7 +150,7 @@ impl Service {
         self.install_session_initializer("initial-telephone", Arc::new(Initializer(host.clone())))?;
         runtime
             .initial_telephone_host
-            .set(Arc::downgrade(&host))
+            .set(Arc::downgrade(&host).into())
             .map_err(|_| Error::new("conflict", "Initial telephone host already installed"))
     }
 }
@@ -228,7 +228,7 @@ impl Initializer {
                 );
                 state.active.insert(key.clone(), job);
                 let active = Active {
-                    host: Arc::downgrade(host),
+                    host: Arc::downgrade(host).into(),
                     key,
                     done,
                 };

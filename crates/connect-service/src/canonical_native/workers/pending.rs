@@ -4,7 +4,6 @@
 use super::*;
 use crate::canonical_runtime::Physical;
 use connect_store::RuntimeCandidate;
-use std::sync::Weak;
 
 pub(crate) struct Pending {
     pub(crate) offer: Arc<RuntimeCandidate>,

@@ -75,7 +75,7 @@ impl Runtime {
         if let Some(writer) = owner.membership.get() {
             writer.delivery.prepare();
         }
-        let _ = self.media.session_owner.set(Arc::downgrade(owner));
+        let _ = self.media.session_owner.set(Arc::downgrade(owner).into());
     }
     pub(crate) fn ensure_native_recovery_worker(self: &Arc<Self>) -> connect_protocol::Result<()> {
         if self.stop.is_cancelled() {
@@ -95,7 +95,7 @@ impl Runtime {
         let store = self.media.store.clone();
         let stop = self.stop.child_token();
         let cursor = store.native_work_cursor()?;
-        *worker = Some(handle.spawn(run(runtime, store, stop, cursor)));
+        *worker = Some(handle.spawn(run(runtime.into(), store, stop, cursor)));
         Ok(())
     }
 }

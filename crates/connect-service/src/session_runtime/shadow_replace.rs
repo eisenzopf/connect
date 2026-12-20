@@ -13,7 +13,7 @@ use connect_session_runtime::{
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, OnceLock, Weak,
+    Arc, OnceLock,
 };
 
 /// Process-wide agreement counters, read by tests and diagnostics.
@@ -242,7 +242,7 @@ impl ShadowReplace {
             Err(_) => return Err("stale-slot"),
         }
         Ok(Self {
-            owner: Arc::downgrade(owner),
+            owner: Arc::downgrade(owner).into(),
             slot,
             original,
             successor: new,
