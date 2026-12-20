@@ -29,6 +29,16 @@ impl Record {
         }
         .map(|((ticket, child, request), issued)| (ticket, child, request, issued))
     }
+
+    /// Claim that the next unissued child was already issued in its live
+    /// slot. No live path can produce this continuation.
+    pub(in crate::session_runtime::membership_journal) fn claim_issued_for_test(&mut self) {
+        let Some(Resume::Unissued(mut work)) = self.finalize.take() else {
+            panic!("the close is parked on an unissued child");
+        };
+        work.claim_issued_for_test();
+        self.finalize = Some(Resume::Child(work));
+    }
 }
 
 pub(in crate::session_runtime::membership_journal) enum Resume {

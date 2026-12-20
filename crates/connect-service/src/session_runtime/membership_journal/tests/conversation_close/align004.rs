@@ -586,3 +586,36 @@ async fn align004_close_interrupted_after_issue_completes_once_across_two_restar
     assert_eq!(room.adapter.released(), 0);
     room.service.drain_canonical_runtime().await.unwrap();
 }
+
+/// A resumed child whose own live slot awaits no commit contradicts the
+/// owner: no live path reaches it, so the test forges the continuation. The
+/// close reports the named conflict every time, stays parked and neither
+/// joins, issues nor finishes anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn align004_resumed_child_that_awaits_no_commit_fails_closed() {
+    let room = Room::open("out-of-state.sqlite").await;
+    let writer = room.writer();
+    let mut first = room.close();
+    let checks = AtomicUsize::new(0);
+    first.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 3);
+    assert!(writer.close_explicit(first).await.is_err());
+    let parked = room.rows().await;
+    assert_eq!(parked.len(), 2, "the child was never issued");
+    writer
+        .host
+        .closes
+        .write()
+        .unwrap()
+        .get_mut(room.dir.conversation.as_str())
+        .unwrap()
+        .claim_issued_for_test();
+    for _ in 0..2 {
+        assert!(matches!(
+            writer.close_explicit(room.close()).await,
+            Err(close_journal::CHILD_OUT_OF_STATE)
+        ));
+    }
+    assert_eq!(room.rows().await, parked);
+    assert_eq!(room.adapter.released(), 0);
+    assert!(writer.runtime.resolve(&room.call()).is_ok(), "still live");
+}
