@@ -25,12 +25,12 @@ impl Ready {
             (OfferAttempt::Private(lease), None) => {
                 // Retry only the same sealed observation and original effect; no
                 // media preparation, participant mutation or SDP is repeated here.
+                // Unavailable storage has no release: it gets one last attempt
+                // at the original deadline.
                 recovery::retry(
                     &[&invocation.cancel],
                     invocation.deadline,
                     Error::forbidden(),
-                    // SQLite refused BEGIN without a local release source.
-                    |error| error.code == "storage-unavailable",
                     || {
                         let attempt = || {
                             invocation.check(&self.runtime.media).map_err(denied)?;

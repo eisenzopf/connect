@@ -409,9 +409,7 @@ impl Store {
         };
         let mut c = connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let row = bound(&tx, lease)?;
         admission::require_row(self, &held, &row)?;
         if let Some(cmd) = native_command::get(&tx, &lease.record)? {
@@ -646,9 +644,7 @@ impl Store {
         // pre-DML Busy and all original guards leave with this invocation.
         let mut c = self.try_connection()?;
         c.bind_available_mutation_authority(self, &held)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         let fresh = match lease.scoped_original_retire_facts(self, &tx) {
             Ok(facts) => facts,
             Err(error)

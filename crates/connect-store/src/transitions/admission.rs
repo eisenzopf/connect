@@ -573,6 +573,14 @@ fn select(
         }
         BatchKind::Purge { .. } => " AND connect_handoff_basis_v1(o.record_id,'command') IS NULL",
     };
+    // A command issued on the Session journal has no operations row either. Its
+    // own recovery settles it on the journal, once that writer is bound.
+    let compatible = match kind {
+        BatchKind::Recover | BatchKind::Fence => format!(
+            "{compatible} AND EXISTS(SELECT 1 FROM main.operations m WHERE m.record_id=o.record_id)"
+        ),
+        BatchKind::Purge { .. } => compatible.to_owned(),
+    };
     let sql = format!("SELECT o.record_id,o.owner_id,o.conversation_id,
         CASE WHEN o.command_type='session.handoff' AND o.state='accepted' AND connect_attempt_steps_v1(o.record_id)>0
              THEN 1 ELSE o.worker_generation END,EXISTS(SELECT 1 FROM telephone_replacement_commits t WHERE t.operation_record_id=o.record_id) FROM private_execution_operations o WHERE {}{compatible}{}", kind.predicate(), suffix);
