@@ -435,7 +435,19 @@ export function createBrowserEvents(cid, input, options, ctx) {
             return value;
         }
         catch (error) {
-            throw ctx.translated(error);
+            const failure = ctx.translated(error);
+            // The peer's end aborts this read. Only a caller cancels.
+            if (retired && !caller?.aborted && failure.kind === "cancelled") {
+                try {
+                    ctx.check();
+                }
+                catch (cause) {
+                    const ended = ctx.translated(cause);
+                    if (ended.kind !== "cancelled")
+                        throw ended;
+                }
+            }
+            throw failure;
         }
         finally {
             busy = false;

@@ -69,6 +69,13 @@ impl CanonicalClient {
             },
         ))
     }
+    /// A retired peer accepts no further command, so none may be written.
+    pub(crate) fn authority_ended(&self) -> bool {
+        self.owned_signaling
+            .as_ref()
+            .and_then(|reader| reader.terminal_error())
+            .is_some_and(|error| matches!(error, ClientError::Authentication))
+    }
     pub(crate) fn with_owned_signaling_cause(&self, error: ClientError) -> ClientError {
         self.owned_signaling
             .as_ref()

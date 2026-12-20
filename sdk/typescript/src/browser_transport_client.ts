@@ -1,4 +1,5 @@
 import {
+    BrowserAuthorityRetired,
     BrowserClient,
     BrowserClientOpenError,
     browserTransportSupport,
@@ -283,6 +284,7 @@ export class BrowserTransportClient {
     private preferred: BrowserTransportPath;
     private current?: BrowserClient;
     private stopWatching?: () => void;
+    private authorityRetired = false;
     private round?: AbortController;
     private phase: BrowserTransportState["state"] = "disconnected";
     private selected?: BrowserTransportPath;
@@ -352,10 +354,15 @@ export class BrowserTransportClient {
             physicalEpoch: this.epoch,
         });
     }
+    /** The server's signed notice ended the last physical peer. */
+    get retired(): boolean {
+        return this.authorityRetired || this.current?.retired(false) !== undefined;
+    }
     /** The actual authenticated physical client. It grants no media readiness. */
     get client(): BrowserClient {
         if (this.phase === "closed")
             throw new ConnectError("closed", "Browser transport owner closed");
+        if (this.retired) throw new BrowserAuthorityRetired(false);
         if (this.phase !== "connected" || !this.current || this.current.closed)
             throw new ConnectError(
                 "transport",
@@ -524,11 +531,13 @@ export class BrowserTransportClient {
                         throw error;
                     }
                     this.current = physical;
+                    this.authorityRetired = false;
                     this.selected = path;
                     if (path === preferred) this.fallback = undefined;
                     this.phase = "connected";
                     this.stopWatching = physical.onClose(() => {
                         if (this.current !== physical) return;
+                        this.authorityRetired = physical.retired(false) !== undefined;
                         this.current = undefined;
                         this.selected = undefined;
                         if (this.phase !== "closed")
@@ -580,6 +589,13 @@ export class BrowserTransportClient {
         await Promise.all([...this.physicals].map((peer) => peer.shutdown()));
     }
     private observed(client: BrowserClient, epoch: number): void {
+        const retired = client.retired(true);
+        if (retired) throw retired;
+        if (client.lost)
+            throw new ConnectError(
+                "transport",
+                "Physical peer ended before its recovery response was accepted",
+            );
         if (
             this.phase !== "connected" ||
             this.current !== client ||

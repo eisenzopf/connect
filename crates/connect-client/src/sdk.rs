@@ -44,6 +44,7 @@ pub mod helper;
 mod ids;
 mod invitations;
 mod journal_recovery;
+mod lifetime;
 mod media;
 pub(crate) mod movements;
 pub(crate) mod native_codec_negotiation;

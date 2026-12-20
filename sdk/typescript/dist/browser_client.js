@@ -87,6 +87,21 @@ function publicVideoReadyOffer(payload, scope, bridge = false) {
     const role = (kind, direction, streamId) => streams.filter(stream => jsonObject(stream) && stream.kind === kind && stream.direction === direction && (streamId === undefined || stream.id === streamId));
     return role("audio", "sendrecv", undefined).length === 1 && role("video", "sendrecv", intent.preview_stream_id).length === 1 && role("video", "recvonly", intent.public_stream_id).length === 1;
 }
+/** The server's signed notice ended this peer's authority. A command whose
+ * write had started keeps an uncertain outcome; every other call was refused. */
+export class BrowserAuthorityRetired extends ConnectError {
+    submitted;
+    constructor(submitted) {
+        super("authentication", "The server retired this connection's authority");
+        this.submitted = submitted;
+    }
+}
+/** A completed step-up also reports an assurance change, but names the new
+ * assurance. Only a retired binding becomes anonymous. */
+function retiresAuthority(frame) {
+    return frame.type === "auth.bye" ||
+        (frame.type === "identity.assurance-changed" && frame.payload.current === "anonymous");
+}
 /** No application command is submitted by open. The phase distinguishes a
  * physical opening failure from an unresolved/refused authentication exchange. */
 export class BrowserClientOpenError extends ConnectError {
@@ -155,6 +170,8 @@ export class BrowserClient {
     listeners = new Set();
     closeListeners = new Set();
     failure;
+    receiving;
+    handling = Promise.resolve();
     writes = Promise.resolve();
     queuedWrites = 0;
     auth;
@@ -169,10 +186,19 @@ export class BrowserClient {
             this.selectedTransport === "websocket"
                 ? new WebSocketControl(options.url)
                 : new WebTransportControl(options.url, options.serverCertificateHashes);
+        // A signed retirement notice can already be received, but still be in
+        // verification, when the transport reports its end. Let the reader
+        // finish first, so that the close keeps the signed cause.
         this.disposed = this.transport.closed
-            .then(() => this.close(), (error) => this.close(error instanceof ConnectError
-            ? error
-            : new ConnectError("transport", "Canonical control transport closed")))
+            .then(async () => {
+            await this.receiving;
+            this.close();
+        }, async (error) => {
+            await this.receiving;
+            this.close(error instanceof ConnectError
+                ? error
+                : new ConnectError("transport", "Canonical control transport closed"));
+        })
             .then(() => this.shutdown());
     }
     static async open(options, own) {
@@ -275,9 +301,10 @@ export class BrowserClient {
             client.writer = stream.writable.getWriter();
             phase = "authentication";
             const physical = client;
-            physical.tasks.track(physical
+            physical.receiving = physical
                 .pump()
-                .catch((error) => physical.close(error)));
+                .catch((error) => physical.close(error));
+            physical.tasks.track(physical.receiving);
             const receiptCapabilities = options.publicationReceipts === true
                 ? { capabilities: { handoff_profiles: handoffProfiles(options.receiverOverlap === true) } }
                 : {};
@@ -383,6 +410,16 @@ export class BrowserClient {
             throw new ConnectError("invalid-request", "Deadline must be 1–60000 ms");
         return value;
     }
+    /** Present only after the server's signed notice ended this peer. */
+    retired(submitted) {
+        return this.failure instanceof BrowserAuthorityRetired
+            ? new BrowserAuthorityRetired(submitted)
+            : undefined;
+    }
+    /** The transport ended without a notice and without a local close. */
+    get lost() {
+        return this.failure instanceof ConnectError && this.failure.code === "transport";
+    }
     check() {
         if (this.failure)
             throw this.failure;
@@ -422,96 +459,110 @@ export class BrowserClient {
     async pump() {
         const codec = new EnvelopeReader();
         for (;;) {
-            const { value, done } = await this.reader.read();
+            // A lost stream rejects with the platform's own error type.
+            const { value, done } = await this.reader.read().catch((error) => {
+                throw error instanceof ConnectError
+                    ? error
+                    : new ConnectError("transport", "Canonical control stream failed");
+            });
             if (done) {
                 codec.end();
                 throw new ConnectError("transport", "Canonical control EOF");
             }
-            for (const frame of codec.push(value)) {
-                await verifyEnvelope(frame, this.options.server);
-                this.check();
-                if (frame.type === "connection.ready" && frame.payload.receiver_video_release !== undefined) {
-                    // This receipt can release public pixels. Preserve its
-                    // signed bytes before any application listener sees it,
-                    // including when it waits in the bounded event queue.
-                    const freeze = (value) => {
-                        if (value !== null && typeof value === "object") {
-                            for (const child of Object.values(value))
-                                freeze(child);
-                            Object.freeze(value);
-                        }
-                    };
-                    freeze(frame);
-                }
-                const now = Date.now();
-                for (const [id, time] of this.seen)
-                    if (time <= now - 60000)
-                        this.seen.delete(id);
-                if (this.seen.has(frame.id) || this.seen.size >= 4096)
-                    throw new ConnectError("protocol", "Server replay or replay window exhausted");
-                this.seen.set(frame.id, canonicalTimestamp(frame.ts));
-                if (this.operations.accept(frame))
-                    continue;
-                if (frame.type === "handoff.published") {
-                    // A receipt belongs to one authenticated target and has its
-                    // own retry budget. Media and ordinary control do not wait
-                    // for receipt signing or an outbound write.
-                    const owner = this.negotiatedPublicationReceipts ? receiptFor(this, frame.operation_id) : undefined;
-                    const valid = () => !!owner?.active() && (this.authenticationExpiresAt ?? 0) > Date.now();
-                    if (owner && valid() && this.queuedWrites < 16) {
-                        try {
-                            validateBrowserCanonical(frame);
-                        }
-                        catch {
-                            continue;
-                        }
-                        const response = owner.accept(frame);
-                        if (response)
-                            void this.write(response, true, valid).catch(() => { });
+            const handled = this.receive(codec.push(value));
+            this.handling = handled.catch(() => { });
+            await handled;
+        }
+    }
+    async receive(frames) {
+        for (const frame of frames) {
+            await verifyEnvelope(frame, this.options.server);
+            this.check();
+            if (retiresAuthority(frame)) {
+                this.close(new BrowserAuthorityRetired(false));
+                return;
+            }
+            if (frame.type === "connection.ready" && frame.payload.receiver_video_release !== undefined) {
+                // This receipt can release public pixels. Preserve its
+                // signed bytes before any application listener sees it,
+                // including when it waits in the bounded event queue.
+                const freeze = (value) => {
+                    if (value !== null && typeof value === "object") {
+                        for (const child of Object.values(value))
+                            freeze(child);
+                        Object.freeze(value);
                     }
-                    continue;
-                }
-                this.expireAbandonedReplies(now);
-                const abandoned = typeof frame.in_reply_to === "string"
-                    ? this.abandonedReplies.get(frame.in_reply_to) : undefined;
-                if (abandoned) {
-                    for (const field of ["cid", "sid", "connid"]) {
-                        if (abandoned[field] !== undefined && frame[field] !== undefined && frame[field] !== abandoned[field])
-                            throw new ConnectError("protocol", "Late reply names a different media scope");
+                };
+                freeze(frame);
+            }
+            const now = Date.now();
+            for (const [id, time] of this.seen)
+                if (time <= now - 60000)
+                    this.seen.delete(id);
+            if (this.seen.has(frame.id) || this.seen.size >= 4096)
+                throw new ConnectError("protocol", "Server replay or replay window exhausted");
+            this.seen.set(frame.id, canonicalTimestamp(frame.ts));
+            if (this.operations.accept(frame))
+                continue;
+            if (frame.type === "handoff.published") {
+                // A receipt belongs to one authenticated target and has its
+                // own retry budget. Media and ordinary control do not wait
+                // for receipt signing or an outbound write.
+                const owner = this.negotiatedPublicationReceipts ? receiptFor(this, frame.operation_id) : undefined;
+                const valid = () => !!owner?.active() && (this.authenticationExpiresAt ?? 0) > Date.now();
+                if (owner && valid() && this.queuedWrites < 16) {
+                    try {
+                        validateBrowserCanonical(frame);
                     }
-                    continue;
-                }
-                const p = typeof frame.in_reply_to === "string"
-                    ? this.pending.get(frame.in_reply_to)
-                    : undefined;
-                if (p) {
-                    p.bytes += encodeEnvelope(frame).length;
-                    if (p.frames.length >= 128 || p.bytes > 1048576)
-                        throw new ConnectError("backpressure", "Control reply bound exceeded");
-                    p.frames.push(frame);
-                    if (p.terminal(frame)) {
-                        this.pending.delete(frame.in_reply_to);
-                        p.finish(p.frames);
+                    catch {
+                        continue;
                     }
+                    const response = owner.accept(frame);
+                    if (response)
+                        void this.write(response, true, valid).catch(() => { });
                 }
-                else if (this.listeners.size) {
-                    for (const callback of this.listeners)
-                        callback(frame);
+                continue;
+            }
+            this.expireAbandonedReplies(now);
+            const abandoned = typeof frame.in_reply_to === "string"
+                ? this.abandonedReplies.get(frame.in_reply_to) : undefined;
+            if (abandoned) {
+                for (const field of ["cid", "sid", "connid"]) {
+                    if (abandoned[field] !== undefined && frame[field] !== undefined && frame[field] !== abandoned[field])
+                        throw new ConnectError("protocol", "Late reply names a different media scope");
                 }
-                else {
-                    if (frame.type === "connection.ready" && frame.in_reply_to === undefined &&
-                        frame.payload.receiver_video_release !== undefined && typeof frame.operation_id === "string") {
-                        const accepted = acceptedVideoReleases.get(this)?.get(frame.operation_id);
-                        if (accepted && performance.now() < accepted.until && releaseContent(frame) === accepted.content)
-                            continue;
-                    }
-                    const size = encodeEnvelope(frame).length;
-                    if (this.events.length >= 256 ||
-                        this.eventBytes + size > 1048576)
-                        throw new ConnectError("backpressure", "Control event queue exhausted");
-                    this.events.push(frame);
-                    this.eventBytes += size;
+                continue;
+            }
+            const p = typeof frame.in_reply_to === "string"
+                ? this.pending.get(frame.in_reply_to)
+                : undefined;
+            if (p) {
+                p.bytes += encodeEnvelope(frame).length;
+                if (p.frames.length >= 128 || p.bytes > 1048576)
+                    throw new ConnectError("backpressure", "Control reply bound exceeded");
+                p.frames.push(frame);
+                if (p.terminal(frame)) {
+                    this.pending.delete(frame.in_reply_to);
+                    p.finish(p.frames);
                 }
+            }
+            else if (this.listeners.size) {
+                for (const callback of this.listeners)
+                    callback(frame);
+            }
+            else {
+                if (frame.type === "connection.ready" && frame.in_reply_to === undefined &&
+                    frame.payload.receiver_video_release !== undefined && typeof frame.operation_id === "string") {
+                    const accepted = acceptedVideoReleases.get(this)?.get(frame.operation_id);
+                    if (accepted && performance.now() < accepted.until && releaseContent(frame) === accepted.content)
+                        continue;
+                }
+                const size = encodeEnvelope(frame).length;
+                if (this.events.length >= 256 ||
+                    this.eventBytes + size > 1048576)
+                    throw new ConnectError("backpressure", "Control event queue exhausted");
+                this.events.push(frame);
+                this.eventBytes += size;
             }
         }
     }
@@ -690,7 +741,17 @@ export class BrowserClient {
             this.check();
             if (shouldSubmit && !shouldSubmit())
                 return;
-            await this.writer.write(encodeEnvelope(signedFrame));
+            try {
+                await this.writer.write(encodeEnvelope(signedFrame));
+            }
+            catch (error) {
+                // A received chunk may still hold the signed cause.
+                await this.handling;
+                throw this.retired(true) ??
+                    (error instanceof ConnectError
+                        ? error
+                        : new ConnectError("transport", "Canonical control write failed"));
+            }
         })
             .finally(() => {
             this.queuedWrites--;
@@ -845,7 +906,7 @@ export class BrowserClient {
                 : new ConnectError("transport", "Browser client failed");
         this.operations.close();
         for (const p of this.pending.values())
-            p.fail(this.failure);
+            p.fail(this.retired(true) ?? this.failure);
         this.pending.clear();
         this.abandonedReplies.clear();
         mediaOwners.delete(this);

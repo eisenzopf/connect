@@ -114,6 +114,19 @@ function publicVideoReadyOffer(payload: JsonObject, scope: Scope, bridge=false):
     const role=(kind:string,direction:string,streamId:unknown)=>streams.filter(stream=>jsonObject(stream)&&stream.kind===kind&&stream.direction===direction&&(streamId===undefined||stream.id===streamId));
     return role("audio","sendrecv",undefined).length===1 && role("video","sendrecv",intent.preview_stream_id).length===1 && role("video","recvonly",intent.public_stream_id).length===1;
 }
+/** The server's signed notice ended this peer's authority. A command whose
+ * write had started keeps an uncertain outcome; every other call was refused. */
+export class BrowserAuthorityRetired extends ConnectError {
+    constructor(readonly submitted: boolean) {
+        super("authentication", "The server retired this connection's authority");
+    }
+}
+/** A completed step-up also reports an assurance change, but names the new
+ * assurance. Only a retired binding becomes anonymous. */
+function retiresAuthority(frame: Envelope): boolean {
+    return frame.type === "auth.bye" ||
+        (frame.type === "identity.assurance-changed" && frame.payload.current === "anonymous");
+}
 /** No application command is submitted by open. The phase distinguishes a
  * physical opening failure from an unresolved/refused authentication exchange. */
 export class BrowserClientOpenError extends ConnectError {
@@ -200,6 +213,8 @@ export class BrowserClient {
     private readonly listeners = new Set<(event: Envelope) => void>();
     private readonly closeListeners = new Set<(error: Error) => void>();
     private failure?: Error;
+    private receiving?: Promise<void>;
+    private handling: Promise<void> = Promise.resolve();
     private writes: Promise<void> = Promise.resolve();
     private queuedWrites = 0;
     private auth?: Envelope;
@@ -216,10 +231,17 @@ export class BrowserClient {
                       options.url,
                       options.serverCertificateHashes,
                   );
+        // A signed retirement notice can already be received, but still be in
+        // verification, when the transport reports its end. Let the reader
+        // finish first, so that the close keeps the signed cause.
         this.disposed = this.transport.closed
             .then(
-                () => this.close(),
-                (error: unknown) =>
+                async () => {
+                    await this.receiving;
+                    this.close();
+                },
+                async (error: unknown) => {
+                    await this.receiving;
                     this.close(
                         error instanceof ConnectError
                             ? error
@@ -227,7 +249,8 @@ export class BrowserClient {
                                   "transport",
                                   "Canonical control transport closed",
                               ),
-                    ),
+                    );
+                },
             )
             .then(() => this.shutdown());
     }
@@ -360,11 +383,10 @@ export class BrowserClient {
             client.writer = stream.writable.getWriter();
             phase = "authentication";
             const physical = client;
-            physical.tasks.track(
-                physical
-                    .pump()
-                    .catch((error: unknown) => physical.close(error)),
-            );
+            physical.receiving = physical
+                .pump()
+                .catch((error: unknown) => physical.close(error));
+            physical.tasks.track(physical.receiving);
             const receiptCapabilities: JsonObject = options.publicationReceipts === true
                 ? { capabilities: { handoff_profiles: handoffProfiles(options.receiverOverlap === true) } }
                 : {};
@@ -496,6 +518,16 @@ export class BrowserClient {
             );
         return value;
     }
+    /** Present only after the server's signed notice ended this peer. */
+    retired(submitted: boolean): BrowserAuthorityRetired | undefined {
+        return this.failure instanceof BrowserAuthorityRetired
+            ? new BrowserAuthorityRetired(submitted)
+            : undefined;
+    }
+    /** The transport ended without a notice and without a local close. */
+    get lost(): boolean {
+        return this.failure instanceof ConnectError && this.failure.code === "transport";
+    }
     private check(): void {
         if (this.failure) throw this.failure;
     }
@@ -548,14 +580,29 @@ export class BrowserClient {
     private async pump(): Promise<void> {
         const codec = new EnvelopeReader();
         for (;;) {
-            const { value, done } = await this.reader!.read();
+            // A lost stream rejects with the platform's own error type.
+            const { value, done } = await this.reader!.read().catch((error: unknown) => {
+                throw error instanceof ConnectError
+                    ? error
+                    : new ConnectError("transport", "Canonical control stream failed");
+            });
             if (done) {
                 codec.end();
                 throw new ConnectError("transport", "Canonical control EOF");
             }
-            for (const frame of codec.push(value)) {
+            const handled = this.receive(codec.push(value));
+            this.handling = handled.catch(() => {});
+            await handled;
+        }
+    }
+    private async receive(frames: Iterable<Envelope>): Promise<void> {
+            for (const frame of frames) {
                 await verifyEnvelope(frame, this.options.server);
                 this.check();
+                if (retiresAuthority(frame)) {
+                    this.close(new BrowserAuthorityRetired(false));
+                    return;
+                }
                 if (frame.type === "connection.ready" && frame.payload.receiver_video_release !== undefined) {
                     // This receipt can release public pixels. Preserve its
                     // signed bytes before any application listener sees it,
@@ -639,7 +686,6 @@ export class BrowserClient {
                     this.eventBytes += size;
                 }
             }
-        }
     }
     /** Wait for the server's notice that an operation moved. Open it before the
      * first status read and close it when done; each notice means read again. */
@@ -887,7 +933,16 @@ export class BrowserClient {
                     : frame;
                 this.check();
                 if (shouldSubmit && !shouldSubmit()) return;
-                await this.writer!.write(encodeEnvelope(signedFrame));
+                try {
+                    await this.writer!.write(encodeEnvelope(signedFrame));
+                } catch (error) {
+                    // A received chunk may still hold the signed cause.
+                    await this.handling;
+                    throw this.retired(true) ??
+                        (error instanceof ConnectError
+                            ? error
+                            : new ConnectError("transport", "Canonical control write failed"));
+                }
             })
             .finally(() => {
                 this.queuedWrites--;
@@ -1110,7 +1165,7 @@ export class BrowserClient {
                 ? reason
                 : new ConnectError("transport", "Browser client failed");
         this.operations.close();
-        for (const p of this.pending.values()) p.fail(this.failure);
+        for (const p of this.pending.values()) p.fail(this.retired(true) ?? this.failure);
         this.pending.clear();
         this.abandonedReplies.clear();
         mediaOwners.delete(this);

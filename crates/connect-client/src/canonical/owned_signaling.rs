@@ -389,7 +389,13 @@ impl OwnedSignaling {
             Ok(inbox) => inbox,
             Err(_) => return Some(ClientError::Protocol),
         };
-        inbox.failure.as_ref().map(copy_terminal_error)
+        // A verified `auth.bye` ends the stream too. Report the signed cause,
+        // not the transport close that follows it.
+        inbox
+            .native_failure
+            .as_ref()
+            .or(inbox.failure.as_ref())
+            .map(copy_terminal_error)
     }
     pub(super) async fn receive(&self) -> Result<Envelope> {
         loop {

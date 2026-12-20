@@ -269,7 +269,7 @@ impl Driver {
     }
     pub(super) fn end(&mut self, kind: ErrorKind) {
         while let Some(source) = self.sources.pop() {
-            self.retire(source, Some(error(kind)));
+            self.retire(source, Some(Error::ended(kind, None, false)));
         }
     }
 }
