@@ -34,6 +34,24 @@ pub(in crate::session_runtime) enum Release {
     Legs(Vec<Leg>),
 }
 
+/// What a leg's owner can say about that leg after a restart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::session_runtime) enum Holder {
+    Absent,
+    Present,
+    /// The owner cannot tell, or there is no owner adapter at all.
+    Unknown,
+}
+
+/// Only a definite "absent" from the owner of every leg proves release. An
+/// owner that cannot answer leaves the end fenced, like one that still holds it.
+pub(in crate::session_runtime) fn proven_absent(
+    legs: &[Leg],
+    owner: &dyn Fn(&Leg) -> Holder,
+) -> bool {
+    !legs.is_empty() && legs.iter().all(|leg| owner(leg) == Holder::Absent)
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct Fold {
     open: HashMap<Scope, Issued>,

@@ -67,9 +67,13 @@ impl Catalog {
         journal: &Arc<Durable>,
         receipt_capacity: u64,
     ) -> connect_durable::Result<Self> {
-        // No adapter proves an external leg absent at startup yet, so those
-        // interrupted ends stay fenced and are reported for reconciliation.
-        Self::load_installed_with(journal, receipt_capacity, &|_| false).await
+        // No adapter proves an external leg absent at startup yet: every owner
+        // is unknown, so those interrupted ends stay fenced and are reported
+        // for reconciliation.
+        Self::load_installed_with(journal, receipt_capacity, &|legs| {
+            end_attempt::proven_absent(legs, &|_| end_attempt::Holder::Unknown)
+        })
+        .await
     }
 
     /// Settle interrupted ends whose release a restart proves before any
