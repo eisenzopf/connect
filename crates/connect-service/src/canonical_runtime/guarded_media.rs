@@ -44,7 +44,7 @@ impl GuardedMediaExecutor {
     pub(crate) async fn join(&self) -> Result<()> {
         let mut state = self.lifecycle.lock().await;
         if let Some(runtime) = state.running.take() {
-            state.joining = Some(tokio::task::spawn_blocking(move || drop(runtime)));
+            state.joining = Some(crate::runtime_join::join(runtime));
         }
         if let Some(joining) = state.joining.as_mut() {
             // A cancelled caller releases this lock and leaves the original join

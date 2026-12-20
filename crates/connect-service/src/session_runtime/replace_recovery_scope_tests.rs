@@ -158,8 +158,14 @@ fn recovery_rejects_a_key_whose_conversation_differs_from_the_accepted_source() 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("wrong-address.sqlite3");
     let runtime = runtime();
-    let first = TestStore::create(&path);
-    let second = other_owner(&first);
+    let original = TestStore::create(&path);
+    let other = other_owner(&original);
+    // Keys follow identity order. TEST_KEYS must name the first caller.
+    let (first, second) = if original.owner < other.owner {
+        (original, other)
+    } else {
+        (other, original)
+    };
     let first_cursor = first.cursor();
     let second_cursor = second.cursor();
     let durable = open(&path, 1);

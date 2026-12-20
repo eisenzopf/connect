@@ -22,6 +22,8 @@ mod credential_binding;
 mod heap_diagnostics;
 mod idle_policy;
 mod record_context;
+#[doc(hidden)]
+pub mod runtime_join;
 mod runtime_retention;
 mod store_commits;
 pub use credential_binding::{StoreCredentialBinding, StoreInvocationAuthority};
@@ -470,6 +472,15 @@ impl Service {
             }
             _ => Error::forbidden(),
         })
+    }
+
+    /// Hold live Session hints after their events commit. The guard grants no
+    /// authority. Acquiring it again waits for the hints already being sent.
+    #[cfg(feature = "test-support")]
+    pub async fn hold_session_hints_for_test(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
+        let hints = runtime.membership_writer()?.delivery.hints.clone();
+        Ok(hints.lock_owned().await)
     }
 
     /// Hold only the actual role coordinator for an isolated scheduler-delay

@@ -229,6 +229,9 @@ pub(crate) struct DeliveryIndex {
     index: Mutex<Index>,
     frames: Mutex<HashMap<String, Weak<frames::Expected>>>,
     events: OnceLock<Events>,
+    /// A test holds this to commit a change between an event and its hints.
+    #[cfg(feature = "test-support")]
+    pub(crate) hints: Arc<tokio::sync::Mutex<()>>,
 }
 impl DeliveryIndex {
     pub(super) fn apply(

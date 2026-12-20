@@ -96,7 +96,7 @@ impl Policy {
         let listener = self.listener.clone();
         let mut work = runtime.work.lock().map_err(|_| DispatchError::Authority)?;
         runtime.reap_control_work(&mut work);
-        work.spawn(async move {
+        work.spawn(runtime.drive_admitted(async move {
             loop {
                 let notice = store.release_notice();
                 let saved = match &original {
@@ -134,7 +134,7 @@ impl Policy {
                     _ = tokio::time::sleep(Duration::from_millis(100)) => {}
                 }
             }
-        });
+        }));
         Ok(())
     }
 }

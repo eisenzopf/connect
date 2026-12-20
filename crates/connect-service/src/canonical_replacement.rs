@@ -171,7 +171,7 @@ impl Runtime {
             runtime: Arc::downgrade(self),
             record: record.clone(),
         };
-        work.spawn(async move {
+        work.spawn(self.drive_admitted(async move {
             let _job=job;
             let result=preflight::run(crate::canonical_consultation::MovementWait::new(&runtime.media.store),&runtime.stop,
                 || runtime.prepare_replacement(credential.clone(),command.clone(),record.clone()),
@@ -188,7 +188,7 @@ impl Runtime {
             }
             let saved=runtime.replacements.lock().ok().and_then(|m|m.get(&record).cloned());
             if let Some(saved)=saved {runtime.watch_replacement(record,saved).await;}
-        });
+        }));
     }
     async fn prepare_replacement(
         self: &Arc<Self>,

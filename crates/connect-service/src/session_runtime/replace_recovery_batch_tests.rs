@@ -36,6 +36,33 @@ impl JournalWriter for FailSecond {
     }
 }
 
+/// Record every conversation lookup in one recovery. Each is one SELECT.
+struct CountLookups {
+    store: Arc<Store>,
+    conversations: Mutex<Vec<i64>>,
+}
+
+impl JournalWriter for CountLookups {
+    fn append_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        entries: &[RuntimeJournalEntry],
+    ) -> durable::Result<()> {
+        self.store.append_in(tx, entries)
+    }
+    fn unit(&self) -> Result<Option<RuntimeJournalUnit>, DurableError> {
+        self.store.unit()
+    }
+    fn conversation_in(
+        &self,
+        tx: &mut durable::Tx<'_>,
+        key: i64,
+    ) -> durable::Result<Option<String>> {
+        self.conversations.lock().unwrap().push(key);
+        self.store.conversation_in(tx, key)
+    }
+}
+
 fn facts(world: &TestStore, start: &str) -> Vec<(String, String)> {
     let mut cursor = start.to_owned();
     let mut entries = Vec::new();
@@ -123,8 +150,12 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
         .iter()
         .all(|row| row.state == durable::OperationState::Accepted && row.revision == 1));
 
+    let counted = Arc::new(CountLookups {
+        store: world.store.clone(),
+        conversations: Mutex::new(Vec::new()),
+    });
     let (recovered, cost) = runtime
-        .block_on(recover_with_cost(&durable, world.store.clone(), now_ms()))
+        .block_on(recover_with_cost(&durable, counted.clone(), now_ms()))
         .unwrap();
     assert_eq!(recovered.closed.len(), BATCH + 1);
     assert!(recovered
@@ -132,12 +163,18 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
         .iter()
         .all(|row| row.status() == Ok(durable::Status::Interrupted)));
     assert_eq!(facts(&world, &start), expected);
-    // Two open-row scans and two address lookups per projection batch.
-    // The writer coalesces all 129 outcomes into one bounded fact INSERT
-    // and one delivery INSERT. No per-row UPDATE or trigger work.
+    // Two open-row scans and one conversation lookup per projection batch.
+    // Each batch also resolves its recipient, from the journaled identity
+    // binding in memory. The writer coalesces all 129 outcomes into one
+    // bounded fact INSERT and one delivery INSERT. No per-row UPDATE or
+    // trigger work.
+    assert_eq!(
+        *counted.conversations.lock().unwrap(),
+        [world.conversation_k; 2]
+    );
     const { assert!(BATCH < durable::session_journal::MAX_FACTS) };
     assert_eq!(cost.control_statements, 2);
-    assert_eq!(cost.data_statements(), 2 + 2 * 2 + 2, "{cost:?}");
+    assert_eq!(cost.data_statements(), 2 + 2 + 2, "{cost:?}");
     eprintln!("recovery batch ({} close-outs): {cost:?}", BATCH + 1);
     let again = runtime
         .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))

@@ -85,12 +85,19 @@ pub(super) fn assert_revoked(
     result: connect_client::Result<OperationUpdated>,
     status: &OperationUpdated,
 ) {
-    match result {
-        Err(ClientError::Authentication | ClientError::Transport) => {}
+    let branch = match result {
+        Err(ClientError::Authentication) => "authentication",
         Err(ClientError::Application(problem))
-            if matches!(problem.code.as_str(), "unauthorized" | "forbidden") => {}
+            if matches!(problem.code.as_str(), "unauthorized" | "forbidden") =>
+        {
+            "application-refusal"
+        }
+        // Temporary: goes once the ALIGN-013 client change lands. The test will
+        // then require authentication/uncertain with the original request ID.
+        Err(ClientError::Transport) => "transport",
         other => panic!("expected revoked readiness to be refused, got {other:?}"),
-    }
+    };
+    eprintln!("revoked readiness branch={branch}");
     assert_eq!(state_of(status), "failed");
     assert!(status.result.is_none());
     assert_eq!(

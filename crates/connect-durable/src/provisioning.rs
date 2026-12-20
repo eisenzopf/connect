@@ -231,8 +231,20 @@ impl Tx<'_> {
 
     /// Simulate restoring a mismatched provisioning directory alongside an
     /// intact journal. Never relax the admission or recovery joins themselves.
+    /// A journaled binding is read from memory, so its address moves there.
+    /// The journal itself is append-only and stays intact.
     #[cfg(feature = "fault-injection")]
     pub fn fault_misbind_principal(&mut self, owner: PrincipalKey, other: TenantKey) -> Result<()> {
+        let addresses = &mut self.live.originals.addresses;
+        if let Some(id) = addresses.names.get(&owner.key).cloned() {
+            if owner.tenant == other.0
+                || addresses.principals.remove(&(owner.tenant, id.clone())) != Some(owner.key)
+            {
+                return Err(Error::Invalid("expected test principal"));
+            }
+            addresses.principals.insert((other.0, id), owner.key);
+            return Ok(());
+        }
         if owner.tenant == other.0
             || self.sql.execute(
                 "UPDATE durable_principals SET tenant_k=?1 WHERE principal_k=?2 AND tenant_k=?3",
