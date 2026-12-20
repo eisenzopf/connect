@@ -780,6 +780,7 @@ impl Runtime {
             } => {
                 if let Some(shadow) = &owner_shadow {
                     shadow.settle(true);
+                    shadow.hold_for_record(record.as_str());
                 }
                 (attempt, outcome, handle, observed, cleanup)
             }
@@ -790,6 +791,7 @@ impl Runtime {
             phase = "physical-published-pending-ledger",
             "Native handoff published; durable settlement follows"
         );
+        let held_record = record.clone();
         let p = outcome
             .media
             .participant_handoff
@@ -831,7 +833,11 @@ impl Runtime {
                 &self.stop,
             )
             .await?;
-        self.settle_handoff(receipt, result_capacity).await?;
+        let settled = self.settle_handoff(receipt, result_capacity).await;
+        if let Some(shadow) = &owner_shadow {
+            shadow.release_record(&held_record, settled.is_ok());
+        }
+        settled?;
         if carry_failed {
             return Err(Error::new(
                 "native-confirmation-lost",

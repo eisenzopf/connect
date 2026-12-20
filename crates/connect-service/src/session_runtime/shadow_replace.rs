@@ -402,6 +402,41 @@ impl ShadowReplace {
         }
     }
 
+    /// A published handoff cut holds the next topology revision for its own
+    /// signed commit. Name the Store record that commit will carry.
+    pub(crate) fn hold_for_record(&self, record: &str) {
+        let (Some(owner), Some(attempt)) = (self.owner.upgrade(), self.attempt.get()) else {
+            return;
+        };
+        let held = owner
+            .read(self.slot, |s| s.phase(&self.original).is_some())
+            .unwrap_or(false);
+        if !held {
+            return;
+        }
+        if let Ok(mut map) = owner.handoff_reservations.lock() {
+            map.insert(record.to_owned(), (self.slot, attempt.clone()));
+        };
+    }
+
+    /// The signed commit happened (`committed`) or the handoff failed after
+    /// publication. A failure returns the owner to the journal's revision.
+    pub(crate) fn release_record(&self, record: &str, committed: bool) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let held = owner
+            .handoff_reservations
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(record));
+        if let (false, Some((slot, attempt))) = (committed, held) {
+            let _ = owner.turn(slot, |s| ((), s.release_handoff_reservation(&attempt)));
+            tracing::info!(target: TARGET, original = %self.original, record,
+                "Released the revision a failed handoff reserved");
+        }
+    }
+
     /// The Store's physical publication outcome is unknown. The owner keeps
     /// the cut uncertain (sending fenced, no route applied) until the Store's
     /// reconciliation, which this mode does not yet follow.

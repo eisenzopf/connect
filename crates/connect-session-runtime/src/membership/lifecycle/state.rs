@@ -149,6 +149,28 @@ impl SessionMembership {
         })
     }
 
+    /// Commit at the revision a published handoff already reserved.
+    pub(super) fn commit_reserved(
+        &mut self,
+        session: &mut Session,
+        command: Command<'_>,
+        extra: Option<&ParticipantId>,
+        fact: Fact,
+        effects: Vec<Effect>,
+        releases: Vec<Release>,
+    ) -> Answer {
+        self.revision = session.topology_revision();
+        self.record_command(command, &fact);
+        let intent = self.intent(&command.original.id, extra, fact);
+        Answer::from(Decision {
+            revision: self.revision,
+            intent: Some(intent),
+            effects,
+            revocations: Vec::new(),
+            releases,
+        })
+    }
+
     pub(super) fn release_of(&mut self, participant: &ParticipantId) -> Option<Release> {
         let p = self.presence.get_mut(participant)?;
         if !std::mem::take(&mut p.registered) {

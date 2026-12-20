@@ -260,6 +260,9 @@ pub struct Session {
     pub(crate) interrupted_end: bool,
     pub(crate) terminal_commit: Option<std::sync::Arc<()>>,
     pub(crate) membership_claimed: bool,
+    /// A roster handoff whose media cut is published holds revision base+1
+    /// until its own signed commit records it: (attempt, base).
+    pub(crate) handoff_reservation: Option<(CutAttempt, u64)>,
     pub(crate) roster: Option<Box<crate::membership::Owner>>,
     // Priority closures can race an in-flight journal result. Until the
     // ordered withdrawal turn runs, even a confirmed grant cannot reopen it.
@@ -327,6 +330,7 @@ impl Session {
             interrupted_end: false,
             terminal_commit: None,
             membership_claimed: false,
+            handoff_reservation: None,
             roster: None,
             closing_epochs: None,
             moves: HashMap::new(),

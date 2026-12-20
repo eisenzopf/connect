@@ -67,6 +67,11 @@ impl Session {
             }),
         };
         let current = self.topology_revision();
+        let reserves = self.membership_claimed
+            && matches!(
+                self.moves[original].request.variant,
+                MoveVariant::TransferResponsibility { .. }
+            );
         let m = self.moves.get_mut(original).expect("original held");
         let correlated = guards.event_custody_matches_fact_custody;
         let step = m.flow.advance(event, guards, data).map_err(|_| {
@@ -78,6 +83,7 @@ impl Session {
         })?;
         // The physical publication changes topology exactly once, even if a
         // subsequent withdrawal prevents the successor from serving.
+        let projected = m.projected_cut;
         let revision = if m.projected_cut {
             current.max(m.request.expected_revision + 1)
         } else {
@@ -93,6 +99,9 @@ impl Session {
             _ => unreachable!("unbound publication effect"),
         };
         effects.extend(self.install_topology_revision(revision));
+        if reserves && !projected && revision == current + 1 {
+            self.handoff_reservation = Some((attempt.clone(), current));
+        }
         Ok(effects)
     }
 

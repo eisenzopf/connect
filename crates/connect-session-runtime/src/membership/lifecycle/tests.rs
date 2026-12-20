@@ -442,6 +442,165 @@ fn an_invitation_and_a_roster_owned_cut_each_advance_once() {
     assert_eq!((owner.revision(), s.topology_revision()), (3, 3));
 }
 
+/// Bob hands his speaking role to Carol; her cut is published. The
+/// roster stood at revision 2 when the handoff was admitted.
+#[cfg(feature = "test-support")]
+fn published_handoff() -> (SessionMembership, Session, crate::CutAttempt) {
+    use crate::moves::{Disposition, MoveRequest, MoveVariant, RoleScope};
+    use crate::session::{AdmitOutcome, Direction, TrackKey};
+    let (mut m, mut s) = call();
+    applied(m.accept(&mut s, &orig("acc-carol"), &a("carol"), Some(1)));
+    m.attach(&mut s, &a("carol"), c("carol-1")).unwrap();
+    let rx = TrackKey {
+        track: audio(),
+        direction: Direction::Receive,
+    };
+    let AdmitOutcome::Accepted(effects) = s
+        .admit(MoveRequest {
+            engagement: crate::SessionEngagement::Active,
+            expected_revision: 2,
+            original: orig("handoff").id,
+            digest: "d".into(),
+            variant: MoveVariant::TransferResponsibility {
+                from: p("bob"),
+                from_connection: c("bob-1"),
+                to: p("carol"),
+                to_connection: c("carol-1"),
+                disposition: Disposition::Observe,
+                scope: RoleScope::Session,
+            },
+            required: vec![rx.clone()],
+            deadline: 100,
+            drain: None,
+            durable: false,
+            successor_may_receive: [c("alice-1")].into(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let generation = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Prepare { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .unwrap();
+    s.observe_ready(&orig("handoff").id, &rx, generation);
+    let plan = s.begin_cut(&orig("handoff").id, 10).unwrap();
+    s.complete_cut(&plan.attempt, crate::CutOutcome::Published, 11)
+        .unwrap();
+    // The media moved and the cut holds revision 3 for its commit.
+    assert!(!s.attachment(&c("bob-1")).unwrap().sends);
+    assert_eq!((m.revision(), s.topology_revision()), (3, 3));
+    (m, s, plan.attempt)
+}
+
+#[cfg(feature = "test-support")]
+fn confirm(reservation: Option<crate::CutAttempt>, expected: u64) -> MembershipRequest {
+    MembershipRequest {
+        original: orig("topology_handoff"),
+        actor: a("alice"),
+        expected: Some(expected),
+        action: MembershipAction::ConfirmTopology {
+            handoff: Some((
+                p("carol"),
+                1,
+                Role::new("consultant").unwrap(),
+                p("bob"),
+                1,
+                false,
+            )),
+            reservation,
+        },
+        deadline: 100,
+    }
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn a_handoffs_signed_commit_records_the_revision_its_published_cut_reserved() {
+    let (mut m, mut s, attempt) = published_handoff();
+    let decision = applied(m.decide_for_test(&mut s, &confirm(Some(attempt.clone()), 2)));
+    let intent = decision.intent.unwrap();
+    assert_eq!((intent.base_revision, intent.revision), (2, 3));
+    assert_eq!(decision.revision, 3);
+    assert_eq!(s.topology_revision(), 3);
+    assert_eq!(m.presence(&p("carol")).unwrap().role.as_str(), "consultant");
+    // A retry of the same signed commit is answered from the record.
+    assert!(matches!(
+        m.decide_for_test(&mut s, &confirm(Some(attempt), 2)),
+        Ok(Answer::Replay { revision: 3 })
+    ));
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn only_the_exact_published_handoff_may_commit_its_reserved_revision() {
+    let (mut m, mut s, attempt) = published_handoff();
+    let mut other_move = attempt.clone();
+    other_move.original = orig("another-handoff").id;
+    let mut other_attempt = attempt.clone();
+    other_attempt.sequence += 1;
+    for (reservation, expected) in [
+        (None, 2),
+        (Some(other_move), 2),
+        (Some(other_attempt), 2),
+        (Some(attempt.clone()), 1),
+        (Some(attempt.clone()), 3),
+    ] {
+        assert_eq!(
+            m.decide_for_test(&mut s, &confirm(reservation, expected))
+                .err(),
+            Some(Refusal::StaleRevision)
+        );
+    }
+    // Nothing else builds on the reserved revision in the window either.
+    for expected in [2, 3] {
+        let invite = MembershipRequest {
+            original: orig("during"),
+            actor: a("alice"),
+            expected: Some(expected),
+            action: MembershipAction::Invite {
+                invited: vec![grant("dave", 1)],
+            },
+            deadline: 100,
+        };
+        assert_eq!(
+            m.decide_for_test(&mut s, &invite).err(),
+            Some(Refusal::StaleRevision)
+        );
+    }
+    assert_eq!((m.revision(), s.topology_revision()), (3, 3));
+    applied(m.decide_for_test(&mut s, &confirm(Some(attempt), 2)));
+}
+
+#[test]
+#[cfg(feature = "test-support")]
+fn a_handoff_failing_after_its_cut_returns_to_the_journaled_revision() {
+    let (mut m, mut s, attempt) = published_handoff();
+    let mut other = attempt.clone();
+    other.original = orig("another-handoff").id;
+    assert!(s.release_handoff_reservation(&other).is_empty());
+    assert_eq!(s.topology_revision(), 3);
+    s.release_handoff_reservation(&attempt);
+    // The media stay where the cut put them; the revision is the journal's.
+    assert!(!s.attachment(&c("bob-1")).unwrap().sends);
+    assert_eq!((m.revision(), s.topology_revision()), (2, 2));
+    assert!(s.handoff_reservation.is_none());
+    // A later confirmation of the same handoff takes the ordinary path once.
+    let decision = applied(m.decide_for_test(&mut s, &confirm(Some(attempt), 2)));
+    assert_eq!(decision.revision, 3);
+}
+
+#[test]
+fn a_replacement_cut_reserves_no_revision() {
+    let (_, mut s, plan) = moving_call();
+    s.complete_cut(&plan.attempt, crate::CutOutcome::Published, 11)
+        .unwrap();
+    assert!(s.handoff_reservation.is_none());
+}
+
 #[test]
 fn revocation_during_a_cut_in_flight_fences_the_sender_now() {
     let (mut m, mut s, _) = moving_call();
