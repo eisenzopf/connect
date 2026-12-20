@@ -262,6 +262,19 @@ impl Index {
     }
 }
 
+#[cfg(test)]
+impl Store {
+    /// The restart scan over this Store's own migrated schema and the rows
+    /// its real writers produced.
+    pub(crate) fn restart_obligations(&self) -> Vec<String> {
+        assistant::restore_providers(&self.connection().unwrap(), 16)
+            .unwrap()
+            .into_iter()
+            .map(|(_, _, key)| key)
+            .collect()
+    }
+}
+
 impl Store {
     /// Reserve the per-installation media projection before journal replay.
     pub fn load_runtime_memberships(&self) -> Result<()> {

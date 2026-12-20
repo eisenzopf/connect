@@ -960,3 +960,63 @@ fn a_finish_proof_binds_its_digest_revision_and_worker() {
         assert!(foreign.join().unwrap(), "worker");
     });
 }
+
+/// ALIGN-025 U1, U10: a wrong offset stages nothing, and the client gets one
+/// journaled conflict that replays, never a storage error. The upload then
+/// continues from its committed offset.
+#[test]
+fn a_wrong_offset_is_a_recorded_conflict_and_stages_no_bytes() {
+    let f = Fixture::new(false);
+    let a = f.begin("offset", None);
+    append_at(&f, &a, "offset-0", 0, &BYTES[..3]);
+    let files = || {
+        let mut names = std::fs::read_dir(f.store.blob_directory())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    };
+    let before = (files(), piece_names(&f, &a), f.stored(&a));
+    for (id, offset) in [("overlap", 0), ("inside", 2), ("gap", 4)] {
+        let wrong = Operation::ArtifactAppend {
+            request_id: id.into(),
+            conversation_id: f.cid.clone(),
+            artifact_id: a.id.clone(),
+            offset,
+            data: STANDARD.encode(&BYTES[3..5]),
+        };
+        // U10: preparation itself refuses to stage the range.
+        let prepared = f
+            .store
+            .prepare_artifact_io(&wrong, None, |c| {
+                crate::identity::actor_from_connection(c, &f.credential).map(Some)
+            })
+            .unwrap();
+        assert!(prepared.is_none(), "{id}");
+        assert_eq!(files(), before.0, "{id}");
+        // U1: the commit records the refusal under the request's own ID.
+        for _ in 0..2 {
+            assert_eq!(
+                f.store.execute(&f.credential, &wrong).unwrap_err().code,
+                "conflict",
+                "{id}"
+            );
+        }
+        let recorded: i64 = f
+            .store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE mutation_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(recorded, 1, "{id}");
+        assert_eq!((files(), piece_names(&f, &a), f.stored(&a)), before, "{id}");
+    }
+    append_at(&f, &a, "offset-3", 3, &BYTES[3..]);
+    f.finish("offset", &a);
+    assert_eq!(f.stored(&a).0, "ready");
+}

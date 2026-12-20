@@ -852,9 +852,14 @@ fn connected_answer_requires_exact_observation_and_cleanup_retries_emit_once() {
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(false))
         .is_err());
     assert_eq!(f.connection_state(signal.origin()), "ready");
+    // ALIGN-028: the restart scan reads the rows these real writers spelled.
+    // The started call is owed a release until its confirmed cleanup.
+    let owed = format!("sip:{}", signal.origin().record_id());
+    assert_eq!(f.store.restart_obligations(), [owed]);
     f.store
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
         .unwrap();
+    assert!(f.store.restart_obligations().is_empty());
     f.store
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
         .unwrap();

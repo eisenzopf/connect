@@ -2,7 +2,7 @@
 //! settles it. The recovered Settlement keeps the signed, frozen audience;
 //! only the read-time epoch binding decides who can read the ended event.
 use super::*;
-use connect_durable::session_journal::Phase;
+use connect_durable::session_journal::{Entry, Phase, SUBJECT_MEMBERSHIP};
 use connect_protocol::{
     events::{EventQuery, JournalData},
     membership::{MembershipAction, MembershipRequest},
@@ -90,17 +90,10 @@ async fn a_recipient_withdrawn_before_recovery_cannot_read_the_recovered_end() {
     let command = end_request(&invite, "end", view.topology_revision);
     let issued = interrupt_after_issue(&service, &world, &command).await;
 
-    // Withdraw the peer while this process is stopped: remove it, then
-    // admit the same identity again under a new membership epoch.
-    let epoch = service
-        .canonical_runtime
-        .get()
-        .unwrap()
-        .durable
-        .owner_epoch();
-    service.drain_canonical_runtime().await.unwrap();
-    drop(service);
-    let world = world.reopen();
+    // Withdraw the peer while the issued end is unsettled: remove it and
+    // admit the same identity again under a new membership epoch. A restart
+    // resolves issued ends before the Store accepts any command, so this is
+    // the last moment a withdrawal can precede the recovered Settlement.
     membership(
         &world,
         "withdraw-peer",
@@ -126,7 +119,37 @@ async fn a_recipient_withdrawn_before_recovery_cannot_read_the_recovered_end() {
         .find(|p| p.identity_id == peer.identity_id)
         .unwrap();
     assert_ne!(readmitted.membership_epoch, peer.membership_epoch);
-
+    let expiry = chrono::Utc::now().timestamp() + 3600;
+    let peer_key = world
+        .store
+        .issue(&peer.identity_id, connect_store::Scope::operator(), expiry)
+        .unwrap()
+        .id;
+    // The withdrawal is two journaled membership facts; the end stays open.
+    let withdrawn = session_facts(service.canonical_runtime.get().unwrap()).await;
+    let (prior, changes) = withdrawn.split_at(issued.len());
+    assert_eq!(prior, issued.as_slice());
+    let subject = |e: &Entry| (e.fact.subject_kind, e.fact.subject_k);
+    let membership_facts = changes
+        .iter()
+        .filter(|e| e.fact.subject_kind == SUBJECT_MEMBERSHIP)
+        .count();
+    assert_eq!(membership_facts, 2);
+    assert!(
+        changes
+            .iter()
+            .all(|e| subject(e) != subject(issued.last().unwrap())),
+        "the issued end is still unsettled"
+    );
+    let epoch = service
+        .canonical_runtime
+        .get()
+        .unwrap()
+        .durable
+        .owner_epoch();
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+    let world = world.reopen();
     let service = crate::Service::new(world.store.clone());
     service.install_canonical_runtime().unwrap();
     let runtime = service.canonical_runtime.get().unwrap().clone();
@@ -137,8 +160,10 @@ async fn a_recipient_withdrawn_before_recovery_cannot_read_the_recovered_end() {
     // The resolver's Settlement carries the signed audience frozen at the
     // issue, including the withdrawn recipient at its original epoch.
     let facts = session_facts(&runtime).await;
-    recovered_end(&facts, &issued);
-    let settled = &facts[issued.len()].fact;
+    let (prior, recovery) = facts.split_at(withdrawn.len());
+    assert_eq!(prior, withdrawn.as_slice());
+    recovered_end(&[issued.as_slice(), recovery].concat(), &issued);
+    let settled = &recovery[0].fact;
     assert!(matches!(
         settled.phase,
         Phase::Settlement { terminal: true, .. }
@@ -170,16 +195,16 @@ async fn a_recipient_withdrawn_before_recovery_cannot_read_the_recovered_end() {
     expected.sort_unstable();
     assert_eq!(audience, expected, "the frozen audience is not edited");
 
-    // Read time decides: the current owner reads the ended event once; the
-    // readmitted peer, at its new epoch, reads none.
+    // Read time decides: from one position before the end, the current owner
+    // reads the ended event once; the readmitted peer, at its new epoch,
+    // reads none. The stopped process cannot issue that peer a snapshot, so
+    // the test rebinds the owner's position to the peer's membership.
     assert_eq!(ended_events(&world, &world.key, &cursor), 1);
-    let expiry = chrono::Utc::now().timestamp() + 3600;
-    let peer_key = world
+    let peer_cursor = world
         .store
-        .issue(&peer.identity_id, connect_store::Scope::operator(), expiry)
-        .unwrap()
-        .id;
-    assert_eq!(ended_events(&world, &peer_key, &cursor), 0);
+        .rebind_position_for_test(&peer_key, &world.conversation, &cursor)
+        .unwrap();
+    assert_eq!(ended_events(&world, &peer_key, &peer_cursor), 0);
     drop(runtime);
     service.drain_canonical_runtime().await.unwrap();
 }
