@@ -201,6 +201,9 @@ pub enum Refusal {
     /// its membership is still loading past the caller's deadline. The
     /// client retries after the reload.
     Unavailable,
+    /// The request's deadline passed while it waited for admission. Nothing
+    /// was recorded, so the same operation ID may be retried.
+    Deadline,
 }
 
 impl Refusal {
@@ -218,6 +221,7 @@ impl Refusal {
             Self::UnknownConnection | Self::InvalidRequest => "invalid-request",
             Self::Capacity => "capacity-exceeded",
             Self::Unavailable => "unavailable",
+            Self::Deadline => "deadline-exceeded",
         }
     }
 }

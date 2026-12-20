@@ -85,7 +85,33 @@ pub(crate) struct Directory {
     generation: AtomicU64,
     withdrawing: AtomicU64,
     propagation_failed: AtomicBool,
+    // Receipt admission. Commands and topology hold it shared through their
+    // commit; reconciliation, withdrawal and close hold it exclusively.
+    //
+    // Lock order for one Conversation, outermost first:
+    //   room cell (`Host::activate`) -> invitation turn -> receipts
+    //     -> Durable writer -> owner mutex.
+    // A Store authority guard set may be held while `receipts` is taken
+    // without waiting. Waiting for `receipts` holds no authority guard, room
+    // cell or Durable transaction; a contended caller releases them first and
+    // re-validates after the wait. A caller already inside a Durable
+    // transaction (topology publication) may only try. Every wait is bounded by
+    // the request deadline (`Refusal::Deadline`) and by server stop.
     receipts: Arc<tokio::sync::RwLock<()>>,
+}
+
+/// Wait for receipt admission until `expires` or server stop. The caller holds
+/// nothing that a receipts writer can need; see the lock order on `receipts`.
+pub(super) async fn await_receipts<G>(
+    stop: Option<tokio_util::sync::CancellationToken>,
+    expires: Instant,
+    take: impl std::future::Future<Output = G>,
+) -> Result<G, Refusal> {
+    let stop = stop.unwrap_or_default();
+    tokio::select! { biased;
+        _ = stop.cancelled() => Err(Refusal::Unavailable),
+        taken = tokio::time::timeout_at(expires, take) => taken.map_err(|_| Refusal::Deadline),
+    }
 }
 
 impl Directory {
@@ -521,45 +547,59 @@ impl Writer {
             // A second invitation decision must observe either the published
             // revision or a rollback. Wait before taking the directory read guard
             // so priority withdrawals never queue behind an invitation waiter.
-            let (invitation_turn, in_flight) = match self
-                .views
-                .invitation_turn(&admission, &request)?
-            {
-                Some(turn) => {
-                    let expires = self
-                        .clock
-                        .checked_add(std::time::Duration::from_millis(deadline))
-                        .ok_or(Refusal::Unavailable)?;
-                    let turn = tokio::time::timeout_at(expires, turn.lock_owned())
-                        .await
-                        .map_err(|_| Refusal::Unavailable)?;
-                    // The previous decision wakes a lifecycle writer before it
-                    // releases this turn. Let that writer finish under the same
-                    // absolute cutoff. A withdrawal invalidates the waiter even
-                    // if its exclusive publication finishes before we resume.
-                    let valid =
-                        || tick(self.clock) < deadline && directory.publication_current(generation);
-                    if !valid() {
-                        return Err(Refusal::Unavailable);
-                    }
-                    let permit =
-                        tokio::time::timeout_at(expires, directory.receipts.clone().read_owned())
+            let (invitation_turn, in_flight) =
+                match self.views.invitation_turn(&admission, &request)? {
+                    Some(turn) => {
+                        let expires = self
+                            .clock
+                            .checked_add(std::time::Duration::from_millis(deadline))
+                            .ok_or(Refusal::Unavailable)?;
+                        let turn = tokio::time::timeout_at(expires, turn.lock_owned())
                             .await
                             .map_err(|_| Refusal::Unavailable)?;
-                    if !valid() {
-                        return Err(Refusal::Unavailable);
+                        // The previous decision wakes a lifecycle writer before it
+                        // releases this turn. Let that writer finish under the same
+                        // absolute cutoff. A withdrawal invalidates the waiter even
+                        // if its exclusive publication finishes before we resume.
+                        let valid = || {
+                            tick(self.clock) < deadline && directory.publication_current(generation)
+                        };
+                        if !valid() {
+                            return Err(Refusal::Unavailable);
+                        }
+                        let permit = await_receipts(
+                            self.host.stop(),
+                            expires,
+                            directory.receipts.clone().read_owned(),
+                        )
+                        .await?;
+                        if !valid() {
+                            return Err(Refusal::Unavailable);
+                        }
+                        (Some(turn), permit)
                     }
-                    (Some(turn), permit)
-                }
-                None => (
-                    None,
-                    directory
-                        .receipts
-                        .clone()
-                        .try_read_owned()
-                        .map_err(|_| Refusal::Unavailable)?,
-                ),
-            };
+                    None => {
+                        // Nothing is held here, so queue behind a writer rather than
+                        // refuse. Re-validate the publication after the wait.
+                        let expires = self
+                            .clock
+                            .checked_add(std::time::Duration::from_millis(deadline))
+                            .ok_or(Refusal::Deadline)?;
+                        let permit = await_receipts(
+                            self.host.stop(),
+                            expires,
+                            directory.receipts.clone().read_owned(),
+                        )
+                        .await?;
+                        if tick(self.clock) >= deadline {
+                            return Err(Refusal::Deadline);
+                        }
+                        if !directory.publication_current(generation) {
+                            return Err(Refusal::Unavailable);
+                        }
+                        (None, permit)
+                    }
+                };
             if admission.closing.is_none()
                 && self
                     .host

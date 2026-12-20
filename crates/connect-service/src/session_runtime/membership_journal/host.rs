@@ -48,6 +48,15 @@ impl Drop for Published {
 }
 
 impl Host {
+    /// The installed server's stop signal. A standalone owner has none and
+    /// is bounded by the request deadline alone.
+    pub(super) fn stop(&self) -> Option<tokio_util::sync::CancellationToken> {
+        self.server
+            .get()
+            .and_then(BackRef::upgrade)
+            .map(|server| server.stop.clone())
+    }
+
     pub(super) fn publication(&self) -> Published {
         Published(
             self.server

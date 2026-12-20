@@ -747,3 +747,72 @@ async fn competing_invitation_decisions_observe_commit_or_rollback_before_stagin
         }
     }
 }
+
+// A command that finds receipt admission held by a writer queues behind it
+// instead of being refused. Close and withdrawal take the same exclusive cut.
+#[tokio::test]
+async fn a_command_waits_for_a_held_receipt_writer_then_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("wait.sqlite"));
+    let d = room();
+    let held = d.receipts.clone().write_owned().await;
+    let create = w.execute(
+        admission(&d, 1, true),
+        req("create", None, invite(&["id2", "pid3", "pid4"])),
+        || true,
+        |_, _| {},
+    );
+    tokio::pin!(create);
+    let waiting = tokio::time::timeout(std::time::Duration::from_millis(200), &mut create).await;
+    assert!(
+        waiting.is_err(),
+        "the command must wait while the writer holds receipts"
+    );
+    drop(held);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), create)
+        .await
+        .expect("released receipts admit the waiting command");
+    assert!(
+        matches!(
+            outcome,
+            Ok(Outcome::Applied {
+                revision: 0,
+                seq: 1,
+                ..
+            })
+        ),
+        "{outcome:?}"
+    );
+}
+
+// A writer that never releases gives Deadline, not Unavailable, and the
+// waiting command records nothing: the same operation ID commits afterwards
+// as the Session's first fact.
+#[tokio::test]
+async fn a_deadline_that_passes_while_waiting_gives_deadline_and_records_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("deadline.sqlite"));
+    let d = room();
+    let held = d.receipts.clone().write_owned().await;
+    let mut late = admission(&d, 1, true);
+    late.deadline = tick(w.clock) + 150;
+    let refused = w
+        .execute(
+            late,
+            req("create", None, invite(&["id2", "pid3", "pid4"])),
+            || true,
+            |_, _| {},
+        )
+        .await;
+    assert!(matches!(refused, Err(Refusal::Deadline)), "{refused:?}");
+    assert_eq!(Refusal::Deadline.code(), "deadline-exceeded");
+    assert!(w
+        .journal
+        .read(|r| r.session_original(9, 1, "create"))
+        .await
+        .unwrap()
+        .value
+        .is_none());
+    drop(held);
+    first(&w, &d).await;
+}
