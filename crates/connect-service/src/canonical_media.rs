@@ -46,6 +46,7 @@ mod owner_custody;
 mod owner_cut;
 mod owner_execution;
 mod owner_final_current;
+mod owner_members;
 mod owner_observation;
 mod owner_packets;
 mod owner_program;

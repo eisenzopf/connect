@@ -26,6 +26,7 @@
 //!   preparation driver does), never from a runtime worker.
 // Wired when the replace media path is assembled (RvoipReplaceMedia).
 #![cfg_attr(not(test), allow(dead_code))]
+use crate::lock_release;
 use connect_media::replace::{
     Confirmation, ControlError, EndpointSignal, LiveRefusal, OwnerEvent, ParticipantControl, Plan,
     Revisions, SlotRef,
@@ -420,6 +421,32 @@ impl RvoipParticipantControl {
         }
     }
 
+    fn on_lock_release_retry<T>(
+        &self,
+        entry: &Entry,
+        mut call: impl FnMut() -> Result<T, ParticipantControlError>,
+    ) -> Result<T, LiveRefusal> {
+        loop {
+            match lock_release::attempt(lock_release::held_lock_conflict, &mut call) {
+                lock_release::Step::Ready(value) => return Ok(value),
+                lock_release::Step::Refuse(error) => return Err(refusal(&error)),
+                lock_release::Step::Wait(refused) => {
+                    let cancel = entry.cancel.clone();
+                    self.runtime
+                        .block_on(
+                            async move { lock_release::released(refused, &[&cancel], None).await },
+                        )
+                        .map_err(|stop| match stop {
+                            lock_release::Stop::NoSignal => {
+                                LiveRefusal::Missing("metadata release")
+                            }
+                            _ => LiveRefusal::Expired,
+                        })?;
+                }
+            }
+        }
+    }
+
     fn held(
         &self,
         entry: &Entry,
@@ -546,16 +573,14 @@ impl RvoipParticipantControl {
             .map(|a| a.operation_id().to_owned())
             .ok_or(LiveRefusal::Missing("activation"))?;
         let s = &entry.staged;
-        let endpoint = self.on_release_retry(&entry, || {
-            match s.core.prepare_staged_audio_endpoint(
+        // Core reports a held preparation lock as `Conflict`; wait for the
+        // lock it recorded, as for `MetadataBusy`.
+        let endpoint = self.on_lock_release_retry(&entry, || {
+            s.core.prepare_staged_audio_endpoint(
                 &s.session,
                 s.handle.prepared_binding().binding().connection(),
                 &operation,
-            ) {
-                Ok(endpoint) => Ok(Some(endpoint)),
-                Err(e) if busy(&e) => Ok(None),
-                Err(e) => Err(refusal(&e)),
-            }
+            )
         })?;
         let endpoint = Arc::new(endpoint);
         *lock(&entry.endpoint) = Some(endpoint.clone());

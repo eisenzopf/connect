@@ -1,12 +1,58 @@
 //! Owned bounded pause of an original already-committed replacement worker.
 //! Test support only: no fake media, domain reader, writer, or completion.
 use super::*;
+use rvoip_core::{ids::ConversationId, staged_streams::MediaParticipantSource};
 use tokio_util::sync::CancellationToken;
 pub(crate) struct Pause {
     after_capture: bool,
     entered: CancellationToken,
     release: CancellationToken,
     left: CancellationToken,
+    muted: std::sync::OnceLock<MutedActivation>,
+}
+/// The actual control that Core is about to consult for a muted phone leg.
+pub(crate) struct MutedActivation {
+    policy: Arc<Policy>,
+    scene: owner_telephone::scene::Scene,
+    plan: rvoip_core::staged_streams::audience::AudioAudiencePlan,
+}
+impl MutedActivation {
+    pub(super) fn new(
+        policy: &Arc<Policy>,
+        scene: &owner_telephone::scene::Scene,
+        plan: &rvoip_core::staged_streams::audience::AudioAudiencePlan,
+    ) -> Self {
+        Self {
+            policy: policy.clone(),
+            scene: scene.clone(),
+            plan: plan.clone(),
+        }
+    }
+    fn entry(&self, connection: &str) -> Arc<Connection> {
+        self.policy
+            .entries
+            .snapshot()
+            .expect("media registry")
+            .values()
+            .find(|entry| entry.origin.connection_id() == connection)
+            .unwrap_or_else(|| panic!("{connection} has no media entry"))
+            .clone()
+    }
+    fn ask(
+        &self,
+        member: &Connection,
+        credential: &Connection,
+    ) -> ControlResult<Box<dyn MediaAuthorityLease>> {
+        let scope = MediaScope {
+            conversation: &ConversationId::from_string(member.origin.conversation_id()),
+            session: &SessionId::from_string(member.origin.session_id()),
+            connection: &ConnectionId::from_string(member.origin.runtime_connection_id()),
+            principal: &credential.principal,
+            purpose: MediaPurpose::Control,
+        };
+        let intent = MediaControlIntent::AudioAudience { plan: &self.plan };
+        self.scene.lease(&self.policy, &scope, &intent)
+    }
 }
 pub struct ReplacementProjectionPause {
     pause: Arc<Pause>,
@@ -17,6 +63,48 @@ impl ReplacementProjectionPause {
     }
     pub fn release(&self) {
         self.pause.release.cancel();
+    }
+    fn muted(&self) -> &MutedActivation {
+        self.pause
+            .muted
+            .get()
+            .expect("paused at a muted activation")
+    }
+    /// Would the activation answer for this public connection now, if Core
+    /// held the credential of `credential`?
+    pub fn answers(&self, connection: &str, credential: &str) -> bool {
+        let held = self.muted();
+        held.ask(&held.entry(connection), &held.entry(credential))
+            .and_then(|lease| lease.control_owner().map(drop))
+            .is_ok()
+    }
+    /// Would it let `listener` keep hearing `speaker`?
+    pub fn keeps_hearing(&self, listener: &str, speaker: &str) -> bool {
+        let held = self.muted();
+        let (to, from) = (held.entry(listener), held.entry(speaker));
+        let Ok(lease) = held.ask(&to, &to) else {
+            return false;
+        };
+        let member = &from.original_view.session.actor;
+        let source = MediaParticipantSource {
+            conversation: ConversationId::from_string(from.origin.conversation_id()),
+            session: SessionId::from_string(from.origin.session_id()),
+            connection: ConnectionId::from_string(from.origin.runtime_connection_id()),
+            participant: rvoip_core::ids::ParticipantId::from_string(from.origin.participant_id()),
+            membership_epoch: from.origin.membership_epoch(),
+            identity: IdentityId::from_string(member.identity_id.clone()),
+            principal: Arc::new(from.principal.clone()),
+            medium: Medium::Audio,
+        };
+        lease.control_participant_receive(&source).is_ok()
+    }
+    /// Put two connections into a private consultation until this is dropped.
+    pub fn consult(&self, pair: [&str; 2]) -> Box<dyn Any + Send> {
+        let held = self.muted();
+        let [a, b] = pair.map(|id| held.entry(id));
+        held.policy
+            .consult_for_test([&a, &b])
+            .expect("private consultation")
     }
     pub async fn left(&self) {
         self.pause.left.cancelled().await;
@@ -157,6 +245,7 @@ impl Policy {
             entered: CancellationToken::new(),
             release: CancellationToken::new(),
             left: CancellationToken::new(),
+            muted: Default::default(),
         });
         pauses.insert(record.into(), pause.clone());
         Ok(ReplacementProjectionPause { pause })
@@ -167,6 +256,29 @@ impl Policy {
         after_capture: bool,
         deadline: tokio::time::Instant,
         stop: &CancellationToken,
+    ) -> connect_protocol::Result<()> {
+        self.await_pause_for_test(record, after_capture, deadline, stop, None)
+            .await
+    }
+    /// Stop between the muted phone leg and its activation.
+    pub(super) async fn await_muted_activation_for_test(
+        &self,
+        operation: &str,
+        held: MutedActivation,
+        deadline: tokio::time::Instant,
+        stop: &CancellationToken,
+    ) -> connect_protocol::Result<()> {
+        let key = format!("telephone-muted-activation:{operation}");
+        self.await_pause_for_test(&key, false, deadline, stop, Some(held))
+            .await
+    }
+    async fn await_pause_for_test(
+        &self,
+        record: &str,
+        after_capture: bool,
+        deadline: tokio::time::Instant,
+        stop: &CancellationToken,
+        muted: Option<MutedActivation>,
     ) -> connect_protocol::Result<()> {
         let pause = {
             let mut pauses = self
@@ -184,6 +296,9 @@ impl Policy {
         };
         if let Some(pause) = pause {
             let _leaving = Leaving(pause.clone());
+            if let Some(muted) = muted {
+                let _ = pause.muted.set(muted);
+            }
             pause.entered.cancel();
             tokio::select! { biased;
                 _=stop.cancelled()=>(),
