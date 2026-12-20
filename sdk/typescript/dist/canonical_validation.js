@@ -85,20 +85,23 @@ export function refused(p, key) {
         ? "authentication"
         : p.reason === "resync_required"
             ? "resync-required"
-            : p.code === 409
-                ? "conflict"
-                : p.code === 501 || p.code === 488
-                    ? "unsupported"
-                    : p.code === 400 || p.code === 413
-                        ? "validation"
-                        : p.code === 504
-                            ? "deadline"
-                            : "application";
+            : p.reason === "operation_gone"
+                ? "receipt-unavailable"
+                : p.code === 409
+                    ? "conflict"
+                    : p.code === 501 || p.code === 488
+                        ? "unsupported"
+                        : p.code === 400 || p.code === 413
+                            ? "validation"
+                            : p.code === 504
+                                ? "deadline"
+                                : "application";
     // A server failure on a keyed mutation may have taken effect: only 501
     // says the command was not installed. The Rust SDK decides the same way.
     const certainty = !key
         ? "read-only"
-        : p.code >= 500 && p.code !== 501
+        : (p.code >= 500 && p.code !== 501) ||
+            p.reason === "reconciliation_required"
             ? "uncertain"
             : "refused";
     return new CanonicalError(kind, certainty, key, p);

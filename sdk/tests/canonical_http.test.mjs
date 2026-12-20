@@ -214,6 +214,8 @@ test('problem statuses map to the shared kind and certainty table', async () => 
     const error = refused({code: row.code, category: row.category, reason: row.reason}, key);
     assert.equal(error.kind, row.kind, JSON.stringify(row));
     assert.equal(error.certainty, row.keyed, JSON.stringify(row));
-    assert.equal(refused({code: row.code, category: row.category, reason: row.reason}).certainty, 'read-only');
+    const read = refused({code: row.code, category: row.category, reason: row.reason});
+    assert.equal(read.kind, row.kind, JSON.stringify(row));
+    assert.equal(read.certainty, row.unkeyed, JSON.stringify(row));
   }
 });

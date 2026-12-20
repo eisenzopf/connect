@@ -525,7 +525,7 @@ impl CanonicalClient {
                 match frame.payload() {
                     Payload::Error(error) => {
                         settled = true;
-                        return Err(remote_error(error.code));
+                        return Err(remote_problem(error.code, &error.category, &error.reason));
                     }
                     Payload::AuthSession(session) => {
                         if session.identity_id.as_str() != self.identity_id
@@ -912,11 +912,31 @@ impl ReplyBatch {
                     "Explicit current authority is required for the suspended command",
                 )))
             }
-            Some(Payload::Error(value)) => Err(remote_error(value.code)),
+            Some(Payload::Error(value)) => {
+                Err(remote_problem(value.code, &value.category, &value.reason))
+            }
             _ => Err(ClientError::Protocol),
         }
     }
 }
+/// A received public problem as the server code that produced it, by the
+/// shared table, so its reason survives. A problem outside the table keeps
+/// the status-only answer.
+pub(crate) fn remote_problem(code: u64, category: &str, reason: &str) -> ClientError {
+    let problem = connect_protocol::canonical_http::Problem {
+        code: u16::try_from(code).unwrap_or(0),
+        category: category.into(),
+        reason: reason.into(),
+    };
+    match problem.server_code() {
+        Some(name) => ClientError::Application(connect_protocol::Error::new(
+            name,
+            "The canonical command was refused",
+        )),
+        None => remote_error(code),
+    }
+}
+/// Status only, for a reply that carries no problem (the record download).
 fn remote_error(code: u64) -> ClientError {
     let (code, message) = match code {
         400 => ("invalid-request", "The canonical command is invalid"),

@@ -193,35 +193,14 @@ pub(super) fn application_error(error: crate::ClientError, key: Option<&Operatio
             },
             _ => connect_protocol::canonical_http::Problem::from_error(&problem),
         };
-        let kind = match problem.code {
-            401 | 403 => ErrorKind::Authentication,
-            409 => ErrorKind::Conflict,
-            404 | 410 => ErrorKind::ReceiptUnavailable,
-            400 | 413 => ErrorKind::Validation,
-            501 => ErrorKind::Unsupported,
-            504 => ErrorKind::Deadline,
-            _ => ErrorKind::Application,
-        };
-        let certainty = if problem.code >= 500 && problem.code != 501 {
-            if key.is_some() {
-                Certainty::Uncertain
-            } else {
-                Certainty::ReadOnly
-            }
-        } else {
-            Certainty::Refused
-        };
-        Error {
-            kind,
-            certainty,
-            operation: key.cloned(),
-            problem: Some(CanonicalProblem {
+        super::problem_error(
+            CanonicalProblem {
                 code: problem.code.into(),
                 category: problem.category,
                 reason: problem.reason,
-            }),
-            observation: None,
-        }
+            },
+            key,
+        )
     } else {
         Error::transport(error, key)
     }

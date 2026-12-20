@@ -84,7 +84,8 @@ class TypedPythonHttp(PythonHttpFixture):
             problem=CanonicalProblem(row['code'],row['category'],row['reason'])
             error=_refused(problem,key)
             self.assertEqual((error.kind,error.certainty),(row['kind'],row['keyed']),row)
-            self.assertEqual(_refused(problem,None).certainty,'read-only')
+            read=_refused(problem,None)
+            self.assertEqual((read.kind,read.certainty),(row['kind'],row['unkeyed']),row)
 
     async def test_terminal_error_frames_are_typed_and_read_errors_remain_read_only(self):
         async def respond(value,reader,writer):
