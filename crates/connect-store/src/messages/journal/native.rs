@@ -9,6 +9,10 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    pub(crate) fn body_bytes(&self) -> u64 {
+        self.change.body_bytes()
+    }
+
     pub(crate) fn at(&self) -> i64 {
         self.change.at
     }
@@ -95,7 +99,6 @@ pub(crate) fn stage(
     if exists {
         return Err(conflict());
     }
-    let bytes = draft.body.len() as u64;
     let change = Change {
         native_record: Some(record.into()),
         transcript: None,
@@ -122,10 +125,16 @@ pub(crate) fn stage(
         settlement: None,
         incoming: None,
     };
+    // Read the budget before the index lock. A rebuild issues SQL.
+    let stored = crate::tasks::budget::message_bytes(
+        c,
+        store.limits.message_storage_bytes,
+        change.body_bytes(),
+    )?;
     {
         let state = index.0.read().map_err(storage)?;
         state.check(&change)?;
-        if state.bytes.saturating_add(bytes) > store.limits.message_storage_bytes
+        if !stored
             || state
                 .deliveries
                 .saturating_add(change.recipients.len() as u64)

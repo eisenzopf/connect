@@ -8,7 +8,7 @@ const assert=(value,label)=>{if(!value)throw Error(label);};
 const decode=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),v=>v.charCodeAt(0));
 async function post(path,value){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',body:JSON.stringify(value)});assert(response.ok,'owned fixture backend '+path);return response.json();}
 const failure=error=>typeof error?.kind==='string'&&typeof error?.certainty==='string'?{kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null}:{error:String(error?.message??error)};
-const OPERATIONS=['close','conversation.get','create','history','message_receipt','operation.get','send','session.invite'];
+const OPERATIONS=['close','conversation.get','create','history','message_receipt','operation.get','send','session.invite','session_get'];
 globalThis.runBrowserFixture=async cfg=>{try{
  const key=await crypto.subtle.importKey('raw',decode(cfg.server_public_raw),{name:'Ed25519'},true,['verify']),server={key,keyId:cfg.server_keyid,algorithm:'EdDSA',notBefore:cfg.server_not_before,expiresAt:cfg.server_expires_at},pins=[{algorithm:'sha-256',value:decode(cfg.certificate_sha256)}],identities=[cfg.identity_id,cfg.recipient_id],vault=new BrowserEnrollmentStore('connect-revision6-browser'),now=Math.floor(Date.now()/1000),options={timeoutMs:5000},mutation=id=>({...options,operationId:sdkId(id)});
  const actors=[];
@@ -39,7 +39,8 @@ globalThis.runBrowserFixture=async cfg=>{try{
   const page=await view.history({limit:1},options);
   const read=await view.reportRead(messageId,readAt,mutation(tag+'-read')),readReference=read.referenceJson(),readDone=await read.wait(options);
   const close=await room.close({reason:'revocation',reasonCode:200},mutation(tag+'-close')),closeReference=close.referenceJson(),closeDone=await close.wait(options);
-  result.allowed={history:page.messages.map(m=>m.messageId),read_record:readDone.snapshot.recordId,read_message:readDone.value.messageId,read_participant:readDone.value.participantId,read_epoch:readDone.value.membershipEpoch,close_record:closeDone.snapshot.recordId,closed_id:closeDone.value.id};
+  result.allowed={history:page.messages.map(m=>m.messageId),read_record:readDone.snapshot.recordId,read_message:readDone.value.messageId,read_participant:readDone.value.participantId,read_epoch:readDone.value.membershipEpoch,read_revision:Number(readDone.snapshot.revision),close_revision:Number(closeDone.snapshot.revision),close_record:closeDone.snapshot.recordId,closed_id:closeDone.value.id};
+  result.conversation_revision=Number((await room.refresh(options)).revision);
   // Revoke both enrollments, then replay every original.
   for(const actor of actors)await post('/revoke',{enrollment_id:actor.enrollment,operation_id:'revoke-'+actor.device});
   const outcome=async work=>{try{const value=await work();if(value&&typeof value.wait==='function')await value.wait(options);return {accepted:true};}catch(error){return failure(error);}};
@@ -62,5 +63,5 @@ globalThis.runBrowserFixture=async cfg=>{try{
   }
  }finally{for(const client of clients){try{await client.close({timeoutMs:5000});}catch{}}}
  const mutations=trace.filter(v=>['conversation.close','message.read'].includes(v.request));
- return {...result,submitted:mutations.map(v=>v.request+':'+v.operation)};
+ return {passed:true,...result,submitted:mutations.map(v=>v.request+':'+v.operation)};
 }catch(error){throw Error(String(error.stack??error)+'\n'+JSON.stringify(trace));}};

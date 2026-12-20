@@ -182,11 +182,16 @@ fn retired_journal_endpoint_requires_the_original_owner_device_and_epoch() {
     assert!(allowed(&state, &host, principal));
     assert!(!allowed(&crossed, &host, principal));
     drop(c);
+    // A waiter with no transport event learns of the withdrawal only here.
+    let mut commits = store.movement_cursor().unwrap();
+    commits.begin_scan();
+    assert!(!commits.pending());
     provision(Command::RevokeEndpoint {
         operation_id: "revoke-endpoint".into(),
         endpoint_id,
         expected_revision: revision,
     });
+    assert!(commits.pending(), "revocation announces lapsed authority");
     let c = store.connection().unwrap();
     assert!(!endpoint_visible(&c, &actor, &room.id, &state, Some((&host, principal))).unwrap());
 }

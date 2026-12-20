@@ -99,7 +99,10 @@ fn bounded_peer_status_releases_its_file_reads_when_final_sql_cannot_admit() {
         .unwrap();
     let read = request(&f, get(operation));
     let identity = AuthorityScope::identity(&f.ids[0], AuthorityMode::Write).unwrap();
-    let writer = f.store.try_acquire_authority(std::slice::from_ref(&identity)).unwrap();
+    let writer = f
+        .store
+        .try_acquire_authority(std::slice::from_ref(&identity))
+        .unwrap();
 
     std::thread::scope(|threads| {
         let store = &f.store;
@@ -597,7 +600,8 @@ fn canonical_operation_held_get_does_not_reenter_behind_queued_key_retirement() 
     f.admit("target");
     let request = request(&f, get("target"));
     let proof = admit(&f, &request);
-    let peer = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let peer = Store::open_with_ownership(f.store.path(), Limits::default(), &owner).unwrap();
     let admin = f.keys[0].clone();
     let writer = std::thread::spawn(move || {
         peer.execute_provisioning(

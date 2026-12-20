@@ -40,7 +40,10 @@ impl Fixture {
         }
     }
     fn peer(&self) -> Store {
-        Store::open_administration(self.store.path(), Limits::default()).unwrap()
+        // A second admitting handle of this live installation. Ownerless
+        // administration has no capacity to admit anything.
+        let owner = self.store.require_runtime_owner().unwrap();
+        Store::open_with_ownership(self.store.path(), Limits::default(), &owner).unwrap()
     }
     fn scope(&self, mode: AuthorityMode) -> AuthorityScope {
         AuthorityScope::identity(&self.identity, mode).unwrap()

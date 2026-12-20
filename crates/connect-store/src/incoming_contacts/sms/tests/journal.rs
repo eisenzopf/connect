@@ -97,6 +97,10 @@ fn sms_custody_and_addressed_send_share_one_append_without_ordinary_writes() {
     ] {
         assert_eq!(f.count(table), 0, "{table}");
     }
+    assert_eq!(
+        f.s.audit_message_bytes(),
+        (0, "private message".len() as u64)
+    );
 }
 
 #[test]

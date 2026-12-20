@@ -55,7 +55,7 @@ impl Store {
         // A recording attempt keeps the release of exactly these scopes.
         crate::installation_ownership::native_work_recheck(
             self.authority.try_acquire(scopes),
-            || self.authority.native_recovery_release(),
+            self.authority.release_signal(),
             || self.authority.try_acquire(scopes),
         )
     }

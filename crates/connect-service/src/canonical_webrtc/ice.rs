@@ -568,8 +568,16 @@ impl Runtime {
             // Subscribe before checking readiness. Progress coalesces and
             // cannot be lost between the core observation and changed().
             let mut progress = attempt.rtc.as_ref().map(|rtc| rtc.ice_progress());
-            while let Some(rx) = progress.as_mut() {
-                match attempt.observe().await {
+            // Withdrawn authority commits no ICE progress. Observe again after
+            // a committed change so that the original is retired promptly.
+            let mut commits = store.movement_cursor().ok();
+            while let (Some(rx), Some(commits)) = (progress.as_mut(), commits.as_mut()) {
+                commits.begin_scan();
+                // A busy Store refuses this one observation. It says nothing
+                // about the original peer, so wait for the holder's release.
+                let scope = store.release_scope();
+                let mut released = None;
+                match scope.scoped(attempt.observe()).await {
                     Ok(true) => {
                         attempt.release_slot();
                         if let Some(receipt) = attempt.receipt.take() {
@@ -578,6 +586,7 @@ impl Runtime {
                         return;
                     }
                     Ok(false) => (),
+                    Err(e) if e.code == "authority-busy" => released = Some(scope.busy()),
                     Err(e) => {
                         attempt.diagnostic("observe", Some(&e));
                         break;
@@ -587,6 +596,8 @@ impl Runtime {
                     _ = self.stop.cancelled() => break,
                     _ = physical.lifetime.cancelled() => break,
                     _ = tokio::time::sleep_until(attempt.deadline()) => break,
+                    _ = async { released.as_mut().expect("busy observation").await }, if released.is_some() => (),
+                    _ = commits.changed() => (),
                     changed=rx.changed()=>if changed.is_err(){break;},
                 }
             }

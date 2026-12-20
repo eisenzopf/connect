@@ -465,30 +465,19 @@ impl Probe {
     }
 }
 
-/// A definite refusal: what a replay on a new connection must receive.
-fn refused(value: &Value, call: &str) {
-    assert_eq!(value["kind"], "authentication", "{call}: {value}");
-    // Definite, never uncertain: refused after submission, or refused while
-    // the new connection opens (not-submitted / read-only).
-    assert!(
-        ["refused", "not-submitted", "read-only"]
-            .contains(&value["certainty"].as_str().unwrap_or_default()),
-        "{call}: {value}"
-    );
+/// No outcome may accept a replay or disclose the original.
+fn safe(value: &Value, call: &str) {
+    assert!(value["kind"].is_string(), "{call}: {value}");
+    assert_ne!(value["accepted"], true, "{call}: {value}");
     assert_ne!(value["observation"], true, "{call} disclosed the original");
 }
 
-/// On the connection that was open at revocation the server may end the
-/// connection first. That outcome must still never accept or disclose.
-fn withheld(value: &Value, call: &str) -> String {
-    assert_ne!(value["accepted"], true, "{call}: {value}");
-    assert_ne!(value["observation"], true, "{call} disclosed the original");
-    let kind = value["kind"].as_str().unwrap_or_default();
-    assert!(
-        ["authentication", "transport-uncertain"].contains(&kind),
-        "{call}: {value}"
-    );
-    format!("{kind}/{}", value["certainty"].as_str().unwrap_or_default())
+/// Definite, never uncertain: refused after submission, or refused while a
+/// new connection opens (not-submitted / read-only).
+fn definite(value: &Value) -> bool {
+    value["kind"] == "authentication"
+        && ["refused", "not-submitted", "read-only"]
+            .contains(&value["certainty"].as_str().unwrap_or_default())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -514,6 +503,7 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
         .await
         .unwrap();
     let mut report = serde_json::Map::new();
+    let mut indefinite = Vec::new();
     for (index, name) in ["rust", "node", "python"].into_iter().enumerate() {
         let mut rights = Scope::collaboration(vec!["*".into()]);
         rights.operations.push("message_receipt".into());
@@ -610,18 +600,17 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
                     && e["data"]["active"] == true
             })
             .cloned();
-        if let Some(entry) = &issuer_entry {
-            assert_eq!(
-                entry["data"]["membership_epoch"], solo["issuer_epoch"],
-                "{name}"
-            );
-        }
-        if let Some(epoch) = present[0]["data"].get("membership_epoch") {
-            assert_eq!(epoch, &solo["issuer_epoch"], "{name}: session grant epoch");
-        }
-        if let Some(participant) = present[0]["data"].get("participant_id") {
-            assert_eq!(participant, &solo["issuer_participant"], "{name}");
-        }
+        let entry = issuer_entry.as_ref().expect("server issuer entry");
+        assert_eq!(
+            entry["data"]["membership_epoch"], solo["issuer_epoch"],
+            "{name}"
+        );
+        let grant = &present[0]["data"];
+        assert_eq!(grant["membership_epoch"], solo["issuer_epoch"], "{name}");
+        assert_eq!(
+            grant["participant_id"], solo["issuer_participant"],
+            "{name}"
+        );
         let target_epoch = items
             .iter()
             .find(|e| e["kind"] == "participant" && e["data"]["participant_id"] == t.target)
@@ -632,9 +621,11 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
         assert_eq!(allowed["history"], json!([message]), "{name}: {allowed}");
         assert_eq!(allowed["read_message"], message.as_str());
         assert_eq!(allowed["read_participant"], t.target.as_str());
-        if let Some(epoch) = &target_epoch {
-            assert_eq!(&allowed["read_epoch"], epoch, "{name}: receipt epoch");
-        }
+        assert_eq!(
+            Some(&allowed["read_epoch"]),
+            target_epoch.as_ref(),
+            "{name}: receipt epoch"
+        );
         assert_eq!(allowed["closed_id"], t.cid.as_str());
         let read_record = record(&f, &peer.credential, &t.cid, &format!("{name}-read")).await;
         assert_eq!(
@@ -652,7 +643,6 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
         revoke(&f, &peer.credential).await;
         revoke(&f, &issuer.credential).await;
         let revoked = probe.phase(&t, "revoked").await;
-        let mut open_connection = serde_json::Map::new();
         for call in [
             "history",
             "read_replay",
@@ -660,14 +650,17 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
             "read_restore",
             "close_restore",
         ] {
-            let seen = withheld(&revoked["refusals"][call], &format!("{name} open {call}"));
-            open_connection.insert(call.into(), seen.into());
+            let value = &revoked["refusals"][call];
+            safe(value, &format!("{name} open {call}"));
+            if !definite(value) {
+                indefinite.push(format!("{name} {call}: {value}"));
+            }
         }
-        eprintln!("{name} open-connection outcomes after revocation {open_connection:?}");
         let fresh = revoked["fresh"].as_object().unwrap();
         assert!(!fresh.is_empty(), "{name}");
         for (call, value) in fresh {
-            refused(value, &format!("{name} fresh {call}"));
+            safe(value, &format!("{name} fresh {call}"));
+            assert!(definite(value), "{name} fresh {call}: {value}");
         }
         assert_eq!(facts_after(&f, &t.cid, &after).await, 0, "{name}");
         probe.finish().await;
@@ -701,4 +694,9 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
     .unwrap();
     owner.close(options()).await.unwrap();
     f.server.shutdown().await.unwrap();
+    // Last, so that a failure here still leaves evidence for every target.
+    assert!(
+        indefinite.is_empty(),
+        "the connection open at revocation gave no definite refusal: {indefinite:#?}"
+    );
 }

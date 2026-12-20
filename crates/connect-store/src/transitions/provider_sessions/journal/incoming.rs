@@ -452,7 +452,7 @@ impl Batch {
         }
         let valid = || current() && owner.current() && crate::now() < until;
         let mut seq = if let Some(sms) = self.sms.take() {
-            sms.commit(tx, writer, valid)?
+            sms.commit(tx, store, writer, valid)?
         } else {
             if !valid() {
                 return Err(Error::forbidden());

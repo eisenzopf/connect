@@ -355,7 +355,8 @@ async fn current_io<T>(
     tokio::select! {biased;
         _=&mut deadline=>Err(problem_error("provider-context-timeout")),
         _=read.invalidated()=>Err(Error::forbidden()),
-        value=&mut io=>value,
+        // Disclosure authority is rechecked when the IO completes.
+        value=&mut io=>if read.current() { value } else { Err(Error::forbidden()) },
     }
 }
 async fn memory_read(
