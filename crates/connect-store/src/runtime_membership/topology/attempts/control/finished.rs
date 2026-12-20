@@ -486,7 +486,11 @@ mod tests {
             ("another tenant's name", &elsewhere.0, own.1),
             ("another room's key", &own.0, second.1),
             ("a key no room has", &own.0, later.1 + 100),
-            ("a room never opened", &"conv_never".to_owned(), later.1 + 100),
+            (
+                "a room never opened",
+                &"conv_never".to_owned(),
+                later.1 + 100,
+            ),
             ("a room opened afterwards", &later.0, later.1),
         ] {
             assert!(replay(name, address).is_err(), "{claim}");
