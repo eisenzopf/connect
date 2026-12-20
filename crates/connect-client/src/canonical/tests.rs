@@ -120,13 +120,13 @@ pub(super) async fn controlled(
         .with_single_cert(vec![cert.clone()], key)
         .unwrap();
     tls.alpn_protocols = vec![RAW_QUIC_ALPN.to_vec()];
-    let server = quinn::Endpoint::server(
-        quinn::ServerConfig::with_crypto(Arc::new(
-            quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
-        )),
-        "127.0.0.1:0".parse().unwrap(),
-    )
-    .unwrap();
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(
+        quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
+    ));
+    if let Fault::SdkWorker(sdk_worker::Traffic::Retired(case)) = fault {
+        case.limit(&mut config);
+    }
+    let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let address = server.local_addr().unwrap();
     let signing = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     let signer = Sig9421Signer::ed25519("server", &signing.serialize_der()).unwrap();
@@ -303,10 +303,7 @@ pub(super) async fn controlled(
         }
         if let Fault::SdkWorker(traffic) = fault {
             sdk_worker::emit(traffic, request, &mut writer, &mut reader, &signer, &signal).await;
-            if matches!(
-                traffic,
-                sdk_worker::Traffic::Retired(sdk_worker::retirement::Case::NoticeThenClose)
-            ) {
+            if matches!(traffic, sdk_worker::Traffic::Retired(case) if case.closes()) {
                 connection.close(0u32.into(), b"notice acknowledged");
             }
             connection.closed().await;

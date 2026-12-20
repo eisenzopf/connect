@@ -95,14 +95,17 @@ impl CanonicalClient {
             .receive()
             .await
     }
+    /// `sent` reports whether any byte of this request was accepted, also when
+    /// this fails or is dropped. See `write_observed`.
     pub(crate) async fn begin_exchange(
         &mut self,
         kind: &str,
         payload: Value,
         scope: CommandScope,
+        sent: &mut bool,
     ) -> Result<Exchange> {
         let (value, exchange) = self.prepare_exchange(kind, payload, scope, None)?;
-        tokio::time::timeout_at(exchange.deadline, self.write(value, true))
+        tokio::time::timeout_at(exchange.deadline, self.write_observed(value, true, sent))
             .await
             .map_err(|_| ClientError::Timeout)??;
         Ok(exchange)

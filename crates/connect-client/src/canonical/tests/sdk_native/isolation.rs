@@ -16,6 +16,16 @@ impl Drop for Held<'_> {
     }
 }
 impl WritePause {
+    /// Hold the next signed write before its first byte.
+    pub(in crate::canonical) fn arm(&self) {
+        self.armed.store(true, Ordering::Release);
+    }
+    pub(in crate::canonical) async fn held(&self) {
+        self.entered.notified().await;
+    }
+    pub(in crate::canonical) fn let_go(&self) {
+        self.release.notify_one();
+    }
     pub(in crate::canonical) async fn enter(&self) {
         if self.after.load(Ordering::Acquire) {
             return;

@@ -296,10 +296,12 @@ impl OwnedSignaling {
                             .await
                             .map_err(|_| ClientError::Transport)?;
                         let frame = Envelope::parse(&bytes).map_err(|_| ClientError::Protocol)?;
+                        // Nobody is known to have said this. It ends the peer,
+                        // but it is no evidence that authority was withdrawn.
                         verifier
                             .verify_with_context(frame.original(), &verification)
                             .await
-                            .map_err(|_| ClientError::Authentication)?;
+                            .map_err(|_| ClientError::Transport)?;
                         Ok(frame)
                     })
                     .await

@@ -203,7 +203,12 @@ impl Driver {
                 ..Default::default()
             };
             let exchange = match peer
-                .begin_exchange("conversation.subscribe", payload(&source.cursor), scope)
+                .begin_exchange(
+                    "conversation.subscribe",
+                    payload(&source.cursor),
+                    scope,
+                    &mut false,
+                )
                 .await
             {
                 Ok(exchange) => exchange,

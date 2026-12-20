@@ -1,8 +1,9 @@
 //! ALIGN-013: what a caller learns when its signed authority ends, and when
 //! the peer is only lost. The server holds every reply until after that.
 use super::*;
+use crate::canonical::tests::sdk_native::isolation::WritePause;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(in crate::canonical) enum Case {
     /// The signed notice arrives first, then the complete held reply.
     Notice,
@@ -11,6 +12,31 @@ pub(in crate::canonical) enum Case {
     NoticeThenClose,
     /// The signaling stream ends without any notice.
     Lost,
+    /// The connection closes without any notice.
+    Closed,
+    /// The connection closes when only part of the notice was received.
+    HalfNotice,
+    /// A complete notice arrives whose signature does not match it.
+    BadSignature,
+    /// The test holds a second request before its first byte. The connection
+    /// then closes, with or without a notice.
+    UnsentThenNotice,
+    UnsentThenClosed,
+    /// The server has read the start of a second request, and leaves no room
+    /// for its end, when it sends the notice and closes.
+    PartlySent,
+}
+impl Case {
+    pub(in crate::canonical) fn closes(self) -> bool {
+        !matches!(self, Self::Notice | Self::Lost | Self::BadSignature)
+    }
+    pub(in crate::canonical) fn limit(self, config: &mut quinn::ServerConfig) {
+        if self == Self::PartlySent {
+            let mut transport = quinn::TransportConfig::default();
+            transport.stream_receive_window(4096u32.into());
+            config.transport_config(Arc::new(transport));
+        }
+    }
 }
 
 const RESULT: &str = "only-the-retired-credential-may-read-this";
@@ -19,11 +45,23 @@ pub(super) async fn emit(
     case: Case,
     request: Envelope,
     writer: &mut quinn::SendStream,
+    reader: &mut quinn::RecvStream,
     signer: &Sig9421Signer,
+    second_held: &Notify,
 ) {
-    if matches!(case, Case::Lost) {
-        writer.finish().unwrap();
-        return;
+    match case {
+        Case::Lost => {
+            writer.finish().unwrap();
+            return;
+        }
+        Case::Closed => return,
+        Case::UnsentThenNotice => second_held.notified().await,
+        Case::UnsentThenClosed => {
+            second_held.notified().await;
+            return;
+        }
+        Case::PartlySent => reader.read_exact(&mut [0; 8]).await.unwrap(),
+        _ => (),
     }
     let mut frames = vec![
         envelope(
@@ -43,15 +81,22 @@ pub(super) async fn emit(
             frame["cid"] = json!("conv_one");
             frame["in_reply_to"] = json!(request.id());
         }
-        let signed = signer.sign(frame).unwrap();
+        let mut signed = signer.sign(frame).unwrap();
+        if index == 0 && case == Case::BadSignature {
+            signed["payload"]["reason"] = json!("never-signed");
+        }
         Envelope::from_value(signed.clone()).unwrap();
         let raw = serde_json::to_vec(&signed).unwrap();
         bytes.extend_from_slice(&(raw.len() as u32).to_be_bytes());
         bytes.extend_from_slice(&raw);
     }
+    if case == Case::HalfNotice {
+        let notice = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+        bytes.truncate(4 + notice / 2);
+    }
     // One write: the reply is already here when the client reads the notice.
     let _ = writer.write_all(&bytes).await;
-    if matches!(case, Case::NoticeThenClose) {
+    if case.closes() {
         writer.finish().unwrap();
         let _ = writer.stopped().await;
     }
@@ -74,6 +119,10 @@ async fn read(client: &Client) -> sdk::Error {
 }
 
 async fn mutate(client: &Client) -> sdk::Error {
+    mutate_with(client, "private fixture".into()).await
+}
+
+async fn mutate_with(client: &Client, text: String) -> sdk::Error {
     let sent = client
         .conversation_by_id("conv_one".parse().unwrap())
         .send(
@@ -82,7 +131,7 @@ async fn mutate(client: &Client) -> sdk::Error {
                 first: "part_one".parse().unwrap(),
                 rest: vec![],
             },
-            "private fixture".into(),
+            text,
             MutationOptions {
                 operation_id: "original-send".parse().unwrap(),
                 request: options(),
@@ -161,6 +210,99 @@ async fn a_peer_lost_without_a_notice_is_never_reported_as_a_refusal() {
     assert_eq!(error.certainty, sdk::Certainty::Uncertain);
     assert_eq!(
         error.operation.unwrap().operation_id.as_str(),
+        "original-send"
+    );
+    finish(client, host).await;
+}
+
+/// Without a verified notice there is no refusal to report, and the wait for
+/// one must end by itself: well inside the two second request deadline.
+async fn ends_as_transport_loss(case: Case) {
+    let (client, host) = connected(case).await;
+    let error = tokio::time::timeout(Duration::from_secs(1), mutate(&client))
+        .await
+        .expect("the wait for a signed cause ends with its connection");
+    assert_eq!(error.kind, sdk::ErrorKind::TransportUncertain);
+    assert_eq!(error.certainty, sdk::Certainty::Uncertain);
+    assert_eq!(
+        error.operation.as_ref().unwrap().operation_id.as_str(),
+        "original-send"
+    );
+    let later = read(&client).await;
+    assert_eq!(later.kind, sdk::ErrorKind::TransportUncertain);
+    assert_eq!(later.certainty, sdk::Certainty::ReadOnly);
+    finish(client, host).await;
+}
+#[tokio::test]
+async fn a_connection_closed_without_a_notice_is_transport_loss() {
+    ends_as_transport_loss(Case::Closed).await;
+}
+#[tokio::test]
+async fn a_connection_closed_inside_a_notice_is_transport_loss() {
+    ends_as_transport_loss(Case::HalfNotice).await;
+}
+#[tokio::test]
+async fn a_notice_with_a_bad_signature_is_transport_loss() {
+    ends_as_transport_loss(Case::BadSignature).await;
+}
+
+/// The worker had accepted this request and its peer still looked current, but
+/// the connection closed before the first byte. Nothing was sent.
+async fn unsent(case: Case) -> (sdk::Error, sdk::Error) {
+    let (mut peer, host, second_held) = controlled(Fault::SdkWorker(Traffic::Retired(case))).await;
+    let connection = peer.connection.clone();
+    let pause = Arc::new(WritePause::default());
+    peer.write_pause = Some(pause.clone());
+    pause.arm();
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let close = async {
+        pause.held().await;
+        // Let the read go out, and hold the mutation after it.
+        pause.arm();
+        pause.let_go();
+        pause.held().await;
+        second_held.notify_one();
+        connection.closed().await;
+        pause.let_go();
+    };
+    let (read, mutation, ()) = tokio::join!(biased; read(&client), mutate(&client), close);
+    assert_eq!(
+        mutation.operation.as_ref().unwrap().operation_id.as_str(),
+        "original-send"
+    );
+    finish(client, host).await;
+    (read, mutation)
+}
+#[tokio::test]
+async fn a_mutation_not_sent_before_the_notice_is_refused_without_doubt() {
+    let (read, mutation) = unsent(Case::UnsentThenNotice).await;
+    for error in [read, mutation] {
+        assert_eq!(error.kind, sdk::ErrorKind::Authentication);
+        assert_eq!(error.certainty, sdk::Certainty::Refused);
+    }
+}
+#[tokio::test]
+async fn a_mutation_not_sent_before_the_connection_was_lost_is_not_submitted() {
+    let (read, mutation) = unsent(Case::UnsentThenClosed).await;
+    assert_eq!(read.kind, sdk::ErrorKind::TransportUncertain);
+    assert_eq!(read.certainty, sdk::Certainty::ReadOnly);
+    assert_eq!(mutation.kind, sdk::ErrorKind::TransportUncertain);
+    assert_eq!(mutation.certainty, sdk::Certainty::NotSubmitted);
+}
+#[tokio::test]
+async fn a_mutation_cut_off_inside_its_write_is_uncertain_under_its_original_id() {
+    let (client, host) = connected(Case::PartlySent).await;
+    let (read, mutation) = tokio::join!(
+        biased;
+        read(&client),
+        mutate_with(&client, "x".repeat(16 * 1024))
+    );
+    assert_eq!(read.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(read.certainty, sdk::Certainty::Refused);
+    assert_eq!(mutation.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(mutation.certainty, sdk::Certainty::Uncertain);
+    assert_eq!(
+        mutation.operation.unwrap().operation_id.as_str(),
         "original-send"
     );
     finish(client, host).await;

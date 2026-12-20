@@ -213,6 +213,13 @@ impl Shared {
             // Keep only the original signed correlations for late settlement.
             // Their existing permits bound active and late entries together.
             let mut late: Vec<InFlight> = Vec::new();
+            // One request stopped inside its write: whether any byte was sent.
+            // Its cause is known only once the media child is joined.
+            let mut interrupted: Option<(
+                Option<OperationKey>,
+                oneshot::Sender<Result<ReplyBatch>>,
+                bool,
+            )> = None;
             let mut reconciliations = reconciliations::Driver::default();
             let mut events = events::Driver::default();
             let work = native_io::catch_work(async { loop {
@@ -395,20 +402,20 @@ impl Shared {
                         }
                         // Only explicit close may interrupt a started write. Local caller
                         // cancellation leaves its correlation/limits/deadline owned here.
+                        let mut sent=false;
                         let result=tokio::select! { biased;
-                            _=stopping.cancelled()=> {
-                                let _=command.reply.send(Err(Error::request(ErrorKind::Cancelled,command.key.as_ref(),true)));
-                                break ErrorKind::Cancelled;
-                            },
-                            result=peer.begin_exchange(&command.kind,command.payload,command.scope)=>result
+                            _=stopping.cancelled()=>None,
+                            result=peer.begin_exchange(&command.kind,command.payload,command.scope,&mut sent)=>Some(result)
+                        };
+                        let Some(result)=result else {
+                            interrupted=Some((command.key,command.reply,sent));
+                            break ErrorKind::Cancelled;
                         };
                         match result {
                             Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
                             Err(error)=> {
-                                let mut error=Error::transport(peer.with_owned_signaling_cause(error).await,command.key.as_ref());
-                                if error.kind==ErrorKind::Authentication {error=Error::ended(error.kind,command.key.as_ref(),true);}
-                                let kind=error.kind;
-                                let _=command.reply.send(Err(error));
+                                let kind=Error::transport(peer.with_owned_signaling_cause(error).await,None).kind;
+                                let _=command.reply.send(Err(Error::ended(kind,command.key.as_ref(),sent)));
                                 break kind;
                             }
                         }
@@ -419,7 +426,14 @@ impl Shared {
             // Fence a definitive control failure immediately. The media reader
             // also cancels this token to interrupt a blocked write, so cancellation
             // alone cannot establish the failure retained for late waiters.
-            let control_failure = work.as_ref().copied().unwrap_or(ErrorKind::Protocol);
+            let mut control_failure = work.as_ref().copied().unwrap_or(ErrorKind::Protocol);
+            if control_failure == ErrorKind::TransportUncertain {
+                // Any control path can see the close before the signed cause.
+                let cause = peer
+                    .with_owned_signaling_cause(crate::ClientError::Transport)
+                    .await;
+                control_failure = Error::transport(cause, None).kind;
+            }
             if control_failure != ErrorKind::Cancelled {
                 owned_closed.record(control_failure);
                 owned_operations.end(control_failure);
@@ -455,6 +469,9 @@ impl Shared {
             // Retire the physical peer on an incomplete exchange, preserving all
             // submitted logical IDs. Unwritten queued commands remain unsubmitted.
             peer.close();
+            if let Some((key, reply, sent)) = interrupted {
+                let _ = reply.send(Err(Error::ended(failure, key.as_ref(), sent)));
+            }
             for pending in active {
                 if let Some(reply) = pending.reply {
                     let _ = reply.send(Err(Error::ended(failure, pending.key.as_ref(), true)));

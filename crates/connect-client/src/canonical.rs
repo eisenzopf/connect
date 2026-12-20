@@ -387,6 +387,12 @@ impl CanonicalClient {
         })
     }
     async fn write(&mut self, value: Value, signed: bool) -> Result<()> {
+        self.write_observed(value, signed, &mut false).await
+    }
+    /// `sent` turns true with the first byte the transport accepts, and stays
+    /// so if this write then fails or is dropped. While it is false the peer
+    /// cannot have seen any part of this frame.
+    async fn write_observed(&mut self, value: Value, signed: bool, sent: &mut bool) -> Result<()> {
         let value = if signed {
             self.signer
                 .sign(&value)
@@ -396,6 +402,8 @@ impl CanonicalClient {
         };
         let checked = Envelope::from_value(value).map_err(|_| ClientError::Protocol)?;
         let raw = serde_json::to_vec(checked.original()).map_err(|_| ClientError::Protocol)?;
+        let mut framed = (raw.len() as u32).to_be_bytes().to_vec();
+        framed.extend_from_slice(&raw);
         let mut pending = self.pending()?;
         self.native_video.outgoing(checked.original())?;
         tokio::time::timeout(self.deadline, async {
@@ -404,14 +412,16 @@ impl CanonicalClient {
             if let Some(pause) = &self.write_pause {
                 pause.enter().await;
             }
-            self.writer
-                .write_all(&(raw.len() as u32).to_be_bytes())
-                .await
-                .map_err(|_| ClientError::Transport)?;
-            self.writer
-                .write_all(&raw)
-                .await
-                .map_err(|_| ClientError::Transport)?;
+            let mut rest = framed.as_slice();
+            while !rest.is_empty() {
+                let accepted = self
+                    .writer
+                    .write(rest)
+                    .await
+                    .map_err(|_| ClientError::Transport)?;
+                *sent |= accepted > 0;
+                rest = &rest[accepted..];
+            }
             Ok::<(), ClientError>(())
         })
         .await
