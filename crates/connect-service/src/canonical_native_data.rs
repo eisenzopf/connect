@@ -354,11 +354,14 @@ async fn settle_original_data_receipt(
         let wait = connect_store::AuthorityWait::new(Duration::from_millis(10));
         let blocking_wait = wait.clone();
         let store = store.clone();
+        let scope = events.release_scope();
         let mut original = crate::runtime_retention::spawn_blocking(
             crate::runtime_retention::Kind::ControlStore,
             move || {
-                let outcome = store.complete_native_queued_with_wait(&receipt, &blocking_wait);
-                (receipt, outcome)
+                crate::canonical_consultation::in_scope(scope, || {
+                    let outcome = store.complete_native_queued_with_wait(&receipt, &blocking_wait);
+                    (receipt, outcome)
+                })
             },
         );
         let joined = tokio::select! {

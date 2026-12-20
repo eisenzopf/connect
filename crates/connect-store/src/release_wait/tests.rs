@@ -141,3 +141,50 @@ fn a_dropped_wait_and_cancellation_leave_nothing_parked() {
     });
     assert!(stopped);
 }
+
+#[test]
+fn a_scope_counts_its_own_releases_on_another_thread_and_keeps_a_gap_release() {
+    let (_dir, store) = store();
+    let shared = AuthorityScope::identity("scoped", AuthorityMode::Write).unwrap();
+    let own = AuthorityScope::identity("scoped-own", AuthorityMode::Write).unwrap();
+    let held = Barrier::new(2);
+    let release = Barrier::new(2);
+    std::thread::scope(|s| {
+        let holder = s.spawn(|| {
+            let guard = store.try_acquire_authority(&[shared.clone()]).unwrap();
+            held.wait();
+            release.wait();
+            drop(guard);
+        });
+        held.wait();
+        // The attempt runs on a different thread inside the scope.
+        let scope = store.release_scope();
+        assert!(!scope.entered());
+        let attempt = |scope: ReleaseScope| {
+            std::thread::scope(|t| {
+                t.spawn(|| {
+                    scope.enter(|| {
+                        drop(store.try_acquire_authority(&[own.clone()]).unwrap());
+                        store.try_acquire_authority(&[shared.clone()]).err().unwrap().code
+                    })
+                })
+                .join()
+                .unwrap()
+            })
+        };
+        assert_eq!(attempt(scope.clone()), "authority-busy");
+        assert!(scope.entered());
+        let mut wait = scope.busy();
+        assert!(!wait.already_released(), "own release counted as foreign");
+        let waker = Waker::from(Arc::new(Count(Default::default())));
+        assert!(!ready(&mut wait, &waker));
+        // A second attempt; the holder releases before the arm.
+        let scope = store.release_scope();
+        assert_eq!(attempt(scope.clone()), "authority-busy");
+        release.wait();
+        holder.join().unwrap();
+        let wait = scope.busy();
+        assert!(wait.already_released(), "gap release lost");
+        assert!(block_on(wait, Duration::from_secs(1)));
+    });
+}
