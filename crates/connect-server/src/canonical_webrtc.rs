@@ -334,34 +334,35 @@ fn validate_original_sdp(offer: &serde_json::Value) -> Result<String> {
 }
 /// Retry metadata observation only, never peer allocation or SDP generation.
 /// No reader survives a retry wait, and unavailable metadata grants no IO.
+/// A busy read parks on its exact holder's release, never on a timer.
 async fn bounded_read<T>(
     stop: &CancellationToken,
     deadline: Instant,
-    mut read: impl FnMut() -> Result<T>,
+    read: impl FnMut() -> Result<T>,
 ) -> Result<T> {
-    loop {
-        if stop.is_cancelled() {
-            return Err(Error::new("closed", "WebRTC peer retired"));
+    if stop.is_cancelled() {
+        return Err(Error::new("closed", "WebRTC peer retired"));
+    }
+    if Instant::now() >= deadline {
+        return Err(Error::new("timeout", "WebRTC metadata deadline"));
+    }
+    // Cross-process SQLite or authority contention has no in-process release
+    // signal; keep the original 5 ms metadata recheck within the deadline.
+    const RECHECK: crate::store_wait::Recheck = crate::store_wait::Recheck::fixed(
+        &["authority-busy", "storage-unavailable"],
+        Duration::from_millis(5),
+    );
+    match crate::store_wait::until_released_inline(stop, deadline, Some(RECHECK), read).await {
+        Err(_) if stop.is_cancelled() => Err(Error::new("closed", "WebRTC peer retired")),
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "authority-busy" | "storage-unavailable"
+            ) && Instant::now() >= deadline =>
+        {
+            Err(Error::new("timeout", "WebRTC metadata deadline"))
         }
-        if Instant::now() >= deadline {
-            return Err(Error::new("timeout", "WebRTC metadata deadline"));
-        }
-        match read() {
-            Err(error)
-                if matches!(
-                    error.code.as_str(),
-                    "authority-busy" | "storage-unavailable"
-                ) =>
-            {
-                tokio::select! {
-                    biased;
-                    _ = stop.cancelled() => return Err(Error::new("closed", "WebRTC peer retired")),
-                    _ = tokio::time::sleep_until(deadline) => return Err(Error::new("timeout", "WebRTC metadata deadline")),
-                    _ = tokio::time::sleep(Duration::from_millis(5)) => {},
-                }
-            }
-            result => return result,
-        }
+        result => result,
     }
 }
 fn engine_error() -> Error {

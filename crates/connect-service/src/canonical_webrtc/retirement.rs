@@ -1,6 +1,7 @@
 //! The original physical owner and terminal receipt must both join before
 //! any durable observation of retirement. A reused connection ID is inert.
 use super::*;
+use connect_store::{AuthorityWait, NativeRecoveryWait};
 
 fn unconfirmed() -> Error {
     Error::new(
@@ -97,6 +98,25 @@ impl Runtime {
         // unactivated plan before sharing immutable retirement custody.
         drop(owned);
         let owned = Arc::new(retired);
+        let store = self.media.store.clone();
+        let id = owned.id.clone();
+        self.record_retirement(id.as_ref(), move |wait, wake| {
+            store.settle_native_offer_cleanup_recovering(&owned.lease, &Closed(&owned), wait, wake)
+        })
+        .await?;
+        if let Some(token) = &retirement {
+            token.committed();
+        }
+        Ok(())
+    }
+
+    /// Keep one original settlement until it is recorded, refused for good or
+    /// cut off by a stop. `settle` is one whole bounded Store attempt.
+    async fn record_retirement<F>(&self, id: Option<&ConnectionId>, settle: F) -> Result<()>
+    where
+        F: Fn(&AuthorityWait, &mut NativeRecoveryWait) -> Result<()> + Send + Sync + 'static,
+    {
+        let settle = Arc::new(settle);
         let mut cleanup_cutoff = None;
         let cleanup_started = Instant::now();
         let mut cleanup_retries = 0_u64;
@@ -107,7 +127,7 @@ impl Runtime {
                 tracing::debug!(
                     target: "connect_service::runtime_retention",
                     stage = "durable-retirement-stop-cutoff",
-                    connection = ?owned.id,
+                    connection = ?id,
                     code = %error.code,
                     retries = cleanup_retries,
                     previous_code = previous_code.as_deref().unwrap_or("none"),
@@ -116,25 +136,19 @@ impl Runtime {
                 );
                 return Err(error);
             }
-            let store = self.media.store.clone();
-            let owner = owned.clone();
+            let settle = settle.clone();
             let budget = Duration::from_millis(500);
             let remaining = cleanup_cutoff
                 .map(|cutoff| cutoff.saturating_duration_since(Instant::now()))
                 .unwrap_or(budget);
             // The same bounded wait covers blocking-pool queueing, SQL and
             // authority admission. It never renews the original stop cutoff.
-            let wait = connect_store::AuthorityWait::new(remaining.min(budget));
+            let wait = AuthorityWait::new(remaining.min(budget));
             let settled = crate::runtime_retention::spawn_blocking(
                 crate::runtime_retention::Kind::WebRtcRetirement,
                 move || {
-                    let mut wake = connect_store::NativeRecoveryWait::default();
-                    let settled = store.settle_native_offer_cleanup_recovering(
-                        &owner.lease,
-                        &Closed(&owner),
-                        &wait,
-                        &mut wake,
-                    );
+                    let mut wake = NativeRecoveryWait::default();
+                    let settled = settle(&wait, &mut wake);
                     (settled, wake)
                 },
             )
@@ -142,18 +156,15 @@ impl Runtime {
             let mut wake = None;
             let code = match settled {
                 Ok((Ok(()), _)) => {
-                    if let Some(token) = &retirement {
-                        token.committed();
-                    }
                     tracing::debug!(
                         target: "connect_service::runtime_retention",
                         stage = "durable-retirement-recorded",
-                        connection = ?owned.id,
+                        connection = ?id,
                         retries = cleanup_retries,
                         elapsed_ms = cleanup_started.elapsed().as_millis(),
                         "RTC offer cleanup stage"
                     );
-                    break;
+                    return Ok(());
                 }
                 // A forbidden or invalid settlement cannot become valid by
                 // waiting: end this custodian and report it.
@@ -163,7 +174,7 @@ impl Runtime {
                     tracing::debug!(
                         target: "connect_service::runtime_retention",
                         stage = "durable-retirement-refused",
-                        connection = ?owned.id,
+                        connection = ?id,
                         code = %error.code,
                         retries = cleanup_retries,
                         elapsed_ms = cleanup_started.elapsed().as_millis(),
@@ -186,7 +197,7 @@ impl Runtime {
                 tracing::debug!(
                     target: "connect_service::runtime_retention",
                     stage = "durable-retirement-retry",
-                    connection = ?owned.id,
+                    connection = ?id,
                     code = %code,
                     retries = cleanup_retries,
                     "RTC offer cleanup stage"
@@ -205,11 +216,162 @@ impl Runtime {
                     };
                     super::recovery::park(released, stops, cleanup_cutoff).await;
                 }
-                // Storage-unavailable or a join error has no release source;
-                // this keeps its previous bounded retry (left for a decision).
+                // Storage-unavailable, a join error, or a busy result that
+                // recorded no contended lock has no release source; this keeps
+                // its previous bounded retry (left for a decision).
                 None => tokio::time::sleep(Duration::from_millis(200)).await,
             }
         }
-        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use connect_store::{AuthorityGuardSet, AuthorityMode, AuthorityScope};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+
+    const WATCHDOG: Duration = Duration::from_secs(10);
+
+    fn fixture() -> (tempfile::TempDir, Arc<Store>, Arc<Runtime>) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(
+            Store::initialize(&directory.path().join("state.sqlite3"), Default::default()).unwrap(),
+        );
+        let runtime = Runtime::new(store.clone()).unwrap();
+        (directory, store, runtime)
+    }
+    fn scope(mode: AuthorityMode) -> AuthorityScope {
+        AuthorityScope::identity("rtc-retirement-owner", mode).unwrap()
+    }
+    fn hold(store: &Store) -> Arc<AuthorityGuardSet> {
+        store
+            .try_acquire_authority(&[scope(AuthorityMode::Read)])
+            .unwrap()
+    }
+    /// One real Store attempt that another reader of the same identity refuses.
+    fn contend(store: &Store, wake: &mut NativeRecoveryWait) -> Result<()> {
+        wake.recording(|| {
+            store
+                .try_acquire_authority(&[scope(AuthorityMode::Write)])
+                .map(drop)
+        })
+    }
+
+    #[tokio::test]
+    async fn a_terminal_refusal_ends_the_custodian_after_one_attempt() {
+        let (_directory, _store, runtime) = fixture();
+        for code in ["forbidden", "invalid-request"] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            let ended = runtime.record_retirement(None, move |_, _| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                Err(Error::new(code, "terminal settlement refusal"))
+            });
+            let error = tokio::time::timeout(WATCHDOG, ended)
+                .await
+                .expect("a terminal refusal must end the custodian")
+                .unwrap_err();
+            assert_eq!(error.code, code);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_busy_settlement_parks_until_its_release_without_a_timer() {
+        let (_directory, store, runtime) = fixture();
+        let held = hold(&store);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let recorded = runtime.record_retirement(None, move |_, wake| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            contend(&store, wake)
+        });
+        tokio::pin!(recorded);
+        // Longer than three periods of the timer this park replaced.
+        tokio::select! {
+            result = &mut recorded => panic!("settled while its lock was held: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(900)) => {}
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "an idle park never retries"
+        );
+        drop(held);
+        tokio::time::timeout(WATCHDOG, recorded)
+            .await
+            .expect("the release must wake the parked custodian")
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_release_between_the_refused_settlement_and_its_park_is_kept() {
+        let (_directory, store, runtime) = fixture();
+        let held = Mutex::new(Some(hold(&store)));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let recorded = runtime.record_retirement(None, move |_, wake| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let result = contend(&store, wake);
+            // The holder leaves after the refusal, before the custodian parks.
+            drop(held.lock().unwrap().take());
+            result
+        });
+        tokio::time::timeout(WATCHDOG, recorded)
+            .await
+            .expect("the armed release must not be lost")
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_stop_moves_the_park_to_the_custodian_cutoff() {
+        let (_directory, store, runtime) = fixture();
+        let held = hold(&store);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let recorded = runtime.record_retirement(None, move |_, wake| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            contend(&store, wake)
+        });
+        tokio::pin!(recorded);
+        tokio::select! {
+            result = &mut recorded => panic!("settled while its lock was held: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
+        let stopped = Instant::now();
+        runtime.stop.cancel();
+        let error = tokio::time::timeout(WATCHDOG, recorded)
+            .await
+            .expect("a stop must bound the parked custodian")
+            .unwrap_err();
+        assert_eq!(error.code, "shutdown-incomplete");
+        assert!(stopped.elapsed() >= Duration::from_secs(3));
+        // One attempt before the stop and one after it; then only the cutoff.
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn storage_unavailable_keeps_its_custody_and_retries() {
+        let (_directory, _store, runtime) = fixture();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let recorded = runtime.record_retirement(None, move |_, _| {
+            match seen.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(Error::storage()),
+                _ => Ok(()),
+            }
+        });
+        tokio::time::timeout(WATCHDOG, recorded)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

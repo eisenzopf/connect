@@ -14,6 +14,7 @@ pub(super) enum Pending {
     Application {
         fact: connect_durable::session_journal::Fact,
         deadline: i64,
+        bytes: u64,
         apply: Box<dyn FnOnce(i64) -> Result<()> + Send>,
     },
 }
@@ -49,6 +50,16 @@ impl Store {
         deadline: i64,
         apply: impl FnOnce(i64) -> Result<()> + Send + 'static,
     ) -> Result<()> {
+        self.stage_message(fact, deadline, 0, apply)
+    }
+    /// The message body bytes join the storage ledger with this commit.
+    pub(crate) fn stage_message(
+        &self,
+        fact: connect_durable::session_journal::Fact,
+        deadline: i64,
+        bytes: u64,
+        apply: impl FnOnce(i64) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
         let mut slot = self.uploads.pending.lock().map_err(io)?;
         if slot.is_some() {
             return Err(Error::storage());
@@ -56,6 +67,7 @@ impl Store {
         *slot = Some(Pending::Application {
             fact,
             deadline,
+            bytes,
             apply: Box::new(apply),
         });
         Ok(())
@@ -159,6 +171,12 @@ impl<'s, 'c> Transaction<'s, 'c> {
         .then(|| self.store.reserve_application_receipt(&tx))
         .transpose()?;
         let debit = self.store.reserve_journal_deliveries(&tx, charge)?;
+        let stored = match &pending {
+            Some(Pending::Application { bytes, .. }) if *bytes != 0 => {
+                Some(self.store.reserve_message_bytes(&tx, *bytes)?)
+            }
+            _ => None,
+        };
         let opening = crate::membership::journal::opening_rule::admit(
             &group,
             owner.current() && now() < deadline,
@@ -183,6 +201,9 @@ impl<'s, 'c> Transaction<'s, 'c> {
             }
             let seq = tx.commit().map_err(io)?;
             debit.committed();
+            if let Some(stored) = stored {
+                stored.committed();
+            }
             if let Some(receipt) = receipt {
                 receipt.committed();
             }

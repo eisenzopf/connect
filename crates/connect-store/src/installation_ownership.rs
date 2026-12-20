@@ -824,11 +824,8 @@ impl Store {
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connect = || self.packet_connections.connection(observation, original);
         // A recording attempt keeps the release of these exact observer slots.
-        let connection = native_work::recheck(
-            connect(),
-            || self.packet_connections.changed().0.listen(),
-            &connect,
-        )?;
+        let connection =
+            native_work::recheck(connect(), self.packet_connections.changed().0, &connect)?;
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }
@@ -965,7 +962,7 @@ impl Store {
             })
         };
         // A recording attempt keeps the release of exactly this mutex.
-        let connection = native_work::recheck(lock(), || self.sql_released.listen(), &lock)?;
+        let connection = native_work::recheck(lock(), &self.sql_released, &lock)?;
         let timing = SqlCustodyTiming::capture();
         if let Some(owner) = &owner {
             owner.check(&self.path)?;

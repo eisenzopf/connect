@@ -632,7 +632,8 @@ impl Writer {
                     }
                     // The same unissued Session re-materialized in a new slot:
                     // adopt it only under the original cut's exact address.
-                    if !parked!(self.adopt(command, &child, &request, slot))
+                    if work.resumed.is_some()
+                        || !parked!(self.adopt(command, &child, &request, slot))
                     {
                         self.park(command, work)?;
                         return Ok(Next::Pending);

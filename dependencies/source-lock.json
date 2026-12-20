@@ -4130,6 +4130,12 @@
       "path": "patches/rvoip/connect-ice-transport-progress.patch",
       "sha256": "68d3178c3856f3b1a912f46874b7c289f2b9a6f1ac90757e8c0143826ffc80ef",
       "source": "Expose a per-original-peer watch for ICE and transport callbacks. Await a single fair control permit under the original deadline, then recheck the invocation and generation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-signal-route-delivery-release.patch",
+      "sha256": "47345a15c910cb234edb1e2e8d943343b6a939d701cea1c1a1b9c957a00dc0de",
+      "source": "Signal a refused route cut when the last in-flight delivery of the busy generation ends. The arming bit shares the delivery word, so the media path adds no lock or fence."
     }
   ]
 }

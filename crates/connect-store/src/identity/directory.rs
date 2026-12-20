@@ -207,6 +207,17 @@ impl Directory {
         result.sort_unstable_by(|a, b| (&a.tenant_id, &a.id).cmp(&(&b.tenant_id, &b.id)));
         Ok(result)
     }
+    /// Whether this identity was ever installed, in `tenant` when given. A
+    /// withdrawn identity still owns the history it produced.
+    pub(crate) fn contains(&self, id: &str, tenant: Option<&str>) -> Result<bool> {
+        Ok(self
+            .0
+            .read()
+            .map_err(err)?
+            .people
+            .get(id)
+            .is_some_and(|p| tenant.is_none_or(|tenant| p.tenant_id == tenant)))
+    }
     pub(crate) fn get(&self, id: &str) -> Result<Person> {
         let state = self.0.read().map_err(err)?;
         state

@@ -402,28 +402,41 @@ fn validate_target(
     c: &Connection,
     start: &Start,
     tenant: i64,
-    history: Option<&crate::identity::directory::Directory>,
+    mut history: Option<(&mut crate::identity::History, i64)>,
 ) -> Result<()> {
     // This verifies the original scope only. Recovery cannot turn a withdrawn
     // grant back into permission for fresh media.
-    let person = |id: &str| match history {
-        Some(index) => index.get(id).map_err(err),
+    if let Some(v) = &start.public {
+        let id = &start.source.conversation_id;
+        let room = match &mut history {
+            Some((index, seq)) => {
+                index.matches_room(c, *seq, id, &v.tenant, (v.origin.tenant, v.origin.room))?
+            }
+            None => c
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conversations
+            WHERE id=?1 AND tenant_id=?2 AND conversation_k=?3)",
+                    params![id, v.tenant, v.origin.room],
+                    |r| r.get(0),
+                )
+                .map_err(err)?,
+        };
+        if !room {
+            let refused = Err(Error::storage());
+            return if history.is_some() {
+                crate::ephemeral_journal::recovering("initial-telephone-room", refused)
+            } else {
+                refused
+            };
+        }
+    }
+    let mut person = |id: &str| match &mut history {
+        Some((index, seq)) => index.before(c, *seq)?.identities.get(id).map_err(err),
         None => crate::identity::directory::lookup(c, id).map_err(err),
     };
     if let Some(v) = &start.public {
         let caller = person(&start.source.caller.identity_id)?;
-        let room: bool = c
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversations
-            WHERE id=?1 AND tenant_id=?2 AND conversation_k=?3)",
-                params![start.source.conversation_id, v.tenant, v.origin.room],
-                |r| r.get(0),
-            )
-            .map_err(err)?;
-        if !room
-            || caller.tenant_id != v.tenant
-            || caller.keys != Some((v.origin.tenant, v.origin.actor))
-        {
+        if caller.tenant_id != v.tenant || caller.keys != Some((v.origin.tenant, v.origin.actor)) {
             return Err(Error::storage());
         }
     }
@@ -857,12 +870,7 @@ impl State {
             return Err(Error::storage());
         }
         if let Action::Prepare(start) = &d.action {
-            validate_target(
-                c,
-                start,
-                d.origin.tenant,
-                Some(&history.before(c, entry.seq)?.identities),
-            )?;
+            validate_target(c, start, d.origin.tenant, Some((history, entry.seq)))?;
         }
         let (child, p, notice) = self.sip_step(&parent, &d)?;
         if p != d.progress || notice != d.notice {

@@ -613,18 +613,13 @@ fn dtmf_reserved_outcome_and_final_state_can_finish_at_the_exact_shared_journal_
     let mut found = false;
     for limit in consumed..consumed + 128 {
         s.f.store.limits.journal_events = limit;
-        let c = s.f.store.connection().unwrap();
-        let fits = crate::conversations::capacity(&c, 0, 0, &s.f.store).unwrap();
-        drop(c);
-        if fits {
+        if crate::conversations::writer_capacity(&s.f.store, 0) {
             found = true;
             break;
         }
     }
     assert!(found);
-    let c = s.f.store.connection().unwrap();
-    assert!(!crate::conversations::capacity(&c, 1, 0, &s.f.store).unwrap());
-    drop(c);
+    assert!(!crate::conversations::writer_capacity(&s.f.store, 1));
     s.f.store
         .try_record_native_dtmf_outcome(&b.targets()[0], D::NotStarted)
         .unwrap();

@@ -5,6 +5,7 @@ use super::*;
 use crate::session_control::ending::budget::occupancy::Delta;
 
 const ACCOUNT: &str = "connect_occupancy_v1";
+const BODY: &str = "connect_message_bytes_v1";
 
 #[derive(Default)]
 pub(super) struct Changes {
@@ -62,6 +63,7 @@ fn operation(state: &str, ledger: bool, cancelled: bool, reserve: u64, stream: b
     let mut result = Delta {
         events: base,
         receipts: base,
+        bytes: 0,
     };
     if reserve != 0 {
         let reserve = i128::from(reserve);
@@ -93,6 +95,7 @@ impl State {
             .debit(Delta {
                 events: change,
                 receipts: change,
+                bytes: 0,
             })
     }
 
@@ -105,6 +108,7 @@ impl State {
                 None => Delta {
                     events: events.into(),
                     receipts: i128::from(args.get::<bool>(3)?),
+                    bytes: 0,
                 },
                 Some(state) => {
                     let mut change = operation(
@@ -124,6 +128,27 @@ impl State {
                 delta = -delta;
             }
             if delta != Delta::default()
+                && !owner
+                    .slot
+                    .lock()
+                    .is_ok_and(|mut slot| slot.debit(delta).is_ok())
+            {
+                return Err(rusqlite::Error::UserFunctionError(Box::new(
+                    std::io::Error::other("installation capacity unavailable"),
+                )));
+            }
+            Ok(1_i64)
+        })
+        .map_err(|_| Error::storage())?;
+        let owner = self.clone();
+        c.create_scalar_function(BODY, 2, FunctionFlags::SQLITE_UTF8, move |args| {
+            let sign: i64 = args.get(0)?;
+            let bytes: u64 = args.get(1)?;
+            let delta = Delta {
+                bytes: i128::from(sign.signum()) * i128::from(bytes),
+                ..Default::default()
+            };
+            if bytes != 0
                 && !owner
                     .slot
                     .lock()
@@ -218,5 +243,22 @@ pub(crate) fn install(c: &Connection) -> Result<()> {
             (SELECT terminal_reserve FROM native_offer_operations WHERE operation_record_id=@.operation_record_id),
             (SELECT json_array_length(resources_json)+1 FROM native_replacement_lifetimes WHERE operation_record_id=@.operation_record_id)
          ) END,NULL,0,0,0,0");
+    // Measure a body exactly as the bootstrap fold does.
+    let size = |row: &str| format!("length(CAST({row}.body AS BLOB))");
+    for (verb, changes) in [
+        ("INSERT", &[("NEW", 1)][..]),
+        ("DELETE", &[("OLD", -1)][..]),
+        ("UPDATE OF body", &[("OLD", -1), ("NEW", 1)][..]),
+    ] {
+        let name = &verb[..6];
+        ddl.push_str(&format!(
+            "CREATE TEMP TRIGGER IF NOT EXISTS connect_budget_messages_{name}
+             AFTER {verb} ON main.messages BEGIN "
+        ));
+        for &(row, sign) in changes {
+            ddl.push_str(&format!("SELECT {BODY}({sign},{});", size(row)));
+        }
+        ddl.push_str(" END;");
+    }
     c.execute_batch(&ddl).map_err(|_| Error::storage())
 }

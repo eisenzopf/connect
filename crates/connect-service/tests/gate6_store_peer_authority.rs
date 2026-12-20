@@ -493,7 +493,7 @@ async fn signed_verification_retains_original_store_lease_through_async_lookup_a
     timeout(Duration::from_secs(2), entered.notified())
         .await
         .unwrap();
-    let peer = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    let peer = Store::open_with_ownership(f.store.path(), Limits::default(), &f.root).unwrap();
     let admin = f.admin.clone();
     let writer = tokio::task::spawn_blocking(move || {
         peer.execute_provisioning(
@@ -948,7 +948,7 @@ async fn actual_tcp_blocked_signed_response_holds_revocation_until_key_deadline_
         .await
         .unwrap();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
-    let peer = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    let peer = Store::open_with_ownership(f.store.path(), Limits::default(), &f.root).unwrap();
     let admin = f.admin.clone();
     let error = tokio::task::spawn_blocking(move || {
         peer.execute_provisioning(

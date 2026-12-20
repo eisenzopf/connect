@@ -545,7 +545,9 @@ impl Runtime {
             let store = self.media.store.clone();
             let proof = receipt.clone();
             match events
-                .turn(store_call(move || store.record_native_consultation_applied(&proof)))
+                .turn(store_call(move || {
+                    store.record_native_consultation_applied(&proof)
+                }))
                 .await
             {
                 Ok(_) => break,
@@ -700,8 +702,9 @@ pub(super) fn in_scope<T>(scope: Option<connect_store::ReleaseScope>, f: impl Fn
 /// `turn_sync` or inside `release_scope` captures the Store release
 /// generation first and counts its own guard releases, so contention parks
 /// until another holder releases, including a release between the busy
-/// refusal and the park. An untracked attempt keeps one fresh lookup for a
-/// contention race and then waits for a new event or a guard release.
+/// refusal and the park. A refusal by none of the Store's own locks (SQLite
+/// busy has no in-process release signal), or an untracked attempt, keeps one
+/// fresh lookup first and then waits for a new event or a guard release.
 pub(super) enum MovementWait<'a> {
     Store {
         store: &'a connect_store::Store,
@@ -788,8 +791,11 @@ impl<'a> MovementWait<'a> {
                 refused,
                 release,
             } => {
-                // One capture serves exactly one attempt.
-                let release = release.take().filter(|scope| scope.entered());
+                // One capture serves exactly one attempt. It is used only when
+                // a Store lock refused that attempt: such an attempt holds no
+                // guard, while an admitted read dropped after its turn would
+                // otherwise count as another holder's release and spin.
+                let release = release.take().filter(|scope| scope.refused());
                 if !refused.is_empty() {
                     std::mem::take(refused).released().await;
                     *rechecked = false;

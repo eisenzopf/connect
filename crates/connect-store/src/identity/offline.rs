@@ -53,6 +53,44 @@ impl History {
             |r| r.get(0),
         ).map_err(err)
     }
+    /// Whether a room had this address at the journal cut. A room opened by
+    /// the mounted writer has only a signed opening. Its SQL projection is
+    /// installed with the live directory, after this replay.
+    pub(crate) fn matches_room(
+        &mut self,
+        c: &rusqlite::Connection,
+        seq: i64,
+        id: &str,
+        tenant: &str,
+        (tenant_k, room): (i64, i64),
+    ) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        let stored: Option<(String, i64)> = c
+            .query_row(
+                "SELECT tenant_id,conversation_k FROM main.conversations WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        if let Some((owner, key)) = stored {
+            return Ok(owner == tenant && key == room);
+        }
+        self.load(c, Some(seq))?;
+        let cursor = self.0.as_ref().ok_or_else(Error::storage)?;
+        let Some(entry) =
+            connect_durable::session_journal::room_opening(c, tenant_k, room, seq).map_err(err)?
+        else {
+            return Ok(false);
+        };
+        crate::membership::journal::opening::inspect(
+            &entry,
+            &cursor.verifier,
+            &cursor.index.identities,
+            id,
+            tenant,
+        )
+    }
     fn load(&mut self, c: &rusqlite::Connection, until: Option<i64>) -> Result<&Originals> {
         if self.0.is_none() {
             let index = Originals::default();
@@ -162,7 +200,7 @@ impl Store {
 
 /// Match the isolated Store test writer. A simulated restart must use the
 /// original file, including its permissions, and cannot replace it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn test_installation(path: &Path) {
     use std::io::Write;
     let mut file = path.as_os_str().to_owned();

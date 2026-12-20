@@ -27,7 +27,7 @@ pub(crate) use directory::{
 mod command;
 pub(crate) mod idle;
 pub(crate) mod idle_rule;
-mod opening;
+pub(crate) mod opening;
 pub(crate) use opening::prior_address;
 pub(crate) mod opening_rule;
 pub(crate) use opening::open;

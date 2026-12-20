@@ -353,7 +353,8 @@ fn peer_sql_rejects_foreign_root_wrong_credential_command_and_conversation_witho
 fn peer_held_sql_completes_while_actual_key_retirement_waits_without_read_reentry() {
     let f = Fixture::new(300);
     let proof = f.admit(&f.request).unwrap();
-    let peer = Store::open_administration(f.store.path(), Limits::default()).unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let peer = Store::open_with_ownership(f.store.path(), Limits::default(), &owner).unwrap();
     let admin = f.admin.clone();
     let writer = std::thread::spawn(move || {
         peer.execute_provisioning(
