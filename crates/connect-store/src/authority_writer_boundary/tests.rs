@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::Limits;
 
@@ -11,8 +12,11 @@ struct Fixture {
 impl Fixture {
     fn new(alias: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
+        // The subject here is the SQL row guard itself. An installed Session
+        // owner keeps identities and credentials out of these tables, so no
+        // owner is bound and the guarded rows are the only state.
         let store =
-            Store::initialize_owned_for_test(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
         // The same scope ID in separate Stores catches a foreign Manager proof
         // even when its redacted scope names would otherwise match exactly.
         let identity = "identity_boundary_shared".to_owned();
@@ -40,6 +44,34 @@ impl Fixture {
     }
     fn writer(&self) -> Arc<AuthorityGuardSet> {
         self.store.write_identity_authority(&self.identity).unwrap()
+    }
+    /// Seed one guarded room. Room commands need a Session owner, which would
+    /// keep the room out of the rows these guards protect.
+    fn room(&self, cid: &str, peers: &[&str]) -> String {
+        let members: Vec<&str> = std::iter::once(self.identity.as_str())
+            .chain(peers.iter().copied())
+            .collect();
+        let mut scopes = vec![AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap()];
+        for id in &members {
+            scopes.push(AuthorityScope::identity(*id, AuthorityMode::Write).unwrap());
+        }
+        let writer = self
+            .store
+            .acquire_authority(
+                &scopes,
+                &crate::AuthorityWait::new(std::time::Duration::from_secs(2)),
+            )
+            .unwrap();
+        let c = self.store.connection_with_authority(&writer).unwrap();
+        assert_eq!(
+            c.execute("INSERT INTO conversations(id) VALUES(?1)", [cid])
+                .unwrap(),
+            1
+        );
+        for id in members {
+            assert_eq!(c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,role) VALUES(?1,?2,?3,'participant')",rusqlite::params![cid,id,format!("part_{cid}_{id}")]).unwrap(), 1);
+        }
+        cid.into()
     }
 }
 
@@ -136,7 +168,7 @@ fn sql_unit_pins_the_original_writer_and_rolls_back_before_releasing_it() {
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&fixture.credential],
         )
-        .unwrap();
+        .changed();
     assert!(fixture
         .store
         .try_acquire_authority(&[fixture.scope(AuthorityMode::Read)])

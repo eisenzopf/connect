@@ -1,5 +1,6 @@
 //! Audience proofs that stage synthetic source or deliberately overbroad journal facts.
 #![allow(clippy::unwrap_used)]
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{membership::*, provisioning::IdentityKind, Operation, Outcome};
 use rusqlite::params;
@@ -182,7 +183,7 @@ fn current_authority_matrix_covers_all_source_kinds_and_preserves_other_members(
                     params![id, f.cid, session.id, f.ids[0]],
                 ).unwrap();
                 c.execute("UPDATE sip_legs SET state='active' WHERE id=?1", [&id])
-                    .unwrap();
+                    .changed();
             }
             ContentKind::ContextDelivery => {
                 c.execute(
@@ -193,7 +194,7 @@ fn current_authority_matrix_covers_all_source_kinds_and_preserves_other_members(
                     "UPDATE context_deliveries SET state='accepted' WHERE id=?1",
                     [&id],
                 )
-                .unwrap();
+                .changed();
             }
             _ => {}
         }
@@ -438,7 +439,7 @@ fn sharing_requires_source_read_scope_current_recipient_ceiling_and_same_convers
             "UPDATE identities SET tenant_id='tnt_other' WHERE id=?1",
             [&f.ids[3]],
         )
-        .unwrap();
+        .changed();
     let denied = f.request(
         "cross-tenant",
         MembershipAction::Invite {
@@ -592,7 +593,7 @@ fn compound_source_events_respect_each_peer_audience_and_each_credential_ceiling
                     "DELETE FROM artifact_audiences WHERE artifact_id=?1 AND participant_id=?2",
                     params![artifact.id, target],
                 )
-                .unwrap();
+                .changed();
         }
         let c = f.writer();
         crate::journal_append::append(

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{Limits, Operation, Outcome};
 use serde_json::json;
@@ -33,7 +34,8 @@ impl Fixture {
     }
     fn setup(limits: Limits, incoming: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
         let root = store.create_identity("fixture-root").unwrap().id;
         let root_key = store
             .issue(&root, Scope::operator(), crate::now() + 3600)
@@ -453,7 +455,7 @@ fn own_endpoint_route_revision_and_policy_are_bound_to_original_invitation() {
                 "UPDATE endpoints SET revision=revision+1 WHERE id='initial-phone'",
                 [],
             )
-            .unwrap();
+            .changed();
     }
     assert!(f
         .store
@@ -880,7 +882,7 @@ fn role_change_preserves_historical_visibility_without_reusing_old_dispatch_auth
                 "UPDATE participants SET role='observer' WHERE participant_id=?1",
                 [&f.parts[1]],
             )
-            .unwrap();
+            .changed();
     }
     assert!(f
         .store
@@ -1177,7 +1179,7 @@ fn established_provider_uses_own_credentials_and_current_assistant_endpoint() {
                 "UPDATE endpoints SET revision=revision+1 WHERE id='provider-assistant'",
                 [],
             )
-            .unwrap();
+            .changed();
     }
     assert!(f.store.provider_session_voice_current(&o, true).is_err());
     let captured = f
@@ -2637,7 +2639,7 @@ fn fresh_provider_dispatch_caps_original_attempt_by_shortened_current_credential
         "UPDATE credentials SET expires_at=?2 WHERE id=?1",
         params![f.keys[0], shorter],
     )
-    .unwrap();
+    .changed();
     drop(c);
     drop(writer);
     let dispatch = f.store.provider_start_dispatch_admission(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, AuthorityWait, InitialTelephonePacketPhase};
 use std::time::{Duration, Instant};
 // Cold enrollment may contend with the shared watcher before inserting any slot.
@@ -104,7 +105,7 @@ fn installed_initial_sip_reauthorizes_role_and_fences_only_loss_of_its_selected_
         sql.execute(
             "UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2",
             params![f.request.session_id, f.parts[1]],
-        ).unwrap();
+        ).changed();
         drop(sql);
         assert!(!first_epoch.current() && first.is_terminal());
         let second = enroll(Instant::now() + Duration::from_secs(2), install);
@@ -115,7 +116,7 @@ fn installed_initial_sip_reauthorizes_role_and_fences_only_loss_of_its_selected_
             sql.execute(
                 "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
                 params![f.request.session_id, f.parts[1], audio],
-            ).unwrap();
+            ).changed();
         };
         apply_codecs(r#"{"audio":["g.711-mu","g.711-a"]}"#);
         apply_codecs(r#"{"audio":["g.711-mu"]}"#);

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::provider_dispatch::tests::Fixture;
 use connect_connector_api::{
     manifest::{ConnectorOperation, Manifest},
@@ -152,7 +153,7 @@ fn status_deadline_uses_original_source_credential_expiry_without_changing_the_a
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![f.key, expiry],
         )
-        .unwrap();
+        .changed();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let read = admit(&f, &job).unwrap();
     assert!(

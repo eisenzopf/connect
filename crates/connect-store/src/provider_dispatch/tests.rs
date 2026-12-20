@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{Route, Scope};
 use connect_protocol::{Limits, Operation, Outcome};
 pub(crate) struct Fixture {
@@ -16,7 +17,8 @@ impl Fixture {
     pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap(),
         );
         let sender = store.create_identity("sender").unwrap().id;
         let bot = store.create_identity("bot").unwrap().id;
@@ -446,7 +448,7 @@ fn dispatch_deadline_is_bounded_by_the_original_credential_expiry() {
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![f.key, expiry],
         )
-        .unwrap();
+        .changed();
     let job = f.claim();
     let role = f.store.acquire_provider_worker().unwrap();
     let permit = f.admit(&role, &job).unwrap();

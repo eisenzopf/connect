@@ -1,5 +1,6 @@
 //! Exact current source births; no Core/remote-media qualification is inferred.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 fn endpoint(f: &Fixture, id: &str) -> TransitionCommand {
     {
@@ -106,7 +107,7 @@ fn intent_no_started_boundary_is_exactly_noop_but_actual_loss_requires_writer() 
         let writer = fixture_operation_writer(&f);
         let c = f.store.connection_with_authority(&writer).unwrap();
         c.execute("UPDATE sessions SET state='active' WHERE id=?1", [&f.sid])
-            .unwrap();
+            .changed();
         let fact =
             serde_json::json!({"session":{"id":f.sid,"conversation_id":f.cid,"state":"active"}})
                 .to_string();
@@ -240,10 +241,11 @@ fn intent_pending_departure_refuses_read_birth_even_without_a_started_boundary()
     {
         let writer = fixture_operation_writer(&f);
         let c = f.store.connection_with_authority(&writer).unwrap();
-        let fact=serde_json::json!({"kind":"session_participant_joined","data":{
+        let fact = serde_json::json!({"kind":"session_participant_joined","data":{
             "fact_id":"prior-joined","session":{"id":f.sid,"conversation_id":f.cid},
             "membership_epoch":1,"participant":{"participant_id":f.parts[2]}
-        }}).to_string();
+        }})
+        .to_string();
         c.execute("INSERT INTO session_participant_facts(fact_k,fact_id,conversation_id,session_id,participant_id,
             membership_epoch,kind,fact_json,audience_json)
             VALUES((SELECT next_k FROM next_lifecycle_key),'prior-joined',?1,?2,?3,1,'session_participant_joined',?4,'[]')",params![f.cid,f.sid,f.parts[2],fact]).unwrap();
@@ -251,7 +253,7 @@ fn intent_pending_departure_refuses_read_birth_even_without_a_started_boundary()
             "UPDATE connections SET state='retired' WHERE id='conn-carol'",
             [],
         )
-        .unwrap();
+        .changed();
         assert!(
             !crate::session_participant_lifecycle::reconcile_is_unchanged(&c, &f.store, &f.sid)
                 .unwrap()
@@ -289,9 +291,9 @@ fn intent_birth_never_uses_read_custody_to_bypass_current_credential_or_endpoint
             let c = f.store.connection_with_authority(&writer).unwrap();
             if revoke_credential {
                 c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-                    .unwrap();
+                    .changed();
             } else {
-                c.execute("UPDATE endpoints SET verification_state='revoked',revision=revision+1 WHERE id='intent-endpoint'",[]).unwrap();
+                c.execute("UPDATE endpoints SET verification_state='revoked',revision=revision+1 WHERE id='intent-endpoint'",[]).changed();
             }
         }
         let e = f

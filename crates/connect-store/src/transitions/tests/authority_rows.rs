@@ -1,5 +1,6 @@
 //! Actual current SQL/authorization; no media IO or performance pass is claimed.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 fn equivalent(f: &Fixture, record: &str) {
     let c = f.store.connection().unwrap();
@@ -209,21 +210,21 @@ fn authority_rows_still_refuse_current_scope_and_connection_epoch_changes() {
                     "UPDATE credentials SET operations='[\"operation.get\"]' WHERE id=?1",
                     [&f.keys[0]],
                 )
-                .unwrap();
+                .changed();
             }
             "epoch" => {
                 c.execute(
                     "UPDATE connections SET generation=generation+1 WHERE id='conn-bob'",
                     [],
                 )
-                .unwrap();
+                .changed();
             }
             "cancel" => {
                 c.execute(
                     "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                     [&accepted.record_id],
                 )
-                .unwrap();
+                .changed();
             }
             "expiry" => assert!(crate::now() >= accepted.expires_at.unwrap()),
             _ => unreachable!(),

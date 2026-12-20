@@ -1,5 +1,6 @@
 //! Current typed origin resolution only; these controlled captures are not SIP IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 #[test]
 fn initial_sip_retained_readiness_and_departure_require_exact_captured_observations() {
@@ -252,24 +253,24 @@ fn initial_sip_cached_metadata_cannot_resurrect_withdrawn_physical_authority() {
                     "UPDATE endpoints SET verification_state='revoked' WHERE id=?1",
                     [&f.policy.endpoint_id],
                 )
-                .unwrap();
+                .changed();
             }
             "route" => {
                 c.execute(
                     "UPDATE credentials SET revoked=1 WHERE id=?1",
                     [&f.policy.route_credential_id],
                 )
-                .unwrap();
+                .changed();
             }
             "generation" => {
                 c.execute(
                     "UPDATE connections SET generation=generation+1 WHERE id=?1",
                     [origin.connection_id()],
                 )
-                .unwrap();
+                .changed();
             }
             "retired" => {
-                c.execute("UPDATE initial_telephone_answers SET retired_at=?2 WHERE operation_record_id=?1", params![origin.record_id(),crate::now()]).unwrap();
+                c.execute("UPDATE initial_telephone_answers SET retired_at=?2 WHERE operation_record_id=?1", params![origin.record_id(),crate::now()]).changed();
             }
             _ => unreachable!(),
         }
@@ -362,7 +363,7 @@ fn initial_sip_return_completion_requires_full_current_interval_and_named_receiv
             serde_json::to_string(&actor.scope.operations).unwrap()
         ],
     )
-    .unwrap();
+    .changed();
     drop(c);
     let c = f.store.connection().unwrap();
     let held = f.store.try_acquire_authority(&scopes).unwrap();
@@ -454,7 +455,7 @@ fn initial_sip_private_slot_facts_keep_endpoint_receive_and_route_identity_separ
             .unwrap(),
     );
     let c = change_connection(&f, &[1], false);
-    c.execute("UPDATE credentials SET operations='[\"connection.offer\",\"dtmf.send\",\"dtmf.receive\"]' WHERE id=?1",[binding["endpoint_credential_id"].as_str().unwrap()]).unwrap();
+    c.execute("UPDATE credentials SET operations='[\"connection.offer\",\"dtmf.send\",\"dtmf.receive\"]' WHERE id=?1",[binding["endpoint_credential_id"].as_str().unwrap()]).changed();
     assert!(f
         .store
         .initial_telephone_audience_facts(&c, &origin)

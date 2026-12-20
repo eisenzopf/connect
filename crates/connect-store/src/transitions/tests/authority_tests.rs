@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, AuthorityWait};
 use std::time::Duration;
 
@@ -180,7 +181,7 @@ fn operation_get_and_admission_replay_fence_lazy_recovery_without_resubmission()
                 "UPDATE operations SET lease_expires_at=0 WHERE operation_id='one'",
                 [],
             )
-            .unwrap();
+            .changed();
         let result = blocked(&f, conversation(&f, AuthorityMode::Read), || {
             if admission_retry {
                 f.store.admit_transition(&f.keys[0], request)
@@ -526,7 +527,7 @@ fn administration_recovery_skips_live_foreign_workers_and_rechecks_exact_batch_i
                 "UPDATE operations SET lease_expires_at=0 WHERE record_id=?1",
                 [&records[69]],
             )
-            .unwrap();
+            .changed();
     }
     // Live foreign workers must not fill the prefix and starve the expired row.
     let kind = super::super::admission::BatchKind::Recover;
@@ -546,7 +547,7 @@ fn administration_recovery_skips_live_foreign_workers_and_rechecks_exact_batch_i
             "UPDATE operations SET lease_expires_at=0 WHERE record_id=?1",
             [&records[0]],
         )
-        .unwrap();
+        .changed();
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
@@ -612,13 +613,13 @@ fn purge_batches_skip_unsettled_old_rows_and_wait_for_current_delivery() {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
         for cid in cids {
-            tx.execute("UPDATE operations SET state='failed',revision=revision+1,updated_at=0 WHERE ledger_version=1 AND conversation_id=?1",[cid]).unwrap();
+            tx.execute("UPDATE operations SET state='failed',revision=revision+1,updated_at=0 WHERE ledger_version=1 AND conversation_id=?1",[cid]).changed();
             tx.execute("UPDATE conversations SET closed=1 WHERE id=?1", [cid])
-                .unwrap();
+                .changed();
             // Preserve the original separate step: conversation_close_time
             // fires on the closed transition and sets the current timestamp.
             tx.execute("UPDATE conversations SET closed_at=0 WHERE id=?1", [cid])
-                .unwrap();
+                .changed();
             if cid == "bulk-conversation-0000" {
                 tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES('unsettled',?1,'fixture','unsettled','none','confirmed',1,1)", [&records[0]]).unwrap();
             }
@@ -715,7 +716,7 @@ fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
             "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1 AND lease_owner=?3",
             params![supported.record_id, crate::now() - 1, lease.worker],
         )
-        .unwrap();
+        .changed();
         // Seed a historical, earlier, expired Rust original on the same Session.
         // Its provenance predates model pins. Only recovery queue selection is under test.
         let mut request = f.request("older-unsupported-operation");
@@ -773,7 +774,9 @@ fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
 #[test]
 fn mounted_historical_movements_are_read_only() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     let commands = [
         "session.consult",
         "session.consult.return",
@@ -803,8 +806,10 @@ fn mounted_historical_movements_are_read_only() {
 // coordinated fixture authority. No retired Session API or provider IO.
 fn prior_consult() -> (Fixture, TransitionRequest) {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap(),
+    );
     let ids = ["caller", "retained", "callee"]
         .into_iter()
         .map(|name| store.create_identity(name).unwrap().id)
@@ -968,7 +973,7 @@ fn mounted_expired_consult_preserves_attributed_history_without_restarting_the_w
             "UPDATE operations SET lease_expires_at=0 WHERE record_id=?1 AND lease_owner=?2",
             params![original.record_id, "prior-worker"],
         )
-        .unwrap();
+        .changed();
     let ids = f.ids.iter().map(String::as_str).collect::<Vec<_>>();
     let _writer = crate::artifacts::bind_test_writer(&f.store, &ids);
     let before = Store::inspect_snapshot(f.store.path()).unwrap();

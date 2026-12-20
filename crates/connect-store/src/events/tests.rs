@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 mod continuation;
 mod roster;
 use crate::{AuthorityMode, AuthorityScope, Scope};
@@ -18,7 +19,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         Self::from_store(dir, store)
     }
 
@@ -477,7 +479,7 @@ fn runtime_history_retention_prunes_with_conversation_reader_held() {
             .execute("DELETE FROM journal WHERE id='recent'", [])
             .is_err());
         tx.execute("DELETE FROM journal WHERE sequence=?1", [rows[0]])
-            .unwrap();
+            .changed();
         tx.execute_batch("ROLLBACK").unwrap();
         assert!(tx
             .execute("DELETE FROM journal WHERE sequence=?1", [rows[0]])
@@ -655,7 +657,8 @@ fn eviction_and_restart_invalidate_bounded_snapshots_without_pinning_database_st
         "resync-required"
     );
     let fresh = f.snapshot(0, 1);
-    let reopened = Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let reopened =
+        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     assert_eq!(
         reopened
             .conversation_snapshot(
@@ -987,7 +990,7 @@ fn queued_observations_and_old_publishers_fail_after_connection_generation_or_cr
             "UPDATE connections SET generation=generation+1 WHERE id=?1",
             [&connection],
         )
-        .unwrap();
+        .changed();
     }
     assert_eq!(
         f.store
@@ -1502,8 +1505,8 @@ fn speech_observations_are_explicit_and_membership_readmission_cannot_reopen_a_f
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [&bob],
         )
-        .unwrap();
-        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&bob]).unwrap();
+        .changed();
+        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&bob]).changed();
         // Trusted fixture for a separately authorized new session admission. Its
         // new epoch still cannot inherit the previous private observation route.
         c.execute(
@@ -1802,7 +1805,7 @@ fn committed_conversation_closure_is_original_immutable_and_scoped_for_each_reci
                 "UPDATE credentials SET operations='[\"conversation.subscribe\"]' WHERE id=?1",
                 [&f.keys[1]],
             )
-            .unwrap();
+            .changed();
     }
     match f.store.conversation_events(
         &f.keys[1],
@@ -1851,7 +1854,7 @@ fn source_scope_plan_matches_visible_topology_without_rendering_connection_child
             "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
             params![f.cid, f.ids[1]],
         )
-        .unwrap();
+        .changed();
     let items = assert_snapshot_scope_plan_for_test(&f.store, &f.keys[0], &f.cid);
     assert!(!items.iter().any(|item| matches!(item,
         SnapshotItem::Participant(member) if member.identity_id == f.ids[1])));
@@ -1875,7 +1878,7 @@ fn source_scope_planning_keeps_the_snapshot_byte_bound_without_rendering_childre
                     serde_json::to_string(&vec!["a".repeat(size)]).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
         let c = f.store.connection().unwrap();
         let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
         let before = snapshot_capture_count();
@@ -1939,7 +1942,7 @@ fn idle_expiry_drains_original_read_and_commits_one_closure_without_touching_per
                 "UPDATE conversations SET opened_at=?2 WHERE id=?1",
                 rusqlite::params![room.id, crate::now() - 10],
             )
-            .unwrap();
+            .changed();
     }
     let read = f
         .store

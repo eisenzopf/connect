@@ -1,5 +1,6 @@
 //! Controlled Store boundaries only; no SIP/native delivery is inferred.
 use super::*;
+use crate::changed_rows::Changed as _;
 use InitialTelephoneSignalDirection::{FromTelephone, ToTelephone};
 mod audience_origin;
 
@@ -38,7 +39,7 @@ fn permissions(f: &Fixture, names: &[&str]) {
             "UPDATE credentials SET operations=?2 WHERE id=?1",
             params![f.keys[1], serde_json::to_string(names).unwrap()],
         )
-        .unwrap();
+        .changed();
 }
 
 #[test]
@@ -95,7 +96,7 @@ fn initial_signal_codec_change_does_not_supply_or_remove_named_signal_permission
     change_connection(&f, &[], true).execute(
         "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
         params![f.request.session_id, f.parts[1], json!({"audio":["g.711-a"]}).to_string()],
-    ).unwrap();
+    ).changed();
     assert!(f
         .store
         .try_initial_telephone_media_read(origin.clone())
@@ -335,7 +336,7 @@ fn initial_sip_audience_captured_revision_never_revives_retired_or_overwrites_ne
         .store
         .record_initial_telephone_audience_revision(&c, &snapshot, f.store.runtime_epoch(), 2, 4)
         .is_err());
-    c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',5) WHERE id=?1",[origin.connection_id()]).unwrap();
+    c.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',5) WHERE id=?1",[origin.connection_id()]).changed();
     f.store
         .record_initial_telephone_audience_revision(&c, &snapshot, f.store.runtime_epoch(), 2, 3)
         .unwrap();

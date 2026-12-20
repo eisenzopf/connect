@@ -6,7 +6,9 @@ fn exact_previous_writer_programs_upgrade_before_restored_database_admission() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("previous.sqlite3");
     let restored = dir.path().join("restored.sqlite3");
-    let store = Store::initialize_owned_for_test(&source, Limits::default()).unwrap();
+    // The predecessor kept its identities in ordinary rows, before any Session
+    // owner existed to hold them.
+    let store = Store::initialize(&source, Limits::default()).unwrap();
     let identity = store.create_identity("legacy-media-owner").unwrap();
     let installation_id = store.installation_id().unwrap();
     drop(store);

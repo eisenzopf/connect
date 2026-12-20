@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::Limits;
 mod lifecycle;
 struct Fixture {
@@ -10,7 +11,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         {
             let c = crate::records::record_fixture_writer(&store, "conv_one", &["id_a", "id_b"]);
             c.execute_batch("INSERT INTO identities(id,alias,capabilities) VALUES('id_a','a','[]'),('id_b','b','[]');
@@ -25,7 +27,7 @@ impl Fixture {
         crate::records::record_fixture_writer(&self.store, "conv_one", &[])
     }
     fn end(&self, state: &str) {
-        self.writer().execute("UPDATE sessions SET state=?1,ended_reason='original-reason',updated_at=200 WHERE id='sess_one'",[state]).unwrap();
+        self.writer().execute("UPDATE sessions SET state=?1,ended_reason='original-reason',updated_at=200 WHERE id='sess_one'",[state]).changed();
     }
     fn pending(&self) -> RecordIntent {
         let id = self.store.pending_record_intents(1).unwrap().pop().unwrap();
@@ -45,7 +47,7 @@ fn terminal_intent_is_atomic_stable_and_frozen_for_every_terminal_state() {
             let mut c = f.writer();
             let tx = c.transaction().unwrap();
             tx.execute("UPDATE sessions SET state=?1 WHERE id='sess_one'", [state])
-                .unwrap();
+                .changed();
             assert_eq!(
                 tx.query_row("SELECT count(*) FROM session_record_intents", [], |r| r
                     .get::<_, usize>(

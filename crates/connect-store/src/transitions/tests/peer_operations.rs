@@ -1,5 +1,6 @@
 //! Installed operation proof, shared ledger and SQL admission failure boundaries.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{
     AuthorityMode, AuthorityScope, AuthorityWait, PeerAuthorityRequest, PeerCommand,
     PeerDataCommand, PeerDeviceClaim, PeerOperationClaim,
@@ -236,7 +237,7 @@ fn packet_observer_operation_rows_keep_current_bindings_schema_and_wal_release()
                 "UPDATE operations SET revision=revision+1 WHERE record_id=?1",
                 [&one.record_id],
             )
-            .unwrap();
+            .changed();
     }
     assert_eq!(
         rows::by_record(&snapshot, &one.record_id)
@@ -332,7 +333,7 @@ fn operation_row_reads_keep_bindings_commits_rollback_and_schema_current() {
                 "UPDATE operations SET revision=revision+1 WHERE record_id=?1",
                 [&one.record_id],
             )
-            .unwrap();
+            .changed();
     }
     let mut c = f.store.connection_with_authority(&writer).unwrap();
     assert_eq!(
@@ -346,7 +347,7 @@ fn operation_row_reads_keep_bindings_commits_rollback_and_schema_current() {
             "UPDATE operations SET revision=revision+1 WHERE record_id=?1",
             [&one.record_id],
         )
-        .unwrap();
+        .changed();
         assert_eq!(
             rows::by_record(&tx, &one.record_id)
                 .unwrap()
@@ -645,7 +646,7 @@ fn canonical_operation_source_expiry_during_sql_wait_rolls_back_lazy_recovery_an
             "UPDATE operations SET lease_expires_at=0 WHERE operation_id='target'",
             [],
         )
-        .unwrap();
+        .changed();
     }
     let mut request = request(&f, get("target"));
     for is_cancel in [false, true] {
@@ -748,7 +749,7 @@ fn canonical_operation_lazy_get_recovers_possible_submission_once_without_reclai
             "UPDATE operations SET lease_expires_at=0 WHERE operation_id='target'",
             [],
         )
-        .unwrap();
+        .changed();
     }
     let request = request(&f, get("target"));
     let proof = admit(&f, &request);
@@ -835,7 +836,7 @@ fn canonical_operation_decisions_reject_nested_mutations_and_bound_malformed_sou
     {
         let writer = fixture_operation_writer(&f);
         let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("UPDATE operation_decisions SET target_record_id=operation_record_id WHERE operation_record_id=?1",[&previous]).unwrap();
+        c.execute("UPDATE operation_decisions SET target_record_id=operation_record_id WHERE operation_record_id=?1",[&previous]).changed();
     }
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
@@ -853,7 +854,7 @@ fn canonical_operation_decisions_reject_nested_mutations_and_bound_malformed_sou
             "UPDATE operation_decisions SET action='reconcile' WHERE operation_record_id=?1",
             [&previous],
         )
-        .unwrap();
+        .changed();
     }
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     assert_eq!(
@@ -1369,7 +1370,7 @@ fn canonical_transition_replay_uses_existing_http_expiry_without_operation_get_p
             "UPDATE credentials SET operations='[\"session.consult\"]' WHERE id=?1",
             [&f.keys[0]],
         )
-        .unwrap();
+        .changed();
     }
     let proof = admit(&f, &signed);
     assert_eq!(

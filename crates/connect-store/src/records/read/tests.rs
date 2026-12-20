@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::Limits;
 use serde_json::json;
 struct Fixture {
@@ -13,7 +14,8 @@ impl Fixture {
     fn new(private: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let credential = store
@@ -45,7 +47,7 @@ impl Fixture {
                 "UPDATE sessions SET state='cancelled' WHERE id='sess_record'",
                 [],
             )
-            .unwrap();
+            .changed();
         }
         // Finalization owns its own current Record/CID interval, so the setup
         // writer must already be gone rather than self-blocking that admission.
@@ -128,7 +130,7 @@ fn only_complete_authorized_zero_omission_metadata_exposes_capture_diagnostics()
         "UPDATE session_records SET body=?2,body_hash=?3 WHERE uuid=?1",
         params![f.uuid, body, hash(&body)],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert!(!f
         .sources(&f.credential)
@@ -682,12 +684,12 @@ fn readiness_refuses_removed_and_readmitted_recipient_and_retains_original_epoch
         "UPDATE participants SET active=0 WHERE participant_id='part_a'",
         [],
     )
-    .unwrap();
+    .changed();
     c.execute(
         "UPDATE participants SET active=1,membership_epoch=2 WHERE participant_id='part_a'",
         [],
     )
-    .unwrap();
+    .changed();
     let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
     assert!(crate::records::readiness::scopes(&c, &actor, &f.query()).is_err());
     let (_, members) =
@@ -709,10 +711,10 @@ fn readiness_refuses_stale_revision_deleted_content_foreign_scope_and_unavailabl
                     "UPDATE session_records SET revision=2 WHERE uuid=?1",
                     [&f.uuid],
                 )
-                .unwrap();
+                .changed();
             }
             1 => {
-                c.execute("UPDATE session_records SET revision=2,deleted=1,body=NULL,manifest=NULL WHERE uuid=?1",[&f.uuid]).unwrap();
+                c.execute("UPDATE session_records SET revision=2,deleted=1,body=NULL,manifest=NULL WHERE uuid=?1",[&f.uuid]).changed();
             }
             2 => {
                 query.session_id = "foreign-session".into();
@@ -725,7 +727,7 @@ fn readiness_refuses_stale_revision_deleted_content_foreign_scope_and_unavailabl
                     "UPDATE session_records SET manifest=?2,manifest_hash=?3 WHERE uuid=?1",
                     params![f.uuid, manifest, hash(&manifest)],
                 )
-                .unwrap();
+                .changed();
             }
         }
         assert!(
@@ -769,7 +771,7 @@ fn readiness_document_cutoff_and_unavailable_metadata_refuse_before_retention_wo
             "UPDATE session_records SET manifest=?2,manifest_hash=?3 WHERE uuid=?1",
             params![f.uuid, raw, hash(&raw)],
         )
-        .unwrap();
+        .changed();
         if change == 0 {
             assert_eq!(
                 crate::records::readiness::expiry(&c, &f.query()).unwrap(),

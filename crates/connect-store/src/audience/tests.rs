@@ -1,5 +1,6 @@
 //! Compare fresh indexed existence checks with the authoritative schema views.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 fn fixture() -> Connection {
     let c = Connection::open_in_memory().unwrap();
@@ -129,9 +130,10 @@ fn indexed_audience_matches_schema_views_for_all_kinds_epochs_and_tenants() {
         "UPDATE participants SET membership_epoch=2 WHERE identity_id='alice'",
         [],
     )
-    .unwrap();
+    .changed();
     check(&c);
-    c.execute("UPDATE history_shares SET active=0", []).unwrap();
+    c.execute("UPDATE history_shares SET active=0", [])
+        .changed();
     check(&c);
 }
 #[test]
@@ -140,20 +142,22 @@ fn indexed_audience_rechecks_history_revocation_membership_and_identity_after_st
     let kind = ContentKind::Session;
     assert!(visible_to_identity(&c, "bob", "room", kind, "history-only").unwrap());
     assert!(!original_to_identity(&c, "bob", "room", kind, "history-only").unwrap());
-    c.execute("UPDATE history_shares SET active=0", []).unwrap();
+    c.execute("UPDATE history_shares SET active=0", [])
+        .changed();
     assert!(!visible_to_identity(&c, "bob", "room", kind, "history-only").unwrap());
-    c.execute("UPDATE history_shares SET active=1", []).unwrap();
+    c.execute("UPDATE history_shares SET active=1", [])
+        .changed();
     c.execute(
         "UPDATE participants SET membership_epoch=2 WHERE identity_id='bob'",
         [],
     )
-    .unwrap();
+    .changed();
     assert!(!visible_to_identity(&c, "bob", "room", kind, "history-only").unwrap());
     c.execute("UPDATE history_share_items SET membership_epoch=2", [])
-        .unwrap();
+        .changed();
     assert!(visible_to_identity(&c, "bob", "room", kind, "history-only").unwrap());
     c.execute("UPDATE identities SET revoked=1 WHERE id='bob'", [])
-        .unwrap();
+        .changed();
     assert!(!visible_to_identity(&c, "bob", "room", kind, "history-only").unwrap());
     assert_eq!(
         original_to_identity(&c, "bob", "room", kind, "history-only")
@@ -162,12 +166,12 @@ fn indexed_audience_rechecks_history_revocation_membership_and_identity_after_st
         "forbidden"
     );
     c.execute("UPDATE identities SET revoked=0 WHERE id='bob'", [])
-        .unwrap();
+        .changed();
     c.execute(
         "UPDATE participants SET active=0 WHERE identity_id='bob'",
         [],
     )
-    .unwrap();
+    .changed();
     assert!(!visible_to_identity(&c, "bob", "room", kind, "history-only").unwrap());
     assert_eq!(
         original_to_identity(&c, "bob", "room", kind, "history-only")
@@ -220,18 +224,18 @@ fn original_session_authority_requires_current_epoch_and_owner_scope() {
         "UPDATE identities SET tenant_id='other-tenant' WHERE id='bob'",
         [],
     )
-    .unwrap();
+    .changed();
     assert!(check(&actor, &issuer, "original").is_err());
     c.execute(
         "UPDATE identities SET tenant_id='tenant' WHERE id='bob'",
         [],
     )
-    .unwrap();
+    .changed();
     c.execute(
         "UPDATE participants SET membership_epoch=2 WHERE identity_id='alice'",
         [],
     )
-    .unwrap();
+    .changed();
     let next = member(&c, "alice", "room", true).unwrap();
     assert!(check(&actor, &next, "original").is_err());
     assert_eq!(check(&actor, &next, "old-epoch").unwrap(), "bob");
@@ -242,12 +246,12 @@ fn original_session_authority_requires_current_epoch_and_owner_scope() {
         (next.clone(), None)
     );
     c.execute("UPDATE conversations SET closed=1 WHERE id='room'", [])
-        .unwrap();
+        .changed();
     assert!(session_issuer(&c, &actor, "room", "new").is_err());
     assert!(session_issuer(&c, &actor, "room", "old-epoch").is_err());
     c.execute("UPDATE conversations SET closed=0 WHERE id='room'", [])
-        .unwrap();
+        .changed();
     c.execute("UPDATE identities SET revoked=1 WHERE id='alice'", [])
-        .unwrap();
+        .changed();
     assert!(check(&actor, &next, "old-epoch").is_err());
 }

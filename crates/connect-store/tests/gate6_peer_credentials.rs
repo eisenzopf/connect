@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use connect_protocol::{provisioning::*, Limits};
+use connect_store::changed_rows::Changed as _;
 use connect_store::{Scope, Store};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use rusqlite::Connection;
@@ -18,7 +19,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let identity = store.create_identity("owner").unwrap().id;
         let now = chrono::Utc::now().timestamp();
         let admin = store
@@ -287,7 +289,7 @@ fn fresh_schema_snapshot_digest_includes_keys_bindings_and_real_issuance() {
         "UPDATE peer_signing_keys SET revoked=1,revision=1 WHERE key_id='key'",
         [],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert_ne!(
         Store::inspect_snapshot(&path).unwrap().digest,

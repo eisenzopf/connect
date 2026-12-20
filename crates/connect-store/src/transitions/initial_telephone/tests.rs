@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{Limits, Outcome};
 use serde_json::json;
@@ -48,7 +49,8 @@ impl Fixture {
     }
     fn limits(limits: Limits) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for name in ["caller", "phone", "other"] {
@@ -487,7 +489,7 @@ fn initial_recovery_without_signaling_can_retire_dormant_but_submission_stays_un
             "UPDATE operations SET worker_runtime='departed-runtime' WHERE record_id=?1",
             [a.origin().record_id()],
         )
-        .unwrap();
+        .changed();
         let row = rows::by_record(&c, a.origin().record_id()).unwrap();
         assert!(recover_one(&c, &row, &f.store).unwrap());
         assert_eq!(
@@ -637,7 +639,7 @@ fn initial_withdrawal_after_the_submission_marker_issues_no_fresh_packet_interva
         "UPDATE operations SET worker_runtime='departed-runtime' WHERE record_id=?1",
         [signal.origin().record_id()],
     )
-    .unwrap();
+    .changed();
     let row = rows::by_record(&c, signal.origin().record_id()).unwrap();
     assert!(recover_one(&c, &row, &f.store).unwrap());
     assert_eq!(
@@ -1335,24 +1337,24 @@ fn initial_ready_activation_rechecks_endpoint_route_generation_runtime_and_membe
                 let c = change_connection(&f, &[1], true);
                 match mode {
                     "endpoint" => {
-                        c.execute("UPDATE endpoints SET verification_state='unverified',revision=revision+1 WHERE id='initial-phone'",[]).unwrap();
+                        c.execute("UPDATE endpoints SET verification_state='unverified',revision=revision+1 WHERE id='initial-phone'",[]).changed();
                     }
                     "generation" => {
                         c.execute(
                             "UPDATE connections SET generation=generation+1 WHERE session_id=?1",
                             [&f.request.session_id],
                         )
-                        .unwrap();
+                        .changed();
                     }
                     "runtime" => {
-                        c.execute("UPDATE connections SET observed_runtime_id='foreign' WHERE session_id=?1",[&f.request.session_id]).unwrap();
+                        c.execute("UPDATE connections SET observed_runtime_id='foreign' WHERE session_id=?1",[&f.request.session_id]).changed();
                     }
                     "membership" => {
                         c.execute(
                             "UPDATE participants SET active=0 WHERE participant_id=?1",
                             [&f.parts[1]],
                         )
-                        .unwrap();
+                        .changed();
                     }
                     _ => unreachable!(),
                 }
