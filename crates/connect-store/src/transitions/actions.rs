@@ -203,8 +203,9 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         authority::read(c, &actor, &row)?;
         // A stale reader cannot switch to recovery or upgrade.
+        // Admission took exactly these readers for a status with no recovery.
         if !admission::read_only_status(c, &row, self)?
-            || !self.authority_covers(authority, &admission::status_scopes(c, &row)?)
+            || !self.authority_covers(authority, &admission::owner_and_conversation_readers(&row)?)
         {
             return Err(admission::native_recovery_busy());
         }
@@ -619,6 +620,32 @@ impl Store {
         // Existing decision replay and journal-owned decisions returned above.
         // A terminal historical target must not allocate a new SQL receipt either.
         workers::require_standalone_movement(&tx, &row.record.command_type)?;
+        if row.record.state.terminal() && crate::operations::application::installed(&tx).is_some() {
+            // The finished original belongs to its owner's journal. The answer
+            // joins it there: SQL has neither its record nor its conversation.
+            let result = serde_json::json!({"target_operation_id":target,"state_at_decision":row.record.state,
+                "disposition":"already_terminal","evidence_id":match &action{OperationAction::Reconcile{evidence_id,..}=>Some(evidence_id),_=>None}});
+            let until = actor
+                .expires_at
+                .min(actor_from_connection(&tx, credential)?.expires_at);
+            if let Some(peer) = peer {
+                self.require_peer_source(&tx, peer, credential)?;
+            }
+            return native_control::finish(
+                self,
+                tx,
+                &row,
+                native_control::Decision {
+                    record,
+                    command: scope.into(),
+                    operation: own.to_string(),
+                    digest: hash,
+                    intent,
+                    result,
+                },
+                || handoff_control::current(until, peer, None),
+            );
+        }
         let initial_revision = row.record.revision;
         let mut disposition = "already_terminal";
         if !row.record.state.terminal() {

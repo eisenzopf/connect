@@ -10,6 +10,8 @@ publish = false
 [features]
 memory-diagnostics = ["test-support"]
 test-support = ["connect-durable/test-support"]
+# Test-only Store::rebind_position_for_test. No production build enables it.
+test-positions = []
 
 [dependencies]
 tokio.workspace = true

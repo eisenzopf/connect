@@ -122,6 +122,25 @@ fn position(
         through,
     })
 }
+#[cfg(any(test, feature = "test-positions"))]
+impl Store {
+    /// The same journal position held by `credential` under its current
+    /// membership, as a snapshot taken there would have returned. Reads
+    /// from it keep every production check.
+    pub fn rebind_position_for_test(
+        &self,
+        credential: &str,
+        cid: &str,
+        cursor: &str,
+    ) -> Result<String> {
+        let c = self.connection()?;
+        let actor = actor_from_connection(&c, credential)?;
+        let epoch = authorize(&c, &actor, cid, "conversation.get")?;
+        let tokens = cursor::EventKey::new(&c);
+        let from: Position = tokens.open(cursor)?;
+        position(&tokens, &actor, cid, epoch, &scope(&actor)?, from.through)
+    }
+}
 fn limit(store: &Store, requested: Option<u32>) -> Result<usize> {
     let value = requested.unwrap_or(100.min(store.limits.page_size));
     crate::conversations::page_limit(value, store.limits.page_size.min(500))?;

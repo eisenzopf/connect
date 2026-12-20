@@ -432,130 +432,8 @@ fn media_parents(definitions: &mut BTreeMap<String, String>) {
     }
 }
 
-/// A Conversation or identity opened by the installed owner has no row in
-/// main. Its directory answers for the journal's two parents; a Store with no
-/// owner still reads the rows. An unknown parent is refused either way.
-fn journal_parents(definitions: &mut BTreeMap<String, String>) {
-    let name = "connect_parent_v161_journal_source";
-    definitions.insert(
-        name.into(),
-        format!(
-            "CREATE TRIGGER {name} BEFORE INSERT ON journal
-        WHEN COALESCE(connect_room_column_v1(NEW.conversation_id,1),
-              (SELECT conversation_k FROM conversations WHERE id=NEW.conversation_id)) IS NULL
-          OR NOT COALESCE(connect_journal_identity_v1(NEW.recipient,NULL),
-              EXISTS(SELECT 1 FROM identities WHERE id=NEW.recipient))
-        BEGIN SELECT RAISE(ABORT,'journal parent missing'); END"
-        ),
-    );
-    // One row names the actor of the mutation that is being written. It is
-    // removed in the same savepoint, so only its insertion needs a parent.
-    let name = "connect_parent_v161_journal_actor";
-    definitions.insert(
-        name.into(),
-        format!(
-            "CREATE TRIGGER {name} BEFORE INSERT ON journal_context
-        WHEN NOT COALESCE(connect_journal_identity_v1(NEW.actor,NULL),
-              EXISTS(SELECT 1 FROM identities WHERE id=NEW.actor))
-        BEGIN SELECT RAISE(ABORT,'journal actor missing'); END"
-        ),
-    );
-    for (table, column) in [
-        ("conversations", "conversation_id"),
-        ("identities", "recipient"),
-    ] {
-        for (suffix, event, condition) in [
-            ("delete", "DELETE", "1"),
-            ("move", "UPDATE OF id", "NEW.id IS NOT OLD.id"),
-        ] {
-            let name = format!("connect_parent_v161_journal_{column}_{suffix}");
-            definitions.insert(
-                name.clone(),
-                format!(
-                    "CREATE TRIGGER {name} BEFORE {event} ON {table}
-                WHEN ({condition}) AND EXISTS(SELECT 1 FROM journal WHERE {column}=OLD.id)
-                BEGIN SELECT RAISE(ABORT,'journal parent still referenced'); END"
-                ),
-            );
-        }
-    }
-}
-
-/// A native pairing names two identities and the exact credential each of
-/// them used. All four may exist only in the installed owner's directory.
-fn pairing_parents(definitions: &mut BTreeMap<String, String>) {
-    let held = |identity: &str, credential: &str| {
-        format!(
-            "(NOT connect_withdrawn_v1({identity},{credential}) AND EXISTS(
-              WITH issued(value) AS MATERIALIZED (SELECT connect_issued_credential_v1({credential}))
-              SELECT 1 FROM issued WHERE CASE WHEN value IS NULL THEN
-                  EXISTS(SELECT 1 FROM credentials k WHERE k.id={credential}
-                      AND k.identity_id={identity} AND k.revoked=0)
-              ELSE json_extract(value,'$.id')={credential}
-                  AND json_extract(value,'$.identity_id')={identity}
-                  AND json_extract(value,'$.revoked')=0 END))"
-        )
-    };
-    let owner = held("NEW.owner", "NEW.credential");
-    let peer = held("NEW.peer", "NEW.peer_credential");
-    for (suffix, event, refused) in [
-        (
-            "start",
-            "INSERT",
-            format!(
-                "NOT {owner} OR NEW.peer_credential IS NOT NULL
-          OR NOT COALESCE(connect_journal_identity_v1(NEW.peer,NULL),
-              EXISTS(SELECT 1 FROM identities WHERE id=NEW.peer))"
-            ),
-        ),
-        (
-            "complete",
-            "UPDATE OF peer_credential",
-            format!("NEW.peer_credential IS NOT OLD.peer_credential AND NOT {peer}"),
-        ),
-        (
-            "move",
-            "UPDATE OF id,owner,peer,credential",
-            "NEW.id IS NOT OLD.id OR NEW.owner IS NOT OLD.owner OR NEW.peer IS NOT OLD.peer
-          OR NEW.credential IS NOT OLD.credential"
-                .into(),
-        ),
-    ] {
-        let name = format!("connect_parent_v161_pairing_{suffix}");
-        definitions.insert(
-            name.clone(),
-            format!(
-                "CREATE TRIGGER {name} BEFORE {event} ON contact_pairings
-        WHEN {refused}
-        BEGIN SELECT RAISE(ABORT,'pairing parent missing'); END"
-            ),
-        );
-    }
-    for (table, columns) in [
-        ("identities", "owner=OLD.id OR peer=OLD.id"),
-        ("credentials", "credential=OLD.id OR peer_credential=OLD.id"),
-    ] {
-        for (suffix, event, condition) in [
-            ("delete", "DELETE", "1"),
-            ("move", "UPDATE OF id", "NEW.id IS NOT OLD.id"),
-        ] {
-            let name = format!("connect_parent_v161_pairing_{table}_{suffix}");
-            definitions.insert(
-                name.clone(),
-                format!(
-                    "CREATE TRIGGER {name} BEFORE {event} ON {table}
-                WHEN ({condition}) AND EXISTS(SELECT 1 FROM contact_pairings WHERE {columns})
-                BEGIN SELECT RAISE(ABORT,'pairing parent still referenced'); END"
-                ),
-            );
-        }
-    }
-}
-
 fn programs() -> BTreeMap<String, String> {
     let mut definitions = BTreeMap::new();
-    journal_parents(&mut definitions);
-    pairing_parents(&mut definitions);
     incoming_actors(&mut definitions);
     media_parents(&mut definitions);
     // SQLite cannot declare a foreign key to the runtime directory. Its
@@ -891,6 +769,190 @@ mod tests {
              (SELECT count(*) FROM main.connect_current_participants_v161 WHERE participant_id=?1 AND identity_id=?2 AND conversation_id=?3 AND membership_epoch=1 AND active=1)",
              rusqlite::params![pid,alice,first.id],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(rows, (0, 1));
+    }
+
+    struct Room {
+        _dir: tempfile::TempDir,
+        store: Store,
+        alice: String,
+        bob: String,
+        key: String,
+        cid: String,
+    }
+    impl Room {
+        /// A Conversation whose members are SQL rows from before any journal.
+        fn seeded() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let store =
+                Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            let alice = store.create_identity("alice").unwrap().id;
+            let bob = store.create_identity("bob").unwrap().id;
+            let key = store
+                .issue(&alice, crate::Scope::operator(), crate::now() + 600)
+                .unwrap()
+                .id;
+            let Outcome::Conversation(room) = store
+                .execute(
+                    &key,
+                    &Operation::Create {
+                        request_id: "seeded".into(),
+                        request: CreateRequest::persistent(vec![bob.clone()]),
+                    },
+                )
+                .unwrap()
+            else {
+                panic!("conversation")
+            };
+            Self {
+                _dir: dir,
+                store,
+                alice,
+                bob,
+                key,
+                cid: room.id,
+            }
+        }
+        fn member(&self, identity: &str) -> connect_protocol::membership::MemberView {
+            self.store
+                .membership_snapshot(&self.key, &self.cid)
+                .unwrap()
+                .participants
+                .into_iter()
+                .find(|m| m.identity_id == identity)
+                .unwrap()
+        }
+        fn change(&self, id: &str, change: connect_protocol::membership::MembershipAction) {
+            let revision = self
+                .store
+                .membership_snapshot(&self.key, &self.cid)
+                .unwrap()
+                .revision;
+            self.store
+                .execute_membership(
+                    &self.key,
+                    connect_protocol::membership::MembershipRequest {
+                        operation_id: id.into(),
+                        conversation_id: self.cid.clone(),
+                        expected_revision: revision,
+                        change,
+                    },
+                )
+                .unwrap();
+        }
+        fn readmit_bob(&self) {
+            use connect_protocol::membership::MembershipAction;
+            let bob = self.member(&self.bob);
+            self.change(
+                "remove-bob",
+                MembershipAction::Remove {
+                    participant_id: bob.participant_id,
+                    reason: None,
+                },
+            );
+            self.change(
+                "readmit-bob",
+                MembershipAction::Add {
+                    identity_id: self.bob.clone(),
+                    kind: bob.kind,
+                    role: bob.role,
+                },
+            );
+        }
+    }
+
+    /// ALIGN-021 M-021a: once a journal grant covers an identity, its older
+    /// SQL participant row is never read beside the journaled appearance.
+    #[test]
+    fn a_journaled_grant_replaces_the_older_sql_participant_in_the_view() {
+        let r = Room::seeded();
+        let before = r.member(&r.bob);
+        let _writer = crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]);
+        let epochs = |source: &str, identity: &str| -> Vec<u64> {
+            r.store
+                .connection()
+                .unwrap()
+                .prepare(&format!(
+                    "SELECT membership_epoch FROM {source}
+                     WHERE conversation_id=?1 AND identity_id=?2"
+                ))
+                .unwrap()
+                .query_map([&r.cid, identity], |row| row.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(epochs(VIEW, &r.bob), [before.membership_epoch]);
+        r.readmit_bob();
+        let after = r.member(&r.bob);
+        assert_ne!(after.membership_epoch, before.membership_epoch);
+        // The old row is still stored, so only the view can hide it.
+        assert_eq!(
+            epochs("main.participants", &r.bob),
+            [before.membership_epoch]
+        );
+        assert_eq!(epochs(VIEW, &r.bob), [after.membership_epoch]);
+        // An identity without a journal grant keeps its one SQL row.
+        assert_eq!(epochs(VIEW, &r.alice).len(), 1);
+    }
+
+    /// ALIGN-021 M-021b: a message audience row names the participant's exact
+    /// current epoch, whether SQL or the journal owns the membership.
+    #[test]
+    fn a_message_audience_row_requires_the_exact_participant_epoch() {
+        for journaled in [false, true] {
+            let r = Room::seeded();
+            // A message addressed to nobody but its sender leaves the
+            // audience row for bob free to insert.
+            let mut message = connect_protocol::messages::MessageDraft::text_all("source");
+            message.msg_id = Some("source".into());
+            message.to = connect_protocol::messages::MessageAudience::Participants(vec![
+                r.member(&r.alice).participant_id,
+            ]);
+            r.store
+                .execute(
+                    &r.key,
+                    &Operation::Send {
+                        request_id: "source".into(),
+                        conversation_id: r.cid.clone(),
+                        message,
+                    },
+                )
+                .unwrap();
+            let _writer = journaled
+                .then(|| crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]));
+            r.readmit_bob();
+            let bob = r.member(&r.bob);
+            assert!(bob.membership_epoch > 1);
+            // The coordinated writer, so only the parent guard can refuse.
+            let held = {
+                let c = r.store.connection().unwrap();
+                let scopes = crate::authority_admission::conversation_scopes(
+                    &c,
+                    &r.cid,
+                    crate::AuthorityMode::Write,
+                )
+                .unwrap();
+                drop(c);
+                r.store.try_acquire_authority(&scopes).unwrap()
+            };
+            let mut c = r.store.connection_with_authority(&held).unwrap();
+            let tx = c.transaction().unwrap();
+            let insert = |epoch: u64| {
+                tx.execute(
+                    "INSERT INTO message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose)
+                     VALUES('source',?1,?2,?3,'sender')",
+                    rusqlite::params![r.cid, bob.participant_id, epoch],
+                )
+            };
+            for stale in [bob.membership_epoch - 1, bob.membership_epoch + 1] {
+                let refused = insert(stale).unwrap_err().to_string();
+                assert!(
+                    refused.contains("participant parent mismatch"),
+                    "journaled={journaled} epoch={stale}: {refused}"
+                );
+            }
+            assert_eq!(insert(bob.membership_epoch).unwrap(), 1);
+        }
     }
 
     #[test]

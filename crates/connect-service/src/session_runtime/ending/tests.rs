@@ -19,6 +19,7 @@ mod physical;
 mod receipt;
 mod restart_fence;
 mod rollback;
+mod withdrawn;
 
 fn invitation(world: &TestStore) -> Request {
     Request {

@@ -251,6 +251,7 @@ impl Store {
                 "Private transcript capacity exceeded",
             ));
         }
+        self.authority_writer_boundary.message_body(body)?;
         tx.execute("INSERT INTO messages(id,conversation_id,sender,body,audience_mode,sender_participant_id,content_type,body_encoding,label,accepted_at) VALUES(?1,?2,?3,?4,'explicit',?5,'text/plain','utf8','voice_transcript',?6)",params![id,facts.conversation,sender,body,pid,crate::now()]).map_err(|_|Error::storage())?;
         for (identity, pid, epoch) in &facts.audience {
             tx.execute("INSERT INTO message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose) VALUES(?1,?2,?3,?4,?5)",params![id,facts.conversation,pid,epoch,if identity==&sender{"sender"}else{"recipient"}]).map_err(|_|Error::storage())?;

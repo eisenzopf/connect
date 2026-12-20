@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::transitions::private_execution as private;
 mod bridge;
+mod finished;
 pub(super) use bridge::{install, register};
+pub(crate) use finished::finish;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -148,11 +150,17 @@ fn decode(entry: &Entry) -> Result<Signed> {
 
 impl Store {
     pub fn check_native_control(entry: &Entry) -> Result<()> {
+        if finished::matches(&entry.fact.body) {
+            return finished::check(entry);
+        }
         decode(entry).map(|_| ())
     }
 }
 
 pub(crate) fn projection(body: &[u8]) -> Result<(Progress, String, &'static str)> {
+    if finished::matches(body) {
+        return finished::projection(body);
+    }
     let env: Signed = serde_json::from_slice(body).map_err(err)?;
     let id = env.data.event_id();
     let mut p = env.data.progress;
@@ -190,6 +198,8 @@ pub(crate) struct State {
     snapshots: HashMap<(String, String, String), Vec<(i64, String)>>,
     operation_ids: std::collections::HashSet<String>,
     decisions: HashMap<String, (String, Arc<Decision>, i64, String)>,
+    // Late answers about commands that finished in another owner's domain.
+    finished: HashMap<String, Arc<finished::Finished>>,
     resources: HashMap<(String, String, String), (String, u64)>,
     open: BTreeSet<String>,
 }
@@ -367,6 +377,7 @@ impl State {
                         p.operation.clone(),
                     ))
                     || self.decisions.contains_key(&p.record)
+                    || self.finished.contains_key(&p.record)
                 {
                     return Err(Error::storage());
                 }
@@ -462,6 +473,7 @@ impl State {
                         if d.record == p.record
                             || self.originals.contains_key(&d.record)
                             || self.decisions.contains_key(&d.record)
+                            || self.finished.contains_key(&d.record)
                             || self.names.contains_key(&(
                                 base.admission.tenant.clone(),
                                 p.issuer.clone(),
@@ -586,6 +598,9 @@ impl State {
         attempts: &HashMap<String, Arc<Attempt>>,
         private: &mut private::Replay,
     ) -> Result<()> {
+        if finished::matches(&entry.fact.body) {
+            return self.replay_finished(c, key, entry, private);
+        }
         let signed = decode(entry)?;
         let d = &signed.data;
         if d.sign(key)? != signed.seal {
@@ -740,6 +755,9 @@ pub(crate) fn admission(c: &Connection, id: &str) -> Result<Option<Arc<Admission
     read(c, |s| s.originals.get(id).map(|o| o.admission.clone()))
 }
 pub(crate) fn row(c: &Connection, id: &str, events: bool) -> Result<Option<Saved>> {
+    if let Some(answer) = read(c, |s| s.finished.get(id).cloned())? {
+        return Ok(Some(answer.row()));
+    }
     let Some((item, decision)) = read(c, |s| {
         let decision = s.decisions.get(id);
         let record = decision.map_or(id, |d| d.0.as_str());
@@ -793,6 +811,9 @@ pub(crate) fn decision(c: &Connection, id: &str) -> Result<Option<(String, Strin
         return Ok(Some(target));
     }
     read(c, |s| {
+        if let Some(answer) = s.finished.get(id) {
+            return Some(answer.target());
+        }
         s.decisions.get(id).map(|d| {
             (
                 d.0.clone(),

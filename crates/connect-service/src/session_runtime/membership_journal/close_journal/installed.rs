@@ -15,6 +15,22 @@ pub(in crate::session_runtime::membership_journal) struct Record {
     pub finalize: Option<Resume>,
 }
 
+#[cfg(test)]
+impl Record {
+    /// The child this parked close still has to join, and whether its end
+    /// was already issued.
+    pub(in crate::session_runtime::membership_journal) fn parked_child_for_test(
+        &self,
+    ) -> Option<(Ticket, Child, Request, bool)> {
+        match &self.finalize {
+            Some(Resume::Child(work)) => Some((work.next_for_test(), true)),
+            Some(Resume::Unissued(work)) => Some((work.next_for_test(), false)),
+            _ => None,
+        }
+        .map(|((ticket, child, request), issued)| (ticket, child, request, issued))
+    }
+}
+
 pub(in crate::session_runtime::membership_journal) enum Resume {
     Joined(Ticket, Fact, Arc<Mutex<Conversation>>),
     Child(Box<driver::Children>),

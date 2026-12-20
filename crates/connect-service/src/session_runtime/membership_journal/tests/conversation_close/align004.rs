@@ -355,6 +355,87 @@ async fn align004_resumed_child_in_a_new_or_missing_slot_stays_parked() {
     assert_eq!(room.adapter.released(), 1, "never dispatched again");
 }
 
+/// Scenario 1, committed child. The close is parked on a child whose own
+/// end then commits. The runtime retires an ended slot in the completion
+/// that commits it, so the key is missing from then on. Whether the parked
+/// child had been issued or not, the close joins that release from the
+/// journal and finishes once, without dispatching the end again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn align004_committed_child_joins_from_the_journal() {
+    for (name, issued) in [("issued", true), ("unissued", false)] {
+        let room = Room::open(&format!("committed-{name}.sqlite")).await;
+        let writer = room.writer();
+        let mut first = room.close();
+        if issued {
+            writer.journal.fault_fail_next_commit(is_child_settlement);
+        } else {
+            // The caller's pin is lost after the close's own admission and
+            // before the child's issue commit (check 4).
+            let checks = AtomicUsize::new(0);
+            first.current = Arc::new(move || checks.fetch_add(1, Ordering::SeqCst) < 3);
+        }
+        assert!(writer.close_explicit(first).await.is_err());
+        assert_eq!(
+            room.rows().await.len(),
+            if issued { 4 } else { 2 },
+            "{name}"
+        );
+        // The child's own end commits while the close stays parked.
+        let (ticket, child, request, resumed) = {
+            let closes = writer.host.closes.read().unwrap();
+            closes[room.dir.conversation.as_str()]
+                .parked_child_for_test()
+                .expect("the child is parked")
+        };
+        assert_eq!(resumed, issued, "{name}");
+        let cut = room.close();
+        let proof = Admission {
+            actor: cut.actor.clone(),
+            directory: cut.directory.clone(),
+            closing: Some(ticket),
+            record_retention: Some(cut.retention.clone()),
+            session_k: child.generation.try_into().unwrap(),
+            occurred_ms: chrono::Utc::now().timestamp_millis(),
+            deadline: cut.deadline,
+            initial: false,
+            original_request: None,
+            gateway_digest: None,
+            pending: None,
+            codec: None,
+        };
+        let Ok(Outcome::Applied { seq, .. }) = writer
+            .execute_ordered(proof, request, || true, |_, _, _| {})
+            .await
+        else {
+            panic!("{name}: the child's own end commits")
+        };
+        let settled = room.rows().await;
+        assert_eq!((settlements(&settled), finals(&settled)), (1, 0), "{name}");
+        assert_eq!(settled.last().unwrap().seq, seq, "{name}");
+        assert!(
+            writer.runtime.resolve(&room.call()).is_err(),
+            "{name}: the ended slot retired with its commit"
+        );
+        if issued {
+            assert!(
+                matches!(
+                    writer.close_explicit(room.close()).await,
+                    Ok(Close::Closed { .. })
+                ),
+                "{name}"
+            );
+        } else {
+            // Unissued work resumes only under a fresh Store authorization.
+            assert!(room.retry().await.unwrap(), "{name}");
+        }
+        let closed = room.rows().await;
+        assert_eq!(&closed[..settled.len()], &settled[..], "{name}");
+        assert_eq!(verified_close_entries(writer, &closed).len(), 4, "{name}");
+        assert_eq!((settlements(&closed), finals(&closed)), (1, 1), "{name}");
+        assert_eq!(room.adapter.released(), 1, "{name}: no re-dispatch");
+    }
+}
+
 /// Scenario 2. One commit of the child's Settlement fails with a proven
 /// rollback: the close parks the issued child, and the retry commits only
 /// the Settlement and the Final, without dispatching the end again.

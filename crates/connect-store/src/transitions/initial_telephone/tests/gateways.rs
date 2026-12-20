@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 fn request(f: &Fixture, name: &str, targets: Vec<String>) -> session_control::Request {
     let mut r = f.request.clone();
     r.operation_id = format!("gateway-{name}");
@@ -93,7 +94,7 @@ fn configured_gateway_tel_and_identity_selectors_keep_original_member_and_once_o
     );
     assert_eq!(
         c.query_row(
-            "SELECT count(*) FROM initial_telephone_operations",
+            "SELECT count(*) FROM issued_initial_telephone_operations",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -198,41 +199,41 @@ fn gateway_selectors_refuse_current_credential_device_endpoint_host_and_recipien
                         "UPDATE devices SET revoked=1 WHERE id='initial-phone-device'",
                         [],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "endpoint" => {
-                    c.execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL WHERE id='initial-phone'",[]).unwrap();
+                    c.execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL WHERE id='initial-phone'",[]).changed();
                 }
                 "endpoint-revision" => {
-                    c.execute("UPDATE endpoints SET revision=revision+1,verification_state='revoked',secret_ref=NULL WHERE id='initial-phone'",[]).unwrap();
+                    c.execute("UPDATE endpoints SET revision=revision+1,verification_state='revoked',secret_ref=NULL WHERE id='initial-phone'",[]).changed();
                 }
                 "endpoint-key" => {
                     c.execute(
                         "UPDATE credentials SET revoked=1 WHERE id=?1",
                         [&f.policy.endpoint_credential_id],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "route-key" => {
                     c.execute(
                         "UPDATE credentials SET revoked=1 WHERE id=?1",
                         [&f.policy.route_credential_id],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "ceiling" => {
                     c.execute(
                         "UPDATE credentials SET recipients='[]' WHERE id=?1",
                         [&f.keys[0]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "member" => {
                     c.execute(
                         "UPDATE participants SET active=0 WHERE participant_id=?1",
                         [&f.parts[1]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 _ => (),
             }
@@ -251,7 +252,7 @@ fn gateway_selectors_refuse_current_credential_device_endpoint_host_and_recipien
         );
         assert_eq!(
             c.query_row(
-                "SELECT count(*) FROM initial_telephone_operations",
+                "SELECT count(*) FROM issued_initial_telephone_operations",
                 [],
                 |r| r.get::<_, u64>(0)
             )
@@ -336,7 +337,7 @@ fn original_uri_receipt_cannot_retarget_after_endpoint_revocation_and_address_re
             )
             .unwrap()])
             .unwrap();
-        f.store.connection_with_authority(&writer).unwrap().execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL,revision=revision+1 WHERE id='initial-phone'",[]).unwrap();
+        f.store.connection_with_authority(&writer).unwrap().execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL,revision=revision+1 WHERE id='initial-phone'",[]).changed();
     }
     old.close();
     let replacement = endpoint_for(&f, "reassigned-phone", 2, "telephone", "+15555550111");
@@ -443,7 +444,7 @@ fn frozen_uri_revision_cannot_adopt_a_later_verified_endpoint_revision() {
                 "UPDATE endpoints SET revision=revision+1 WHERE id='initial-phone'",
                 [],
             )
-            .unwrap();
+            .changed();
     }
     // Receipt replay is history; it cannot renew a pending physical target.
     assert_eq!(apply(&f, &original).unwrap(), first);
@@ -459,7 +460,7 @@ fn frozen_uri_revision_cannot_adopt_a_later_verified_endpoint_revision() {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM initial_telephone_operations",
+                "SELECT count(*) FROM issued_initial_telephone_operations",
                 [],
                 |r| r.get::<_, u64>(0),
             )

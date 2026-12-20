@@ -1,9 +1,11 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{Limits, Outcome};
 use serde_json::json;
 mod gateways;
+mod late_cancel;
 mod packet_observers;
 mod signal;
 struct Fixture {
@@ -20,6 +22,29 @@ struct Fixture {
 }
 // Normal fixture state changes use the same actual Writer/SQL binding as the
 // runtime. The returned SQL unit pins the proof, and dropping it releases both.
+/// One participant's signed receive observation.
+fn received(c: &Connection, record: &str, participant: &str) -> Option<String> {
+    crate::transitions::private_execution::sip::received(c, record, participant).unwrap()
+}
+/// The phone's current generation and media revision, as every reader sees it.
+fn stream_revision(c: &Connection, connection: &str) -> (u64, u64) {
+    c.query_row(
+        "SELECT generation,connect_observed_stream_v1(id,generation,observed_runtime_id,
+            json_extract(readiness_json,'$.stream_revision'))
+         FROM current_native_connections WHERE id=?1",
+        [connection],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+/// The caller, an operator, replaces one credential's permissions.
+fn narrow(f: &Fixture, credential: &str, operations: &[String]) {
+    let admin = f.store.revalidate(&f.keys[0]).unwrap();
+    let identity = f.store.revalidate(credential).unwrap().identity_id;
+    f.store
+        .set_credential_operations_for_test(&admin, &identity, credential, operations)
+        .unwrap();
+}
 fn change_connection<'a>(
     f: &'a Fixture,
     identities: &[usize],
@@ -48,7 +73,11 @@ impl Fixture {
     }
     fn limits(limits: Limits) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("initial.sqlite3"), limits).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
+        Self::in_store(dir, store)
+    }
+    fn in_store(dir: tempfile::TempDir, store: Store) -> Self {
         let mut ids = vec![];
         let mut keys = vec![];
         for name in ["caller", "phone", "other"] {
@@ -112,31 +141,17 @@ impl Fixture {
                 },
             )
             .unwrap();
-        {
-            // Ordinary fixture facts only. Derive the real complete parent
-            // Conversation/Identity Write set, release SQL before admission,
-            // then pin that same-Manager proof to this setup SQL unit.
-            let scopes = {
-                let c = store.connection().unwrap();
-                crate::authority_admission::conversation_scopes(
-                    &c,
-                    &room.id,
-                    crate::AuthorityMode::Write,
-                )
-                .unwrap()
-            };
-            let writer = store
-                .acquire_authority(
-                    &scopes,
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                )
-                .unwrap();
-            let c = store.connection_with_authority(&writer).unwrap();
-            c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('initial-phone-device',?1,'tnt_default','phone','pstn')",[&ids[1]]).unwrap();
-            c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('initial-phone',?1,'tnt_default','initial-phone-device','telephone','+15555550111','[\"audio\"]','verified','fixture',?2,'initial-trunk',?3)",params![ids[1],crate::now(),ids[0]]).unwrap();
-        }
+        let endpoint = crate::provisioning::endpoint_fixture::verified(
+            &store,
+            &keys[0],
+            &ids[1],
+            "initial-phone",
+            "phone",
+            connect_protocol::provisioning::EndpointTransport::Telephone,
+            "+15555550111",
+        );
         let policy = InitialTelephonePolicy {
-            endpoint_id: "initial-phone".into(),
+            endpoint_id: endpoint,
             endpoint_credential_id: keys[1].clone(),
             route_credential_id: keys[0].clone(),
             route_reference: "initial-trunk".into(),
@@ -211,7 +226,7 @@ impl Fixture {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT state FROM connections WHERE id=?1",
+                "SELECT state FROM current_native_connections WHERE id=?1",
                 [origin.connection_id()],
                 |r| r.get(0),
             )
@@ -301,7 +316,7 @@ fn initial_source_requires_actual_successful_exact_invitation_and_explicit_targe
             .connection()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM initial_telephone_operations",
+                "SELECT COUNT(*) FROM issued_initial_telephone_operations",
                 [],
                 |r| r.get::<_, u32>(0)
             )
@@ -390,7 +405,7 @@ fn initial_allocation_and_signaling_are_once_only_with_exact_immutable_dialog_bi
     let c = f.store.connection().unwrap();
     let effect: (u32, String) = c
         .query_row(
-            "SELECT attempt,state FROM external_operation_effects WHERE operation_record_id=?1",
+            "SELECT attempt,state FROM issued_private_external_effects WHERE operation_record_id=?1",
             [origin.record_id()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -487,7 +502,7 @@ fn initial_recovery_without_signaling_can_retire_dormant_but_submission_stays_un
             "UPDATE operations SET worker_runtime='departed-runtime' WHERE record_id=?1",
             [a.origin().record_id()],
         )
-        .unwrap();
+        .changed();
         let row = rows::by_record(&c, a.origin().record_id()).unwrap();
         assert!(recover_one(&c, &row, &f.store).unwrap());
         assert_eq!(
@@ -526,7 +541,7 @@ fn initial_withdrawal_in_allocation_to_signaling_gap_performs_no_submission() {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT COUNT(*) FROM external_operation_effects WHERE provider='sip-initial'",
+                "SELECT COUNT(*) FROM issued_private_external_effects WHERE provider='sip-initial'",
                 [],
                 |r| r.get::<_, u32>(0)
             )
@@ -539,20 +554,17 @@ fn initial_withdrawal_in_allocation_to_signaling_gap_performs_no_submission() {
 fn initial_endpoint_policy_change_cannot_derive_a_second_child_under_the_same_invitation() {
     let f = Fixture::new();
     let original = f.origin();
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f.ids[1],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('initial-phone-other',?1,'tnt_default','initial-phone-device','telephone','+15555550112','[\"audio\"]','verified','fixture',?2,'initial-trunk',?3)",params![f.ids[1],crate::now(),f.ids[0]]).unwrap();
-    }
+    let other = crate::provisioning::endpoint_fixture::verified(
+        &f.store,
+        &f.keys[0],
+        &f.ids[1],
+        "initial-phone-other",
+        "phone",
+        connect_protocol::provisioning::EndpointTransport::Telephone,
+        "+15555550112",
+    );
     let mut changed = f.policy.clone();
-    changed.endpoint_id = "initial-phone-other".into();
+    changed.endpoint_id = other;
     assert_eq!(
         f.store
             .prepare_initial_telephone(&f.keys[0], f.request.clone(), &f.parts[1], changed)
@@ -563,7 +575,7 @@ fn initial_endpoint_policy_change_cannot_derive_a_second_child_under_the_same_in
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT COUNT(*) FROM initial_telephone_operations",
+            "SELECT COUNT(*) FROM issued_initial_telephone_operations",
             [],
             |r| r.get::<_, u32>(0)
         )
@@ -572,12 +584,12 @@ fn initial_endpoint_policy_change_cannot_derive_a_second_child_under_the_same_in
     );
     assert_eq!(
         c.query_row(
-            "SELECT endpoint_id FROM connections WHERE id=?1",
+            "SELECT endpoint_id FROM current_native_connections WHERE id=?1",
             [original.connection_id()],
             |r| r.get::<_, String>(0)
         )
         .unwrap(),
-        "initial-phone"
+        f.policy.endpoint_id
     );
 }
 #[test]
@@ -613,9 +625,10 @@ fn initial_database_dialog_and_once_only_markers_cannot_be_rewritten_or_deleted(
     let signal = f.signal();
     let c = f.store.connection().unwrap();
     for sql in ["UPDATE initial_telephone_operations SET sip_call_id='forged' WHERE operation_record_id=?1","UPDATE initial_telephone_operations SET signaling_started=0,effect_id=NULL WHERE operation_record_id=?1","UPDATE initial_telephone_operations SET source_json='{}' WHERE operation_record_id=?1","DELETE FROM initial_telephone_operations WHERE operation_record_id=?1"] {
-  assert!(c.execute(sql,[signal.origin().record_id()]).is_err());
+  // The signed journal holds this call. The SQL table has nothing to forge.
+  assert_eq!(c.execute(sql,[signal.origin().record_id()]).unwrap(),0,"{sql}");
  }
-    let binding:(String,String)=c.query_row("SELECT runtime_connection_id,sip_call_id FROM initial_telephone_operations WHERE operation_record_id=?1",[signal.origin().record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let binding:(String,String)=c.query_row("SELECT runtime_connection_id,sip_call_id FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[signal.origin().record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(
         binding,
         ("actual-core".into(), "actual-wire@fixture".into())
@@ -628,18 +641,17 @@ fn initial_withdrawal_after_the_submission_marker_issues_no_fresh_packet_interva
     let actor = f.store.revalidate(&f.keys[0]).unwrap();
     f.store.revoke(&actor, &f.keys[1]).unwrap();
     assert!(f.store.initial_telephone_signaling_read(&signal).is_err());
-    let writer = f
-        .store
-        .runtime_conversation_authority(|_| Ok(vec![f.request.conversation_id.clone()]))
+    // The attempt outlives its deadline. Recovery settles it on the journal.
+    let c = f.store.connection().unwrap();
+    let expires = rows::by_record(&c, signal.origin().record_id())
+        .unwrap()
+        .record
+        .expires_at
         .unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    c.execute(
-        "UPDATE operations SET worker_runtime='departed-runtime' WHERE record_id=?1",
-        [signal.origin().record_id()],
-    )
-    .unwrap();
-    let row = rows::by_record(&c, signal.origin().record_id()).unwrap();
-    assert!(recover_one(&c, &row, &f.store).unwrap());
+    drop(c);
+    let _clock = crate::test_clock::Clock::at(expires);
+    assert_eq!(f.store.recover_transition_work(8).unwrap(), 1);
+    let c = f.store.connection().unwrap();
     assert_eq!(
         rows::by_record(&c, signal.origin().record_id())
             .unwrap()
@@ -724,7 +736,7 @@ fn observed_answer_survives_withdrawn_authority_without_accepting_or_redialing()
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT count(*) FROM initial_telephone_answers WHERE accepted=0",
+            "SELECT count(*) FROM issued_initial_telephone_answers WHERE accepted=0",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -742,7 +754,7 @@ fn observed_answer_survives_withdrawn_authority_without_accepting_or_redialing()
     );
     assert_eq!(
         c.query_row(
-            "SELECT state FROM external_operation_effects WHERE operation_record_id=?1",
+            "SELECT state FROM issued_private_external_effects WHERE operation_record_id=?1",
             [signal.origin().record_id()],
             |r| r.get::<_, String>(0)
         )
@@ -767,7 +779,7 @@ fn unsupported_answer_codec_keeps_fact_and_rolls_back_own_acceptance() {
     assert!(c
         .execute("UPDATE initial_telephone_answers SET accepted=1", [])
         .is_err());
-    assert!(c.execute("UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=(SELECT parent_record_id FROM initial_telephone_operations)",[]).is_err());
+    assert!(c.execute("UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=(SELECT parent_record_id FROM issued_initial_telephone_operations)",[]).is_err());
     assert_eq!(
         c.query_row(
             "SELECT state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
@@ -778,9 +790,11 @@ fn unsupported_answer_codec_keeps_fact_and_rolls_back_own_acceptance() {
         "invited"
     );
     assert_eq!(
-        c.query_row("SELECT codec FROM initial_telephone_answers", [], |r| {
-            r.get::<_, String>(0)
-        })
+        c.query_row(
+            "SELECT codec FROM issued_initial_telephone_answers",
+            [],
+            |r| { r.get::<_, String>(0) }
+        )
         .unwrap(),
         "opus"
     );
@@ -852,37 +866,42 @@ fn connected_answer_requires_exact_observation_and_cleanup_retries_emit_once() {
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(false))
         .is_err());
     assert_eq!(f.connection_state(signal.origin()), "ready");
+    // ALIGN-028: the restart scan reads the rows these real writers spelled.
+    // The started call is owed a release until its confirmed cleanup.
+    let owed = format!("sip:{}", signal.origin().record_id());
+    assert_eq!(f.store.restart_obligations(), [owed]);
+    // Readiness and retirement are each one signed fact of this call.
+    let facts = || -> u64 {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row("SELECT count(*) FROM durable_journal_facts", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    };
+    let ready = facts();
     f.store
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
         .unwrap();
+    assert!(f.store.restart_obligations().is_empty());
+    let retired = facts();
+    assert_eq!(retired, ready + 1);
     f.store
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
         .unwrap();
+    assert_eq!(facts(), retired, "a cleanup retry recorded another fact");
     assert_eq!(f.connection_state(signal.origin()), "retired");
     assert!(f.store.try_initial_telephone_media_read(media).is_err());
     let c = f.store.connection().unwrap();
     let audience: u64 = c
-        .query_row("SELECT count(*) FROM initial_telephone_answers", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT count(*) FROM issued_initial_telephone_answers",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(audience, 1);
-    let ready: u64 = c
-        .query_row(
-            "SELECT count(*) FROM journal WHERE kind='connection_ready'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    let retired: u64 = c
-        .query_row(
-            "SELECT count(*) FROM journal WHERE kind='connection_retired'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(ready > 0);
-    assert_eq!(ready, retired);
 }
 
 #[test]
@@ -975,16 +994,14 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
             &ReadyFixture(value.clone())
         )
         .is_err());
-    // Inject a second mutation inside the same transaction. The receipt
-    // only authorizes advancing the observed media revision. A physical
-    // generation change must reject and roll back the entire operation.
+    // The signed observation and the media revision are one commit. When the
+    // journal refuses the observation, neither may advance.
     f.store
         .connection()
         .unwrap()
         .execute_batch(
-            "CREATE TRIGGER stray_initial_generation AFTER UPDATE OF readiness_json ON connections
-         WHEN json_extract(NEW.readiness_json,'$.stream_revision')=2
-         BEGIN UPDATE connections SET generation=generation+1 WHERE id=NEW.id; END;",
+            "CREATE TRIGGER initial_receive_outage BEFORE INSERT ON durable_journal_facts
+         BEGIN SELECT RAISE(ABORT,'controlled outage'); END;",
         )
         .unwrap();
     assert!(f
@@ -998,15 +1015,9 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
         .is_err());
     {
         let c = f.store.connection().unwrap();
-        let unchanged: (u64, u64, u64) = c.query_row(
-            "SELECT generation, json_extract(readiness_json,'$.stream_revision'),
-                (SELECT count(*) FROM initial_telephone_receive_projections WHERE operation_record_id=?2)
-             FROM connections WHERE id=?1",
-            params![media.connection_id(), media.record_id()],
-            |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
-        ).unwrap();
-        assert_eq!(unchanged, (1, 1, 0));
-        c.execute_batch("DROP TRIGGER stray_initial_generation")
+        assert_eq!(stream_revision(&c, media.connection_id()), (1, 1));
+        assert!(received(&c, media.record_id(), &f.parts[0]).is_none());
+        c.execute_batch("DROP TRIGGER initial_receive_outage")
             .unwrap();
     }
     f.store
@@ -1022,7 +1033,7 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
         .connection()
         .unwrap()
         .query_row(
-            "SELECT revision FROM operations WHERE record_id=?1",
+            "SELECT revision FROM private_execution_operations WHERE record_id=?1",
             [media.record_id()],
             |r| r.get(0),
         )
@@ -1051,40 +1062,23 @@ fn initial_receive_projection_is_original_source_scoped_and_metadata_retry_is_ex
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT revision FROM operations WHERE record_id=?1",
+            "SELECT revision FROM private_execution_operations WHERE record_id=?1",
             [media.record_id()],
             |r| r.get::<_, u64>(0)
         )
         .unwrap(),
         revision
     );
-    assert_eq!(
-        c.query_row(
-            "SELECT count(*) FROM initial_telephone_receive_projections",
-            [],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        1
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",
-            [media.connection_id()],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        2
-    );
-    assert!(c
-        .execute("DELETE FROM initial_telephone_receive_projections", [])
-        .is_err());
-    assert!(c
-        .execute(
-            "UPDATE initial_telephone_receive_projections SET membership_epoch=membership_epoch+1",
-            []
-        )
-        .is_err());
+    let saved = received(&c, media.record_id(), &f.parts[0]).unwrap();
+    assert_eq!(stream_revision(&c, media.connection_id()), (1, 2));
+    // The signed journal holds the observation. SQL has no row to change.
+    for sql in [
+        "DELETE FROM initial_telephone_receive_projections",
+        "UPDATE initial_telephone_receive_projections SET membership_epoch=membership_epoch+1",
+    ] {
+        assert_eq!(c.execute(sql, []).unwrap(), 0, "{sql}");
+    }
+    assert_eq!(received(&c, media.record_id(), &f.parts[0]).unwrap(), saved);
 }
 
 #[test]
@@ -1155,7 +1149,7 @@ fn initial_confirmed_cleanup_retires_an_already_fenced_session_end_without_anoth
     let c = f.store.connection().unwrap();
     let state: (String, u64) = c
         .query_row(
-            "SELECT state,generation FROM connections WHERE id=?1",
+            "SELECT state,generation FROM current_native_connections WHERE id=?1",
             [media.connection_id()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -1171,9 +1165,9 @@ fn initial_local_absence_preserves_unknown_submission_and_records_separate_clean
         .settle_initial_telephone_cleanup(&signal, &AbsentFixture(true))
         .unwrap();
     let c = f.store.connection().unwrap();
-    let outcome:String=c.query_row("SELECT state FROM external_operation_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
+    let outcome:String=c.query_row("SELECT state FROM issued_private_external_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
     assert_eq!(outcome, "unknown");
-    let cleanup:String=c.query_row("SELECT state FROM external_operation_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NOT NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
+    let cleanup:String=c.query_row("SELECT state FROM issued_private_external_effects WHERE operation_record_id=?1 AND compensates_effect_id IS NOT NULL",[signal.origin().record_id()],|r|r.get(0)).unwrap();
     assert_eq!(cleanup, "confirmed");
     drop(c);
     assert_eq!(f.connection_state(signal.origin()), "retired");
@@ -1335,24 +1329,24 @@ fn initial_ready_activation_rechecks_endpoint_route_generation_runtime_and_membe
                 let c = change_connection(&f, &[1], true);
                 match mode {
                     "endpoint" => {
-                        c.execute("UPDATE endpoints SET verification_state='unverified',revision=revision+1 WHERE id='initial-phone'",[]).unwrap();
+                        c.execute("UPDATE endpoints SET verification_state='unverified',revision=revision+1 WHERE id='initial-phone'",[]).changed();
                     }
                     "generation" => {
                         c.execute(
                             "UPDATE connections SET generation=generation+1 WHERE session_id=?1",
                             [&f.request.session_id],
                         )
-                        .unwrap();
+                        .changed();
                     }
                     "runtime" => {
-                        c.execute("UPDATE connections SET observed_runtime_id='foreign' WHERE session_id=?1",[&f.request.session_id]).unwrap();
+                        c.execute("UPDATE connections SET observed_runtime_id='foreign' WHERE session_id=?1",[&f.request.session_id]).changed();
                     }
                     "membership" => {
                         c.execute(
                             "UPDATE participants SET active=0 WHERE participant_id=?1",
                             [&f.parts[1]],
                         )
-                        .unwrap();
+                        .changed();
                     }
                     _ => unreachable!(),
                 }
@@ -1448,9 +1442,11 @@ fn public_answer_cannot_use_private_connection_acceptance() {
         f.store
             .connection()
             .unwrap()
-            .query_row("SELECT count(*) FROM initial_telephone_answers", [], |r| {
-                r.get::<_, u64>(0)
-            })
+            .query_row(
+                "SELECT count(*) FROM issued_initial_telephone_answers",
+                [],
+                |r| { r.get::<_, u64>(0) }
+            )
             .unwrap(),
         0
     );

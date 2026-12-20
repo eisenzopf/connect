@@ -393,15 +393,7 @@ impl Store {
     }
 }
 
-// One bounded installation scan of the existing provider recovery ledger.
-// Never turn these facts into an authorization or resubmit a provider call.
-pub(super) fn restore_providers(
-    connection: &rusqlite::Connection,
-    capacity: u64,
-) -> Result<BTreeSet<(String, String, String)>> {
-    let mut pending = BTreeSet::new();
-    let mut statement = connection.prepare(
-        "SELECT d.conversation_id,d.session_id,'assistant:' || p.delivery_id
+const RESTART_SCAN: &str = "SELECT d.conversation_id,d.session_id,'assistant:' || p.delivery_id
          FROM native_assistant_providers p LEFT JOIN context_deliveries d ON d.id=p.delivery_id
          WHERE p.creation_started=1 AND p.closed_at IS NULL
            AND (p.provider_ref IS NOT NULL OR p.rejected_at IS NULL)
@@ -441,8 +433,18 @@ pub(super) fn restore_providers(
                 AND issued.state='confirmed' AND allocated.correlation_key=issued.correlation_key
                 AND json_extract(s.observation_json,'$.call_reference.kind')='sip.call-id'
                 AND json_extract(s.observation_json,'$.call_reference.value')=issued.correlation_key)
-         LIMIT ?1",
-    ).map_err(|_| Error::storage())?;
+         LIMIT ?1";
+
+// One bounded installation scan of the existing provider recovery ledger.
+// Never turn these facts into an authorization or resubmit a provider call.
+pub(super) fn restore_providers(
+    connection: &rusqlite::Connection,
+    capacity: u64,
+) -> Result<BTreeSet<(String, String, String)>> {
+    let mut pending = BTreeSet::new();
+    let mut statement = connection
+        .prepare(RESTART_SCAN)
+        .map_err(|_| Error::storage())?;
     let rows = statement
         .query_map([capacity.saturating_add(1)], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -633,5 +635,43 @@ mod recovery_tests {
             c.execute_batch(start).unwrap();
             assert_eq!(keys(&c), vec![key.to_owned()], "{mutant}: started");
         }
+    }
+
+    /// ALIGN-028 vocabulary: the migrated schema refuses a replacement start
+    /// or media allocation whose effect names any other provider, so the
+    /// scan and every writer spell both the way these installed guards do.
+    #[test]
+    fn the_restart_scan_spells_replacement_providers_as_the_schema_enforces() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::Store::initialize(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap();
+        let scanned = |column: &str| {
+            let scan = RESTART_SCAN.to_owned();
+            let (_, rest) = scan.split_once(&format!("{column}='")).unwrap();
+            format!("'{}'", rest.split_once('\'').unwrap().0)
+        };
+        let guards = |table: &str, marker: &str| -> Vec<String> {
+            store
+                .connection()
+                .unwrap()
+                .prepare(
+                    "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name=?1
+                     AND instr(sql,?2)>0",
+                )
+                .unwrap()
+                .query_map([table, marker], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        let birth = guards("operation_effects", "'effect-birth'");
+        assert_eq!(birth.len(), 1, "one guard admits a new start effect");
+        assert!(birth[0].contains(&scanned("issued.provider")));
+        let binding = guards(
+            "telephone_replacement_resources",
+            "resource binding mismatch",
+        );
+        assert_eq!(binding.len(), 1, "one guard binds the media allocation");
+        assert!(binding[0].contains(&format!("e.provider={}", scanned("allocated.provider"))));
     }
 }

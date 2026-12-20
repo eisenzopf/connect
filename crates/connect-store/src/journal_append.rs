@@ -66,11 +66,24 @@ impl<'a> JournalRow<'a> {
     }
 }
 
+/// The recipient and the room, or NULL for one that does not exist: both
+/// columns are NOT NULL, so the statement refuses the whole audience. A room
+/// or identity opened by the running owner has no row, so no foreign key can
+/// state this. The functions answer from the owner's directory, and NULL
+/// without one, where the rows decide. Neither is ever deleted.
+macro_rules! parents {
+    () => {
+        "CASE WHEN COALESCE(connect_journal_identity_v1(recipient,NULL),EXISTS(SELECT 1 FROM identities WHERE id=recipient)) THEN recipient END,
+  CASE WHEN COALESCE(connect_room_column_v1(conversation_id,1),(SELECT conversation_k FROM conversations WHERE id=conversation_id)) IS NOT NULL THEN conversation_id END"
+    };
+}
+use parents;
+
 /// `n` is the writer's row, `d` adds the derived values. The final SELECT
 /// keeps a supplied provenance only when the derived revision and body equal
 /// the supplied ones: the former triggers refused such a row as an attempt to
 /// change immutable fact metadata, and a NULL revision is refused here too.
-pub(crate) const APPEND_SQL: &str = "INSERT INTO journal(id,recipient,conversation_id,kind,message_id,session_json,artifact_json,call_json,operation_record_id,recipient_participant_id,recipient_epoch,observed_at,resource_revision,source_json,data_json)
+pub(crate) const APPEND_SQL: &str = concat!("INSERT INTO journal(id,recipient,conversation_id,kind,message_id,session_json,artifact_json,call_json,operation_record_id,recipient_participant_id,recipient_epoch,observed_at,resource_revision,source_json,data_json)
  WITH n AS MATERIALIZED (SELECT key AS position,value->>'id' AS id,value->>'recipient' AS recipient,value->>'conversation_id' AS conversation_id,value->>'kind' AS kind,
   value->>'message_id' AS message_id,value->>'session_json' AS session_json,value->>'artifact_json' AS artifact_json,value->>'call_json' AS call_json,
   value->>'data_json' AS data_json,value->>'source_json' AS source_json,value->>'operation_record_id' AS operation_record_id,
@@ -106,12 +119,12 @@ pub(crate) const APPEND_SQL: &str = "INSERT INTO journal(id,recipient,conversati
   WHEN COALESCE((SELECT operation_id FROM operations WHERE record_id=n.operation_record_id AND owner_id=n.recipient),(SELECT operation_id FROM journal_context WHERE singleton=1 AND actor=n.recipient)) IS NOT NULL
   THEN json_set(COALESCE(n.data_json,'{}'),'$.operation_id',COALESCE((SELECT operation_id FROM operations WHERE record_id=n.operation_record_id AND owner_id=n.recipient),(SELECT operation_id FROM journal_context WHERE singleton=1 AND actor=n.recipient))) ELSE n.data_json END AS derived_data
   FROM n)
- SELECT id,recipient,conversation_id,kind,message_id,session_json,artifact_json,call_json,operation_record_id,
+ SELECT id,",parents!(),",kind,message_id,session_json,artifact_json,call_json,operation_record_id,
   COALESCE(recipient_participant_id,member),COALESCE(recipient_epoch,member_epoch),
   CASE WHEN observed_at=0 THEN CAST(strftime('%s','now') AS INTEGER) ELSE observed_at END,
   CASE WHEN source_json IS NULL OR (derived_revision IS resource_revision AND derived_data IS data_json) THEN derived_revision END,
   COALESCE(source_json,derived_source),derived_data
- FROM d ORDER BY position";
+ FROM d ORDER BY position");
 
 /// Append one journal row in one statement.
 pub(crate) fn append(c: &Connection, row: JournalRow<'_>) -> Result<()> {
