@@ -3,7 +3,7 @@ import { FROZEN_READ_KINDS } from "./browser_canonical_schema.js";
 import { validateBrowserCanonical } from "./browser_canonical_validation.js";
 import { canonicalTimestamp } from "./uctp_datetime.js";
 import { BrowserTasks } from "./browser_tasks.js";
-import { WebTransportControl, WebSocketControl, } from "./browser_control_transport.js";
+import { WebTransportControl, WebSocketControl, UnsentEnvelope, } from "./browser_control_transport.js";
 import { OperationWatches } from "./operation_watch.js";
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, canonicalWireJson, jsonObject, parseCanonicalJson } from "./uctp_json.js";
@@ -129,6 +129,7 @@ export class BrowserClientOpenError extends ConnectError {
         });
     }
 }
+const maximumHeldBytes = 4 * 1_048_576;
 // Signed control and physical media share a transport lifetime. Only a
 // committed A/V owner can keep that lifetime through a local read deadline.
 const mediaOwners = new WeakMap();
@@ -458,25 +459,42 @@ export class BrowserClient {
     }
     async pump() {
         const codec = new EnvelopeReader();
+        // An ending connection discards what its stream still holds. Take each
+        // chunk as it arrives, so that a signed notice behind a frame still
+        // being verified is not lost with it. Handling stays in wire order.
+        let held = 0;
         for (;;) {
             // A lost stream rejects with the platform's own error type.
-            const { value, done } = await this.reader.read().catch((error) => {
+            const { value, done } = await this.reader.read().catch(async (error) => {
+                await this.handling;
                 throw error instanceof ConnectError
                     ? error
                     : new ConnectError("transport", "Canonical control stream failed");
             });
             if (done) {
-                codec.end();
+                await this.handling;
+                // A frame cut off here said nothing.
                 throw new ConnectError("transport", "Canonical control EOF");
             }
-            const handled = this.receive(codec.push(value));
-            this.handling = handled.catch(() => { });
-            await handled;
+            held += value.byteLength;
+            this.handling = this.handling
+                .then(() => this.failure ? undefined : this.receive(codec.push(value)))
+                .catch((error) => this.close(error))
+                .finally(() => { held -= value.byteLength; });
+            if (held > maximumHeldBytes)
+                await this.handling;
         }
     }
     async receive(frames) {
         for (const frame of frames) {
-            await verifyEnvelope(frame, this.options.server);
+            await verifyEnvelope(frame, this.options.server).catch((error) => {
+                // While opening, this refuses the peer's identity. Later it
+                // is no evidence that the server withdrew our authority:
+                // nobody is known to have said it.
+                throw this.auth
+                    ? new ConnectError("transport", "Unverifiable server envelope")
+                    : error;
+            });
             this.check();
             if (retiresAuthority(frame)) {
                 this.close(new BrowserAuthorityRetired(false));
@@ -741,13 +759,15 @@ export class BrowserClient {
             this.check();
             if (shouldSubmit && !shouldSubmit())
                 return;
+            // An ended stream takes no byte of this frame.
+            const open = this.writer.desiredSize !== null;
             try {
                 await this.writer.write(encodeEnvelope(signedFrame));
             }
             catch (error) {
                 // A received chunk may still hold the signed cause.
                 await this.handling;
-                throw this.retired(true) ??
+                throw this.retired(open && !(error instanceof UnsentEnvelope)) ??
                     (error instanceof ConnectError
                         ? error
                         : new ConnectError("transport", "Canonical control write failed"));

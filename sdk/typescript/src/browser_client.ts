@@ -6,6 +6,7 @@ import { BrowserTasks } from "./browser_tasks.js";
 import {
     WebTransportControl,
     WebSocketControl,
+    UnsentEnvelope,
     type BrowserControlTransport,
 } from "./browser_control_transport.js";
 import { OperationWatches, type OperationWatch } from "./operation_watch.js";
@@ -161,6 +162,7 @@ export class BrowserClientOpenError extends ConnectError {
     }
 }
 
+const maximumHeldBytes = 4 * 1_048_576;
 interface Pending {
     frames: Envelope[];
     bytes: number;
@@ -579,25 +581,41 @@ export class BrowserClient {
     }
     private async pump(): Promise<void> {
         const codec = new EnvelopeReader();
+        // An ending connection discards what its stream still holds. Take each
+        // chunk as it arrives, so that a signed notice behind a frame still
+        // being verified is not lost with it. Handling stays in wire order.
+        let held = 0;
         for (;;) {
             // A lost stream rejects with the platform's own error type.
-            const { value, done } = await this.reader!.read().catch((error: unknown) => {
+            const { value, done } = await this.reader!.read().catch(async (error: unknown) => {
+                await this.handling;
                 throw error instanceof ConnectError
                     ? error
                     : new ConnectError("transport", "Canonical control stream failed");
             });
             if (done) {
-                codec.end();
+                await this.handling;
+                // A frame cut off here said nothing.
                 throw new ConnectError("transport", "Canonical control EOF");
             }
-            const handled = this.receive(codec.push(value));
-            this.handling = handled.catch(() => {});
-            await handled;
+            held += value.byteLength;
+            this.handling = this.handling
+                .then(() => this.failure ? undefined : this.receive(codec.push(value)))
+                .catch((error: unknown) => this.close(error))
+                .finally(() => { held -= value.byteLength; });
+            if (held > maximumHeldBytes) await this.handling;
         }
     }
     private async receive(frames: Iterable<Envelope>): Promise<void> {
             for (const frame of frames) {
-                await verifyEnvelope(frame, this.options.server);
+                await verifyEnvelope(frame, this.options.server).catch((error: unknown) => {
+                    // While opening, this refuses the peer's identity. Later it
+                    // is no evidence that the server withdrew our authority:
+                    // nobody is known to have said it.
+                    throw this.auth
+                        ? new ConnectError("transport", "Unverifiable server envelope")
+                        : error;
+                });
                 this.check();
                 if (retiresAuthority(frame)) {
                     this.close(new BrowserAuthorityRetired(false));
@@ -933,12 +951,14 @@ export class BrowserClient {
                     : frame;
                 this.check();
                 if (shouldSubmit && !shouldSubmit()) return;
+                // An ended stream takes no byte of this frame.
+                const open = this.writer!.desiredSize !== null;
                 try {
                     await this.writer!.write(encodeEnvelope(signedFrame));
                 } catch (error) {
                     // A received chunk may still hold the signed cause.
                     await this.handling;
-                    throw this.retired(true) ??
+                    throw this.retired(open && !(error instanceof UnsentEnvelope)) ??
                         (error instanceof ConnectError
                             ? error
                             : new ConnectError("transport", "Canonical control write failed"));
