@@ -594,11 +594,14 @@ impl State {
         let p = &d.progress;
         if let Change::Admit(a) = &d.change {
             let issuer = private.original_issuer(c, entry.seq, &p.issuer)?;
+            // The owner restores its conversations after this ledger, so one
+            // it issued has no row yet. The seal already binds the key its
+            // admission read. A row that is here must still agree.
             let matches: bool = c
                 .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM conversations v
-                WHERE v.id=?1 AND v.tenant_id=?2 AND v.conversation_k=?3
-                AND NOT EXISTS(SELECT 1 FROM operations WHERE record_id=?4))",
+                    "SELECT NOT EXISTS(SELECT 1 FROM conversations v
+                WHERE v.id=?1 AND (v.tenant_id!=?2 OR v.conversation_k!=?3))
+                AND NOT EXISTS(SELECT 1 FROM operations WHERE record_id=?4)",
                     params![p.conversation, a.tenant, d.room, p.record],
                     |r| r.get(0),
                 )

@@ -489,9 +489,19 @@ fn native_consultation_restart_distinguishes_unstarted_from_possible_native_appl
         };
         let path = f.store.path().to_path_buf();
         let key = f.keys[0].clone();
-        let Fixture { _dir, store, .. } = f;
+        let Fixture {
+            _dir,
+            store,
+            offers,
+            _session_host,
+            ..
+        } = f;
+        drop(offers);
         drop(store);
+        // The test Session host's reader also holds this installation.
+        let saved = _session_host.unwrap().stop_for_restart();
         let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+        let _host = successor.restored_session_host_for_test(saved, &key);
         let state = successor
             .execute_operation_action(
                 &key,
