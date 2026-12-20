@@ -6,29 +6,58 @@ use rcgen::PublicKeyData;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use sha2::{Digest, Sha256};
 
-/// A definite refusal: what a replay on a new connection must receive.
-fn refused(value: &Value, call: &str) {
-    assert_eq!(value["kind"], "authentication", "{call}: {value}");
-    // Definite, never uncertain: refused after submission, or refused while
-    // the new connection opens (not-submitted / read-only).
-    assert!(
-        ["refused", "not-submitted", "read-only"]
-            .contains(&value["certainty"].as_str().unwrap_or_default()),
-        "{call}: {value}"
-    );
+/// No outcome may accept a replay or disclose the original.
+fn safe(value: &Value, call: &str) {
+    assert!(value["kind"].is_string(), "{call}: {value}");
+    assert_ne!(value["accepted"], true, "{call}: {value}");
     assert_ne!(value["observation"], true, "{call} disclosed the original");
 }
 
-/// On the connection open at revocation the server may end the connection
-/// first. That outcome must still never accept or disclose.
-fn withheld(value: &Value, call: &str) {
-    assert_ne!(value["accepted"], true, "{call}: {value}");
-    assert_ne!(value["observation"], true, "{call} disclosed the original");
+/// Definite, never uncertain: refused after submission, or refused while a
+/// new connection opens (not-submitted / read-only).
+fn definite(value: &Value) -> bool {
+    value["kind"] == "authentication"
+        && ["refused", "not-submitted", "read-only"]
+            .contains(&value["certainty"].as_str().unwrap_or_default())
+}
+
+async fn bearer(h: &Hosted, credential: &str) -> connect_client::canonical::CanonicalHttpClient {
+    let mut config = canonical_http_config(&h.f);
+    config.credential = credential.into();
+    connect_client::canonical::CanonicalHttpClient::open(config)
+        .await
+        .unwrap()
+}
+
+async fn operation(
+    client: &mut connect_client::canonical::CanonicalHttpClient,
+    cid: &str,
+    operation: &str,
+) -> Value {
+    let reply = client
+        .operation_get(
+            operation,
+            connect_client::canonical::CommandScope {
+                conversation_id: Some(cid.into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let value = serde_json::to_value(reply).unwrap();
     assert!(
-        ["authentication", "transport-uncertain"]
-            .contains(&value["kind"].as_str().unwrap_or_default()),
-        "{call}: {value}"
+        value["record_id"].is_string(),
+        "{operation} has a committed record"
     );
+    value
+}
+
+async fn record(
+    client: &mut connect_client::canonical::CanonicalHttpClient,
+    cid: &str,
+    name: &str,
+) -> Value {
+    operation(client, cid, name).await["record_id"].clone()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -70,61 +99,70 @@ async fn installed_chrome_revision_6_methods_and_solo_admission_with_revoked_rep
     assert_eq!(solo["record_id"], solo["replay_record_id"]);
     assert_ne!(solo["reopen"]["accepted"], true, "{solo}");
     let cid = solo["cid"].as_str().unwrap();
-    {
-        let database = rusqlite::Connection::open_with_flags(
-            &h.f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
+    // Current authority reads the same committed records and epochs over HTTP.
+    let mut owner = bearer(&h, &h.f.client.credential).await;
+    let mut peer = bearer(&h, &h.f.peer.credential).await;
+    assert_eq!(
+        solo["record_id"],
+        record(&mut owner, cid, "browser-solo").await
+    );
+    assert_eq!(
+        r["allowed"]["read_record"],
+        record(&mut peer, cid, "browser-read").await
+    );
+    assert_eq!(
+        r["allowed"]["close_record"],
+        record(&mut owner, cid, "browser-close").await
+    );
+    let server = owner
+        .conversation_snapshot(cid, serde_json::from_value(json!({"limit":100})).unwrap())
+        .await
         .unwrap();
-        let record = |operation: &str| -> String {
-            database
-                .query_row(
-                    "SELECT record_id FROM operations WHERE operation_id=?1 AND conversation_id=?2",
-                    rusqlite::params![operation, cid],
-                    |row| row.get(0),
-                )
-                .unwrap()
-        };
-        // The SDK and the server name the same committed admission and
-        // decision records.
-        assert_eq!(solo["record_id"], record("browser-solo").as_str());
-        assert_eq!(r["allowed"]["read_record"], record("browser-read").as_str());
-        assert_eq!(
-            r["allowed"]["close_record"],
-            record("browser-close").as_str()
-        );
-        let epoch = |participant: &str| -> u64 {
-            database
-                .query_row(
-                    "SELECT membership_epoch FROM participants WHERE participant_id=?1",
-                    [participant],
-                    |row| row.get(0),
-                )
-                .unwrap()
-        };
-        assert_eq!(
-            solo["issuer_epoch"],
-            epoch(solo["issuer_participant"].as_str().unwrap())
-        );
-        assert_eq!(
-            r["allowed"]["read_epoch"],
-            epoch(solo["target"].as_str().unwrap())
-        );
-        let count = |sql: &str| -> u64 {
-            database
-                .query_row(sql, rusqlite::params![cid], |row| row.get(0))
-                .unwrap()
-        };
-        // Each revoked replay created nothing.
-        assert_eq!(
-            count("SELECT COUNT(*) FROM operations WHERE conversation_id=?1 AND operation_id IN ('browser-read','browser-close')"),
-            2
-        );
+    assert!(!server.has_more);
+    let epoch = |participant: &Value| {
+        server
+            .items
+            .iter()
+            .find(|e| e["kind"] == "participant" && &e["data"]["participant_id"] == participant)
+            .expect("server participant")["data"]["membership_epoch"]
+            .clone()
+    };
+    assert_eq!(solo["issuer_epoch"], epoch(&solo["issuer_participant"]));
+    assert_eq!(r["allowed"]["read_epoch"], epoch(&solo["target"]));
+    let admitted = server
+        .items
+        .iter()
+        .filter(|e| e["kind"] == "session_participant" && e["data"]["session_id"] == "browser-solo")
+        .collect::<Vec<_>>();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(
+        admitted[0]["data"]["participant_id"],
+        solo["issuer_participant"]
+    );
+    assert_eq!(
+        admitted[0]["data"]["membership_epoch"],
+        solo["issuer_epoch"]
+    );
+    // The revoked replays changed neither the operations nor the conversation.
+    let conversation = server
+        .items
+        .iter()
+        .find(|e| e["kind"] == "conversation")
+        .expect("server conversation");
+    assert!(r["conversation_revision"].is_u64());
+    assert_eq!(conversation["data"]["revision"], r["conversation_revision"]);
+    for (client, name, revision) in [
+        (&mut peer, "browser-read", &r["allowed"]["read_revision"]),
+        (&mut owner, "browser-close", &r["allowed"]["close_revision"]),
+    ] {
+        assert!(revision.is_u64(), "{name}");
+        assert_eq!(&operation(client, cid, name).await["revision"], revision);
     }
     assert_eq!(r["allowed"]["history"], json!(["browser-message"]));
     assert_eq!(r["allowed"]["read_message"], "browser-message");
     assert_eq!(r["allowed"]["read_participant"], solo["target"]);
     assert_eq!(r["allowed"]["closed_id"], cid);
+    let mut indefinite = Vec::new();
     for call in [
         "history",
         "read_replay",
@@ -132,15 +170,25 @@ async fn installed_chrome_revision_6_methods_and_solo_admission_with_revoked_rep
         "read_restore",
         "close_restore",
     ] {
-        withheld(&r["revoked"][call], &format!("browser open {call}"));
+        let value = &r["revoked"][call];
+        safe(value, &format!("browser open {call}"));
+        if !definite(value) {
+            indefinite.push(format!("{call}: {value}"));
+        }
     }
     let fresh = r["fresh"].as_object().unwrap();
     assert!(!fresh.is_empty());
     for (call, value) in fresh {
-        refused(value, &format!("browser fresh {call}"));
+        safe(value, &format!("browser fresh {call}"));
+        assert!(definite(value), "browser fresh {call}: {value}");
     }
     drop(chrome);
     page.stop.cancel();
     page.task.await.unwrap();
     h.f.server.shutdown().await.unwrap();
+    // Last, so that a failure here still leaves evidence for every target.
+    assert!(
+        indefinite.is_empty(),
+        "the connection open at revocation gave no definite refusal: {indefinite:#?}"
+    );
 }

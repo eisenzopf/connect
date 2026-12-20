@@ -209,7 +209,7 @@ pub(super) async fn page_with_handoff(
                                 "/revision6-approve"=>{
                                     let mut request:EnrollmentRequest=serde_json::from_slice(&body).unwrap();request.normalize().unwrap();
                                     assert!([&backend.identity,&backend.peer_identity].contains(&&request.identity_id));assert_eq!(request.transport,EnrollmentTransport::Webtransport);assert_eq!(request.capabilities,vec!["control","data"]);
-                                    assert_eq!(request.operations,vec!["close","conversation.get","create","history","message_receipt","operation.get","send","session.invite"]);
+                                    assert_eq!(request.operations,vec!["close","conversation.get","create","history","message_receipt","operation.get","send","session.invite","session_get"]);
                                     let mut recipients=vec![backend.identity.clone(),backend.peer_identity.clone()];recipients.sort();assert_eq!(request.recipients,recipients);
                                     Some((format!("{}/v2/enrollments",backend.admin_origin),body))
                                 },
