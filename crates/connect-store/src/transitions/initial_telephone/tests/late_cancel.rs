@@ -219,3 +219,118 @@ fn a_session_command_is_not_the_stores_to_cancel() {
     );
     assert_eq!(written(&f.store), before);
 }
+
+/// Authority ends while the decision is already written but not committed. A
+/// revocation cannot do that: it needs a writer this command excludes. Expiry
+/// can, so it is read again immediately before the commit.
+#[test]
+fn a_late_cancel_whose_authority_ends_before_its_commit_writes_nothing() {
+    use std::sync::{Arc, Mutex};
+    for target in ["room", "issue-initial-phone"] {
+        let f = Fixture::new();
+        let start = crate::now();
+        let clock = crate::test_clock::Clock::at(start);
+        let key = f
+            .store
+            .issue(&f.ids[0], Scope::operator(), start + 60)
+            .unwrap()
+            .id;
+        let before = written(&f.store);
+        let other = Store::open(&f.store.path, Limits::default()).unwrap();
+        let caller =
+            crate::AuthorityScope::identity(&f.ids[0], crate::AuthorityMode::Write).unwrap();
+        let seen = Arc::new(Mutex::new(vec![]));
+        let inside = seen.clone();
+        {
+            let c = f.store.connection().unwrap();
+            c.create_scalar_function(
+                "authority_ends_v1",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| {
+                    let excluded = other
+                        .try_acquire_authority(std::slice::from_ref(&caller))
+                        .is_err();
+                    inside.lock().unwrap().push(excluded);
+                    // The outer clock restores its own second when it drops.
+                    std::mem::forget(crate::test_clock::Clock::at(start + 60));
+                    Ok(0)
+                },
+            )
+            .unwrap();
+            c.execute_batch(
+                "CREATE TEMP TRIGGER authority_ends AFTER INSERT ON main.durable_journal_facts
+                 WHEN NEW.subject_kind=40 BEGIN SELECT authority_ends_v1(); END;",
+            )
+            .unwrap();
+        }
+        let refused = cancel(&f.store, &key, "late-cancel", target).unwrap_err();
+        assert_eq!(refused.code, "forbidden", "{target}");
+        assert_eq!(*seen.lock().unwrap(), [true], "{target}");
+        assert_eq!(written(&f.store), before, "{target}");
+        f.store
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER authority_ends;")
+            .unwrap();
+        clock.set(start);
+        // The refusal kept neither the ID nor an uncommitted decision.
+        let read = OperationAction::Get {
+            operation_id: "late-cancel".into(),
+        };
+        assert!(f.store.execute_operation_action(&key, read).is_err());
+        let answer = cancel(&f.store, &key, "late-cancel", target).unwrap();
+        assert_eq!(answer.state, OperationState::Completed);
+        assert_eq!(written(&f.store), (before.0 + 1, 0, 0), "{target}");
+    }
+}
+
+/// Reconcile names evidence, and evidence belongs to an SQL operation. A
+/// finished command of this owner has none and can be given none.
+#[test]
+fn a_finished_owner_command_has_no_evidence_to_reconcile() {
+    use connect_protocol::transitions::ReconcileOutcome;
+    let f = Fixture::new();
+    let before = written(&f.store);
+    for target in ["room", "issue-initial-phone"] {
+        assert!(f
+            .store
+            .record_transition_evidence(
+                &f.keys[0],
+                target,
+                "late-evidence",
+                crate::EvidenceSource::ProviderStatus,
+                ReconcileOutcome::Failed,
+                None,
+            )
+            .is_err());
+        for (outcome, code) in [
+            (ReconcileOutcome::Completed, "forbidden"),
+            (ReconcileOutcome::Failed, "conflict"),
+        ] {
+            let refused = f
+                .store
+                .execute_operation_action(
+                    &f.keys[0],
+                    OperationAction::Reconcile {
+                        operation_id: "late-reconcile".into(),
+                        target_operation_id: target.into(),
+                        outcome,
+                        evidence_id: "late-evidence".into(),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(refused.code, code, "{target} {outcome:?}");
+        }
+    }
+    assert_eq!(written(&f.store), before);
+    let evidence: u64 = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM main.operation_evidence", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(evidence, 0);
+}
