@@ -34,9 +34,38 @@ pub struct NativeRecoveryWait(Option<Release>);
 
 enum Release {
     Local(EventListener),
+    Signal(Armed),
     Journal(connect_durable::worker::WriterActivity),
     /// The guarded state already changed during the refused attempt.
     Changed,
+}
+
+/// One armed lock signal. A refused attempt still drops its own partial
+/// custody (a packet observation, an authority guard) after this was armed,
+/// and those drops notify the same signal. They are counted as its own, so
+/// the attempt can never wake itself and spin.
+struct Armed {
+    signal: Arc<crate::wake::Signal>,
+    listener: EventListener,
+    seen: u64,
+    own: u64,
+}
+
+impl Armed {
+    fn new(signal: &Arc<crate::wake::Signal>) -> Self {
+        // Listen first: a release before `seen` is read precedes the recheck.
+        let listener = signal.listen();
+        Self {
+            seen: signal.seen(),
+            signal: signal.clone(),
+            listener,
+            own: 0,
+        }
+    }
+
+    fn released(&self) -> bool {
+        self.signal.seen().wrapping_sub(self.seen) > self.own
+    }
 }
 
 thread_local! {
@@ -60,6 +89,20 @@ fn record(release: Option<Release>) {
     });
 }
 
+/// Called by `Signal::notify`: a release this thread issues while its own
+/// recording attempt still runs is that attempt's own.
+pub(crate) fn note_own(signal: &crate::wake::Signal) {
+    let _ = RECORDING.try_with(|slot| {
+        if let Ok(mut slot) = slot.try_borrow_mut() {
+            if let Some(Some(Release::Signal(armed))) = slot.as_mut() {
+                if std::ptr::eq(Arc::as_ptr(&armed.signal), signal) {
+                    armed.own += 1;
+                }
+            }
+        }
+    });
+}
+
 fn recording() -> bool {
     RECORDING.with(|slot| slot.borrow().is_some())
 }
@@ -69,30 +112,29 @@ fn recording() -> bool {
 /// Outside a recording attempt this returns `first` unchanged.
 pub(crate) fn recheck<T>(
     first: Result<T>,
-    listen: impl FnOnce() -> EventListener,
+    signal: &Arc<crate::wake::Signal>,
     acquire: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
     if !is_busy(&first) || !recording() {
         return first;
     }
-    let released = listen();
+    record(Some(Release::Signal(Armed::new(signal))));
     let result = acquire();
-    record(is_busy(&result).then_some(Release::Local(released)));
+    if !is_busy(&result) {
+        record(None);
+    }
     result
 }
 
 /// A blocking wait on `signal` ended busy at its deadline. Keep its release
 /// armed; a release after `seen` already happened, so retry at once.
-pub(crate) fn expired(signal: &crate::wake::Signal, seen: u64) {
+pub(crate) fn expired(signal: &Arc<crate::wake::Signal>, seen: u64) {
     if !recording() {
         return;
     }
-    let released = signal.listen();
-    record(Some(if signal.seen() != seen {
-        Release::Changed
-    } else {
-        Release::Local(released)
-    }));
+    let mut armed = Armed::new(signal);
+    armed.seen = seen;
+    record(Some(Release::Signal(armed)));
 }
 
 /// The state read by a recording attempt changed under it. The change has
@@ -247,6 +289,13 @@ impl NativeRecoveryWait {
         };
         match listener {
             Release::Local(event) => event.await,
+            Release::Signal(armed) => {
+                while !armed.released() {
+                    (&mut armed.listener).await;
+                    // Arm again before the count is compared.
+                    armed.listener = armed.signal.listen();
+                }
+            }
             Release::Journal(activity) => activity.released().await,
             Release::Changed => {}
         }
@@ -454,6 +503,98 @@ mod tests {
         drop(held);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_recording_begin_keeps_only_an_overlapping_journal_turn() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+        let writer = Arc::new(
+            connect_durable::Durable::open(
+                store.path(),
+                connect_durable::Config {
+                    installation_id: [3; 16],
+                    id_secret: [7; 32],
+                    transition_journal: Some(crate::runtime_transition_journal()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        store.bind_session_writer(&writer).unwrap();
+        let begin = |wake: &mut NativeRecoveryWait| {
+            wake.recording(|| {
+                let mut c = store.try_connection()?;
+                let tx = store.recording_immediate_transaction(&mut c)?;
+                tx.rollback()
+                    .map_err(|_| connect_protocol::Error::storage())
+            })
+        };
+        let mut wake = NativeRecoveryWait::default();
+        let (entered, running) = tokio::sync::oneshot::channel();
+        let (release, hold) = std::sync::mpsc::channel();
+        let job = writer
+            .try_write(move |_| {
+                entered.send(()).unwrap();
+                hold.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        running.await.unwrap();
+        assert_eq!(begin(&mut wake).unwrap_err().code, "authority-busy");
+        assert!(wake.blocked());
+        // The attempt's own SQL release cannot end the journal turn's wait.
+        assert!(poll_pending(&mut wake));
+        release.send(()).unwrap();
+        assert!(job.wait().await.is_ok());
+        tokio::time::timeout(Duration::from_secs(5), wake.released())
+            .await
+            .unwrap();
+        begin(&mut wake).unwrap();
+        assert!(!wake.blocked());
+        // Another writer gives no release event: still storage-unavailable.
+        let other = rusqlite::Connection::open(store.path()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(begin(&mut wake).unwrap_err().code, "storage-unavailable");
+        assert!(!wake.blocked());
+        other.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_attempts_own_later_release_never_wakes_it() {
+        let signal = crate::wake::Signal::new();
+        let busy = || Err::<(), _>(connect_protocol::Error::new("authority-busy", "held"));
+        let mut wake = NativeRecoveryWait::default();
+        for other in [false, true] {
+            let refused = wake.recording(|| {
+                let result = recheck(busy(), &signal, busy);
+                if other {
+                    std::thread::scope(|scope| scope.spawn(|| signal.notify()).join()).unwrap();
+                }
+                // Partial custody of the refused attempt is dropped last.
+                signal.notify();
+                signal.notify();
+                result
+            });
+            assert!(refused.is_err() && wake.blocked());
+            assert_eq!(poll_pending(&mut wake), !other);
+        }
+        // The wakeup its own releases consumed does not lose a later one.
+        assert!(wake
+            .recording(|| {
+                let result = recheck(busy(), &signal, busy);
+                signal.notify();
+                result
+            })
+            .is_err());
+        assert!(poll_pending(&mut wake));
+        signal.notify();
+        tokio::time::timeout(std::time::Duration::from_secs(5), wake.released())
+            .await
+            .unwrap();
+        assert!(!wake.blocked());
+    }
+
     #[test]
     fn a_release_between_the_refusal_and_the_recheck_is_kept() {
         let signal = crate::wake::Signal::new();
@@ -461,10 +602,10 @@ mod tests {
         let refused: Result<()> = wake.recording(|| {
             recheck(
                 Err(connect_protocol::Error::new("authority-busy", "held")),
-                || signal.listen(),
+                &signal,
                 || {
                     // The holder releases after arming, before the park.
-                    signal.notify();
+                    std::thread::scope(|scope| scope.spawn(|| signal.notify()).join()).unwrap();
                     Err(connect_protocol::Error::new("authority-busy", "held again"))
                 },
             )

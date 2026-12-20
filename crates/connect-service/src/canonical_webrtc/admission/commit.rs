@@ -1,6 +1,8 @@
 //! The activated RTC observation and current proof must bind one writer.
 //! Keep original Session reservations and private handoffs disjoint.
 use super::*;
+use crate::canonical_webrtc::recovery;
+use connect_store::NativeRecoveryWait;
 
 impl Ready {
     pub(super) async fn commit(
@@ -20,50 +22,39 @@ impl Ready {
                     .ready(&self.runtime, &self.expected, &codecs)
                     .await?;
             }
-            (OfferAttempt::Private(lease), None) => loop {
-                invocation.check(&self.runtime.media).map_err(denied)?;
+            (OfferAttempt::Private(lease), None) => {
                 // Retry only the same sealed observation and original effect; no
                 // media preparation, participant mutation or SDP is repeated here.
-                let mut wake = connect_store::NativeRecoveryWait::default();
-                match self
-                    .runtime
-                    .media
-                    .store
-                    .complete_native_offer_with_peer_recovering(
-                        credential,
-                        lease,
-                        invocation.proof.as_deref().ok_or_else(Error::forbidden)?,
-                        self,
-                        &mut wake,
-                    ) {
-                    Ok(_) => break,
-                    // The refusal left the exact contended release armed. Only
-                    // that release, cancellation or the original deadline ends it.
-                    Err(e) if e.code == "authority-busy" && wake.blocked() => {
-                        if !crate::canonical_webrtc::recovery::park(
-                            &mut wake,
-                            &[&invocation.cancel],
-                            Some(invocation.deadline),
+                recovery::retry(
+                    &[&invocation.cancel],
+                    invocation.deadline,
+                    Error::forbidden(),
+                    // SQLite refused BEGIN without a local release source.
+                    |error| error.code == "storage-unavailable",
+                    || {
+                        let attempt = || {
+                            invocation.check(&self.runtime.media).map_err(denied)?;
+                            let proof = invocation.proof.as_deref().ok_or_else(Error::forbidden)?;
+                            let mut wake = NativeRecoveryWait::default();
+                            let result = self
+                                .runtime
+                                .media
+                                .store
+                                .complete_native_offer_with_peer_recovering(
+                                    credential, lease, proof, self, &mut wake,
+                                );
+                            Ok((result, wake))
+                        };
+                        std::future::ready(
+                            attempt().unwrap_or_else(|e| (Err(e), NativeRecoveryWait::default())),
                         )
-                        .await
-                        {
-                            return Err(e);
-                        }
-                    }
-                    // SQLite refused BEGIN without a local release source; this
-                    // keeps its previous bounded retry (no wake source exists).
-                    Err(e)
-                        if e.code == "storage-unavailable"
-                            && Instant::now() < invocation.deadline =>
-                    {
-                        tokio::time::sleep(Duration::from_millis(5)).await
-                    }
-                    Err(e) => {
-                        tracing::debug!(code=%e.code, "RTC initial receipt persistence refused");
-                        return Err(e);
-                    }
-                }
-            },
+                    },
+                )
+                .await
+                .inspect_err(
+                    |e| tracing::debug!(code=%e.code, "RTC initial receipt persistence refused"),
+                )?;
+            }
             _ => return Err(Error::forbidden()),
         }
         Ok(())
