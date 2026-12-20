@@ -1,9 +1,10 @@
 //! A dormant line listens once. Only a changed role needs coordinator
 //! admission and a Core projection. Line::watch owns physical retirement.
 use super::{project, Line, ParticipantControlError, RuntimeTelephoneRole};
+use crate::canonical_consultation::MovementWait;
 use rvoip_core::staged_streams::StreamControlError;
 use std::{future::Future, sync::Arc};
-use tokio::{sync::Mutex, time::Duration};
+use tokio::sync::{Mutex, Notify};
 
 pub(in crate::canonical_media::owner_telephone) async fn follow(line: &Arc<Line>) {
     line.membership.telephone_role_changed().await;
@@ -13,8 +14,8 @@ pub(in crate::canonical_media::owner_telephone) async fn follow(line: &Arc<Line>
     }
 }
 
-async fn serialized<T>(
-    scope: Arc<Mutex<()>>,
+async fn serialized<T, S>(
+    scope: Arc<Mutex<S>>,
     revoked: impl Future<Output = ()>,
     attempt: impl Future<Output = T>,
 ) -> Option<T> {
@@ -74,29 +75,61 @@ async fn reissue(line: &Arc<Line>, target: bool, role: &RuntimeTelephoneRole) ->
     .unwrap_or(Next::Refresh)
 }
 
+/// Repeat a contended projection when what refused it is released: the exact
+/// Core or Store lock, or a role scope when the registry was full. Both are
+/// registered before the attempt. A new role ends this one.
+async fn settle<F: Future<Output = Next>>(
+    store: &connect_store::Store,
+    vacated: &Notify,
+    revoked: impl Future<Output = ()>,
+    mut attempt: impl FnMut() -> F,
+) -> Next {
+    let mut events = MovementWait::new(store);
+    tokio::pin!(revoked);
+    loop {
+        let vacancy = vacated.notified();
+        tokio::pin!(vacancy);
+        vacancy.as_mut().enable();
+        if events.arm().is_err() {
+            return Next::Retire;
+        }
+        let action = events.turn(attempt()).await;
+        if !matches!(action, Next::Contended) {
+            return action;
+        }
+        tokio::select! { biased;
+            _ = &mut revoked => return Next::Refresh,
+            _ = vacancy => {}
+            _ = events.changed(true) => {}
+        }
+    }
+}
+
 async fn track(line: &Arc<Line>, target: bool) {
-    let mut backoff = 0u32;
     while let Some(role) = line.membership.settled_telephone_role(target).await {
-        let action = if line.membership.telephone_sender_current(target) {
+        let mut action = if line.membership.telephone_sender_current(target) {
             Next::WaitForRole
         } else {
             Box::pin(reissue(line, target, &role)).await
         };
+        if matches!(action, Next::Contended) {
+            let Some(host) = line.host.upgrade() else {
+                return;
+            };
+            // Kept only while contended; the host itself is not retained.
+            let store = host.media.store.clone();
+            let vacated = host.role_scopes.vacated();
+            drop(host);
+            action = settle(&store, &vacated, role.changed(), || {
+                Box::pin(reissue(line, target, &role))
+            })
+            .await;
+        }
         match action {
             Next::Retire => return,
-            Next::Refresh => (),
+            Next::Refresh | Next::Contended => (),
             Next::WaitForRole => role.changed().await,
-            Next::Contended => {
-                // Only a temporary Core or capacity refusal lacks a release
-                // signal. Bound its rate, never the lifetime of a promotion.
-                backoff = (backoff + 1).min(8);
-                tokio::select! {
-                    _=role.changed()=> {},
-                    _=tokio::time::sleep(Duration::from_millis(4 << backoff)) => continue,
-                }
-            }
         }
-        backoff = 0;
     }
 }
 

@@ -457,7 +457,7 @@ impl Runtime {
         root: &'a Arc<PreparedReplacement>,
         started: &Arc<StartedReplacement>,
         until: tokio::time::Instant,
-    ) -> Result<(tokio::sync::MutexGuard<'a, ()>, Invocation)> {
+    ) -> Result<(crate::canonical_runtime::role_scopes::Turn<'a>, Invocation)> {
         super::projection::read(
             crate::canonical_consultation::MovementWait::new(&self.media.store),
             &root.role_projection,

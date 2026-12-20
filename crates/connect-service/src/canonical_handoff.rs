@@ -90,15 +90,15 @@ fn denied<T>(_: T) -> Error {
     Error::forbidden()
 }
 // Snapshot and publication guards never wait while a Store reader or cut Writer is held.
-fn try_role_turn(role: &tokio::sync::Mutex<()>) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+fn try_role_turn<S>(role: &tokio::sync::Mutex<S>) -> Result<tokio::sync::MutexGuard<'_, S>> {
     role.try_lock()
         .map_err(|_| Error::new("authority-busy", "Handoff Session role is in use"))
 }
 
-async fn snapshot_after_read<T>(
-    role: &tokio::sync::Mutex<()>,
+async fn snapshot_after_read<T, S>(
+    role: &tokio::sync::Mutex<S>,
     read: impl std::future::Future<Output = Result<T>>,
-) -> Result<(T, tokio::sync::MutexGuard<'_, ()>)> {
+) -> Result<(T, tokio::sync::MutexGuard<'_, S>)> {
     let snapshot = read.await?;
     Ok((snapshot, try_role_turn(role)?))
 }

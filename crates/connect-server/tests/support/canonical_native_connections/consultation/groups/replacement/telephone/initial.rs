@@ -687,11 +687,26 @@ async fn initial_selected_signal_case(
     };
     #[cfg(feature = "test-support")]
     if let Some(((release, holder), runtime_id, before, started)) = registration {
-        let after = f
-            .server
-            .service
-            .initial_sip_watcher_turns_for_test(&runtime_id)
-            .unwrap();
+        let turns = || {
+            f.server
+                .service
+                .initial_sip_watcher_turns_for_test(&runtime_id)
+                .unwrap()
+        };
+        // The watcher waits for events, so cause two commits while both
+        // writers are held. Each must be answered by a turn of its own.
+        for name in ["held-registration-first", "held-registration-second"] {
+            let seen = turns();
+            f.server.store.create_identity(name).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while turns() == seen {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("a watcher turn for a commit under both held writers");
+        }
+        let after = turns();
         eprintln!(
             "Initial SIP original watcher and duplex under registration and mapping writers: elapsed_ms={} watcher_turns={}",
             started.elapsed().as_millis(),
