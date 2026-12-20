@@ -69,8 +69,7 @@ impl CanonicalClient {
             },
         ))
     }
-    /// A retired peer accepts no further command, so none may be written.
-    pub(crate) fn authority_ended(&self) -> bool {
+    fn authority_ended(&self) -> bool {
         self.owned_signaling
             .as_ref()
             .and_then(|reader| reader.terminal_error())
@@ -88,12 +87,20 @@ impl CanonicalClient {
     }
     /// The SDK owns this peer and the one signature-verifying reader. A dropped
     /// wait cannot consume a partial frame or abandon another request's reply.
+    /// A reply still queued when the notice was verified may hold data that only
+    /// the retired authority allowed, so it is never handed out.
     pub(crate) async fn receive_owned_frame(&self) -> Result<Envelope> {
-        self.owned_signaling
+        let frame = self
+            .owned_signaling
             .as_ref()
             .ok_or(ClientError::Protocol)?
             .receive()
-            .await
+            .await?;
+        let notice = matches!(frame.kind(), "auth.bye" | "identity.assurance-changed");
+        if !notice && self.authority_ended() {
+            return Err(ClientError::Authentication);
+        }
+        Ok(frame)
     }
     /// `sent` reports whether any byte of this request was accepted, also when
     /// this fails or is dropped. See `write_observed`.

@@ -166,6 +166,8 @@ pub struct CanonicalClient {
     native_video: Arc<native_video::Shared>,
     #[cfg(test)]
     write_pause: Option<Arc<tests::sdk_native::isolation::WritePause>>,
+    #[cfg(test)]
+    verify_pause: Option<Arc<tests::sdk_native::isolation::WritePause>>,
 }
 struct Pending {
     connection: quinn::Connection,
@@ -294,6 +296,8 @@ impl CanonicalClient {
             native_video: Arc::new(native_video::Shared::default()),
             #[cfg(test)]
             write_pause: None,
+            #[cfg(test)]
+            verify_pause: None,
         };
         let hello = envelope(
             "auth.hello",

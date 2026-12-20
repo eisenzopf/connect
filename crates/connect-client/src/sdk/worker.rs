@@ -213,8 +213,8 @@ impl Shared {
             // Keep only the original signed correlations for late settlement.
             // Their existing permits bound active and late entries together.
             let mut late: Vec<InFlight> = Vec::new();
-            // One request stopped inside its write: whether any byte was sent.
-            // Its cause is known only once the media child is joined.
+            // One request whose write stopped or failed: whether any byte was
+            // sent. Like every other request it learns the one settled cause.
             let mut interrupted: Option<(
                 Option<OperationKey>,
                 oneshot::Sender<Result<ReplyBatch>>,
@@ -255,9 +255,7 @@ impl Shared {
                     _=events.wait(&owned_slots,&owned_abandoned)=>{},
                     frame=peer.receive_owned_frame()=> {
                         let frame = match frame { Ok(frame)=>frame, Err(error)=>break Error::transport(error,None).kind };
-                        // A reply still queued when the notice arrived may
-                        // hold data that only the retired authority allowed.
-                        if matches!(frame.kind(), "auth.bye" | "identity.assurance-changed") || peer.authority_ended() {
+                        if matches!(frame.kind(), "auth.bye" | "identity.assurance-changed") {
                             break ErrorKind::Authentication;
                         }
                         let received_at=tokio::time::Instant::now();
@@ -396,10 +394,6 @@ impl Shared {
                         let control=if command.kind=="session.end" || super::selections::is_command(&command.kind) || command.kind=="connection.update" && (connect_protocol::native_gates::is_gate(&command.payload) || command.payload["action"]=="quality" || command.payload["action"]=="codec-renegotiate") {
                             command.scope.expected_revision.map(|revision|(command.payload.clone(),revision))
                         } else {None};
-                        if peer.authority_ended() {
-                            let _=command.reply.send(Err(Error::ended(ErrorKind::Authentication,command.key.as_ref(),false)));
-                            break ErrorKind::Authentication;
-                        }
                         // Only explicit close may interrupt a started write. Local caller
                         // cancellation leaves its correlation/limits/deadline owned here.
                         let mut sent=false;
@@ -414,9 +408,8 @@ impl Shared {
                         match result {
                             Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
                             Err(error)=> {
-                                let kind=Error::transport(peer.with_owned_signaling_cause(error).await,None).kind;
-                                let _=command.reply.send(Err(Error::ended(kind,command.key.as_ref(),sent)));
-                                break kind;
+                                interrupted=Some((command.key,command.reply,sent));
+                                break Error::transport(error,None).kind;
                             }
                         }
                     }

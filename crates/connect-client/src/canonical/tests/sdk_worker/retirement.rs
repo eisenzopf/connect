@@ -7,6 +7,8 @@ use crate::canonical::tests::sdk_native::isolation::WritePause;
 pub(in crate::canonical) enum Case {
     /// The signed notice arrives first, then the complete held reply.
     Notice,
+    /// The complete reply arrives first, then the signed notice.
+    ReplyThenNotice,
     /// The server closes the connection as soon as its transport acknowledges
     /// the notice, before this client can have verified it.
     NoticeThenClose,
@@ -28,7 +30,10 @@ pub(in crate::canonical) enum Case {
 }
 impl Case {
     pub(in crate::canonical) fn closes(self) -> bool {
-        !matches!(self, Self::Notice | Self::Lost | Self::BadSignature)
+        !matches!(
+            self,
+            Self::Notice | Self::ReplyThenNotice | Self::Lost | Self::BadSignature
+        )
     }
     pub(in crate::canonical) fn limit(self, config: &mut quinn::ServerConfig) {
         if self == Self::PartlySent {
@@ -75,7 +80,7 @@ pub(super) async fn emit(
         ),
         envelope("ack", json!({})),
     ];
-    let mut bytes = Vec::new();
+    let mut framed = Vec::new();
     for (index, frame) in frames.iter_mut().enumerate() {
         if index > 0 {
             frame["cid"] = json!("conv_one");
@@ -87,9 +92,12 @@ pub(super) async fn emit(
         }
         Envelope::from_value(signed.clone()).unwrap();
         let raw = serde_json::to_vec(&signed).unwrap();
-        bytes.extend_from_slice(&(raw.len() as u32).to_be_bytes());
-        bytes.extend_from_slice(&raw);
+        framed.push([&(raw.len() as u32).to_be_bytes()[..], &raw].concat());
     }
+    if case == Case::ReplyThenNotice {
+        framed.rotate_left(1);
+    }
+    let mut bytes = framed.concat();
     if case == Case::HalfNotice {
         let notice = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
         bytes.truncate(4 + notice / 2);
@@ -175,6 +183,28 @@ async fn a_read_reply_held_until_after_the_notice_never_reaches_the_caller() {
     finish(client, host).await;
 }
 
+/// The reply was received, but not yet read, when the notice was verified.
+#[tokio::test]
+async fn a_reply_still_queued_when_the_notice_is_verified_is_never_handed_out() {
+    let (mut peer, host, _ready) =
+        controlled(Fault::SdkWorker(Traffic::Retired(Case::ReplyThenNotice))).await;
+    peer.start_signaling_reader().unwrap();
+    peer.keepalive().await.unwrap();
+    // The reader closes this connection only after it has verified the notice.
+    tokio::time::timeout(Duration::from_secs(3), peer.connection.closed())
+        .await
+        .unwrap();
+    assert!(matches!(
+        peer.receive_owned_frame().await,
+        Err(ClientError::Authentication)
+    ));
+    peer.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), host)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_sent_mutation_stays_uncertain_under_its_original_id_after_the_notice() {
     let (client, host) = connected(Case::Notice).await;
@@ -199,6 +229,94 @@ async fn a_close_that_outruns_the_verified_notice_is_still_authority_loss() {
         "original-send"
     );
     later_calls_are_refused(&client).await;
+    finish(client, host).await;
+}
+
+/// Holds the received notice before its verification, until the connection has
+/// closed and the worker had time to act on that close alone.
+async fn notice_held_past_the_close(
+    connection: quinn::Connection,
+    verify: Arc<WritePause>,
+    closed: impl FnOnce(),
+    answered: &AtomicBool,
+) {
+    verify.held().await;
+    connection.closed().await;
+    closed();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !answered.load(Ordering::Acquire),
+        "a caller was answered before the received notice was verified"
+    );
+    verify.let_go();
+}
+
+#[tokio::test]
+async fn a_close_seen_before_the_received_notice_is_verified_waits_for_its_cause() {
+    let (mut peer, host, _ready) =
+        controlled(Fault::SdkWorker(Traffic::Retired(Case::NoticeThenClose))).await;
+    let connection = peer.connection.clone();
+    let verify = Arc::new(WritePause::default());
+    verify.arm();
+    peer.verify_pause = Some(verify.clone());
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let answered = AtomicBool::new(false);
+    let call = async {
+        let error = mutate(&client).await;
+        answered.store(true, Ordering::Release);
+        error
+    };
+    let (error, ()) = tokio::join!(
+        call,
+        notice_held_past_the_close(connection, verify, || (), &answered)
+    );
+    assert_eq!(error.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(error.certainty, sdk::Certainty::Uncertain);
+    later_calls_are_refused(&client).await;
+    finish(client, host).await;
+}
+
+/// Here the worker's own write fails first, while the notice is still held.
+#[tokio::test]
+async fn a_write_that_fails_before_the_received_notice_is_verified_waits_for_its_cause() {
+    let (mut peer, host, second_held) =
+        controlled(Fault::SdkWorker(Traffic::Retired(Case::UnsentThenNotice))).await;
+    let connection = peer.connection.clone();
+    let verify = Arc::new(WritePause::default());
+    verify.arm();
+    peer.verify_pause = Some(verify.clone());
+    let write = Arc::new(WritePause::default());
+    write.arm();
+    peer.write_pause = Some(write.clone());
+    let client = Client::from_authenticated_peer(peer, "tenant".parse().unwrap()).unwrap();
+    let answered = AtomicBool::new(false);
+    let first = async {
+        let error = read(&client).await;
+        answered.store(true, Ordering::Release);
+        error
+    };
+    let second = async {
+        let error = mutate(&client).await;
+        answered.store(true, Ordering::Release);
+        error
+    };
+    let close = async {
+        write.held().await;
+        write.arm();
+        write.let_go();
+        write.held().await;
+        second_held.notify_one();
+        notice_held_past_the_close(connection, verify, || write.let_go(), &answered).await;
+    };
+    let (read, mutation, ()) = tokio::join!(biased; first, second, close);
+    for error in [&read, &mutation] {
+        assert_eq!(error.kind, sdk::ErrorKind::Authentication);
+        assert_eq!(error.certainty, sdk::Certainty::Refused);
+    }
+    assert_eq!(
+        mutation.operation.unwrap().operation_id.as_str(),
+        "original-send"
+    );
     finish(client, host).await;
 }
 
