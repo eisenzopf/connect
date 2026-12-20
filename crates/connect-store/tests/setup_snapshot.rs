@@ -7,7 +7,7 @@ use connect_store::{SchemaStep, Scope, Store};
 fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("state.db");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let owner = store.create_identity("owner").unwrap();
     let peer = store.create_identity("peer").unwrap();
     let until = chrono::Utc::now().timestamp() + 600;
@@ -70,7 +70,7 @@ fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation()
         "unsupported-schema"
     );
     assert_eq!(Store::inspect_snapshot(&saved_path).unwrap(), saved);
-    let restored = Store::open(&saved_path, Default::default()).unwrap();
+    let restored = Store::open_owned_for_test(&saved_path, Default::default()).unwrap();
     restored
         .register_connector_manifest(descriptor, &manifest)
         .unwrap();

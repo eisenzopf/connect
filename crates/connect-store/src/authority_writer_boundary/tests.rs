@@ -12,7 +12,7 @@ impl Fixture {
     fn new(alias: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
         // The same scope ID in separate Stores catches a foreign Manager proof
         // even when its redacted scope names would otherwise match exactly.
         let identity = "identity_boundary_shared".to_owned();

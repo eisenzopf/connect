@@ -218,7 +218,7 @@ impl Fixture {
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let host = store.create_identity("host").unwrap().id;
         let admin = store
             .issue(&host, Scope::operator(), crate::now() + 3600)

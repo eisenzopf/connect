@@ -262,6 +262,7 @@ impl Store {
             let value = serde_json::from_str(&result).map_err(|_| Error::storage())?;
             return authorize_outcome(&tx, &actor, &tenant, value);
         }
+        crate::authority_facts::require_session_writer(&tx)?;
         if !crate::tasks::budget::receipts(&tx, self.limits.operation_receipts, 1)? {
             return Err(Error::new(
                 "capacity-exceeded",
@@ -453,25 +454,11 @@ fn apply(
                 ));
             }
             let id = format!("part_{}", uuid::Uuid::new_v4());
-            if crate::membership::journal::index(c).is_some() {
-                let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE conversation_id=?1 AND identity_id=?2)",
-                    params![conversation_id,identity_id],|r|r.get(0)).map_err(storage)?;
-                if exists {
-                    return Err(conflict());
-                }
-                return Ok(ProvisioningOutcome::Participant {
-                    participant_id: id,
-                    conversation_id: conversation_id.clone(),
-                    identity_id: identity_id.clone(),
-                    membership_epoch: 1,
-                });
+            let exists:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM participants WHERE conversation_id=?1 AND identity_id=?2)",
+                params![conversation_id,identity_id],|r|r.get(0)).map_err(storage)?;
+            if exists {
+                return Err(conflict());
             }
-            c.execute("INSERT INTO participants(conversation_id,identity_id,participant_id,tenant_id,kind,role) SELECT ?1,id,?2,tenant_id,kind,?3 FROM identities WHERE id=?4",params![conversation_id,id,role,identity_id]).map_err(storage)?;
-            c.execute(
-                "UPDATE conversations SET revision=revision+1 WHERE id=?1",
-                [conversation_id],
-            )
-            .map_err(storage)?;
             Ok(ProvisioningOutcome::Participant {
                 participant_id: id,
                 conversation_id: conversation_id.clone(),
@@ -542,55 +529,7 @@ fn apply(
                     revoked: true,
                 });
             }
-            let members = {
-                let mut st = c.prepare("SELECT conversation_id FROM participants WHERE identity_id=?1 AND active=1").map_err(storage)?;
-                let rows = st
-                    .query_map([identity_id], |r| r.get::<_, String>(0))
-                    .map_err(storage)?
-                    .collect::<rusqlite::Result<Vec<_>>>()
-                    .map_err(storage)?;
-                rows
-            };
-            for cid in members {
-                let member = crate::audience::member(c, identity_id, &cid, true)?;
-                c.execute(
-                    "UPDATE participants SET active=0,removed_at=?2 WHERE participant_id=?1",
-                    params![member.participant_id, now()],
-                )
-                .map_err(storage)?;
-                crate::membership::mutations::stop_presence(c, &member)?;
-                // The membership invalidation wakes every dependent owner and
-                // fences the revoked epoch before a later device can attach.
-                c.execute(
-                    "UPDATE conversations SET revision=revision+1 WHERE id=?1",
-                    [&cid],
-                )
-                .map_err(storage)?;
-            }
-            if c.execute(
-                "UPDATE identities SET revoked=1,revision=revision+1 WHERE id=?1 AND revision=?2",
-                params![identity_id, expected_revision],
-            )
-            .map_err(storage)?
-                != 1
-            {
-                return Err(conflict());
-            }
-            c.execute(
-                "UPDATE credentials SET revoked=1 WHERE identity_id=?1",
-                [identity_id],
-            )
-            .map_err(storage)?;
-            c.execute(
-                "UPDATE devices SET revoked=1,revision=revision+1 WHERE identity_id=?1 AND revoked=0",
-                [identity_id],
-            )
-            .map_err(storage)?;
-            c.execute("UPDATE endpoints SET verification_state='revoked',secret_ref=NULL,revision=revision+1 WHERE identity_id=?1 AND verification_state!='revoked'",[identity_id]).map_err(storage)?;
-            if crate::membership::journal::index(c).is_none() {
-                c.execute("UPDATE membership_invitations SET state='cancelled' WHERE state='pending' AND (identity_id=?1 OR inviter_id=?1)",[identity_id]).map_err(storage)?;
-            }
-            identity(c, identity_id)
+            Err(Error::storage())
         }
     }
 }

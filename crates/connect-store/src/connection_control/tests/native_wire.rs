@@ -549,7 +549,7 @@ fn native_wire_restart_after_attempt_marks_unknown_and_never_issues_another_atte
     drop(proof);
     let Fixture { _dir, store, .. } = f;
     drop(store);
-    let store = Store::open(&path, limits).unwrap();
+    let store = Store::open_owned_for_test(&path, limits).unwrap();
     assert_ne!(store.runtime_epoch(), before);
     assert_eq!(store.recover_native_offers(32).unwrap(), 1);
     assert_eq!(store.recover_native_offers(32).unwrap(), 0);
@@ -1251,7 +1251,7 @@ fn controlled_native_successor_cleanup_rejects_wrong_observation_and_rolls_back_
     drop(proof);
     let Fixture { _dir, store, .. } = f;
     drop(store);
-    let store = Store::open(&path, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(
         store
             .settle_native_offer_cleanup(&lease, &OldLease)
@@ -1371,7 +1371,7 @@ fn a_cancelled_offer_after_restart_is_never_relabelled_interrupted() {
     let path = f.store.path().to_owned();
     let Fixture { _dir, store, .. } = f;
     drop(store);
-    let store = Store::open(&path, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(store.recover_native_offer_cleanup(&Gone).unwrap(), 1);
     let result: (String, Option<String>, String) = store
         .connection()

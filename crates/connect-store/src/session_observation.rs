@@ -37,7 +37,7 @@ mod tests {
         std::fs::create_dir_all(&private).unwrap();
         let directory = tempfile::tempdir_in(private).unwrap();
         let store =
-            Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
         let writer = store.connection().unwrap();
         writer.execute_batch("CREATE TABLE fixture_revision(value INTEGER); INSERT INTO fixture_revision VALUES(1)").unwrap();
         let mut lifecycle = store.session_readers.lifecycle().unwrap();

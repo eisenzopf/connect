@@ -6,7 +6,7 @@ use connect_store::{Scope, Store};
 fn discovery_and_delivery_pages_are_authorized_and_survive_restart() {
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("state.sqlite3");
-    let store = Store::initialize(&database, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&database, Limits::default()).unwrap();
     let a = store.create_identity("reviewer").unwrap();
     let b = store.create_identity("assistant").unwrap();
     let expires = chrono::Utc::now().timestamp() + 3600;
@@ -212,7 +212,7 @@ fn discovery_and_delivery_pages_are_authorized_and_survive_restart() {
         .unwrap()
         .execute_batch("VACUUM;")
         .unwrap();
-    let store = Store::open(&database, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&database, Limits::default()).unwrap();
     let Outcome::ContextDeliveries(rest) = store
         .execute(
             &ak.id,

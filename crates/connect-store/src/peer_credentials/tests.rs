@@ -52,7 +52,7 @@ fn check(store: &Store, credential: &str, id: &str, allowed: bool) {
 fn bootstrap_signatures_follow_current_grants_in_transactions_and_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let subject = store.create_identity("owner").unwrap().id;
     let admin = store
         .issue(&subject, Scope::operator(), now() + 600)
@@ -115,7 +115,7 @@ fn bootstrap_signatures_follow_current_grants_in_transactions_and_after_restart(
         .is_err());
     drop(writer);
     drop(store);
-    let store = Store::open(&path, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
     let writer = crate::artifacts::bind_test_writer(&store, &[]);
     store.load_runtime_memberships().unwrap();
     check(&store, &user, "first", false);
@@ -135,7 +135,7 @@ fn bootstrap_signatures_follow_current_grants_in_transactions_and_after_restart(
     check(&store, &user, "third", false);
     drop(writer);
     drop(store);
-    let store = Store::open(&path, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     store.load_runtime_memberships().unwrap();
     for id in ["first", "second", "third"] {
@@ -157,7 +157,7 @@ fn bootstrap_signatures_follow_current_grants_in_transactions_and_after_restart(
 fn bootstrap_scope_requires_authenticated_replay_before_reusing_an_original_grant() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let subject = store.create_identity("subject").unwrap().id;
     let admin = store
         .issue(&subject, Scope::operator(), now() + 600)
@@ -187,7 +187,7 @@ fn bootstrap_scope_requires_authenticated_replay_before_reusing_an_original_gran
     assert_eq!(store.revalidate(&user).unwrap().scope.operations, reduced);
     drop(writer);
     drop(store);
-    let store = Store::open(&path, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
     assert!(store.revalidate(&admin).is_ok());
     assert_eq!(store.revalidate(&user).unwrap_err().code, "unauthorized");
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);

@@ -371,7 +371,7 @@ fn handoff_custody_restart_never_borrows_predecessor_native_attempts() {
             store, _dir, admin, ..
         } = f;
         drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let record = successor
             .execute_operation_action(
                 &admin,

@@ -381,7 +381,7 @@ fn live_negative_capture_resolves_unknown_metadata_without_crossing_runtime_owne
     );
     let path = m.f.store.path().to_owned();
     drop(m.f.store);
-    let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
     let before = Store::inspect_snapshot(&path).unwrap();
     assert_eq!(
         successor

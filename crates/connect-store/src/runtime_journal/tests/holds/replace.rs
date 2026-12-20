@@ -277,7 +277,7 @@ async fn restart_closeout_cannot_spend_or_release_a_retry_of_the_same_operation(
     drop(db);
     drop(store);
 
-    let mut store = Store::open(&path, Limits::default()).unwrap();
+    let mut store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let before = count(&store);
     store.limits.journal_events = before + 2;
     let db = writer(&store);

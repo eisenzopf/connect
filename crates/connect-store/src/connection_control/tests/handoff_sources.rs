@@ -399,7 +399,7 @@ fn handoff_source_has_no_idle_authority_and_cannot_cross_installation_or_restart
     let path = f.store.path().to_path_buf();
     let Fixture { _dir, store, .. } = f;
     drop(store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(successor.native_handoff_context(&origin).is_err());
     drop(successor);
     drop(_dir);

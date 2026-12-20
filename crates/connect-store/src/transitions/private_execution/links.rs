@@ -513,7 +513,7 @@ pub(crate) fn views() -> std::collections::BTreeMap<String, String> {
 #[test]
 fn mounted_sip_snapshot_selects_exact_reserved_legs_before_signaling() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     let c = store.connection().unwrap();
     let owner = crate::authority_facts::active_owner(&c).unwrap();

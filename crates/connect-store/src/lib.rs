@@ -1286,7 +1286,7 @@ mod tests {
     fn actual_sqlite_full_rolls_back_without_acceptance() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         assert_sqlite_full_rolls_back_without_acceptance(&store);
     }
 

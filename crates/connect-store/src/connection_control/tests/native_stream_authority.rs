@@ -240,6 +240,10 @@ fn signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
 }
 
 pub(super) fn open_signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
+    // The fixture's installation already has its one writer.
+    if let Some(writer) = store.connector_journal.get() {
+        return writer.clone();
+    }
     crate::identity::test_installation(store.path());
     std::sync::Arc::new(
         connect_durable::Durable::open(
@@ -779,7 +783,7 @@ fn native_stream_successor_preserves_unknown_attempt_without_resubmission() {
     // The test Session host's reader also holds this installation. Its
     // Sessions survive the restart as a durable journal restore.
     let saved = f._session_host.unwrap().stop_for_restart();
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _host = successor.restored_session_host_for_test(saved, &credential);
     assert_ne!(successor.runtime_epoch(), epoch);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);

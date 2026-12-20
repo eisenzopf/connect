@@ -228,66 +228,6 @@ pub(crate) fn scopes(
     }
     AuthorityScope::merged(&scopes)
 }
-pub(crate) fn apply(
-    c: &Connection,
-    actor: &Actor,
-    request: &MembershipRequest,
-    store: &Store,
-) -> Result<MembershipOutcome> {
-    let base = provisioned_revision(c, &request.conversation_id)?;
-    let closure = crate::session_media::conversation_close(c, &request.conversation_id)?;
-    let expected = match &closure {
-        Some(crate::RuntimeConversationClose::Closed { revision: at, .. }) => {
-            crate::session_media::closed_revision(base, *at)?
-        }
-        _ => base,
-    };
-    if expected != request.expected_revision {
-        return Err(conflict());
-    }
-    let closed: bool = crate::authority_facts::one(
-        c,
-        "SELECT closed FROM conversations WHERE id=?1",
-        rusqlite::params![&request.conversation_id],
-        |r| r.get(0),
-    )?;
-    if (closed || closure.is_some())
-        && !matches!(
-            request.change,
-            MembershipAction::Leave {}
-                | MembershipAction::Remove { .. }
-                | MembershipAction::RevokeHistoryShare { .. }
-        )
-    {
-        return Err(Error::new("conversation-closed", "Conversation is closed"));
-    }
-    let share = mutations::PreparedShare::for_request(c, request)?;
-    let journal_events = share
-        .as_ref()
-        .map_or(store.limits.participants, |share| share.journal_events());
-    if !crate::conversations::capacity(c, journal_events as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable membership event capacity exceeded",
-        ));
-    }
-    let mut result = mutations::apply(c, actor, request, store, share.as_ref())?;
-    c.execute(
-        "UPDATE conversations SET revision=?2 WHERE id=?1 AND revision=?3",
-        params![request.conversation_id, base + 1, base],
-    )
-    .map_err(|_| Error::storage())?;
-    let current = revision(c, &request.conversation_id)?;
-    match &mut result {
-        MembershipOutcome::Invitation { invitation, .. } => {
-            invitation.conversation_revision = current
-        }
-        MembershipOutcome::Participant { revision, .. }
-        | MembershipOutcome::Sharing { revision, .. } => *revision = current,
-    }
-    mutations::emit(c, actor, request, &result, None, current, share.as_ref())?;
-    Ok(result)
-}
 pub(crate) fn check_origin(
     c: &Connection,
     actor: &Actor,

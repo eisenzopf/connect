@@ -390,7 +390,7 @@ fn private_ready_backup_preserves_quarantine_capture_but_refuses_old_runtime_rea
     let backup = f._dir.path().join("private-ready-backup.sqlite3");
     let snapshot = f.store.backup(&backup).unwrap();
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), snapshot);
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_ne!(restored.runtime_epoch(), f.store.runtime_epoch());
     assert!(restored
         .try_private_initial_telephone_admission_read(media.clone())

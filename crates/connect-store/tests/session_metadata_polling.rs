@@ -12,7 +12,7 @@ fn repeated_session_metadata_pages_release_wal_snapshots() {
     std::fs::create_dir_all(&private).unwrap();
     let directory = tempfile::tempdir_in(private).unwrap();
     let path = directory.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
     let writer = rusqlite::Connection::open(&path).unwrap();
     let start = std::time::Instant::now();
     for _ in 0..30 {

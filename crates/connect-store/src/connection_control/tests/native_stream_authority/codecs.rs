@@ -181,7 +181,7 @@ fn native_codec_restart_retains_unknown_original_effect_and_rejects_old_captured
     // The test Session host's reader also holds this installation. Its
     // Sessions survive the restart as a durable journal restore.
     let saved = f._session_host.unwrap().stop_for_restart();
-    let next = Store::open(&path, Limits::default()).unwrap();
+    let next = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _host = next.restored_session_host_for_test(saved, &key);
     assert_eq!(next.recover_native_streams(256).unwrap(), 1);
     assert!(next.complete_native_stream(&receipt).is_err());

@@ -18,7 +18,7 @@ fn native_reconciliation_successor_keeps_unknown_custody_and_refuses_old_origins
     // The test Session host's reader also holds this installation. Its
     // Sessions survive the restart as a durable journal restore.
     let saved = f._session_host.unwrap().stop_for_restart();
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _host = successor.restored_session_host_for_test(saved, &key);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 0);
@@ -744,7 +744,7 @@ fn routing_hint_cannot_revive_an_old_physical_origin_after_store_succession() {
     let path = f.store.path().to_owned();
     let key = f.keys[0].clone();
     drop(f.store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(successor
         .try_native_reconciliation_hint_read(&origin, &record)
         .is_err());

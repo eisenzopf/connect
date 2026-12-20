@@ -400,7 +400,7 @@ fn native_data_writer_successor_marks_only_pending_original_writes_unknown_and_r
     drop(f.store);
     // The test Session host's reader also holds this installation.
     drop(f._session_host);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(
         successor
             .try_record_native_data_write(

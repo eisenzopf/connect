@@ -13,7 +13,7 @@ pub(super) struct Mounted {
 
 impl Mounted {
     pub fn new(path: &Path, count: usize) -> Self {
-        let store = Arc::new(Store::initialize(path, Default::default()).unwrap());
+        let store = Arc::new(Store::initialize_owned_for_test(path, Default::default()).unwrap());
         let issue = |id: &str| {
             store
                 .issue(id, Scope::operator(), crate::now() + 3600)
@@ -155,7 +155,7 @@ impl Mounted {
     pub fn reopen(self, path: &Path) -> Self {
         let routes = self.routes.clone();
         drop(self);
-        let store = Arc::new(Store::open(path, Default::default()).unwrap());
+        let store = Arc::new(Store::open_owned_for_test(path, Default::default()).unwrap());
         let writer = crate::artifacts::bind_test_writer(&store, &[]);
         store.load_runtime_memberships().unwrap();
         Self::attach(store, writer, routes)

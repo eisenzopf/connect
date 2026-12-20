@@ -18,7 +18,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let identity = store.create_identity("owner").unwrap().id;
         let now = chrono::Utc::now().timestamp();
         let admin = store
@@ -266,7 +266,7 @@ fn fresh_schema_snapshot_digest_includes_keys_bindings_and_real_issuance() {
     assert_eq!(snapshot.schema, connect_store::SCHEMA_VERSION);
     let copy = f.dir.path().join("restore.sqlite3");
     std::fs::copy(&path, &copy).unwrap();
-    let restored = Store::open(&copy, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&copy, Limits::default()).unwrap();
     assert_eq!(
         restored
             .credential_metadata(&f.credential)

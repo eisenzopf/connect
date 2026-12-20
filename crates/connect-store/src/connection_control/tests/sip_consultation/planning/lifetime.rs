@@ -344,7 +344,7 @@ fn private_sip_lifetime_backup_preserves_capture_and_refuses_new_runtime_authori
     let recorded = s.f.store.backup(&backup).unwrap();
     assert_eq!(recorded.schema, crate::SCHEMA_VERSION);
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), recorded);
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert!(active::current(
         &restored,
         &restored.connection().unwrap(),

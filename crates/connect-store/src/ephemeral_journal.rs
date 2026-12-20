@@ -323,6 +323,44 @@ impl Store {
             .map_err(|_| Error::storage())
     }
 
+    /// Open an installation as every serving or operator process does: with
+    /// its own Session writer bound. A fixture without one can only read.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn owned_for_test(self) -> Result<Self> {
+        if self.has_session_journal() {
+            return Ok(self);
+        }
+        crate::identity::test_installation(self.path());
+        let writer = connect_durable::Durable::open(
+            self.transition_database(),
+            connect_durable::Config {
+                installation_id: [4; 16],
+                id_secret: [3; 32],
+                transition_journal: Some(
+                    self.session_capacity(crate::runtime_transition_journal())?,
+                ),
+                ..Default::default()
+            },
+        )
+        .map_err(|_| Error::storage())?;
+        self.own_connector_journal(Arc::new(writer))?;
+        Ok(self)
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn initialize_owned_for_test(
+        path: &std::path::Path,
+        limits: connect_protocol::Limits,
+    ) -> Result<Self> {
+        Self::initialize(path, limits)?.owned_for_test()
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_owned_for_test(
+        path: &std::path::Path,
+        limits: connect_protocol::Limits,
+    ) -> Result<Self> {
+        Self::open(path, limits)?.owned_for_test()
+    }
+
     /// Bind the original runtime's read-only admission check before serving.
     /// Only the installed transition writer may register it, exactly once.
     pub fn bind_session_admission(

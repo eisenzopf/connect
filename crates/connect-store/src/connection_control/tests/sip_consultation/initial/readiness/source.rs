@@ -248,7 +248,7 @@ fn private_sip_registry_is_runtime_local_and_required_for_snapshot_resolution() 
         .unwrap();
     let backup = f._dir.path().join("private-source.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let c = restored.connection().unwrap();
     assert!(restored
         .private_initial_telephone_origins

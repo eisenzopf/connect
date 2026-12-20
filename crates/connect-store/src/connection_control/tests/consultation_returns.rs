@@ -734,7 +734,7 @@ fn native_return_restart_preserves_private_floor_and_never_reuses_predecessor_re
         let path = f.store.path().to_path_buf();
         let Fixture { _dir, store, .. } = f;
         drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let state = successor
             .execute_operation_action(
                 &key,

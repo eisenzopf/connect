@@ -507,7 +507,7 @@ fn replacement_restart_fences_unstarted_started_and_captured_preparation_without
         let path = f.store.path().to_path_buf();
         let Fixture { _dir, store, .. } = f;
         drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let record = successor
             .execute_operation_action(
                 &key,

@@ -17,7 +17,7 @@ fn count_inserts(sql: &str) {
 fn large_room() -> (Fixture, Vec<(String, u64)>) {
     use connect_protocol::membership::{MembershipAction, MembershipOutcome, MembershipRequest};
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(
+    let store = Store::initialize_owned_for_test(
         &dir.path().join("members.sqlite3"),
         Limits {
             participants: 256,

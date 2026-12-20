@@ -164,7 +164,7 @@ fn reject_relink(sql: &Connection, event: &str) {
 }
 
 fn create(path: &std::path::Path, consultation: bool) -> (Store, String, String) {
-    let store = Store::initialize(path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(path, Limits::default()).unwrap();
     let owner = store.create_identity("owner").unwrap().id;
     let mut members = vec![store.create_identity("peer").unwrap().id];
     if consultation {
@@ -276,7 +276,7 @@ fn terminal_cancel_appends_one_immutable_decision_and_replays_it() {
     assert_eq!(get(&store, &key, "create"), original);
     assert_eq!(journal_count(&sql), before + 1);
     drop(store);
-    let reopened = Store::open(&path, Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     reopened.load_runtime_memberships().unwrap();
     verify_replay(&pilot, &reopened, &sql, &key, &cancel, &decision, &original);
     assert_eq!(journal_count(&sql), before + 1);
@@ -537,7 +537,7 @@ fn active_cancel_links_only_the_final_target_event_at_insert() {
     assert_eq!(get(&store, &key, "offer"), target);
     assert_eq!(journal_count(&sql), count);
     drop(store);
-    let reopened = Store::open(&path, Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     reopened.load_runtime_memberships().unwrap();
     publish_roster(&reopened, &key, &cid);
     verify_replay(&pilot, &reopened, &sql, &key, &cancel, &decision, &target);
@@ -711,7 +711,7 @@ fn interrupted_and_terminal_reconcile_keep_one_original_link_each_across_restart
     drop(observers);
     drop(store);
 
-    let reopened = Store::open(&path, Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     reopened.load_runtime_memberships().unwrap();
     publish_roster(&reopened, &owner_key, &cid);
     verify_replay(&pilot, &reopened, &sql, &key, &advance, &first, &target);

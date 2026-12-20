@@ -680,14 +680,14 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
-        drop(Store::initialize(&path, Limits::default()).unwrap());
+        drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
         let c = Connection::open(&path).unwrap();
         validate(&c).unwrap();
         c.execute_batch("DROP TRIGGER connect_parent_v161_connections_insert")
             .unwrap();
         assert!(validate(&c).is_err());
         drop(c);
-        assert!(Store::open(&path, Limits::default()).is_err());
+        assert!(Store::open_owned_for_test(&path, Limits::default()).is_err());
         let c = Connection::open(&path).unwrap();
         c.execute_batch(&programs()["connect_parent_v161_connections_insert"])
             .unwrap();
@@ -700,7 +700,7 @@ mod tests {
     fn stored_programs_resolve_exact_journal_appearances_without_participant_writes() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let alice = store.create_identity("alice").unwrap().id;
         let bob = store.create_identity("bob").unwrap().id;
         let key = store

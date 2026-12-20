@@ -243,7 +243,7 @@ fn sip_birth_rejects_readonly_foreign_commit_and_stale_nonce() {
 #[test]
 fn sip_dial_and_end_bind_the_journal_issuer_and_original_appearances() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("sip.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("sip.sqlite3"), Limits::default()).unwrap();
     let _writer = store.telephone_fixture().unwrap();
     let until = crate::now() + 600;
     let identity = |alias: &str| {

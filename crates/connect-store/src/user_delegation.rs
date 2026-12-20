@@ -423,7 +423,7 @@ mod tests {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
             let store = Arc::new(
-                Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+                Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
             );
             let admin = store.create_identity("administrator").unwrap().id;
             let admin_key = store
@@ -501,7 +501,7 @@ mod tests {
             let path = f.store.path.clone();
             drop(writer);
             drop(f.store);
-            let reopened = Store::open(&path, Limits::default()).unwrap();
+            let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
             assert!(reopened.admit_http_credential(&child.token).is_err());
             let _writer = crate::artifacts::bind_test_writer(&reopened, &[]);
             reopened.load_runtime_memberships().unwrap();

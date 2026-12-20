@@ -19,7 +19,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
         );
         let identity = store.create_identity("owner").unwrap().id;
         let now = chrono::Utc::now().timestamp();

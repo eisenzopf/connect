@@ -44,7 +44,7 @@ mod tests {
     fn production_work_discovery_uses_all_three_partial_indexes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
-        drop(Store::initialize(&path, crate::Limits::default()).unwrap());
+        drop(Store::initialize_owned_for_test(&path, crate::Limits::default()).unwrap());
         let db = Connection::open(path).unwrap();
         let mut plan = db.prepare(&format!("EXPLAIN QUERY PLAN {NEXT}")).unwrap();
         let plan = plan

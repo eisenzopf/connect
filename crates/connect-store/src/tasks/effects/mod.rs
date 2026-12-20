@@ -145,7 +145,6 @@ pub(super) fn invoke(
         }
     }
     let mut effect = rows::prepare(c, actor, request, grant_id, timestamp, store)?;
-    state::event(c, actor, &record, &effect.effect, timestamp, store)?;
     let operation = rows::namespaced(
         operation,
         effect
@@ -169,7 +168,6 @@ pub(super) fn invoke(
     } else if let Err(error) = &result {
         effect.effect.error = Some(error.clone());
     }
-    rows::save_result(c, &effect)?;
     state::change(
         c,
         actor,

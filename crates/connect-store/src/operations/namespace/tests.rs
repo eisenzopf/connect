@@ -20,7 +20,7 @@ fn try_original(store: &Store, tenant: &str, owner: &str, id: &str) -> Result<()
 fn signed_assignment_blocks_reverse_reuse_before_and_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("store.sqlite3");
-    let s = Store::initialize(&path, Default::default()).unwrap();
+    let s = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     // Keep physical identity parents so a missed guard really can insert.
     // Neither actor has a numeric parent in durable_principals.
     let alice = s.create_identity("alice").unwrap();
@@ -60,7 +60,7 @@ fn signed_assignment_blocks_reverse_reuse_before_and_after_restart() {
     drop(s);
     drop(writer);
 
-    let s = Store::open(&path, Default::default()).unwrap();
+    let s = Store::open_owned_for_test(&path, Default::default()).unwrap();
     // Before recovery there is no verified directory. A pending assignment
     // blocks that owner, while a fresh standalone parent can still write.
     assert_eq!(

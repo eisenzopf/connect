@@ -89,7 +89,7 @@ fn a_stop_during_setup_loses_the_replace_and_the_same_operation_id_retries() {
     let path = f.store.path().to_path_buf();
     let Fixture { _dir, store, .. } = f;
     drop(store);
-    let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
     let c = successor.connection().unwrap();
     let (steps, effects, state): (u64, u64, String) = c
         .query_row(

@@ -16,7 +16,7 @@ impl Fixture {
     pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
         );
         let sender = store.create_identity("sender").unwrap().id;
         let bot = store.create_identity("bot").unwrap().id;
@@ -329,7 +329,7 @@ fn recovery_distinguishes_unadmitted_local_claims_from_possible_effects_and_rest
     let role = f.store.acquire_provider_worker().unwrap();
     let permit = f.admit(&role, &original).unwrap();
     drop(permit);
-    let copy = Store::open(&backup, Limits::default()).unwrap();
+    let copy = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(copy.recover_provider_jobs().unwrap(), 1);
     assert!(copy.claim_provider_job().unwrap().is_none());
     assert_eq!(
@@ -354,7 +354,7 @@ fn admitted_custody_and_queued_route_order_survive_backup_without_a_second_creat
     let backup = f.dir.path().join("admitted-copy.sqlite3");
     let snap = f.store.backup(&backup).unwrap();
     assert_eq!(snap, Store::inspect_snapshot(&backup).unwrap());
-    let copy = Store::open(&backup, Limits::default()).unwrap();
+    let copy = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(copy.recover_provider_jobs().unwrap(), 2);
     assert!(copy.claim_provider_job().unwrap().is_none());
     assert_eq!(
@@ -399,7 +399,7 @@ fn restored_provider_recovery_drains_1030_conversations_in_bounded_exact_batches
     }
     let backup = f.dir.path().join("large-provider-copy.sqlite3");
     f.store.backup(&backup).unwrap();
-    let copy = Store::open(&backup, Limits::default()).unwrap();
+    let copy = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let before = Store::inspect_snapshot(copy.path()).unwrap();
     let reader = copy
         .acquire_authority(

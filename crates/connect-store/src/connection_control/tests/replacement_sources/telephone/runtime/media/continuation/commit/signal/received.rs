@@ -307,7 +307,7 @@ fn established_received_dtmf_successor_preserves_reserved_unknown_and_never_repl
         let reader = s.reader.clone();
         drop(s.f.signal_writer);
         drop(s.f.store);
-        let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 1);
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 0);
         let status = successor

@@ -276,7 +276,7 @@ fn native_consultation_origin_and_native_metadata_do_not_keep_a_predecessor_runt
     let path = f.store.path().to_path_buf();
     let Fixture { _dir, store, .. } = f;
     drop(store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(successor
         .try_native_consultation_read(
             &origin,

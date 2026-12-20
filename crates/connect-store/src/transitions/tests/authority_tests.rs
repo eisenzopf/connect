@@ -464,7 +464,7 @@ fn bounded_worker_batches_drain_large_valid_state_on_open_and_preserve_unknown_e
             .recover_transition_work(1000)),
         63
     );
-    let reopened = Store::open(f.store.path(), Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     let c = reopened.connection().unwrap();
     assert_eq!(
         c.query_row(
@@ -773,7 +773,7 @@ fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
 #[test]
 fn mounted_historical_movements_are_read_only() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     let commands = [
         "session.consult",
         "session.consult.return",
@@ -804,7 +804,7 @@ fn mounted_historical_movements_are_read_only() {
 fn prior_consult() -> (Fixture, TransitionRequest) {
     let dir = tempfile::tempdir().unwrap();
     let store =
-        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
+        Arc::new(Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
     let ids = ["caller", "retained", "callee"]
         .into_iter()
         .map(|name| store.create_identity(name).unwrap().id)

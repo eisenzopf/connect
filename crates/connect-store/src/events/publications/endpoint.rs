@@ -85,7 +85,7 @@ fn retired_journal_endpoint_requires_the_original_owner_device_and_epoch() {
         Operation, Outcome,
     };
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
     let host = store.create_identity("host").unwrap().id;
     let guest = store.create_identity("guest").unwrap().id;
     let key = store

@@ -17,7 +17,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let expiry = chrono::Utc::now().timestamp() + 600;
@@ -538,7 +538,7 @@ fn membership_concurrent_retry_is_one_receipt_and_restart_keeps_removal_reason_a
         .execute_membership(&f.owner_key, remove.clone())
         .unwrap();
     drop(store);
-    let reopened = Store::open(&path, Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_eq!(
         reopened.execute_membership(&f.owner_key, remove).unwrap(),
         expected

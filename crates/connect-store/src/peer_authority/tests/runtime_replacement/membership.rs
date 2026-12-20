@@ -344,7 +344,7 @@ fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() 
     assert!(!allowed(&f, &original), "no partially published Session");
     assert!(sibling.current() && allowed(&f, &other));
     drop(f.store);
-    f.store = Arc::new(Store::open(&path, limits.clone()).unwrap());
+    f.store = Arc::new(Store::open_owned_for_test(&path, limits.clone()).unwrap());
     Arc::get_mut(&mut f.store).unwrap().limits.participants = 1;
     f.store.load_runtime_memberships().unwrap();
     assert_eq!(
@@ -356,7 +356,7 @@ fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() 
     );
     assert!(!allowed(&f, &original), "no partial audience");
     drop(f.store);
-    f.store = Arc::new(Store::open(&path, limits).unwrap());
+    f.store = Arc::new(Store::open_owned_for_test(&path, limits).unwrap());
     f.store.load_runtime_memberships().unwrap();
     assert!(!allowed(&f, &original), "activation alone grants no rights");
     f.store

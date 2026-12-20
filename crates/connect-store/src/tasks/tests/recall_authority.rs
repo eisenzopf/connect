@@ -169,7 +169,7 @@ fn cursor_newer_than_restored_snapshot_is_rejected_without_reset_or_leak() {
     f.store.backup(&backup).unwrap();
     send(&f, &f.cid, "two", "after backup");
     let (_, cursor, _) = page(f.run(&request(&task, None, 100)).unwrap());
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(
         restored
             .execute_task(&f.key.id, &request(&task, cursor, 100))

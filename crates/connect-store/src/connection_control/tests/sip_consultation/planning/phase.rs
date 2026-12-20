@@ -132,7 +132,7 @@ fn private_sip_phase_cannot_bootstrap_original_call_in_another_runtime() {
         .unwrap();
     let path = s.f._dir.path().join("phase-backup.sqlite3");
     s.f.store.backup(&path).unwrap();
-    let restored = Store::open(&path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(restored.private_initial_telephone_phase(&s.phone).is_err());
     assert_eq!(s.phase().unwrap(), Established);
 }

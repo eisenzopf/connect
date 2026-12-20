@@ -61,7 +61,7 @@ fn an_expired_or_revoked_enrollment_cannot_replay_using_a_prior_binding() {
     let id = &request.credentials[0];
     let mut proof = admit(&f.store, &request).unwrap();
     let foreign =
-        Store::initialize(&f.dir.path().join("other.sqlite3"), Default::default()).unwrap();
+        Store::initialize_owned_for_test(&f.dir.path().join("other.sqlite3"), Default::default()).unwrap();
     assert!(foreign.held_peer_enrollment(&proof, id).is_err());
     assert!(f
         .store

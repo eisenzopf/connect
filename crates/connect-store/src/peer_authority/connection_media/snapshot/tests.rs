@@ -390,7 +390,7 @@ impl Fixture {
     fn with_store<T>(additional: impl FnOnce(&Store) -> T) -> (Self, T) {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(
+            Store::initialize_owned_for_test(
                 &dir.path().join("state.sqlite3"),
                 connect_protocol::Limits::default(),
             )

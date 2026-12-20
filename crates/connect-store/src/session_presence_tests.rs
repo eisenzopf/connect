@@ -15,7 +15,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let identities: Vec<_> = ["human", "assistant", "telephone", "observer"]
             .into_iter()
             .map(|name| store.create_identity(name).unwrap().id)

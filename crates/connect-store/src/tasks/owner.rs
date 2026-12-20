@@ -257,6 +257,7 @@ impl Store {
                 return Ok(outcome);
             }
         }
+        crate::authority_facts::require_session_writer(&tx)?;
         let record = match &request.command {
             TaskCommand::Create { definition, .. } => {
                 lifecycle::create(&tx, &actor, definition, timestamp, self)?

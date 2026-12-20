@@ -7,7 +7,7 @@ use connect_store::{Scope, SipLegAction, Store};
 fn sip_intent_is_authorized_idempotent_recoverable_and_terminable() {
     let directory = tempfile::tempdir().unwrap();
     let store =
-        Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+        Store::initialize_owned_for_test(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
     store.telephone_fixture().unwrap();
     let app = store.create_identity("app").unwrap();
     let agent = store.create_identity("agent").unwrap();
@@ -297,7 +297,7 @@ struct MediaFixture {
 fn media_fixture() -> MediaFixture {
     let directory = tempfile::tempdir().unwrap();
     let store =
-        Store::initialize(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+        Store::initialize_owned_for_test(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
     store.telephone_fixture().unwrap();
     let app = store.create_identity("audio-app").unwrap().id;
     let agent = store.create_identity("audio-agent").unwrap().id;

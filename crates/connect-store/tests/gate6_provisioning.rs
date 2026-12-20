@@ -15,7 +15,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
         );
         let root = store.create_identity("root").unwrap();
         let issued = store
@@ -654,7 +654,7 @@ fn concurrent_retries_share_one_identity_and_current_schema_reopens() {
         .map(|thread| thread.join().unwrap())
         .collect::<Vec<_>>();
     assert!(results.iter().all(|value| value == &results[0]));
-    let reopened = Store::open(f.store.path(), Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     assert_eq!(
         reopened
             .execute_provisioning(&f.admin, identity_command("concurrent", "same-person"))
@@ -703,7 +703,7 @@ fn expired_receipts_retain_digest_tombstones_and_cannot_execute_again() {
 fn previous_gate6_candidate_schema_is_refused_without_touching_existing_state() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("candidate19.sqlite3");
-    let store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
     drop(store);
     let c = Connection::open(&path).unwrap();
     c.pragma_update(None, "user_version", 19).unwrap();
@@ -711,7 +711,7 @@ fn previous_gate6_candidate_schema_is_refused_without_touching_existing_state() 
     drop(c);
     let before = std::fs::read(&path).unwrap();
     assert!(
-        matches!(Store::open(&path,Limits::default()),Err(error) if error.code=="unsupported-schema")
+        matches!(Store::open_owned_for_test(&path,Limits::default()),Err(error) if error.code=="unsupported-schema")
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
@@ -1038,7 +1038,7 @@ fn queued_credential_revocation_rechecks_expired_actor_before_any_effect() {
             chrono::Utc::now().timestamp() + 3600,
         )
         .unwrap();
-    let writer = Store::open(f.store.path(), Limits::default()).unwrap();
+    let writer = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     let lock = f.connection();
     let target_scope =
         connect_store::AuthorityScope::identity(&alice, connect_store::AuthorityMode::Read)

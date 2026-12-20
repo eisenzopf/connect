@@ -548,7 +548,7 @@ fn private_sip_return_recording_survives_ended_return_grant_and_foreign_runtime_
     let path = s.f._dir.path().join("sip-return-backup.sqlite3");
     let snapshot = s.f.store.backup(&path).unwrap();
     assert_eq!(Store::inspect_snapshot(&path).unwrap(), snapshot);
-    let restored = Store::open(&path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(restored
         .complete_native_consultation_return(&receipt)
         .is_err());

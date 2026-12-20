@@ -33,7 +33,7 @@ fn counts(s: &Store) -> (u64, u64, u64, u64, u64, u64) {
 fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let s = Store::initialize(&path, Default::default()).unwrap();
+    let s = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let writer = bind_test_writer(&s, &[]);
     let admin = s.create_identity("alice").unwrap();
     let key = s.issue(&admin.id, Scope::operator(), now() + 3600).unwrap();
@@ -76,7 +76,7 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
     let committed = counts(&s);
     drop(s);
     drop(writer);
-    let s = Store::open(&path, Default::default()).unwrap();
+    let s = Store::open_owned_for_test(&path, Default::default()).unwrap();
     let _writer = bind_test_writer(&s, &[]);
     assert_eq!(counts(&s), committed);
     let a = s.authenticate(&key.token).unwrap();
@@ -99,7 +99,7 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
 #[test]
 fn identity_assignment_failure_releases_alias_and_never_publishes_the_proposal() {
     let dir = tempfile::tempdir().unwrap();
-    let s = Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+    let s = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
     let _writer = bind_test_writer(&s, &[]);
     s.connection().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_identity BEFORE INSERT ON main.durable_journal_facts
        WHEN NEW.subject_kind=28 AND NEW.revision=3 BEGIN SELECT RAISE(ABORT,'injected refusal'); END;").unwrap();
@@ -118,7 +118,7 @@ fn identity_assignment_failure_releases_alias_and_never_publishes_the_proposal()
 fn credentials_issued_before_assignment_bind_once_without_updating_installation_parents() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let s = Store::initialize(&path, Default::default()).unwrap();
+    let s = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let a = s.create_identity("alice").unwrap();
     let key = s.issue(&a.id, Scope::operator(), now() + 3600).unwrap();
     assert!(s
@@ -144,7 +144,7 @@ fn credentials_issued_before_assignment_bind_once_without_updating_installation_
         .unwrap());
     drop(s);
     drop(writer);
-    let s = Store::open(&path, Default::default()).unwrap();
+    let s = Store::open_owned_for_test(&path, Default::default()).unwrap();
     let _writer = bind_test_writer(&s, &[]);
     assert_eq!(
         s.credential_metadata(&key.id).unwrap().durable_keys,
@@ -157,7 +157,7 @@ fn credentials_issued_before_assignment_bind_once_without_updating_installation_
 fn standalone_self_revocation_commits_only_the_historical_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let owner = store.create_identity("self-admin").unwrap();
     let key = store
         .issue(&owner.id, Scope::operator(), now() + 3600)
@@ -176,7 +176,7 @@ fn standalone_self_revocation_commits_only_the_historical_receipt() {
     ));
     assert!(store.authenticate(&key.token).is_err());
     drop(store);
-    let store = Store::open(&path, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
     assert!(store.authenticate(&key.token).is_err());
     assert!(store.execute_provisioning(&key.id, revoke).is_err());
     let c = store.connection().unwrap();
@@ -216,7 +216,7 @@ fn cold_issuer_replay_rejects_future_assignments_and_tampered_proof() {
     use crate::identity::History;
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("state.sqlite3");
-    let s = Store::initialize(&db, Default::default()).unwrap();
+    let s = Store::initialize_owned_for_test(&db, Default::default()).unwrap();
     let writer = bind_test_writer(&s, &[]);
     let owner = s.create_identity("history-owner").unwrap();
     let grant = s.issue(&owner.id, Scope::operator(), now() + 3600).unwrap();

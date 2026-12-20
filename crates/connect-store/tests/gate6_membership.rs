@@ -357,7 +357,7 @@ fn membership_receipts_replay_current_state_conflict_on_intent_and_rollback_atom
 #[test]
 fn concurrent_handles_serialize_expected_membership_revision() {
     let f = Fixture::new();
-    let second = Arc::new(Store::open(f.store.path(), Limits::default()).unwrap());
+    let second = Arc::new(Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap());
     let barrier = Arc::new(Barrier::new(2));
     let requests = [
         f.request(
@@ -494,7 +494,7 @@ fn membership_sharing_backup_preserves_policy_and_schema20_is_refused_unchanged(
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), before);
     let restored_path = f._dir.path().join("restored.sqlite3");
     std::fs::copy(&backup, &restored_path).unwrap();
-    let restored = Store::open(&restored_path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&restored_path, Limits::default()).unwrap();
     assert!(restored
         .authorize_content(&f.keys[2], &f.cid, &f.source(ContentKind::Message, &source))
         .is_ok());
@@ -522,7 +522,7 @@ fn membership_sharing_backup_preserves_policy_and_schema20_is_refused_unchanged(
     drop(old);
     let bytes = std::fs::read(&previous).unwrap();
     assert_eq!(
-        Store::open(&previous, Limits::default())
+        Store::open_owned_for_test(&previous, Limits::default())
             .err()
             .unwrap()
             .code,

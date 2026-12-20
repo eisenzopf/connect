@@ -600,7 +600,7 @@ fn credential_refresh_restart_classifies_submission_without_reusing_custody() {
         drop(plan);
         drop(f.signal_writer);
         drop(f.store);
-        let store = Store::open(&path, Limits::default()).unwrap();
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         assert_eq!(store.recover_native_credential_refreshes(1).unwrap(), 1);
         assert_eq!(store.recover_native_credential_refreshes(1).unwrap(), 0);
         let state: String = store

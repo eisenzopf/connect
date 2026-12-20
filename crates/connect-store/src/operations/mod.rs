@@ -219,6 +219,7 @@ fn execute_context(
             new_receipt: false,
         });
     }
+    crate::authority_facts::require_session_writer(c)?;
     // A committed replay is still readable under current authority. A new
     // decision must not change topology during physical Session teardown.
     let session = match operation {

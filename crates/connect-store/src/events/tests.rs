@@ -18,7 +18,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         Self::from_store(dir, store)
     }
 
@@ -655,7 +655,7 @@ fn eviction_and_restart_invalidate_bounded_snapshots_without_pinning_database_st
         "resync-required"
     );
     let fresh = f.snapshot(0, 1);
-    let reopened = Store::open(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     assert_eq!(
         reopened
             .conversation_snapshot(
@@ -1343,7 +1343,7 @@ fn backup_preserves_retention_floors_and_cursors_newer_than_restored_state_requi
     f.store.backup(&backup).unwrap();
     f.send("later", 1, "not in backup");
     let future = f.events(1, &start.cursor, 1).cursor;
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let lost = restored
         .conversation_events(
             &f.keys[1],
@@ -1381,7 +1381,7 @@ fn backup_preserves_retention_floors_and_cursors_newer_than_restored_state_requi
     let after = f.dir.path().join("after.sqlite3");
     let manifest = f.store.backup(&after).unwrap();
     assert_eq!(Store::inspect_snapshot(&after).unwrap(), manifest);
-    let restored = Store::open(&after, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&after, Limits::default()).unwrap();
     assert!(
         restored
             .conversation_events(

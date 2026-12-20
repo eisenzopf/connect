@@ -311,7 +311,7 @@ fn decision_depth_and_cycle_are_bounded_before_rendering_or_publishing_a_page() 
 #[test]
 fn journal_originals_share_snapshot_order_and_stay_in_the_issuer_and_room() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     let alice = store.create_identity("alice").unwrap().id;
     let bob = store.create_identity("bob").unwrap().id;
     let alice_key = store

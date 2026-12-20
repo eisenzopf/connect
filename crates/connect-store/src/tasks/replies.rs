@@ -187,7 +187,8 @@ pub(super) fn assign(
     let reply_to = reply_to.map(str::to_owned);
     source.reply.reply_to = reply_to.clone();
     source.reply.assigned_by = Some(actor.identity_id.clone());
-    if addressed::index(c).is_some() {
+    crate::authority_facts::require_session_writer(c)?;
+    {
         let v = addressed::Reply::create(
             c,
             actor,
@@ -198,15 +199,11 @@ pub(super) fn assign(
             source.reply,
             timestamp,
         )?;
-        return match addressed::assign_reply(c, store, actor, v)? {
+        match addressed::assign_reply(c, store, actor, v)? {
             TaskOutcome::Record(r) => Ok(*r),
             _ => Err(Error::storage()),
-        };
+        }
     }
-    c.execute("INSERT INTO task_replies(event_id,task_id,reply_to,assigned_by) VALUES(?1,?2,?3,?4) ON CONFLICT(event_id) DO UPDATE SET task_id=excluded.task_id,reply_to=excluded.reply_to,assigned_by=excluded.assigned_by WHERE task_replies.task_id IS NULL AND task_replies.consumed=0",params![event,task.id,reply_to,actor.identity_id]).map_err(|_|Error::storage())?;
-    let task = touch(c, actor, task, timestamp, store)?;
-    storage::event_data(c, actor, &task, &TaskEventData::Reply(source.reply), store)?;
-    Ok(task)
 }
 pub(super) fn consume(
     c: &Connection,
@@ -227,7 +224,8 @@ pub(super) fn consume(
     if source.reply.consumed {
         return Err(Error::new("reply-consumed", "Reply was already consumed"));
     }
-    if addressed::index(c).is_some() {
+    crate::authority_facts::require_session_writer(c)?;
+    {
         source.reply.consumed = true;
         let v = addressed::Reply::create(
             c,
@@ -239,38 +237,9 @@ pub(super) fn consume(
             source.reply,
             timestamp,
         )?;
-        return match addressed::assign_reply(c, store, actor, v)? {
+        match addressed::assign_reply(c, store, actor, v)? {
             TaskOutcome::Record(r) => Ok(*r),
             _ => Err(Error::storage()),
-        };
+        }
     }
-    c.execute(
-        "UPDATE task_replies SET consumed=1 WHERE event_id=?1 AND task_id=?2 AND consumed=0",
-        params![event, task.id],
-    )
-    .map_err(|_| Error::storage())?;
-    source.reply.consumed = true;
-    let task = touch(c, actor, task, timestamp, store)?;
-    storage::event_data(c, actor, &task, &TaskEventData::Reply(source.reply), store)?;
-    Ok(task)
-}
-pub(super) fn touch(
-    c: &Connection,
-    actor: &Actor,
-    mut task: TaskRecord,
-    timestamp: i64,
-    store: &Store,
-) -> Result<TaskRecord> {
-    if task.state == TaskState::Waiting {
-        return lifecycle::change(c, actor, task, TaskState::Ready, None, timestamp, store);
-    }
-    task.revision = task.revision.checked_add(1).ok_or_else(Error::storage)?;
-    task.updated_at = timestamp;
-    c.execute(
-        "UPDATE tasks SET revision=?1,updated_at=?2 WHERE id=?3",
-        params![task.revision, timestamp, task.id],
-    )
-    .map_err(|_| Error::storage())?;
-    storage::event(c, actor, &task, store)?;
-    Ok(task)
 }

@@ -480,7 +480,7 @@ fn dtmf_successor_recovers_reserved_frames_as_unknown_and_unstarted_recipients_w
     let epoch = s.f.store.runtime_epoch().to_owned();
     drop(s.f.signal_writer);
     drop(s.f.store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _writer = signal_writer(&successor);
     assert_ne!(successor.runtime_epoch(), epoch);
     successor.recover_native_streams(256).unwrap();

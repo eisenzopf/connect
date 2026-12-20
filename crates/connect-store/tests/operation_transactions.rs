@@ -6,7 +6,7 @@ use connect_store::{Scope, Store};
 fn infrastructure_failure_rolls_back_a_handler_write_and_does_not_cache_rejection() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize(&path, Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
     let owner = store.create_identity("owner").unwrap().id;
     let key = store
         .issue(

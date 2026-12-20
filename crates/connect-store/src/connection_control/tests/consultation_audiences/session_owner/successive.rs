@@ -48,7 +48,7 @@ fn rust_session_owner_unreserved_second_handoff_fails_after_its_runtime_dies() {
         .unwrap()
         .execute("DROP INDEX IF EXISTS unreserved_session_handoffs", [])
         .unwrap();
-    let server = Store::open(&path, Limits::default()).unwrap();
+    let server = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert_ne!(server.runtime_epoch(), c.epoch);
     let read = OperationAction::Get {
         operation_id: c.command.operation_id.clone(),
@@ -760,7 +760,7 @@ fn rust_session_owner_unpinned_original_is_read_only_across_boot_status_and_repl
         params![&c.record,hash,raw]).unwrap(),1);
     drop(db);
     for _ in 0..2 {
-        let store = Store::open(&path, Limits::default()).unwrap();
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         assert_eq!(store.recover_transition_work(1).unwrap(), 0);
         let get = OperationAction::Get {
             operation_id: c.command.operation_id.clone(),

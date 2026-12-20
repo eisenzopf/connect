@@ -49,7 +49,7 @@ impl Fixture {
     fn new(algorithm: SigningAlgorithm, transport: EnrollmentTransport) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default()).unwrap(),
         );
         let owner = store.create_identity("backend").unwrap().id;
         let target = store.create_identity("client").unwrap().id;

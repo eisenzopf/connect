@@ -951,7 +951,7 @@ mod tests {
         let pilot = PilotRun::start_with_progress();
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("steps.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("steps.sqlite3"), Default::default()).unwrap();
         store
             .check_native_handoff_pilot_sql_tracing_for_test()
             .unwrap();
@@ -983,7 +983,7 @@ mod tests {
         let pilot = PilotRun::start();
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("pilot.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("pilot.sqlite3"), Default::default()).unwrap();
         store
             .check_native_handoff_pilot_sql_tracing_for_test()
             .unwrap();

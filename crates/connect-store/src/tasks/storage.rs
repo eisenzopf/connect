@@ -18,10 +18,6 @@ pub(super) fn json<T: Serialize>(value: &T) -> Result<String> {
 fn decode<T: DeserializeOwned>(value: String) -> rusqlite::Result<T> {
     serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)
 }
-pub(super) fn state_name(state: TaskState) -> Result<String> {
-    serde_json::from_value(serde_json::to_value(state).map_err(|_| Error::storage())?)
-        .map_err(|_| Error::storage())
-}
 pub(super) fn load(c: &Connection, id: &str) -> Result<StoredTask> {
     if let Some((record, credential_id, _)) = super::journal::task(c, id)? {
         return Ok(StoredTask {
@@ -63,46 +59,6 @@ fn load_base(c: &Connection, id: &str) -> Result<StoredTask> {
     .optional()
     .map_err(|_| Error::storage())?
     .ok_or_else(Error::forbidden)
-}
-pub(super) fn event(
-    c: &Connection,
-    actor: &Actor,
-    record: &TaskRecord,
-    store: &Store,
-) -> Result<()> {
-    let data = TaskEventData::State {
-        state: record.state,
-        revision: record.revision,
-        reason: record.reason.clone(),
-    };
-    event_data(c, actor, record, &data, store)
-}
-pub(super) fn event_data(
-    c: &Connection,
-    actor: &Actor,
-    record: &TaskRecord,
-    data: &TaskEventData,
-    store: &Store,
-) -> Result<()> {
-    let fits = super::budget::journal(c, store.limits.journal_events, 1)?;
-    if !fits {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Task journal capacity exceeded; no acceptance recorded",
-        ));
-    }
-    c.execute(
-        "INSERT INTO task_events(id,task_id,actor_id,created_at,data_json) VALUES(?1,?2,?3,?4,?5)",
-        params![
-            uuid::Uuid::new_v4().to_string(),
-            record.id,
-            actor.identity_id,
-            record.updated_at,
-            json(data)?
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    Ok(())
 }
 pub(super) fn digest<T: Serialize>(value: &T) -> Result<String> {
     let mut canonical = serde_json::to_value(value).map_err(|_| Error::storage())?;
@@ -196,16 +152,8 @@ pub(super) fn save_outcome(
     {
         return Ok(());
     }
-    if !super::budget::receipts(c, store.limits.operation_receipts, 1)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Task receipt capacity exceeded; no acceptance recorded",
-        ));
-    }
-    c.execute(
-        "INSERT INTO task_requests(actor_id,id,task_id,digest,result_json) VALUES(?1,?2,?3,?4,?5)",
-        params![actor.identity_id, id, task_id, intent, json(outcome)?],
-    )
-    .map_err(|_| Error::storage())?;
-    Ok(())
+    Err(Error::new(
+        "authority-unavailable",
+        "No Session owner is installed; nothing was recorded",
+    ))
 }

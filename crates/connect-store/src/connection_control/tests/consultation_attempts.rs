@@ -518,7 +518,7 @@ fn native_consultation_restart_distinguishes_unstarted_from_possible_native_appl
         let key = f.keys[0].clone();
         let Fixture { _dir, store, .. } = f;
         drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let state = successor
             .execute_operation_action(
                 &key,

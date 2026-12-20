@@ -353,7 +353,7 @@ mod tests {
     fn private_context_preserves_order_and_grants_without_reissuing_a_lost_delivery() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("context.sqlite3");
-        let store = Store::initialize(&path, Default::default()).unwrap();
+        let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
         let host = store.create_identity("host").unwrap().id;
         let guest = store.create_identity("guest").unwrap().id;
         let issue = |who: &str| {
@@ -455,7 +455,7 @@ mod tests {
         drop(writer);
         drop(store);
         for _ in 0..2 {
-            let store = Store::open(&path, Default::default()).unwrap();
+            let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
             let _writer = crate::artifacts::bind_test_writer(&store, &[]);
             store.load_runtime_memberships().unwrap();
             assert!(store

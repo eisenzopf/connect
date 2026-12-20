@@ -426,7 +426,7 @@ mod tests {
         fn new() -> Self {
             let tmp = tempfile::tempdir().unwrap();
             let s = Arc::new(
-                Store::initialize(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap(),
+                Store::initialize_owned_for_test(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap(),
             );
             for descriptor in [connect_connector_api::VAPI, connect_connector_api::TELNYX] {
                 let mut declaration =

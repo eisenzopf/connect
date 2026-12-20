@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn installed_policy_is_private_idempotent_and_restored_before_new_terminal_snapshots() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
+        let store = Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
         store
             .stage_record_retention_for_activation(&named(60))
             .unwrap();
@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(probe.current().unwrap(), named(60));
         let copy = dir.path().join("backup.sqlite3");
         store.backup(&copy).unwrap();
-        let reopened = Store::open(&copy, Default::default()).unwrap();
+        let reopened = Store::open_owned_for_test(&copy, Default::default()).unwrap();
         let _recovered = crate::artifacts::bind_test_writer(&reopened, &[]);
         reopened.load_runtime_memberships().unwrap();
         assert_eq!(reopened.runtime_record_retention().unwrap(), named(90));
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn failed_policy_append_preserves_previous_choice_and_retry_revision() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
+        let store = Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
         let _writer = crate::artifacts::bind_test_writer(&store, &[]);
         store.load_runtime_memberships().unwrap();
         store
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn replay_rejects_repeated_unchained_and_unclamped_sealed_choices() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
+        let store = Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
         let writer = crate::artifacts::bind_test_writer(&store, &[]);
         store.load_runtime_memberships().unwrap();
         store.configure_record_retention(&named(60)).unwrap();

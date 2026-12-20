@@ -22,7 +22,7 @@ fn ready<F: Future + Unpin>(f: &mut F, waker: &Waker) -> bool {
 }
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("s.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("s.sqlite3"), Limits::default()).unwrap();
     (dir, store)
 }
 fn block_on<F: Future>(future: F, until: Duration) -> bool {

@@ -99,6 +99,7 @@ pub(crate) fn stage(
     let change = Change {
         native_record: Some(record.into()),
         transcript: None,
+        observation: None,
         tenant: directory.tenant_k,
         tenant_name: directory.tenant.clone(),
         conversation: directory.conversation_k,

@@ -220,7 +220,7 @@ fn failed_wire_target_does_not_retarget_a_later_valid_slot_and_survives_reopen()
     drop(next);
     let Fixture { _dir, store, .. } = f;
     drop(store);
-    let store = Store::open(&path, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let proof = store
         .admit_peer_authority(
             &request,

@@ -23,7 +23,7 @@ impl Fixture {
     fn new(spare: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("budget.sqlite3");
-        let mut store = Store::initialize(&path, Default::default()).unwrap();
+        let mut store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
         let owner = store.create_identity("owner").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
         let key = store

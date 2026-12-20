@@ -17,7 +17,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
         );
         let mut ids = vec![];
         let mut keys = vec![];
@@ -219,7 +219,7 @@ fn one_many_all_are_frozen_and_offline_replay_never_refans_out() {
     );
     let backup = f._dir.path().join("backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(restored.execute(&f.keys[0], &all).unwrap(), receipt);
     let Outcome::Inbox { events, .. } = restored
         .execute(
@@ -714,7 +714,7 @@ fn attachment_references_require_ready_matching_metadata_and_each_recipient_acce
     assert!(serde_json::from_value::<MessageDraft>(external).is_err());
     let backup = f._dir.path().join("typed-backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let Outcome::History { messages, .. } = restored
         .message_history(&f.keys[1], &f.cid, &HistoryQuery::default())
         .unwrap()
@@ -1002,7 +1002,7 @@ fn ordinary_message_recovery_uses_one_shared_receipt_and_same_id_never_refans_ou
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let backup = f._dir.path().join("receipt-restart.sqlite3");
     f.store.backup(&backup).unwrap();
-    let reopened = Store::open(&backup, connect_protocol::Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&backup, connect_protocol::Limits::default()).unwrap();
     assert_eq!(
         reopened
             .execute_operation_action(

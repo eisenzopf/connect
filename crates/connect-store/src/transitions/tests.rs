@@ -45,7 +45,7 @@ impl Fixture {
     }
     fn limits(limits: Limits) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap());
+        let store = Arc::new(Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), limits).unwrap());
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol"] {
@@ -466,7 +466,7 @@ fn backup_after_submit_is_unknown_reserved_and_never_automatically_submitted_aga
     let effect = f.effect(&lease, "external");
     let backup = f.dir.path().join("restored.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let row = restored
         .execute_operation_action(
             &f.keys[0],
@@ -872,7 +872,7 @@ fn crash_worker() {
     let store = if stage == "administration" {
         Store::open_administration(&path, Limits::default()).unwrap()
     } else {
-        Store::open(&path, Limits::default()).unwrap()
+        Store::open_owned_for_test(&path, Limits::default()).unwrap()
     };
     let key = std::env::var("CONNECT_LEDGER_FIXTURE_KEY").unwrap();
     let request: TransitionRequest =
@@ -1153,7 +1153,7 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
     ];
     for stage in stages {
         let (f, request, counter) = crashed_fixture(stage);
-        let restored = Store::open(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let restored = Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let c = restored.connection().unwrap();
         let count: u64 = c
             .query_row(
@@ -1279,7 +1279,7 @@ fn process_crashes_keep_cancellation_evidence_reconciliation_and_cleanup_atomic(
     ];
     for stage in decision_stages {
         let (f, request, counter) = crashed_fixture(stage);
-        let store = Store::open(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let store = Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let record = store
             .execute_operation_action(
                 &f.keys[0],
@@ -1624,7 +1624,7 @@ fn shared_capacity_keeps_room_for_a_terminal_cancel_decision_and_its_causal_even
         )
         .unwrap();
     drop(c);
-    let tiny = Store::open(
+    let tiny = Store::open_owned_for_test(
         &f.dir.path().join("state.sqlite3"),
         Limits {
             operation_receipts: consumed + 1,
@@ -2044,7 +2044,7 @@ fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_te
         journal_events: events + 1,
         ..Limits::default()
     };
-    let tiny = Store::open(&f.dir.path().join("state.sqlite3"), limits.clone()).unwrap();
+    let tiny = Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), limits.clone()).unwrap();
     assert_eq!(tiny.fence_transition_workers(1000).unwrap(), 1);
     assert_eq!(
         tiny.recover_transition_work(1000).unwrap_err().code,
@@ -2059,7 +2059,7 @@ fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_te
     );
     drop(tiny);
     assert_eq!(
-        Store::open(&f.dir.path().join("state.sqlite3"), limits.clone())
+        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), limits.clone())
             .err()
             .unwrap()
             .code,

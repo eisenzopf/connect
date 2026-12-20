@@ -62,7 +62,7 @@ async fn a_journaled_name_cannot_be_reused_by_a_different_member_after_restart()
     drop(lease);
     Arc::try_unwrap(db).ok().unwrap().close();
     drop(f.store);
-    f.store = crate::Store::open(&path, crate::Limits::default()).unwrap();
+    f.store = crate::Store::open_owned_for_test(&path, crate::Limits::default()).unwrap();
     let db = issuer::writer(&f);
     let before = observed(&f, &f.keys[0]);
     assert_eq!(before.len(), 1);

@@ -735,7 +735,7 @@ fn private_successor_restart_cannot_reopen_the_previous_runtime_or_public_fallba
     let target = complete(&m, &parent);
     let path = m.f.store.path().to_owned();
     drop(m.f.store);
-    let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
     assert!(successor.try_native_media_read(&target, None).is_err());
     assert!(successor
         .try_native_media_read(&m.sources[1], Some(&target))

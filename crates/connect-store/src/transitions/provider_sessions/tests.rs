@@ -33,7 +33,7 @@ impl Fixture {
     }
     fn setup(limits: Limits, incoming: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("initial.sqlite3"), limits).unwrap();
+        let store = Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
         let root = store.create_identity("fixture-root").unwrap().id;
         let root_key = store
             .issue(&root, Scope::operator(), crate::now() + 3600)

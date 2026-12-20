@@ -224,6 +224,7 @@ impl Store {
         let v = Change {
             native_record: None,
             transcript: None,
+            observation: None,
             task,
             reply,
             jobs,
@@ -419,8 +420,6 @@ impl Store {
         let (legacy_anchor,ordinary_anchor)=tx.query_row(
             "SELECT COALESCE(MAX(sequence),0),COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0) FROM messages",
             [],|r|Ok((r.get(0)?,Some(r.get(1)?)))).map_err(storage)?;
-        let binding = owner.session_writer.get().ok_or_else(Error::storage)?;
-        let writer = binding.durable.upgrade().ok_or_else(Error::storage)?;
         let mut message = MessageDraft::text(
             MessageAudience::Participants(
                 recipients.iter().map(|r| r.participant.clone()).collect(),
@@ -435,6 +434,7 @@ impl Store {
             tenant_name,
             actor,
             native_record: None,
+            observation: None,
             transcript: Some(Transcript {
                 root: root.into(),
                 session: session.into(),
@@ -461,6 +461,90 @@ impl Store {
             receipt: None,
             publish: true,
         };
+        self.append_voice(tx, change, until)
+    }
+
+    /// Record one provider report under the original Session audience. The
+    /// caller proved the sender and audience inside this transaction.
+    pub(crate) fn append_observation(
+        &self,
+        tx: Transaction<'_>,
+        session: &str,
+        cid: &str,
+        mut members: Vec<MemberView>,
+        sender: &str,
+        id: &str,
+        label: &str,
+        body: &str,
+    ) -> Result<Message> {
+        let index = index(&tx).ok_or_else(Error::storage)?;
+        members.sort_by(|a, b| a.participant_id.cmp(&b.participant_id));
+        let (tenant, conversation, tenant_name, recipients) = addresses(&tx, cid, &members)?;
+        let actor = recipients
+            .iter()
+            .find(|r| r.identity == sender)
+            .cloned()
+            .ok_or_else(Error::forbidden)?;
+        {
+            let s = index.0.read().map_err(storage)?;
+            if s.bytes.saturating_add(body.len() as u64) > self.limits.message_storage_bytes
+                || s.originals.len() as u64 >= self.limits.operation_receipts
+            {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Durable provider observation capacity exceeded",
+                ));
+            }
+        }
+        let (legacy_anchor,ordinary_anchor)=tx.query_row(
+            "SELECT COALESCE(MAX(sequence),0),COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0) FROM messages",
+            [],|r|Ok((r.get(0)?,Some(r.get(1)?)))).map_err(storage)?;
+        let mut message = MessageDraft::text(
+            MessageAudience::Participants(
+                recipients.iter().map(|r| r.participant.clone()).collect(),
+            ),
+            body,
+        );
+        message.msg_id = Some(id.into());
+        message.label = label.into();
+        message.content_type = "application/json".into();
+        let change = Change {
+            tenant,
+            conversation,
+            tenant_name,
+            actor,
+            native_record: None,
+            transcript: None,
+            observation: Some(Observation {
+                session: session.into(),
+            }),
+            operation: Operation::Send {
+                request_id: Observation::request(id),
+                conversation_id: cid.into(),
+                message,
+            },
+            task: None,
+            reply: None,
+            jobs: Vec::new(),
+            settlement: None,
+            incoming: None,
+            recipients,
+            message: Some(id.into()),
+            external: None,
+            legacy_anchor,
+            ordinary_anchor,
+            at: crate::now(),
+            receipt: None,
+            publish: true,
+        };
+        self.append_voice(tx, change, i64::MAX)
+    }
+    /// One fact, sealed and published before any reader can see it.
+    fn append_voice(&self, tx: Transaction<'_>, change: Change, until: i64) -> Result<Message> {
+        let owner = self.require_runtime_owner()?;
+        let index = index(&tx).ok_or_else(Error::storage)?;
+        let binding = owner.session_writer.get().ok_or_else(Error::storage)?;
+        let writer = binding.durable.upgrade().ok_or_else(Error::storage)?;
         index.0.read().map_err(storage)?.check(&change)?;
         let result = change.message()?;
         let env = Envelope {

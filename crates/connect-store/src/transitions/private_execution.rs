@@ -994,7 +994,7 @@ mod tests {
     fn mounted_movement_never_finishes_a_missing_private_attempt_on_ordinary_rows() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
         {
             let c = store.connection().unwrap();
             require_standalone(&c).unwrap();

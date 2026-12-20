@@ -191,7 +191,7 @@ fn competing_store_handles_and_restart_keep_one_call_admission() {
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let mut workers = Vec::new();
     for _ in 0..2 {
-        let store = Store::open(m.f.store.path(), connect_protocol::Limits::default()).unwrap();
+        let store = Store::open_owned_for_test(m.f.store.path(), connect_protocol::Limits::default()).unwrap();
         let (owner, d, source, session, route, barrier) = (
             m.f.key.id.clone(),
             d.clone(),
@@ -215,7 +215,7 @@ fn competing_store_handles_and_restart_keep_one_call_admission() {
             .count(),
         1
     );
-    let reopened = Store::open(m.f.store.path(), connect_protocol::Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(m.f.store.path(), connect_protocol::Limits::default()).unwrap();
     assert!(!reopened
         .admit_vapi_task_session_call(&m.f.key.id, &d, &source, &s.id, &route)
         .unwrap());

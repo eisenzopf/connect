@@ -48,7 +48,7 @@ impl Fixture {
     }
     fn limits(limits: Limits) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize(&dir.path().join("initial.sqlite3"), limits).unwrap();
+        let store = Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for name in ["caller", "phone", "other"] {

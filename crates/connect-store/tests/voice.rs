@@ -14,7 +14,7 @@ struct Fixture {
 }
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     let human = store.create_identity("human").unwrap().id;
     let bot = store.create_identity("bot").unwrap().id;
     let expires = chrono::Utc::now().timestamp() + 600;
@@ -474,7 +474,7 @@ fn inbound_scan_watermark_is_durable_and_rechecked_on_commit() {
     assert_eq!(b.scanned_until, 0);
     b.scan_until = chrono::Utc::now().timestamp_millis();
     f.store.complete_voice_scan(&b).unwrap();
-    let reopened = Store::open(f.store.path(), Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     assert_eq!(
         reopened.voice_ingresses().unwrap()[0].scanned_until,
         b.scan_until
@@ -715,7 +715,7 @@ fn telephone_claim_reopens_twice_without_redial_or_a_second_recovery_write() {
     drop(writer);
     drop(store);
     for _ in 0..2 {
-        let store = Store::open(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let store = Store::open_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let _writer = store.telephone_fixture().unwrap();
         store.recover_voice_calls().unwrap();
         assert!(store.claim_voice_job().unwrap().is_none());
