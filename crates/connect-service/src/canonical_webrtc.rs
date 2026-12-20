@@ -28,7 +28,7 @@ mod ice;
 mod offer;
 pub(crate) mod pending;
 pub(crate) use ice::ack_details as ice_ack_details;
-mod recovery;
+pub(crate) mod recovery;
 mod reserved_replacement;
 mod retirement;
 mod streams;

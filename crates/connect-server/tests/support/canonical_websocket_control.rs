@@ -65,11 +65,27 @@ async fn socket(
     origins: &[&str],
     trusted: bool,
 ) -> Result<Socket, String> {
+    socket_at(
+        f.server.websocket_address.unwrap(),
+        &f.client.trust_certificate,
+        path,
+        origins,
+        trusted,
+    )
+    .await
+}
+async fn socket_at(
+    address: std::net::SocketAddr,
+    trust: &Path,
+    path: &str,
+    origins: &[&str],
+    trusted: bool,
+) -> Result<Socket, String> {
     let mut roots = rustls::RootCertStore::empty();
     if trusted {
         roots
             .add(rustls::pki_types::CertificateDer::from(
-                std::fs::read(&f.client.trust_certificate).unwrap(),
+                std::fs::read(trust).unwrap(),
             ))
             .unwrap();
     }
@@ -77,7 +93,7 @@ async fn socket(
         .with_root_certificates(roots)
         .with_no_client_auth();
     let work = async {
-        let tcp = tokio::net::TcpStream::connect(f.server.websocket_address.unwrap())
+        let tcp = tokio::net::TcpStream::connect(address)
             .await
             .map_err(|_| "TCP refused".to_string())?;
         let tls = tokio_rustls::TlsConnector::from(Arc::new(tls))
@@ -87,7 +103,7 @@ async fn socket(
             )
             .await
             .map_err(|_| "TLS refused".to_string())?;
-        let mut request = format!("wss://{}{path}", f.server.websocket_address.unwrap())
+        let mut request = format!("wss://{address}{path}")
             .into_client_request()
             .unwrap();
         for origin in origins {
@@ -118,6 +134,9 @@ impl Peer {
         Self::open_config(f, &f.client).await
     }
     async fn open_config(f: &Fixture, config: &CanonicalClientConfig) -> Self {
+        Self::open_at(f.server.websocket_address.unwrap(), config).await
+    }
+    async fn open_at(address: std::net::SocketAddr, config: &CanonicalClientConfig) -> Self {
         let secret = std::fs::read(&config.signing_private_key).unwrap();
         let signer = if config.signing_algorithm == "ES256" {
             Sig9421Signer::es256(&config.signing_key_id, &secret)
@@ -142,7 +161,9 @@ impl Peer {
         );
         let mut peer = Self {
             releases: None,
-            socket: socket(f, MOUNT, &[ORIGIN], true).await.unwrap(),
+            socket: socket_at(address, &config.trust_certificate, MOUNT, &[ORIGIN], true)
+                .await
+                .unwrap(),
             signer,
             verifier: Sig9421Verifier::new(Arc::new(resolver)),
             context,
