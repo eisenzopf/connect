@@ -475,9 +475,20 @@ pub async fn join_audio(
     connection: &str,
     stream: &str,
 ) -> u16 {
+    join_audio_in(client, (cid, SESSION), operation, connection, stream).await
+}
+
+/// [`join_audio`] for a named Session of a conversation.
+pub async fn join_audio_in(
+    client: &mut CanonicalClient,
+    (cid, session): (&str, &str),
+    operation: &str,
+    connection: &str,
+    stream: &str,
+) -> u16 {
     let scope = CommandScope {
         conversation_id: Some(cid.into()),
-        session_id: Some(SESSION.into()),
+        session_id: Some(session.into()),
         connection_id: Some(connection.into()),
         operation_id: Some(operation.into()),
         expected_revision: Some(0),
@@ -713,16 +724,22 @@ pub async fn establish_call(host: &Host) -> Call {
 
 /// Signed offer and subscription receipts alone do not start a Session.
 pub async fn negotiate_call(host: &Host) -> Call {
+    negotiate_call_with(host, &[]).await
+}
+
+/// The same call with `extras` (identity IDs) who also accepted the
+/// invitation. Their devices connect later, through [`join_audio`].
+pub async fn negotiate_call_with(host: &Host, extras: &[&str]) -> Call {
     let mut old = CanonicalClient::open(host.owner.clone()).await.unwrap();
     let (remote_config, _) = host.device(
         &host.peer.identity_id,
         "replace-remote",
         &["stream.subscribe", "stream.unsubscribe", "connection.end"],
     );
-    let mut input = connect_client::conversations::CreateRequest::persistent(vec![host
-        .peer
-        .identity_id
-        .clone()]);
+    let people = std::iter::once(host.peer.identity_id.clone())
+        .chain(extras.iter().map(|id| (*id).to_owned()))
+        .collect::<Vec<_>>();
+    let mut input = connect_client::conversations::CreateRequest::persistent(people.clone());
     input.tenant_id = Some(TENANT.into());
     let room = old
         .create_conversation("replace-room", input)
@@ -742,6 +759,14 @@ pub async fn negotiate_call(host: &Host) -> Call {
         .unwrap()
         .participant_id
         .clone();
+    let mut invited = room
+        .participants
+        .iter()
+        .filter(|p| people.contains(&p.identity_id))
+        .map(|p| p.participant_id.clone())
+        .collect::<Vec<_>>();
+    invited.sort();
+    assert_eq!(invited.len(), people.len());
     let media = json!({"audio":["g.711-mu"]});
     old.session_command(Request {
         operation_id: "replace-invite".into(),
@@ -750,7 +775,7 @@ pub async fn negotiate_call(host: &Host) -> Call {
         by_participant: None,
         expected_revision: None,
         action: Action::Invite {
-            participants: vec![remote_participant.clone()],
+            participants: invited,
             medium: "voice".into(),
             intent: "conference".into(),
             capabilities: media.clone(),
@@ -758,23 +783,28 @@ pub async fn negotiate_call(host: &Host) -> Call {
     })
     .await
     .unwrap();
-    let accept_key = host.issue(&host.peer.identity_id, &[]);
-    let mut accept = CanonicalHttpClient::open(host.http_config(&accept_key.token))
-        .await
-        .unwrap();
-    accept
-        .session_command(Request {
-            operation_id: "replace-accept".into(),
-            conversation_id: room.id.clone(),
-            session_id: SESSION.into(),
-            by_participant: None,
-            expected_revision: Some(0),
-            action: Action::Accept {
-                capabilities: media,
-            },
-        })
-        .await
-        .unwrap();
+    for (index, identity) in people.iter().enumerate() {
+        let accept_key = host.issue(identity, &[]);
+        let mut accept = CanonicalHttpClient::open(host.http_config(&accept_key.token))
+            .await
+            .unwrap();
+        accept
+            .session_command(Request {
+                operation_id: match index {
+                    0 => "replace-accept".into(),
+                    _ => format!("replace-accept-{index}"),
+                },
+                conversation_id: room.id.clone(),
+                session_id: SESSION.into(),
+                by_participant: None,
+                expected_revision: Some(index as u64),
+                action: Action::Accept {
+                    capabilities: media.clone(),
+                },
+            })
+            .await
+            .unwrap();
+    }
     let cid = room.id;
     let mut remote = CanonicalClient::open(remote_config.clone()).await.unwrap();
     let old_handle = join_audio(&mut old, &cid, "replace-old-offer", OLD, "old-voice").await;
@@ -850,6 +880,12 @@ pub async fn signed_session(call: &mut Call) -> connect_protocol::events::Sessio
 /// Send actual public audio before measuring the switch. Both signed peers
 /// are already connected and can queue the start while media is in flight.
 pub async fn activate_call(call: &mut Call) {
+    activate_call_with(call, None).await;
+}
+
+/// The same start with a third person, who accepted and is connected.
+pub async fn activate_call_with(call: &mut Call, mut third: Option<&mut Party>) {
+    let people = 2 + usize::from(third.is_some());
     use rvoip_uctp::v2::{Payload, Scope};
     let before = signed_session(call).await;
     assert!(
@@ -868,6 +904,9 @@ pub async fn activate_call(call: &mut Call) {
                 _ = tick.tick() => {
                     call.old.speak().unwrap();
                     call.remote.speak().unwrap();
+                    if let Some(third) = third.as_mut() {
+                        third.speak().unwrap();
+                    }
                 }
                 bytes = old.receive() => {
                     old_heard |= pcmu_payload(&bytes.unwrap()).is_some_and(|(_, p, _)| audible(&p));
@@ -901,8 +940,8 @@ pub async fn activate_call(call: &mut Call) {
             for field in [Scope::Connection, Scope::Operation, Scope::Reply] {
                 assert!(frame.scope(field).is_none());
             }
-            assert_eq!(start.participants_present.len(), 2);
-            assert_eq!(start.active_connections.len(), 2);
+            assert_eq!(start.participants_present.len(), people);
+            assert_eq!(start.active_connections.len(), people);
             for (id, pid) in [
                 (OLD, call.owner_participant.as_str()),
                 (REMOTE, call.remote_participant.as_str()),
