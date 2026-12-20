@@ -232,6 +232,16 @@ async fn signed_end_recovers_one_original_receipt_and_one_event_through_http_and
         )
         .await;
     assert_refused(denied, sdk::ErrorKind::Authentication, ID);
+    let denied = restored
+        .value
+        .end(
+            200,
+            "finished".into(),
+            prior.topology_revision,
+            mutation("removed-terminal"),
+        )
+        .await;
+    assert_refused(denied, sdk::ErrorKind::Authentication, "removed-terminal");
     owner.close(options()).await.unwrap();
     fresh.close(options()).await.unwrap();
     f.server.shutdown().await.unwrap();
