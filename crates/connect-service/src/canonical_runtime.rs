@@ -8,7 +8,7 @@ mod guarded_media;
 mod listeners;
 #[cfg(test)]
 mod packet_observers;
-mod role_scopes;
+pub(crate) mod role_scopes;
 use crate::StoreInvocationAuthority;
 pub(crate) use audience_metadata::capture_audience_metadata;
 use connect_protocol::{Error, Result};

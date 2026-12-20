@@ -50,7 +50,7 @@ use std::sync::{
 use std::time::Duration;
 
 pub(crate) struct PreparedReplacement {
-    pub(crate) role_projection: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) role_projection: Arc<crate::canonical_runtime::role_scopes::Scope>,
     pub handle: Arc<DeviceReplacementPreparation>,
     pub(crate) packet_cancellation: packet_cancellation::PreparedPacketCancellation,
     pub(crate) operator: rvoip_core::AuthenticatedPrincipal,
