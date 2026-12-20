@@ -25,14 +25,12 @@ impl Ready {
             (OfferAttempt::Private(lease), None) => {
                 // Retry only the same sealed observation and original effect; no
                 // media preparation, participant mutation or SDP is repeated here.
+                // Unavailable storage has no release: it gets one last attempt
+                // at the original deadline.
                 recovery::retry(
                     &[&invocation.cancel],
                     invocation.deadline,
                     Error::forbidden(),
-                    // Contention records its release. Unavailable storage has
-                    // none: it ends this attempt, and the caller may repeat
-                    // the original request ID.
-                    |_| false,
                     || {
                         let attempt = || {
                             invocation.check(&self.runtime.media).map_err(denied)?;

@@ -3,6 +3,7 @@
 //! release between the refusal and this park is kept. No timer retries.
 use connect_protocol::{Error, Result};
 use connect_store::NativeRecoveryWait;
+use rvoip_core::staged_streams::metadata_release;
 use std::{future::Future, pin::Pin, task::Poll};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -51,21 +52,26 @@ pub(crate) fn recorded<T>(work: impl FnOnce() -> Result<T>) -> (Result<T>, Nativ
     (result, wake)
 }
 
+/// The last attempt starts this long before the deadline, because every attempt
+/// checks that same deadline again before it commits.
+const LAST_ATTEMPT: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// Repeat one whole attempt only after the release that refused it. Any stop
 /// ends it as forbidden; the original deadline ends it with the last
 /// refusal, or with `expired` when no attempt may start.
-/// `unsourced` names the refusals that have no release source: they keep
-/// their previous short bounded retry.
+/// Nothing announces when storage returns, so a storage refusal waits for the
+/// deadline it already has and gets one last attempt there, never a loop. Any
+/// other refusal that recorded no contended lock ends the work at once.
 pub(crate) async fn retry<T, F>(
     stops: &[&CancellationToken],
     deadline: Instant,
     expired: Error,
-    unsourced: impl Fn(&Error) -> bool,
     mut attempt: impl FnMut() -> F,
 ) -> Result<T>
 where
     F: Future<Output = (Result<T>, NativeRecoveryWait)>,
 {
+    let mut last = false;
     loop {
         if stops.iter().any(|stop| stop.is_cancelled()) {
             return Err(Error::forbidden());
@@ -84,11 +90,38 @@ where
                     return Err(error);
                 }
             }
-            Err(error) if unsourced(&error) && Instant::now() < deadline => {
-                let pause = Instant::now() + std::time::Duration::from_millis(5);
-                tokio::time::sleep_until(deadline.min(pause)).await;
+            Err(error) if error.code == "storage-unavailable" && !last => {
+                last = true;
+                let mut never = NativeRecoveryWait::default();
+                let at = deadline.checked_sub(LAST_ATTEMPT).unwrap_or(deadline);
+                park(&mut never, stops, Some(at)).await;
             }
             result => return result,
+        }
+    }
+}
+
+/// Repeat a synchronous metadata publication after the release of whichever
+/// lock refused it: Core's stream controller, the route table or a Store lock.
+/// A refusal that recorded no lock is final. The caller owns every stop.
+pub(super) async fn metadata<T>(
+    deadline: Instant,
+    mut attempt: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    loop {
+        let ((result, mut wake), refused) = metadata_release::recording(|| recorded(&mut attempt));
+        let error = match result {
+            Err(error)
+                if error.code == "authority-busy" && (wake.blocked() || !refused.is_empty()) =>
+            {
+                error
+            }
+            result => return result,
+        };
+        tokio::select! { biased;
+            _ = tokio::time::sleep_until(deadline) => return Err(error),
+            _ = wake.released(), if wake.blocked() => {}
+            _ = refused.released() => {}
         }
     }
 }
@@ -211,13 +244,9 @@ mod tests {
         let held = hold(&store);
         let calls = Cell::new(0);
         let deadline = Instant::now() + Duration::from_secs(30);
-        let work = retry(
-            &[],
-            deadline,
-            expired(),
-            |_| false,
-            || std::future::ready(contend(&store, &calls)),
-        );
+        let work = retry(&[], deadline, expired(), || {
+            std::future::ready(contend(&store, &calls))
+        });
         tokio::pin!(work);
         // Idle for far longer than any retry period: exactly one attempt.
         tokio::select! { biased;
@@ -239,17 +268,11 @@ mod tests {
         let calls = Cell::new(0);
         let started = Instant::now();
         let deadline = started + Duration::from_secs(30);
-        retry(
-            &[],
-            deadline,
-            expired(),
-            |_| false,
-            || {
-                let refused = contend(&store, &calls);
-                drop(held.take());
-                std::future::ready(refused)
-            },
-        )
+        retry(&[], deadline, expired(), || {
+            let refused = contend(&store, &calls);
+            drop(held.take());
+            std::future::ready(refused)
+        })
         .await
         .unwrap();
         assert_eq!(calls.get(), 2);
@@ -264,26 +287,18 @@ mod tests {
         let (first, second) = (CancellationToken::new(), CancellationToken::new());
         let stops = [&first, &second];
         let deadline = Instant::now() + Duration::from_secs(30);
-        let work = retry(
-            &stops,
-            deadline,
-            expired(),
-            |_| false,
-            || std::future::ready(contend(&store, &calls)),
-        );
+        let work = retry(&stops, deadline, expired(), || {
+            std::future::ready(contend(&store, &calls))
+        });
         tokio::pin!(work);
         assert!(futures_poll(work.as_mut()).await.is_pending());
         second.cancel();
         assert_eq!(work.await.unwrap_err().code, "forbidden");
         assert_eq!(calls.get(), 1);
 
-        let error = retry(
-            &[],
-            deadline,
-            expired(),
-            |_| false,
-            || std::future::ready(contend(&store, &calls)),
-        )
+        let error = retry(&[], deadline, expired(), || {
+            std::future::ready(contend(&store, &calls))
+        })
         .await
         .unwrap_err();
         assert_eq!(error.code, "authority-busy");
@@ -293,42 +308,110 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn only_a_named_unsourced_refusal_keeps_the_short_retry() {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        for (named, attempts) in [(true, 3), (false, 1)] {
+    async fn a_refusal_without_a_recorded_lock_is_never_repeated() {
+        let started = Instant::now();
+        for code in ["conflict", "authority-busy"] {
             let calls = Cell::new(0);
-            let result = retry(
-                &[],
-                deadline,
-                expired(),
-                |error| named && error.code == "storage-unavailable",
-                || {
-                    calls.set(calls.get() + 1);
-                    let last = calls.get() == 3;
-                    std::future::ready(recorded(
-                        || if last { Ok(()) } else { Err(Error::storage()) },
-                    ))
-                },
-            )
-            .await;
-            assert_eq!(result.is_ok(), named);
-            assert_eq!(calls.get(), attempts);
+            let error = retry(&[], started + Duration::from_secs(30), expired(), || {
+                calls.set(calls.get() + 1);
+                std::future::ready(recorded(|| Err::<(), _>(Error::new(code, "unrecorded"))))
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(
+                (error.code.as_str(), error.message.as_str()),
+                (code, "unrecorded")
+            );
+            assert_eq!((calls.get(), Instant::now()), (1, started));
         }
-        // A busy refusal that recorded no lock is not silently waited on.
-        let error = retry(
-            &[],
-            deadline,
-            expired(),
-            |_| false,
-            || {
-                std::future::ready(recorded(|| {
-                    Err::<(), _>(Error::new("authority-busy", "unrecorded"))
-                }))
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.message, "unrecorded");
+    }
+
+    fn unavailable(calls: &Cell<u32>, until: u32) -> (Result<()>, NativeRecoveryWait) {
+        calls.set(calls.get() + 1);
+        let done = calls.get() > until;
+        recorded(|| done.then_some(()).ok_or_else(Error::storage))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unavailable_storage_gets_one_last_attempt_at_the_deadline() {
+        for (returns_after, recovered) in [(1, true), (2, false)] {
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(30);
+            let calls = Cell::new(0);
+            let result = retry(&[], deadline, expired(), || {
+                std::future::ready(unavailable(&calls, returns_after))
+            })
+            .await;
+            assert_eq!(result.is_ok(), recovered);
+            if let Err(error) = result {
+                assert_eq!(error.code, "storage-unavailable");
+            }
+            assert_eq!(calls.get(), 2, "one attempt and one last attempt");
+            assert_eq!(Instant::now(), deadline - LAST_ATTEMPT);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_ends_the_wait_for_the_last_storage_attempt() {
+        let started = Instant::now();
+        let calls = Cell::new(0);
+        let stop = CancellationToken::new();
+        let stops = [&stop];
+        let work = retry(&stops, started + Duration::from_secs(30), expired(), || {
+            std::future::ready(unavailable(&calls, 9))
+        });
+        tokio::pin!(work);
+        assert!(futures_poll(work.as_mut()).await.is_pending());
+        stop.cancel();
+        assert_eq!(work.await.unwrap_err().code, "forbidden");
+        assert_eq!((calls.get(), Instant::now()), (1, started));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_metadata_install_waits_for_the_core_lock_and_ends_at_its_deadline() {
+        let lock = metadata_release::ReleaseMutex::new(());
+        let calls = Cell::new(0);
+        let install = || {
+            calls.set(calls.get() + 1);
+            lock.try_lock().map(drop).map_err(|_| expired())
+        };
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(30);
+        let held = lock.lock().unwrap();
+        {
+            let work = metadata(deadline, install);
+            tokio::pin!(work);
+            tokio::select! { biased;
+                result = &mut work => panic!("ended while its lock was held: {result:?}"),
+                _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+            }
+            assert_eq!(calls.get(), 1, "an idle park never retries");
+            drop(held);
+            work.await.unwrap();
+            assert_eq!(calls.get(), 2);
+            assert_eq!(Instant::now(), started + Duration::from_secs(20));
+        }
+        let _held = lock.lock().unwrap();
+        assert_eq!(
+            metadata(deadline, install).await.unwrap_err().code,
+            "authority-busy"
+        );
+        assert_eq!(Instant::now(), deadline);
+        assert_eq!(calls.get(), 3);
+    }
+
+    /// No lock refused it, so nothing will announce a better moment.
+    #[tokio::test(start_paused = true)]
+    async fn a_metadata_refusal_without_a_lock_is_final() {
+        let started = Instant::now();
+        let calls = Cell::new(0);
+        let result = metadata::<()>(started + Duration::from_secs(30), || {
+            calls.set(calls.get() + 1);
+            Err(expired())
+        })
+        .await;
+        assert_eq!(result.unwrap_err().code, "authority-busy");
+        assert_eq!((calls.get(), Instant::now()), (1, started));
     }
 
     async fn futures_poll<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {

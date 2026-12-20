@@ -413,7 +413,6 @@ impl Runtime {
                     &[&a.invocation_cancellation()],
                     deadline,
                     Error::new("authority-busy", "Native offer completion did not settle"),
-                    |_| false,
                     || {
                         let mut wake = connect_store::NativeRecoveryWait::default();
                         let result = self.media.store.complete_native_offer_with_peer_recovering(
