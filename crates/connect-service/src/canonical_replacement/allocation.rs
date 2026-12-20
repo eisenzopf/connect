@@ -2,11 +2,10 @@
 use super::*;
 use crate::canonical_runtime::Physical;
 use rvoip_uctp::v2::auth_dispatch::AuthorizedEnvelope;
-use std::sync::Weak;
 
 pub(super) struct AllocatedReplacement {
     pub receipt: Arc<connect_store::NativeReplacementAllocated>,
-    pub physical: Weak<Physical>,
+    pub physical: crate::back_reference::BackRef<Physical>,
     pub(super) webrtc: Option<Arc<rvoip_webrtc::canonical::WebRtcPhysicalBinding>>,
     pub(super) reserved_video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
     pub(super) intent: connect_protocol::connection_control::OfferIntent,

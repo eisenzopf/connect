@@ -86,7 +86,7 @@ impl Drop for PreparedReplacement {
     }
 }
 struct Job {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     record: String,
 }
 impl Drop for Job {
@@ -168,7 +168,7 @@ impl Runtime {
         self.reap_control_work(&mut work);
         let runtime = self.clone();
         let job = Job {
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             record: record.clone(),
         };
         work.spawn(self.drive_admitted(async move {

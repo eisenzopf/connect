@@ -235,10 +235,10 @@ impl PrivateGroup {
 
 enum Stage {
     Start {
-        policy: Weak<Policy>,
+        policy: crate::back_reference::BackRef<Policy>,
     },
     Exit {
-        policy: Weak<Policy>,
+        policy: crate::back_reference::BackRef<Policy>,
         exit: Arc<Exit>,
     },
 }
@@ -507,7 +507,7 @@ impl Policy {
             let source = source
                 .map(|(entry, _)| ConnectionId::from_string(entry.origin.runtime_connection_id()));
             cut.routes.push(StagedRoute {
-                target: Arc::downgrade(&target),
+                target: Arc::downgrade(&target).into(),
                 source: source.clone(),
                 ports: ports.clone(),
                 route: route.clone(),
@@ -682,7 +682,7 @@ impl Policy {
         Ok(Staged {
             group,
             stage: Stage::Start {
-                policy: Arc::downgrade(self),
+                policy: Arc::downgrade(self).into(),
             },
         })
     }
@@ -836,8 +836,7 @@ impl Policy {
         record: &str,
     ) -> connect_protocol::Result<()> {
         let groups = self.private_rtp.snapshot();
-        let Some(group) = groups.for_record(record).find(|group| group.selected())
-        else {
+        let Some(group) = groups.for_record(record).find(|group| group.selected()) else {
             return Ok(());
         };
         if group.successor || group.previous.get().is_some() {
@@ -890,6 +889,49 @@ impl Policy {
             *publication = routes;
         }
         Ok(())
+    }
+
+    /// This connection is entering or holds a private consultation. A
+    /// returned or cancelled one no longer counts.
+    pub(in crate::canonical_media) fn in_private_audio(&self, id: &ConnectionId) -> bool {
+        use registry::Registration;
+        self.private_rtp.snapshot().get(id).is_some_and(|groups| {
+            groups
+                .iter()
+                .any(|group| group.staged() && !group.restored())
+        })
+    }
+
+    /// Register a real private group that never reached its Core cut. Its
+    /// detached seal and empty routes cannot admit a packet.
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn consult_for_test(
+        self: &Arc<Self>,
+        pair: [&Arc<Connection>; 2],
+    ) -> ControlResult<Box<dyn Any + Send>> {
+        let id = |c: &Connection| ConnectionId::from_string(c.origin.runtime_connection_id());
+        let staged = self.register_private_group(
+            PrivateGroup {
+                record: "private-for-test".into(),
+                primary: id(pair[0]),
+                members: pair.map(|c| (id(c), Member::new(c))).into(),
+                cut: Arc::new(CutVisibility {
+                    publication: PeerCutPublication::default(),
+                    staged: AtomicBool::new(true),
+                }),
+                restoration: Arc::new(ArcSwapOption::empty()),
+                routes: Published::new(BTreeMap::new()),
+                previous: std::sync::OnceLock::new(),
+                seal: Arc::new(NativePrivateConsultationSeal::detached_for_test(
+                    "private-for-test",
+                )),
+                successor: false,
+                alive: Arc::new(AtomicBool::new(true)),
+            },
+            None,
+            || true,
+        )?;
+        Ok(Box::new(staged))
     }
 
     pub(crate) fn published_private_replacement(&self, id: &ConnectionId) -> Option<bool> {
@@ -983,7 +1025,7 @@ impl Policy {
         Ok(Staged {
             group,
             stage: Stage::Exit {
-                policy: Arc::downgrade(self),
+                policy: Arc::downgrade(self).into(),
                 exit,
             },
         })

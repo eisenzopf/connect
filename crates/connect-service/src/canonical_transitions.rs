@@ -122,7 +122,7 @@ impl Service {
             r.consultation_initializer.get().is_some()
                 || r.initial_telephone_host
                     .get()
-                    .and_then(std::sync::Weak::upgrade)
+                    .and_then(crate::back_reference::BackRef::upgrade)
                     .is_some()
         });
         let queued_command = matches!(

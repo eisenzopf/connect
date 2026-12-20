@@ -22,6 +22,26 @@ pub struct NativePrivateConsultationSeal {
     credential_origins: std::collections::BTreeMap<String, Arc<NativeMediaOrigin>>,
 }
 
+#[cfg(feature = "test-support")]
+impl NativePrivateConsultationSeal {
+    /// A seal without an installation. Every authority read refuses it.
+    pub fn detached_for_test(record: &str) -> Self {
+        Self {
+            owner: Weak::new(),
+            record: record.into(),
+            attempt: String::new(),
+            effect: String::new(),
+            digest: String::new(),
+            execution_expires_at: 0,
+            selection: String::new(),
+            audience: String::new(),
+            members: BTreeSet::new(),
+            predecessor: None,
+            credential_origins: Default::default(),
+        }
+    }
+}
+
 // Owned only by the bounded, post-Begin consultation read. Long-lived private
 // media grants retain their own selected seal, never this whole preparation.
 pub(crate) struct PreparedPrivateAudio {

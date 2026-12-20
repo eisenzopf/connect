@@ -27,6 +27,23 @@ impl Visibility {
             Self::Lifecycle(event) => event.members.iter().any(|m| m.identity == recipient),
         }
     }
+    /// The members whose current membership one recipient's frame depends on.
+    /// A settled fact is owed to every recipient that is still a member, so
+    /// another member's withdrawal never withholds it. Only an open
+    /// invitation also needs its issuer.
+    fn required(&self, recipient: &str) -> Vec<Member> {
+        match self {
+            Self::Invite(s) => vec![s.offer.issuer.clone(), s.target.clone()],
+            Self::Cancel(s) => vec![s.target.clone()],
+            Self::Relay(s) => vec![s.offer.issuer.clone()],
+            Self::Lifecycle(event) => event
+                .members
+                .iter()
+                .filter(|m| m.identity == recipient)
+                .cloned()
+                .collect(),
+        }
+    }
     fn members(&self) -> Vec<Member> {
         match self {
             Self::Invite(s) | Self::Relay(s) | Self::Cancel(s) => {
@@ -48,8 +65,6 @@ pub(super) struct Expected {
     frame: Envelope,
     recipient: String,
     visibility: Visibility,
-    directory: Arc<Directory>,
-    generation: u64,
 }
 
 pub(crate) struct Flight {
@@ -71,30 +86,56 @@ impl Read {
     pub fn identities(&self) -> Vec<String> {
         self.0
             .visibility
-            .members()
+            .required(&self.0.recipient)
             .into_iter()
             .map(|m| m.identity)
             .collect()
     }
+    /// Every required member holds its original epoch in the directory the
+    /// Session is bound to now. Unrelated membership changes are ignored.
+    fn admitted(&self, owner: &DeliveryIndex) -> bool {
+        let e = &self.0;
+        let required = e.visibility.required(&e.recipient);
+        !required.is_empty()
+            && e.frame
+                .scope(Scope::Session)
+                .and_then(|sid| owner.directory(sid))
+                .is_some_and(|directory| {
+                    !directory.propagation_failed.load(MemoryOrder::Acquire)
+                        && required.iter().all(|m| {
+                            directory.active_member(&m.identity).is_ok_and(|v| {
+                                v.identity_id == m.identity
+                                    && v.participant_id == m.participant
+                                    && v.membership_epoch == m.epoch
+                            })
+                        })
+                })
+    }
     pub fn current(&self) -> bool {
         let e = &self.0;
-        e.directory.generation.load(MemoryOrder::Acquire) == e.generation
-            && e.directory.withdrawing.load(MemoryOrder::Acquire) == 0
-            && !e.directory.propagation_failed.load(MemoryOrder::Acquire)
+        let Some(owner) = e.owner.upgrade() else {
+            return false;
+        };
+        self.admitted(&owner)
             && e.visibility.valid(&e.recipient)
             && match &e.visibility {
-                Visibility::Lifecycle(event) => e
-                    .owner
-                    .upgrade()
-                    .is_some_and(|owner| owner.current_event(event)),
+                Visibility::Lifecycle(event) => owner.current_event(event),
                 Visibility::Invite(s) | Visibility::Relay(s) | Visibility::Cancel(s) => {
                     s.owner.strong_count() != 0
                 }
             }
     }
-    pub fn allows(&self, actor: &connect_store::Actor) -> bool {
+    /// `member` is the participant and epoch of the same fresh Store
+    /// admission as `actor`. It must be the frozen recipient: an identity
+    /// that returned under a later epoch is not told of earlier facts.
+    pub fn allows(&self, actor: &connect_store::Actor, member: Option<(&str, u64)>) -> bool {
         let e = &self.0;
-        if !self.current() || actor.identity_id != e.recipient {
+        if !self.current()
+            || actor.identity_id != e.recipient
+            || !e.visibility.required(&e.recipient).iter().any(|m| {
+                m.identity == e.recipient && member == Some((m.participant.as_str(), m.epoch))
+            })
+        {
             return false;
         }
         let permitted = match &e.visibility {
@@ -107,15 +148,10 @@ impl Read {
             Visibility::Lifecycle(_) => actor.permits("session_get"),
         };
         permitted
-            && e.visibility.members().iter().all(|m| {
-                actor.permits_recipient(&m.identity)
-                    && e.directory.active_member(&m.identity).is_ok_and(|v| {
-                        v.active
-                            && v.identity_id == m.identity
-                            && v.participant_id == m.participant
-                            && v.membership_epoch == m.epoch
-                    })
-            })
+            && e.visibility
+                .members()
+                .iter()
+                .all(|m| actor.permits_recipient(&m.identity))
             && self.current()
     }
 }
@@ -153,8 +189,6 @@ impl DeliveryIndex {
             frame: frame.clone(),
             recipient: recipient.into(),
             visibility,
-            generation: directory.generation.load(MemoryOrder::Acquire),
-            directory,
         });
         let mut frames = self.frames.lock().map_err(|_| Error::storage())?;
         if frames.contains_key(frame.id()) {

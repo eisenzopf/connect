@@ -94,7 +94,7 @@ impl SignalingHost {
     pub(crate) async fn join_io(&self) -> Result<()> {
         let io = self.io.lock().map_err(|_| Error::storage())?.take();
         if let Some(io) = io {
-            tokio::task::spawn_blocking(move || drop(io))
+            connect_service::runtime_join::join(io)
                 .await
                 .map_err(|_| Error::storage())?;
         }

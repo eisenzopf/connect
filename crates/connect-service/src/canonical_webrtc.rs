@@ -194,7 +194,7 @@ struct InitialResourceSource {
     origin: Arc<NativeMediaOrigin>,
     admitted: std::sync::atomic::AtomicBool,
     binding: rvoip_core::relationships::ConnectionBinding,
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     physical: CancellationToken,
     deadline: Instant,
 }
@@ -272,15 +272,17 @@ impl Runtime {
         }
         // The dispatcher cancels this child when the original handler returns.
         // Release our Arc and every host read before observing actual resources.
-        if let (Some(attempt), Some(source)) =
-            (owned.attempt.clone(), owned.resource_source.clone())
-        {
+        if let (Some(attempt), Some(_), Some(entry)) = (
+            owned.attempt.clone(),
+            &owned.resource_source,
+            owned.entry.clone(),
+        ) {
             if succeeded {
                 let deadline = owned.deadline.unwrap_or_else(Instant::now);
                 let finished = tokio::select! { biased;
                     _=self.stop.cancelled()=>false,
                     _=operation_stop.cancelled()=>false,
-                    _=pending::withdrawn(&source.origin)=>false,
+                    _=pending::revoked(&self.media, &entry)=>false,
                     _=physical.lifetime.cancelled()=>false,
                     _=tokio::time::sleep_until(deadline)=>false,
                     _=handler_finished.cancelled()=>true,
@@ -503,7 +505,7 @@ impl Runtime {
             origin: origin.clone(),
             admitted: std::sync::atomic::AtomicBool::new(false),
             binding: entry.lifetime_binding().map_err(|_| Error::forbidden())?,
-            runtime: Arc::downgrade(self),
+            runtime: Arc::downgrade(self).into(),
             physical: physical.lifetime.child_token(),
             deadline,
         });
@@ -548,7 +550,7 @@ impl Runtime {
             biased;
             _=self.stop.cancelled()=>return Err(Error::forbidden()),
             _=operation_stop.cancelled()=>return Err(Error::forbidden()),
-            _=pending::withdrawn(&origin)=>return Err(Error::forbidden()),
+            _=pending::revoked(&self.media, &entry)=>return Err(Error::forbidden()),
             _=physical.lifetime.cancelled()=>return Err(Error::forbidden()),
             _=tokio::time::sleep_until(deadline)=>return Err(Error::new("timeout","WebRTC answer deadline")),
             answer=attempt.answer(deadline)=>answer?,

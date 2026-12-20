@@ -63,6 +63,18 @@ impl Drop for Capacity<'_> {
     }
 }
 
+/// A resumed child whose own slot no longer awaits its commit, or a child
+/// end that replays. Neither can happen: only this close holds the ticket for
+/// the child's original, and the completion that commits it clears the
+/// awaited commit, makes the original replayable and retires the slot before
+/// it replies (`execute_with_task`). A committed child therefore has no slot
+/// and joins from the journal; a failed publication blocks the directory
+/// before any stage, and an unknown commit keeps the owner's proposal. Should
+/// the invariant ever break, the close stays parked and reports this conflict
+/// instead of joining or issuing anything.
+pub(in crate::session_runtime::membership_journal) const CHILD_OUT_OF_STATE: Refusal =
+    Refusal::WrongState;
+
 /// Continuation owns the original cut and child commands, never a grant.
 /// Only the same live terminal slot may supply a retryable joined proposal.
 pub(in crate::session_runtime::membership_journal) struct Children {
@@ -83,6 +95,11 @@ impl Children {
         let previous = self.ticket.plan().children.len() - self.requests.len();
         let (child, request, _) = self.requests[self.releases.len() - previous].clone();
         (self.ticket.clone(), child, request)
+    }
+
+    pub(super) fn claim_issued_for_test(&mut self) {
+        let previous = self.ticket.plan().children.len() - self.requests.len();
+        self.resumed = Some(self.requests[self.releases.len() - previous].2);
     }
 }
 
@@ -637,11 +654,10 @@ impl Writer {
                     },
                 };
                 if slot != reserved_slot {
-                    if let Some(seq) = parked!(self.committed_release(&work, &child).await) {
-                        break 'child seq;
-                    }
                     // The same unissued Session re-materialized in a new slot:
                     // adopt it only under the original cut's exact address.
+                    // A committed child has no slot (see `CHILD_OUT_OF_STATE`),
+                    // and `adopt` refuses a terminal view.
                     if work.resumed.is_some()
                         || !parked!(self.adopt(command, &child, &request, slot))
                     {
@@ -655,11 +671,8 @@ impl Writer {
                     if original != slot
                         || self.runtime.read(slot, |s| s.awaiting_terminal_commit()) != Ok(true)
                     {
-                        if let Some(seq) = parked!(self.committed_release(&work, &child).await) {
-                            break 'child seq;
-                        }
                         self.park(command, work)?;
-                        return Ok(Next::Pending);
+                        return Err(CHILD_OUT_OF_STATE);
                     }
                 } else if !guard() {
                     // No attempt was started. Retain the exact, still-unissued
@@ -712,16 +725,10 @@ impl Writer {
                     .await;
                 match result {
                     Ok(Outcome::Applied { seq, .. }) => seq,
-                    // A replay of this exact child end: its release is in the
-                    // journal, so it joins (a restart between the child's
-                    // Settlement and the close Final reaches this).
-                    Ok(_) => match parked!(self.committed_release(&work, &child).await) {
-                        Some(seq) => seq,
-                        None => {
-                            self.park(command, work)?;
-                            return Err(Refusal::Conflict);
-                        }
-                    },
+                    Ok(Outcome::Replay { .. }) => {
+                        self.park(command, work)?;
+                        return Err(CHILD_OUT_OF_STATE);
+                    }
                     Err(error) => {
                         // The Session owner alone decides whether this exact original
                         // has a confirmed join and a rolled-back receipt. An unknown

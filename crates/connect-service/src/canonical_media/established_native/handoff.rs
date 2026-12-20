@@ -162,7 +162,7 @@ impl SealedHandoffRoutes {
                     .map(|port| port.binding.transport_id.clone())
                     .collect::<BTreeSet<_>>();
                 cut.routes.push(StagedRoute {
-                    target: Arc::downgrade(target_entry),
+                    target: Arc::downgrade(target_entry).into(),
                     source: source_id.clone(),
                     ports: ports.clone(),
                     route: route.clone(),

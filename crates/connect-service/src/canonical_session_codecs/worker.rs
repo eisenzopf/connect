@@ -5,7 +5,7 @@ mod schedule;
 use crate::runtime_retention::{spawn_blocking, Kind};
 use schedule::Schedule;
 pub(super) async fn run(
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     store: Arc<Store>,
     stop: CancellationToken,
     mut work: connect_store::NativeWorkCursor,

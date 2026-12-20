@@ -345,7 +345,7 @@ pub(crate) struct ReplaceCarriers<S: DurableSink, M: ReplaceMedia> {
     sink: Arc<S>,
     media: Arc<M>,
     fresh: Arc<dyn FreshAuthority>,
-    owner: OnceLock<Weak<SessionRuntime>>,
+    owner: OnceLock<crate::back_reference::BackRef<SessionRuntime>>,
     live: Mutex<index::Index>,
     decisions: Arc<Mutex<decisions::Index>>,
     /// Protected room for every admitted replace's terminal facts.
@@ -415,7 +415,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     fn owner(&self) -> Option<Arc<SessionRuntime>> {
-        self.owner.get().and_then(Weak::upgrade)
+        self.owner
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
     }
 }
 
@@ -435,7 +437,7 @@ pub(crate) struct Replacer<S: DurableSink, M: ReplaceMedia> {
 
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn new(owner: Arc<SessionRuntime>, carriers: Arc<ReplaceCarriers<S, M>>) -> Self {
-        let _ = carriers.owner.set(Arc::downgrade(&owner));
+        let _ = carriers.owner.set(Arc::downgrade(&owner).into());
         Self { owner, carriers }
     }
 

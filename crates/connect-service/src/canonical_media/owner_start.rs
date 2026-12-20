@@ -31,7 +31,7 @@ use std::sync::OnceLock;
 use tokio::time::Instant;
 
 pub(super) struct Start {
-    pub(super) root: Weak<NativeMove>,
+    pub(super) root: crate::back_reference::BackRef<NativeMove>,
     pub(super) record: String,
     pub(super) nonce: String,
     pub(super) policy: Arc<Policy>,
@@ -125,7 +125,7 @@ impl Start {
             return Err(Error::forbidden());
         }
         let start = Arc::new(Self {
-            root: Arc::downgrade(root),
+            root: Arc::downgrade(root).into(),
             record: pending.intent().operation_id.clone(),
             nonce: format!("replacement-ready-{}", uuid::Uuid::new_v4()),
             policy: runtime.media.clone(),

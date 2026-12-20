@@ -1,7 +1,6 @@
 //! Resolve committed invitation targets and issue at most one exchange per target.
 use super::*;
 use rvoip_uctp::v2::Identifier;
-use std::sync::Weak;
 mod queue;
 
 pub(crate) fn invitation_frame(source: &Source) -> Result<Envelope> {
@@ -19,7 +18,7 @@ pub(crate) fn invitation_frame(source: &Source) -> Result<Envelope> {
 }
 
 struct Job {
-    runtime: Weak<crate::canonical_runtime::Runtime>,
+    runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
     id: String,
 }
 impl Drop for Job {
@@ -58,7 +57,10 @@ impl Service {
                 let read = owner
                     .read(&actor.identity_id, &frame)
                     .ok_or_else(Error::forbidden)?;
-                if !read.allows(&actor) {
+                if !read.allows(
+                    &actor,
+                    Some((source.target_participant_id(), source.target.epoch)),
+                ) {
                     return Err(Error::forbidden());
                 }
                 Ok(json!({
@@ -149,7 +151,10 @@ impl Service {
                             return;
                         }
                     }
-                    let _job = Job { runtime: owner, id };
+                    let _job = Job {
+                        runtime: owner.into(),
+                        id,
+                    };
                     drop(runtime);
                     let _ = service
                         .run_session_invitation(registry, installation, source, stop)

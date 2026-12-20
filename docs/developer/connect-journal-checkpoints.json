@@ -15,7 +15,7 @@
     "crates/connect-durable/src/session_journal.rs:650",
     "crates/connect-durable/src/session_journal.rs:716",
     "crates/connect-durable/src/session_journal.rs:1064",
-    "crates/connect-durable/src/session_journal.rs:1131"
+    "crates/connect-durable/src/session_journal.rs:1146"
   ],
   "flows": {
     "invite": {
@@ -167,7 +167,7 @@
         "orchestration/connect.yaml:5356",
         "orchestration/connect.yaml:5537",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:749"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:756"
       ],
       "variants": [
         {

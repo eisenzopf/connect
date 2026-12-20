@@ -253,7 +253,7 @@ def generate():
     add(table(['Recipients','Writes','Controls','Reads','Triggers','Bodies','Worker callbacks','Worker µs',
                'Fixture VM steps','Fixture µs median (range)'],rows))
     add(para(refs(['crates/connect-durable/tests/session_journal.rs:65','crates/connect-durable/tests/session_journal_design.rs:92',
-                   'crates/connect-durable/src/session_journal.rs:522','crates/connect-durable/src/session_journal.rs:538',
+                   'crates/connect-durable/src/session_journal.rs:533','crates/connect-durable/src/session_journal.rs:549',
                    'crates/connect-durable/src/meter.rs:36'])))
     add(para('<b>Complete commands cost more.</b> A native offer can update the operation and external effect, '
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
@@ -265,7 +265,7 @@ def generate():
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
         refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179',
               'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:83',
-              'crates/connect-durable/src/worker_commit.rs:136','crates/connect-durable/src/worker_commit.rs:285',
+              'crates/connect-durable/src/worker_commit.rs:138','crates/connect-durable/src/worker_commit.rs:295',
               'crates/connect-store/src/authority_writer_boundary/route_changes.rs:163'])))
     add('</section>')
     hits=scan(chart['events'])

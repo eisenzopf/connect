@@ -90,7 +90,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .map(|(record, publication)| {
                 if record.state == DurableState::Completed && record.accepted == accepted {
                     if let (Some(owner), Some(sid)) = (
-                        self.owner.get().and_then(Weak::upgrade),
+                        self.owner
+                            .get()
+                            .and_then(crate::back_reference::BackRef::upgrade),
                         record.session_id.as_deref(),
                     ) {
                         if let Some(confirmed) = publication {

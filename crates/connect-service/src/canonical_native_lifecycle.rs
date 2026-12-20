@@ -14,10 +14,7 @@ use rvoip_uctp::v2::{
         NativeLifecycleScope,
     },
 };
-use std::{
-    sync::{Arc, Weak},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 struct Policy {

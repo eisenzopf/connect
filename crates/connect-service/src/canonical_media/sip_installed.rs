@@ -28,7 +28,7 @@ pub(super) struct Installed {
     source: Option<SelectedRtpPort>,
     source_member: Option<Membership>,
     lease: Arc<Lease>,
-    native: Option<Weak<Connection>>,
+    native: Option<crate::back_reference::BackRef<Connection>>,
 }
 struct Lease {
     owner: MediaOwner,
@@ -633,7 +633,7 @@ impl Installed {
             target: request.target.clone(),
             source: request.source.cloned(),
             lease,
-            native: request.native.map(Arc::downgrade),
+            native: request.native.map(Arc::downgrade).map(Into::into),
         }))
     }
 
@@ -719,7 +719,7 @@ impl Installed {
     fn matches_request(&self, request: &Requested<'_>) -> bool {
         (match (&self.native, request.native) {
             (None, None) => true,
-            (Some(old), Some(next)) => old.ptr_eq(&Arc::downgrade(next)),
+            (Some(old), Some(next)) => old.is(next),
             _ => false,
         }) && !self.permit.is_terminal()
             && self

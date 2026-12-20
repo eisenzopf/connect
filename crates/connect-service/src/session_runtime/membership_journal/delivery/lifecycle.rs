@@ -406,6 +406,17 @@ impl Published {
 }
 
 impl DeliveryIndex {
+    /// Record one fact as the Session's current one, as its commit does.
+    #[cfg(test)]
+    pub(in super::super) fn remember_for_test(&self, sid: &str, event: &Published) {
+        let events = self.events.get().unwrap();
+        let mut queue = events.lock();
+        queue
+            .sessions
+            .entry(sid.into())
+            .or_default()
+            .remember(event);
+    }
     pub(super) fn current_event(&self, event: &Published) -> bool {
         let Some(events) = self.events.get() else {
             return false;

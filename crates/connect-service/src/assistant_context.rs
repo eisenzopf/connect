@@ -4,14 +4,14 @@ use connect_protocol::{Error, Result};
 use connect_store::{NativeAssistantContextRead, Store};
 use rvoip_core::ids::ConnectionId;
 use rvoip_core::staged_streams::MediaActivation;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 /// This bounded reader owns current Store authority and checks the actual
 /// adapter/activation on every use. The host must bind its exact provider IO,
 /// retain the read through each poll, and separately record observed delivery.
 pub struct AssistantContextRead {
     inner: NativeAssistantContextRead,
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<Connection>,
 }
 impl std::fmt::Debug for AssistantContextRead {
@@ -74,7 +74,7 @@ impl Service {
         )?;
         let read = AssistantContextRead {
             inner,
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             entry,
         };
         if !read.current() {
@@ -103,7 +103,7 @@ impl Service {
         )?;
         let read = AssistantContextRead {
             inner,
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             entry,
         };
         if !read.current() {
@@ -114,7 +114,7 @@ impl Service {
 }
 
 fn source_current(
-    runtime: &Weak<Runtime>,
+    runtime: &crate::back_reference::BackRef<Runtime>,
     entry: &Arc<Connection>,
     target: &connect_store::PeerConnectionProjection,
 ) -> bool {
@@ -144,7 +144,7 @@ fn source_current(
 /// opaque memory, including the actual registered adapter and activation.
 pub struct AssistantProviderContextRead {
     pub(crate) inner: connect_store::AssistantProviderRead,
-    pub(crate) runtime: Weak<Runtime>,
+    pub(crate) runtime: crate::back_reference::BackRef<Runtime>,
     pub(crate) entry: Arc<Connection>,
 }
 impl std::fmt::Debug for AssistantProviderContextRead {
@@ -295,7 +295,7 @@ impl Service {
         let inner = load(&self.store)?;
         let read = AssistantProviderContextRead {
             inner,
-            runtime: Arc::downgrade(runtime),
+            runtime: Arc::downgrade(runtime).into(),
             entry,
         };
         if !read.current() {

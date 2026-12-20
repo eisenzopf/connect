@@ -858,7 +858,7 @@
   },
   "sources": {
     "contracts/agent-observations-profile.md": "2d84787fcaca83b23b154d377654f3eac8134142d00369d41c1fd320408e445b",
-    "contracts/application-http-dispatch.json": "c21100321725002d1e7a5ad027f0fbb919d0280e68aea2864179027f5b9888c1",
+    "contracts/application-http-dispatch.json": "40bc33dcf12d7bff214d07f9dcd837f6845fbcc41b3013ceea2a4427fa5c98c2",
     "contracts/atomic-media-subscriptions.md": "853291c3381463c883125d1074ceee1975bfd512b6a8b4590ae0902542c27ea2",
     "contracts/connect-audiences.md": "cbf1c844f6db5c9ee5dc4230a9d67f55cbc20063f50945dda093ca67182670af",
     "contracts/connect-control-v1.md": "faa8fc35679a6cade063b9c4c5a5d36926d0bb4586334c8ea570bbfcda4539f7",
@@ -980,7 +980,7 @@
     "contracts/native-media-profile.md": "d3812b50bafe714f3f48753149c1419a767460364d07c52085169afd17f6aa17",
     "contracts/native-requests-profile.md": "0367f12278b498f2b056d73e5a1f56a83cc25dc201a8870567948f0e0c37586f",
     "contracts/native-signals-profile.md": "7e1125186ba3fa159ff7a033268b402b471a3d5032eb95ea0ce69df2a3eb19e9",
-    "contracts/openapi-application-http.json": "bc27d76906896043fddbf278b12db226516cb6035c62f0f18487bb1960337720",
+    "contracts/openapi-application-http.json": "0bcf9a8d1d0471612ee2b6c891d14db3e3b39232694bb84e035e58dd4a5912a6",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
     "contracts/openapi-canonical-http.json": "24a6191b2e7599119df91dbed2c29ed173bf868285abd4013245f9f5db40396f",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
@@ -1028,7 +1028,7 @@
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
   "batch_checks_sha256": "07171d649b55da4ecb434a21a0dce9aadd1df305da403258417719feaafa39f8",
-  "journal_sha256": "bcbc36069b06a11d52fdfde39c96f9d57ac6d5e65dc0ef7bdb14e46abad8dc5b",
+  "journal_sha256": "4124257d84813ec0bbf2b9e2952c6999370d574e91d7e1b968ba6bad94b3a238",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

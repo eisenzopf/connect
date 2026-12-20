@@ -101,6 +101,8 @@ impl Drop for EphemeralJournal {
 pub(crate) fn recovering<T>(check: &'static str, result: Result<T>) -> Result<T> {
     result.inspect_err(|error| {
         tracing::error!(check, code = %error.code, "Startup recovery check refused");
+        #[cfg(test)]
+        eprintln!("startup recovery refused at {check}: {}", error.code);
     })
 }
 
@@ -143,7 +145,7 @@ impl Store {
         if !writer.journals_to(self.transition_database()) {
             return Err(Error::forbidden());
         }
-        self.prepare_runtime_identities(writer)?;
+        recovering("identities", self.prepare_runtime_identities(writer))?;
         // Initial inventory can remove authenticated objects abandoned by
         // the prior runtime. Serialize that work, not just publication of
         // the OnceLock, and recheck the binding after acquiring this lock.
@@ -155,16 +157,18 @@ impl Store {
         let bound = match owner.session_writer.get() {
             Some(bound) => bound,
             None => {
-                let mut c = self.connection()?;
+                let mut c = recovering("writer", self.connection())?;
                 // Device observations are ordered on the Session journal.
                 // Only a prior incarnation's ready fact proves lost custody.
-                let previous = c
-                    .query_row(
+                let previous = recovering(
+                    "journal-position",
+                    c.query_row(
                         "SELECT coalesce(max(seq),0) FROM durable_journal_facts",
                         [],
                         |r| r.get(0),
                     )
-                    .map_err(|_| Error::storage())?;
+                    .map_err(|_| Error::storage()),
+                )?;
                 let movement_fences = recovering(
                     "movement-fences",
                     crate::transitions::handoff_control::InitialFences::load(
@@ -270,10 +274,13 @@ impl Store {
                     .facts()
                     .session_budget()
                     .restore_message_bytes(recovering("message-bytes", messages.body_bytes())?);
-                crate::peer_credentials::bindings::register(
-                    &c,
-                    &Arc::downgrade(&owner),
-                    Some(Arc::downgrade(&originals)),
+                recovering(
+                    "credential-bindings",
+                    crate::peer_credentials::bindings::register(
+                        &c,
+                        &Arc::downgrade(&owner),
+                        Some(Arc::downgrade(&originals)),
+                    ),
                 )?;
                 let _ = self.authority_projection.set(());
                 let direct = recovering(
@@ -286,7 +293,10 @@ impl Store {
                     "membership-grants",
                     crate::membership::journal::Index::recover(&c, writer, &originals),
                 )?;
-                crate::membership::journal::register(&c, &Arc::downgrade(&owner))?;
+                recovering(
+                    "membership-register",
+                    crate::membership::journal::register(&c, &Arc::downgrade(&owner)),
+                )?;
                 owner.check(&self.path)?;
                 let snapshot_history =
                     recovering("event-history", crate::events::History::load(&c))?;
@@ -340,19 +350,20 @@ impl Store {
             // task and membership owners visible before recovering workers.
             let book = owner.facts().session_budget();
             if book.activated() {
-                let mut c = self.connection()?;
+                let mut c = recovering("capacity-writer", self.connection())?;
                 let tx = c
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(|_| Error::storage())?;
                 book.invalidate_occupancy();
-                book.activate(&tx)?;
+                recovering("capacity", book.activate(&tx))?;
                 tx.commit().map_err(|_| Error::storage())?;
             }
             // The open-time fence stops at the first connection whose
             // appearance exists only in the journal. Drain that remainder
             // under the restored grant owner before resuming any handoff.
             if owner.deferred_connection_fence.load(Ordering::Acquire) {
-                while self.fence_unobserved_connections(1000)? > 0 {}
+                while recovering("connection-fence", self.fence_unobserved_connections(1000))? > 0 {
+                }
                 owner
                     .deferred_connection_fence
                     .store(false, Ordering::Release);
@@ -360,12 +371,16 @@ impl Store {
             // A deferred fence can advance a connection generation and
             // discard its readiness. Adopt the physical parents only after
             // all such withdrawals have committed.
-            bound
-                .originals
-                .routing
-                .physical
-                .bootstrap(&*self.connection()?)?;
-            while crate::assistant_lifecycle::reconcile(self, 1000, true)? == 1000 {}
+            recovering(
+                "physical",
+                self.connection()
+                    .and_then(|c| bound.originals.routing.physical.bootstrap(&c)),
+            )?;
+            while recovering(
+                "assistant-reconcile",
+                crate::assistant_lifecycle::reconcile(self, 1000, true),
+            )? == 1000
+            {}
             recovering(
                 "handoffs",
                 crate::transitions::handoff_control::recover_batch(self, u32::MAX),

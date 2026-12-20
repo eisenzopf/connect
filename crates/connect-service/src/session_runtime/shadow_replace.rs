@@ -13,7 +13,7 @@ use connect_session_runtime::{
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, OnceLock, Weak,
+    Arc, OnceLock,
 };
 
 /// Process-wide agreement counters, read by tests and diagnostics.
@@ -77,7 +77,7 @@ pub(crate) enum Kind {
 /// One followed move. Dropping it without a Store outcome counts as a
 /// Store abandonment.
 pub(crate) struct ShadowReplace {
-    owner: Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     slot: SlotRef,
     original: OriginalId,
     successor: ConnectionId,
@@ -242,7 +242,7 @@ impl ShadowReplace {
             Err(_) => return Err("stale-slot"),
         }
         Ok(Self {
-            owner: Arc::downgrade(owner),
+            owner: Arc::downgrade(owner).into(),
             slot,
             original,
             successor: new,

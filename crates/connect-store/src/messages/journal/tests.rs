@@ -297,6 +297,13 @@ fn native_history_freezes_the_addressed_message_without_a_second_control_receipt
 /// canonical_runtime does) a receipt is decided by `prepare_message`, not the
 /// SQL fallback. The sender never receipts its own message, and a credential
 /// whose recipient scope excludes the sender never reports back to it.
+///
+/// Guards that cover for each other (found by removing them in a copy):
+/// - Own message: the sender check in the receipt command, the sender check
+///   in `check_report`, and its refusal of duplicate addresses. Without all
+///   three the receipt is still refused, but as `storage-unavailable`.
+/// - Excluded sender: `permits_recipient(sender)` and the owner check in
+///   `audience::visible`. Without both the receipt is ACCEPTED.
 #[test]
 fn installed_receipts_exclude_the_sender_and_senders_outside_the_actor_scope() {
     use crate::Scope;

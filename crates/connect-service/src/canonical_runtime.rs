@@ -160,7 +160,8 @@ pub(crate) struct Runtime {
         listeners::Listeners<crate::canonical_capability_delivery::Listener>,
     pub(crate) dtmf_listeners: listeners::Listeners<crate::canonical_native_dtmf::Listener>,
     pub(crate) telephone: Mutex<Option<Arc<crate::telephone_replacement::TelephoneRuntime>>>,
-    pub(crate) initial_telephone_host: std::sync::OnceLock<Weak<crate::initial_telephone::Host>>,
+    pub(crate) initial_telephone_host:
+        std::sync::OnceLock<crate::back_reference::BackRef<crate::initial_telephone::Host>>,
     pub(crate) media: Arc<crate::canonical_media::Policy>,
     pub(crate) role_scopes: role_scopes::RoleScopes,
     pub(crate) role_projections: std::sync::atomic::AtomicUsize,

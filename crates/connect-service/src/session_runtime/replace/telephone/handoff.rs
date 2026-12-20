@@ -5,7 +5,7 @@ use connect_session_runtime::{Direction, MovePhase, ReadyOutcome};
 use tokio::sync::oneshot;
 
 pub(crate) struct Issued {
-    owner: Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     slot: SlotRef,
     registration: Registration,
     pub(super) plan: CutPlan,
@@ -183,7 +183,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         if let Some((sender, registration)) = delivery {
             // Drop on send failure returns the exact token outside both locks.
             let _ = sender.send(Issued {
-                owner: Arc::downgrade(&self.owner),
+                owner: Arc::downgrade(&self.owner).into(),
                 registration,
                 slot,
                 plan: plan.clone(),

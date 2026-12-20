@@ -312,14 +312,14 @@ impl SessionRuntime {
             stop.clone(),
         )));
         handles.push(tokio::spawn(owner_worker(
-            Arc::downgrade(&this),
+            Arc::downgrade(&this).into(),
             owner_rx,
             carriers.clone(),
             depths.clone(),
             stop.clone(),
         )));
         handles.push(tokio::spawn(store_worker(
-            Arc::downgrade(&this),
+            Arc::downgrade(&this).into(),
             store_rx,
             carriers,
             depths,
@@ -656,7 +656,7 @@ async fn notice_worker(
 }
 
 async fn owner_worker(
-    owner: std::sync::Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     mut rx: UnboundedReceiver<(SlotRef, OriginalId)>,
     carriers: Arc<dyn Carriers>,
     depths: Arc<Depths>,

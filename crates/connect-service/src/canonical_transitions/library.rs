@@ -3,11 +3,11 @@
 //! Loss of a mounted host must never fall through to an independent writer.
 use super::*;
 use crate::{canonical_runtime::Runtime, session_runtime::replace_submit::Caller};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 struct Route {
-    host: Weak<Runtime>,
+    host: crate::back_reference::BackRef<Runtime>,
     executor: Handle,
 }
 pub(crate) fn install(host: &Arc<Runtime>) -> Result<()> {
@@ -15,7 +15,7 @@ pub(crate) fn install(host: &Arc<Runtime>) -> Result<()> {
     host.media
         .store
         .install_replacement_admission(Arc::new(Route {
-            host: Arc::downgrade(host),
+            host: Arc::downgrade(host).into(),
             executor,
         }))
 }

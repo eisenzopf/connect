@@ -1,0 +1,72 @@
+diff --git a/crates/foundation/rvoip-core-traits/src/peer_switch.rs b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+--- a/crates/foundation/rvoip-core-traits/src/peer_switch.rs
++++ b/crates/foundation/rvoip-core-traits/src/peer_switch.rs
+@@ -97,6 +97,19 @@
+     Stale,
+     AlreadyPaused,
+     DeliveryBusy,
++}
++
++#[cfg(test)]
++thread_local! {
++    /// Runs once on this thread, between a cut's reservation and its decision.
++    static BEFORE_DECISION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
++}
++#[cfg(test)]
++fn tests_between_reserve_and_commit() {
++    let step = BEFORE_DECISION.with(|step| step.borrow_mut().take());
++    if let Some(step) = step {
++        step();
++    }
+ }
+ 
+ struct HeldRouteState<'a> {
+@@ -200,6 +213,8 @@
+                 idle &= held.state.owner.gate.reserve(&reservation);
+             }
+         }
++        #[cfg(test)]
++        tests_between_reserve_and_commit();
+         let committed = idle && reservation.commit();
+         for &index in &indices {
+             let held = &mut self.states[index];
+@@ -825,6 +840,39 @@
+         assert_eq!(refused.len(), 1);
+         assert!(released_now(&mut Box::pin(refused.released())));
+         assert!(ticket.is_active() && ticket.gate.count() == 0);
++    }
++
++    #[test]
++    fn a_cut_vetoed_between_reservation_and_decision_records_its_release() {
++        for still_running in [true, false] {
++            for vetoing in [0, 1] {
++                let tickets = [PeerRouteTicket::initial(), PeerRouteTicket::initial()];
++                let mut held = PeerRouteGuardSet::try_acquire(&tickets).unwrap();
++                // The cut checks and reserves in lock order, not argument order.
++                let late = held.states[vetoing].original.clone();
++                let sending = std::rc::Rc::new(std::cell::RefCell::new(None));
++                let begun = sending.clone();
++                super::BEFORE_DECISION.with(|step| {
++                    *step.borrow_mut() = Some(Box::new(move || {
++                        let delivery = late.try_begin_delivery();
++                        assert!(delivery.is_some(), "an undecided cut refused media");
++                        *begun.borrow_mut() = delivery.filter(|_| still_running);
++                    }));
++                });
++                let (result, refused) =
++                    crate::metadata_release::recording(|| held.try_quiesce(&tickets));
++                assert_eq!(result, Err(PeerRouteGuardError::DeliveryBusy));
++                assert!(held.states.iter().all(|held| !held.state.paused));
++                assert_eq!(refused.len(), 1, "the vetoed cut recorded no release signal");
++                let mut wait = Box::pin(refused.released());
++                if still_running {
++                    assert!(!released_now(&mut wait), "the vetoing delivery is still running");
++                    drop(sending.borrow_mut().take().unwrap());
++                }
++                assert!(released_now(&mut wait), "the vetoing delivery has ended");
++                assert_eq!(held.try_quiesce(&tickets), Ok(()));
++            }
++        }
+     }
+ 
+     #[test]

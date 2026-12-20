@@ -108,7 +108,7 @@ impl LastAttempt {
     }
 }
 struct Active {
-    host: Weak<Host>,
+    host: crate::back_reference::BackRef<Host>,
     key: String,
     done: tokio::sync::watch::Sender<bool>,
 }
@@ -208,7 +208,7 @@ impl Service {
         self.install_session_initializer("initial-telephone", Arc::new(Initializer(host.clone())))?;
         runtime
             .initial_telephone_host
-            .set(Arc::downgrade(&host))
+            .set(Arc::downgrade(&host).into())
             .map_err(|_| Error::new("conflict", "Initial telephone host already installed"))
     }
 }
@@ -286,7 +286,7 @@ impl Initializer {
                 );
                 state.active.insert(key.clone(), job);
                 let active = Active {
-                    host: Arc::downgrade(host),
+                    host: Arc::downgrade(host).into(),
                     key,
                     done,
                 };
@@ -524,7 +524,7 @@ impl Runner {
             .map_err(|_| Error::forbidden())?;
         let leg = Arc::new_cyclic(|weak| policy::Leg {
             _packet_observers: packet_observers,
-            self_ref: weak.clone(),
+            self_ref: weak.clone().into(),
             registry: OnceLock::new(),
             runtime: Arc::downgrade(&runtime).into(),
             signal: signal.clone(),

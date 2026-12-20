@@ -4139,6 +4139,24 @@
     },
     {
       "target": "rvoip",
+      "path": "patches/rvoip/connect-native-executor-join-ownership.patch",
+      "sha256": "f6c570ea099198a77ade1b132720e0ceb66f75799d3ce8090f54969c534efa3e",
+      "source": "Keep a native media executor owned while its blocking join is queued. A stopping scheduler drops the queued closure in async code, where dropping a bare runtime panics."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-vetoed-audience-cut.patch",
+      "sha256": "1cb1d8965fe4567586e68f918866dcfb37b16ac486a779a311127f3db8ba66fb",
+      "source": "Test that a cut vetoed between its reservation and its decision records a release signal. The step between them is compiled for unit tests only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-refuse-withdrawn-route-submission.patch",
+      "sha256": "c70b9c98a969166e4df11873e27c270c07687e69e2ee80f025e3bf39005e8e51",
+      "source": "Refuse a route submission whose authority was withdrawn before any IO, let the drive judge the peer, and keep a healthy peer writing. Stale command replies and partial writes still retire the peer."
+    },
+    {
+      "target": "rvoip",
       "path": "patches/rvoip/connect-sip-route-ending-signal.patch",
       "sha256": "d53fd875ee19cead506a3dafa66c4559e43fdf6500ebf21a08ad11dd0fb446c4",
       "source": "Wake waiters on every ending of an outbound SIP route: a failed activation after its exact failure is published, sealed cleanup, removal of its mapping and loss of the adapter now signal the cancellation they already recorded. Expose that ending for one admitted dialog."
