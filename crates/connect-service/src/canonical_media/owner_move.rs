@@ -234,42 +234,44 @@ impl NativeMove {
     /// Independent incumbent and retained authority. This check never
     /// grants anything to the targeted or withdrawn Device.
     pub(super) fn current_pair(&self, runtime: &Runtime) -> Result<()> {
-        for bound in [&self.source, &self.retained] {
-            let id = ConnectionId::from_string(bound.origin.runtime_connection_id());
-            let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
-            let (slot, generation) = bound
-                .owner_attachment
-                .get()
-                .copied()
-                .ok_or_else(Error::forbidden)?;
-            let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
-            let attachment = connect_session_runtime::ConnectionId::new(id.as_str())
-                .map_err(|_| Error::forbidden())?;
-            if slot != self.slot
-                || owner
-                    .read(slot, |s| {
-                        s.attachment(&attachment).is_some_and(|a| {
-                            a.generation == generation
-                                && a.participant.as_str() == bound.origin.participant_id()
-                                && matches!(
-                                    a.state,
-                                    connect_session_runtime::AttachmentState::Active
-                                )
-                                && s.permit_of(&a.participant)
-                                    .is_some_and(|p| p.epoch == bound.origin.membership_epoch())
-                        })
+        self.current_member(runtime, &self.source)?;
+        self.current_member(runtime, &self.retained)
+    }
+
+    /// The same physical connection, membership and credential are still
+    /// live in this Session.
+    pub(super) fn current_member(&self, runtime: &Runtime, bound: &Arc<Connection>) -> Result<()> {
+        let id = ConnectionId::from_string(bound.origin.runtime_connection_id());
+        let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
+        let (slot, generation) = bound
+            .owner_attachment
+            .get()
+            .copied()
+            .ok_or_else(Error::forbidden)?;
+        let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
+        let attachment = connect_session_runtime::ConnectionId::new(id.as_str())
+            .map_err(|_| Error::forbidden())?;
+        if slot != self.slot
+            || owner
+                .read(slot, |s| {
+                    s.attachment(&attachment).is_some_and(|a| {
+                        a.generation == generation
+                            && a.participant.as_str() == bound.origin.participant_id()
+                            && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+                            && s.permit_of(&a.participant)
+                                .is_some_and(|p| p.epoch == bound.origin.membership_epoch())
                     })
-                    .ok()
-                    != Some(true)
-                || !Arc::ptr_eq(bound, &entry)
-                || !runtime.native_connection_live(&id)
-                || !runtime.media.connection_lifetime_current(
-                    &bound.origin,
-                    Some(&bound.lifetime_binding().map_err(|_| Error::forbidden())?),
-                )?
-            {
-                return Err(Error::forbidden());
-            }
+                })
+                .ok()
+                != Some(true)
+            || !Arc::ptr_eq(bound, &entry)
+            || !runtime.native_connection_live(&id)
+            || !runtime.media.connection_lifetime_current(
+                &bound.origin,
+                Some(&bound.lifetime_binding().map_err(|_| Error::forbidden())?),
+            )?
+        {
+            return Err(Error::forbidden());
         }
         Ok(())
     }

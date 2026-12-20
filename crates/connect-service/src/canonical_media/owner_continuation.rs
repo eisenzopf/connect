@@ -1,6 +1,6 @@
 //! Current per-phase authority for Core's private audio preparation.
 //! Each call is bound to the same original, direction and physical owner.
-use super::{owner_move::NativeMove, owner_start::Started, *};
+use super::{owner_members, owner_move::NativeMove, owner_start::Started, *};
 use crate::session_runtime::replace_participant_control::{HeldAuthority, HeldPhase};
 use connect_media::replace::LiveRefusal;
 use rvoip_core::{
@@ -73,20 +73,11 @@ impl Invocation {
                 .ok_or(StreamControlError::NotReady)?
                 .current_replacement(new, &old, &start.pending);
         }
-        let bound = self.entry(id)?;
-        let old = bound.owner(&bound.original_view, &bound.principal, false)?;
-        bound
-            .activation()?
-            .ok_or(StreamControlError::NotReady)?
-            .current(old)
+        owner_members::active(self.entry(id)?)
     }
 
     pub(super) fn entry(&self, id: &ConnectionId) -> ControlResult<&Connection> {
-        [&self.root.source, &self.root.retained]
-            .into_iter()
-            .find(|c| c.origin.runtime_connection_id() == id.as_str())
-            .map(Arc::as_ref)
-            .ok_or(StreamControlError::Authority)
+        self.root.incumbent(id).map(Arc::as_ref)
     }
 
     /// Pure scope check. This is also used while Core holds its final locks.
@@ -192,12 +183,7 @@ impl Invocation {
             &self.entry(scope.connection)?.principal
         };
         let owner = self.owner(scope.connection)?;
-        if scope.conversation != owner.member.conversation()
-            || scope.session != owner.presence.session()
-            || !same_credential(scope.principal, principal)
-        {
-            return Err(StreamControlError::Authority);
-        }
+        owner_members::require_scope(scope, &owner, principal)?;
         MediaControl::new(
             Box::new(Held {
                 invocation: self.clone(),
@@ -283,28 +269,12 @@ impl Held {
     fn receive(&self, source: &ConnectionId, medium: Medium) -> ControlResult<Box<MediaOwner>> {
         let root = &self.invocation.root;
         let runtime = root.current().map_err(denied)?;
-        let owner = runtime
-            .session_owner
-            .get()
-            .ok_or(StreamControlError::Authority)?;
-        let from = connect_session_runtime::ConnectionId::new(source.as_str()).map_err(denied)?;
-        let to =
-            connect_session_runtime::ConnectionId::new(self.target.as_str()).map_err(denied)?;
         if !matches!(medium, Medium::Audio | Medium::Video)
             || (medium == Medium::Video && root.video.is_none())
         {
             return Err(StreamControlError::Authority);
         }
-        let track = connect_session_runtime::TrackId::new(kind(medium)).map_err(denied)?;
-        if !owner
-            .read(root.slot, |s| {
-                root.edges.current(s, &from, &to, &track)
-                    && s.permits_replacement_receive(&root.original, &from, &to, &track)
-            })
-            .map_err(denied)?
-        {
-            return Err(StreamControlError::Authority);
-        }
+        root.hears(&runtime, source, &self.target, medium)?;
         let mut target = self.invocation.owner(&self.target)?;
         target.may_route_source = true;
         Ok(Box::new(target))
@@ -343,26 +313,10 @@ impl MediaAuthorityLease for Held {
                 .requested
                 .medium
         } else {
+            // owner() checks both incumbents' current lifetimes and
+            // membership. receive() checks the selected edge.
             let entry = i.entry(&source.connection)?;
-            // Registry metadata was captured during the offer. Readiness
-            // belongs to the live Session attachment and its exact confirmed
-            // Core generation. owner() checks both incumbents' current
-            // lifetimes and membership. receive() checks the selected edge.
-            let ready = i.owner(&source.connection)?;
-            if entry.activation()?.and_then(|a| a.confirmed_generation())
-                != Some(source.connection_generation)
-            {
-                return Err(StreamControlError::NotReady);
-            }
-            source_descriptor_matches(source, entry, &entry.original_view, &ready)?;
-            entry
-                .plan
-                .selected()
-                .iter()
-                .find(|s| s.requested.logical_id == source.logical_id)
-                .ok_or(StreamControlError::Authority)?
-                .requested
-                .medium
+            owner_members::published_medium(source, entry, &i.owner(&source.connection)?)?
         };
         self.receive(&source.connection, medium)
     }
@@ -372,19 +326,7 @@ impl MediaAuthorityLease for Held {
         source: &MediaParticipantSource,
     ) -> ControlResult<Box<MediaOwner>> {
         let origin = self.invocation.owner(&source.connection)?;
-        if source.conversation != *origin.member.conversation()
-            || source.session != *origin.presence.session()
-            || source.participant != *origin.member.participant()
-            || source.identity != *origin.member.identity()
-            || source.membership_epoch != origin.member.epoch()
-            || !matches!(source.medium, Medium::Audio | Medium::Video)
-        {
-            return Err(StreamControlError::Authority);
-        }
-        origin
-            .member
-            .revalidate_principal(&source.principal, chrono::Utc::now())
-            .map_err(denied)?;
+        owner_members::require_participant(source, &origin)?;
         self.receive(&source.connection, source.medium)
     }
 }

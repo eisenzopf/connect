@@ -585,6 +585,23 @@ impl Service {
             )
     }
 
+    /// Pause one transfer after its phone leg is muted and before Core
+    /// activates that leg against the rest of the call.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_telephone_muted_activation_for_test(
+        &self,
+        operation_id: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("telephone-muted-activation:{operation_id}"),
+                false,
+            )
+    }
+
     /// Pause one installed public video release before its original WSS send.
     /// The Core cut is already visible and its transient readers are gone.
     #[cfg(feature = "test-support")]
