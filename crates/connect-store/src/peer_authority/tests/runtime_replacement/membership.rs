@@ -152,6 +152,10 @@ fn installing_a_changed_roster_wakes_a_read_refused_for_the_suspended_presence()
             .memberships
             .presence_for_test(&original.session, &original.participant);
         assert!(presence.active());
+        // Read before the revocation, which also ends this reader's access.
+        let mut next = roster(&f, &original, 2);
+        next.members
+            .retain(|entry| entry.member.participant_id != original.participant);
         change(&f, &original, |c| revoke(c, &original));
         assert!(!presence.active(), "committed change did not suspend");
         // As a reader whose attempt starts now, after the commit's release.
@@ -168,12 +172,6 @@ fn installing_a_changed_roster_wakes_a_read_refused_for_the_suspended_presence()
         use std::future::Future;
         assert!(!poll(), "nothing was installed");
         if publish {
-            let next = {
-                let mut next = roster(&f, &original, 2);
-                next.members
-                    .retain(|entry| entry.member.participant_id != original.participant);
-                next
-            };
             f.store.publish_runtime_roster(next).unwrap();
         } else {
             f.store.withdraw_runtime_roster(&original.session).unwrap();
