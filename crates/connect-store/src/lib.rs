@@ -47,6 +47,8 @@ pub use installation_ownership::{
     ProviderWorkerOwnership, RuntimeRetirementSignal,
 };
 pub use media_authorization::OwnedWatcher as MediaAuthorizationWatcher;
+#[cfg(any(test, feature = "test-support"))]
+pub mod changed_rows;
 mod media_end;
 mod membership;
 mod messages;

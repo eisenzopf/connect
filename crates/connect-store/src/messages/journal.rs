@@ -365,6 +365,21 @@ impl Store {
         Ok(())
     }
 }
+#[cfg(test)]
+impl Index {
+    /// Stored originals, and every person an original was addressed to or from.
+    pub(crate) fn stored_for_test(&self) -> (u64, u64) {
+        let state = self.0.read().unwrap();
+        let people = state.messages.values().map(|(_, change)| {
+            std::iter::once(&change.actor)
+                .chain(&change.recipients)
+                .map(|a| (a.participant.clone(), a.epoch))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len() as u64
+        });
+        (state.messages.len() as u64, people.sum())
+    }
+}
 impl Index {
     pub(crate) fn recover(
         c: &Connection,

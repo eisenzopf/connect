@@ -186,37 +186,9 @@ fn native_effect_correlations_preserve_owner_scoped_offer_and_stream_operation_i
         };
         offer.operation_id = "shared-offer-id".into();
         let connection = offer.connection_id.clone();
-        let proof = f.admit(&request);
-        f.store
-            .prepare_native_offer_with_peer(
-                &f.keys[actor],
-                &proof,
-                Some(connect_protocol::provisioning::EndpointTransport::Quic),
-            )
-            .unwrap();
-        let (lease, _) = f
-            .store
-            .begin_native_offer_with_peer(&f.keys[actor], &proof)
-            .unwrap()
-            .unwrap();
-        drop(proof);
-        {
-            // Controlled readiness qualifies ledger namespacing only. Runtime
-            // tests separately prove actual transport negotiation and IO.
-            let c = f.change_fixture();
-            c.execute(
-                "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-                [lease.effect_id()],
-            )
-            .unwrap();
-            c.execute(
-                "UPDATE operations SET state='completed' WHERE record_id=?1",
-                [lease.record_id()],
-            )
-            .unwrap();
-            c.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![connection,f.store.runtime_epoch(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-            c.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),connection,f.store.runtime_epoch(),lease.generation()]).unwrap();
-        }
+        // Controlled readiness qualifies ledger namespacing only. Runtime
+        // tests separately prove actual transport negotiation and IO.
+        f.observed_offer(actor, &request);
         request.command = crate::PeerCommand::NativeStream(
             connect_protocol::native_streams::Intent {
                 operation_id: "shared-stream-id".into(),
@@ -691,7 +663,7 @@ fn native_wire_concurrent_claims_issue_one_attempt_and_one_stable_effect() {
 fn extra_endpoint(f: &Fixture) -> String {
     extra_endpoint_for_transport(f, EndpointTransport::Quic)
 }
-fn extra_endpoint_for_transport(f: &Fixture, transport: EndpointTransport) -> String {
+pub(super) fn extra_endpoint_for_transport(f: &Fixture, transport: EndpointTransport) -> String {
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .store
@@ -1531,17 +1503,27 @@ fn native_transport_selection_preserves_verified_endpoint_and_refuses_cross_tran
     assert_eq!(f.count("operation_effects"), 0);
 }
 
-fn web_rtc_request(f: &Fixture) -> PeerAuthorityRequest {
+pub(super) fn web_rtc_request(f: &Fixture) -> PeerAuthorityRequest {
     let mut request = f.native_request(600);
+    as_web_rtc(&mut request);
+    request
+}
+pub(super) fn as_web_rtc(request: &mut PeerAuthorityRequest) {
     let crate::PeerCommand::NativeConnectionOffer(intent) = &mut request.command else {
         panic!()
     };
     intent.offer["substrate"] = json!("websocket+webrtc");
     intent.offer["substrate_setup"] =
         json!({"kind":"websocket+webrtc","sdp":"v=0\r\ns=synthetic-store-contract-only\r\n"});
-    request
 }
-fn verify_web_rtc(f: &Fixture, endpoint: &str) {
+/// A ledger-prepared offer whose original can be admitted again.
+pub(super) fn web_rtc_endpoint(f: &mut Fixture) -> String {
+    f.install_signal_writer();
+    let endpoint = extra_endpoint_for_transport(f, EndpointTransport::Webrtc);
+    verify_web_rtc(f, &endpoint);
+    endpoint
+}
+pub(super) fn verify_web_rtc(f: &Fixture, endpoint: &str) {
     f.store
         .execute_provisioning(
             &f.admin,
