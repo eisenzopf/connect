@@ -224,6 +224,8 @@ export class BrowserSdkError extends CanonicalError {
         certainty: Certainty,
         operation?: BrowserOperationReference,
         problem?: CanonicalError["problem"],
+        /** The recorded end of this operation, with the server's reason. */
+        readonly observation?: BrowserOperationSnapshot,
     ) {
         super(kind, certainty, operation, problem);
         this.name = "BrowserSdkError";
@@ -1632,11 +1634,7 @@ export class BrowserOperation<T> {
                     return Object.freeze({ snapshot: o.snapshot, value });
                 }
                 if (["failed", "cancelled"].includes(o.snapshot.state))
-                    throw new BrowserSdkError(
-                        "application",
-                        "recorded",
-                        this.reference,
-                    );
+                    throw ended(o.snapshot);
                 await budget.news(moved, this.reference);
             }
         } finally {
@@ -1655,11 +1653,7 @@ export class BrowserOperation<T> {
                 if (["ready", "committing", "completed"].includes(s.state))
                     return s;
                 if (["failed", "cancelled"].includes(s.state))
-                    throw new BrowserSdkError(
-                        "application",
-                        "recorded",
-                        this.reference,
-                    );
+                    throw ended(s);
                 await budget.news(moved, this.reference);
             }
         } finally {
@@ -1840,6 +1834,17 @@ function featureSet(values: string[]): ReadonlySet<string> {
             ),
     });
     return result;
+}
+/** A recorded end is the caller's own cancellation, or a failure whose reason
+ * is in the observation. */
+function ended(snapshot: BrowserOperationSnapshot): BrowserSdkError {
+    return new BrowserSdkError(
+        snapshot.state === "cancelled" ? "cancelled" : "application",
+        "recorded",
+        snapshot.key,
+        undefined,
+        snapshot,
+    );
 }
 const submit = Symbol("submit");
 export class BrowserSdkClient {

@@ -32,8 +32,12 @@ import { ConnectError } from "./errors.js";
 import { canonicalJson, parseCanonicalJson, jsonObject, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
 export class BrowserSdkError extends CanonicalError {
-    constructor(kind, certainty, operation, problem) {
+    observation;
+    constructor(kind, certainty, operation, problem, 
+    /** The recorded end of this operation, with the server's reason. */
+    observation) {
         super(kind, certainty, operation, problem);
+        this.observation = observation;
         this.name = "BrowserSdkError";
     }
 }
@@ -1010,7 +1014,7 @@ export class BrowserOperation {
                     return Object.freeze({ snapshot: o.snapshot, value });
                 }
                 if (["failed", "cancelled"].includes(o.snapshot.state))
-                    throw new BrowserSdkError("application", "recorded", this.reference);
+                    throw ended(o.snapshot);
                 await budget.news(moved, this.reference);
             }
         }
@@ -1026,7 +1030,7 @@ export class BrowserOperation {
                 if (["ready", "committing", "completed"].includes(s.state))
                     return s;
                 if (["failed", "cancelled"].includes(s.state))
-                    throw new BrowserSdkError("application", "recorded", this.reference);
+                    throw ended(s);
                 await budget.news(moved, this.reference);
             }
         }
@@ -1132,6 +1136,11 @@ function featureSet(values) {
         forEach: (callback, thisArg) => set.forEach((value) => callback.call(thisArg, value, value, result)),
     });
     return result;
+}
+/** A recorded end is the caller's own cancellation, or a failure whose reason
+ * is in the observation. */
+function ended(snapshot) {
+    return new BrowserSdkError(snapshot.state === "cancelled" ? "cancelled" : "application", "recorded", snapshot.key, undefined, snapshot);
 }
 const submit = Symbol("submit");
 export class BrowserSdkClient {
