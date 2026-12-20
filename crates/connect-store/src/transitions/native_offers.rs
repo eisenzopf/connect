@@ -713,7 +713,7 @@ impl Store {
         if !(1..=256).contains(&limit) {
             return Err(invalid());
         }
-        let owner = self.require_runtime_owner()?;
+        let owner = self.require_native_recovery_writer()?;
         let (ids, scopes) = {
             let c = self.connection()?;
             let mut statement=c.prepare("SELECT o.record_id FROM current_native_operations o JOIN current_native_admissions n ON n.operation_record_id=o.record_id WHERE o.state NOT IN ('completed','cancelled','failed','unknown') AND (o.expires_at<=?1 OR (n.effect_started=1 AND (n.attempt_runtime IS NOT ?2 OR o.lease_expires_at IS NULL OR o.lease_expires_at<=?1))) ORDER BY o.created_at,o.record_id LIMIT ?3").map_err(|_|Error::storage())?;

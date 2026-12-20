@@ -501,6 +501,138 @@ async fn server_restart_ends_live_connections_and_clients_rejoin() {
     r.f.server.shutdown().await.unwrap();
 }
 
+/// The fixture's installation as its own `connect serve` process runs it.
+fn process_config(f: &Fixture) -> CanonicalServerConfig {
+    let mut config = f.config.clone();
+    config.bind = f.server.address;
+    config.http_bind = Some(
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap(),
+    );
+    config
+}
+async fn serve(temp: &std::path::Path, config: &CanonicalServerConfig) -> tokio::process::Child {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let path = temp.join("killed-server.toml");
+    let log = temp.join("killed-server.log");
+    std::fs::write(&path, toml::to_string(config).unwrap()).unwrap();
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"))
+        .args(["serve", "--config"])
+        .arg(&path)
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let ready = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.starts_with("http_json=") {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert!(
+        matches!(ready, Ok(true)),
+        "server process is not ready ({ready:?}): {}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
+    // Keep draining, so the process can never block on this pipe.
+    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+    child
+}
+
+/// The server process is killed, so no shutdown or drop can settle anything.
+/// Its successor must open the same state and settle one established and one
+/// unconfirmed offer from the journal, and the room must stay usable.
+#[tokio::test]
+async fn a_killed_server_restarts_and_settles_its_offers() {
+    let mut r = room(guest_scope(), vec![]).await;
+    let config = process_config(&r.f);
+    r.host.close();
+    r.guest.close();
+    r.f.server.shutdown().await.unwrap();
+
+    let mut child = serve(r.f.temp.path(), &config).await;
+    let mut host = CanonicalClient::open(r.f.client.clone()).await.unwrap();
+    let mut guest = CanonicalClient::open(r.guest_config.clone()).await.unwrap();
+    offer_connection(&mut host, &r.cid, "host-conn", "host-offer", "host-voice").await;
+    begin_offer(
+        &mut guest,
+        &r.cid,
+        "guest-pending",
+        "guest-pending-offer",
+        "guest-extra",
+    )
+    .await;
+    child.kill().await.unwrap();
+    host.close();
+    guest.close();
+
+    r.f.server = RunningCanonicalServer::start(config)
+        .await
+        .expect("the successor must open the killed server's state");
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert!(all.contains_key("host-conn"), "{all:?}");
+    assert!(
+        all.values().all(|state| state == "retired"),
+        "no connection outlives its process: {all:?}"
+    );
+    assert_eq!(
+        operation_state(&r.f, &r.f.client.credential, &r.cid, "host-offer").await,
+        Some(OperationState::Completed)
+    );
+    let pending = operation_record(
+        &r.f,
+        &r.guest_config.credential,
+        &r.cid,
+        "guest-pending-offer",
+    )
+    .await
+    .expect("the unconfirmed offer keeps its record");
+    // Session owned: the kill proves neither outcome, so either is honest.
+    let state = pending["state"].clone();
+    assert!(state == "failed" || state == "unknown", "{pending}");
+
+    // Nothing is dispatched again for the old ID, and the room still works.
+    let mut guest = CanonicalClient::open(r.guest_config.clone()).await.unwrap();
+    let request = send_offer(
+        &mut guest,
+        &r.cid,
+        "guest-pending",
+        "guest-pending-offer",
+        "guest-extra",
+    )
+    .await;
+    let reply = next_control(&mut guest).await;
+    assert_eq!(reply.kind(), "operation.updated", "{:?}", reply.original());
+    assert_eq!(reply.original()["in_reply_to"], request);
+    assert_eq!(reply.original()["payload"]["state"], state);
+    assert_eq!(next_control(&mut guest).await.kind(), "ack");
+    offer_connection(
+        &mut guest,
+        &r.cid,
+        "guest-conn-2",
+        "guest-offer-2",
+        "guest-voice-2",
+    )
+    .await;
+    wait_signed_operation(
+        &r.f,
+        &r.guest_config,
+        &r.cid,
+        "guest-offer-2",
+        OperationState::Completed,
+    )
+    .await;
+    guest.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
 /// A third member's connection is offered, answered, made ready and retired
 /// while host and guest talk. None of that signaling may block or disturb the
 /// established audio.

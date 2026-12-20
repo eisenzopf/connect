@@ -376,6 +376,19 @@ impl Runtime {
         // Recovery reads journal rows through the Session source view, which
         // requires the installed membership owner: load it first.
         recovering("memberships", store.load_runtime_memberships())?;
+        let stop = tokio_util::sync::CancellationToken::new();
+        let retirement: Arc<dyn connect_store::RuntimeRetirementSignal> = Arc::new(Retirement {
+            stop: stop.clone(),
+            owners: Arc::downgrade(&control_owners),
+        });
+        store.register_runtime_retirement(&retirement)?;
+        let media_authorization_watcher = store.start_media_authorization_watcher()?;
+        // Binding recovers both signed and telephone DTMF receipts from the
+        // journal before publishing the runtime, including lost custody.
+        recovering("session-writer", store.bind_session_writer(&durable))?;
+        // Prepared connections are visible, and journal commands can be
+        // settled, only through the bound writer. Before it this recovery
+        // finds no offer and cannot commit, so it must follow the binding.
         recovering(
             "native-offer-cleanup",
             store.recover_native_offer_cleanup(&crate::canonical_native::Recovery([
@@ -383,6 +396,9 @@ impl Runtime {
                 webtransport_native.clone(),
             ])),
         )?;
+        // A begun offer is settled above by its absent transport. What is left
+        // expired before its effect, and no later pass would settle it.
+        while recovering("native-offers", store.recover_native_offers(256))? == 256 {}
         recovering(
             "native-candidate-claims",
             store.recover_native_candidate_claims(&crate::canonical_native::Recovery([
@@ -414,16 +430,20 @@ impl Runtime {
                 break;
             }
         }
-        let stop = tokio_util::sync::CancellationToken::new();
-        let retirement: Arc<dyn connect_store::RuntimeRetirementSignal> = Arc::new(Retirement {
-            stop: stop.clone(),
-            owners: Arc::downgrade(&control_owners),
-        });
-        store.register_runtime_retirement(&retirement)?;
-        let media_authorization_watcher = store.start_media_authorization_watcher()?;
-        // Binding recovers both signed and telephone DTMF receipts from the
-        // journal before publishing the runtime, including lost custody.
-        recovering("session-writer", store.bind_session_writer(&durable))?;
+        // Nothing of the old runtime may stay open unnoticed. No listener or
+        // provider can reach this runtime before the constructor returns.
+        for ((command, state), count) in recovering(
+            "native-commands-unsettled",
+            store.fence_unsettled_native_commands(),
+        )? {
+            tracing::warn!(
+                check = "native-commands-unsettled",
+                %command,
+                %state,
+                count,
+                "Startup recovery fenced commands that nothing settled"
+            );
+        }
         let control_polls = Arc::new(control_work::Polls::default());
         let runtime = Arc::new(Self {
             model,
