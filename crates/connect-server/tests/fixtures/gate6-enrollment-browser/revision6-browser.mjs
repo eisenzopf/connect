@@ -7,7 +7,7 @@ BrowserClient.prototype.begin=function(...args){trace.push({request:args[0],oper
 const assert=(value,label)=>{if(!value)throw Error(label);};
 const decode=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),v=>v.charCodeAt(0));
 async function post(path,value){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',body:JSON.stringify(value)});assert(response.ok,'owned fixture backend '+path);return response.json();}
-const failure=error=>typeof error?.kind==='string'&&typeof error?.certainty==='string'?{kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null}:{error:String(error?.message??error)};
+const failure=error=>typeof error?.kind==='string'&&typeof error?.certainty==='string'?{kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null,answered:error.problem!==undefined&&error.problem!==null}:{error:String(error?.message??error)};
 const OPERATIONS=['close','conversation.get','create','history','message_receipt','operation.get','send','session.invite','session_get'];
 globalThis.runBrowserFixture=async cfg=>{try{
  const key=await crypto.subtle.importKey('raw',decode(cfg.server_public_raw),{name:'Ed25519'},true,['verify']),server={key,keyId:cfg.server_keyid,algorithm:'EdDSA',notBefore:cfg.server_not_before,expiresAt:cfg.server_expires_at},pins=[{algorithm:'sha-256',value:decode(cfg.certificate_sha256)}],identities=[cfg.identity_id,cfg.recipient_id],vault=new BrowserEnrollmentStore('connect-revision6-browser'),now=Math.floor(Date.now()/1000),options={timeoutMs:5000},mutation=id=>({...options,operationId:sdkId(id)});
@@ -44,6 +44,9 @@ globalThis.runBrowserFixture=async cfg=>{try{
   // Revoke both enrollments, then replay every original.
   for(const actor of actors)await post('/revoke',{enrollment_id:actor.enrollment,operation_id:'revoke-'+actor.device});
   const outcome=async work=>{try{const value=await work();if(value&&typeof value.wait==='function')await value.wait(options);return {accepted:true};}catch(error){return failure(error);}};
+  // Read until each client itself reports its end. Afterwards it sends nothing.
+  const end=async conversation=>{const reads=[];for(;;){reads.push(await outcome(()=>conversation.history({limit:1},options)));if(reads.at(-1).answered!==true||reads.length===10000)return reads;}};
+  result.peer_end=await end(view);result.owner_end=await end(room);
   result.revoked={
    history:await outcome(()=>view.history({limit:1},options)),
    read_replay:await outcome(()=>view.reportRead(messageId,readAt,mutation(tag+'-read'))),

@@ -649,6 +649,27 @@ async fn revoked_signed<T>(
     error
 }
 
+/// Read until this client itself reports that its authority ended. Until then
+/// the server answers, with a problem; afterwards the client sends nothing.
+async fn retired(view: &sdk::Conversation, call: &str) {
+    for _ in 0..10_000 {
+        let query = sdk::MessageHistoryQuery {
+            limit: Some(1),
+            ..Default::default()
+        };
+        let error = match view.history(query, options()).await {
+            Ok(_) => panic!("{call}: revoked credential read history"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind, sdk::ErrorKind::Authentication, "{call}");
+        assert_eq!(error.certainty, sdk::Certainty::Refused, "{call}");
+        if error.problem.is_none() {
+            return;
+        }
+    }
+    panic!("{call}: the client never reported its own end");
+}
+
 async fn revoke(f: &Fixture, credential: &str) {
     let store = f.server.store.clone();
     let admin = store.authenticate(&f.admin).unwrap();
@@ -751,6 +772,14 @@ async fn revoked_credentials_cannot_replay_revision_6_originals_on_either_route(
     // Signed route, on the clients that issued the originals.
     assert!(matches!(view.history(query(), options()).await,
         Err(e) if e.kind == sdk::ErrorKind::Authentication && e.certainty == sdk::Certainty::Refused));
+    // A replay sent before the notice would rightly be uncertain. These are
+    // known to be unsent, so each must be refused.
+    retired(&view, "message.history").await;
+    retired(
+        &closing.conversation_by_id(room.id().clone()),
+        "closer history",
+    )
+    .await;
     let replayed = view
         .report_read(id.clone(), at.to_rfc3339(), mutation("revoked-read"))
         .await;

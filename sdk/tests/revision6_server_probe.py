@@ -33,7 +33,8 @@ async def phase(expected):
 def failure(error):
     if isinstance(error, SdkError):
         return {"kind": error.kind, "certainty": error.certainty,
-                "observation": error.observation is not None}
+                "observation": error.observation is not None,
+                "answered": error.problem is not None}
     return {"error": str(error)}
 
 
@@ -45,6 +46,15 @@ async def outcome(work):
         return {"accepted": True}
     except Exception as error:  # every refusal is reported, never retried
         return failure(error)
+
+
+async def end(view):
+    """Read until this client itself reports its end. Afterwards it sends nothing."""
+    reads = []
+    while True:
+        reads.append(await outcome(lambda: view.history(MessageHistoryQuery(limit=1), OPTIONS)))
+        if reads[-1].get("answered") is not True or len(reads) == 10000:
+            return reads
 
 
 async def main(spec):
@@ -88,6 +98,7 @@ async def main(spec):
               "close_record": close_done.snapshot.record_id, "closed_id": close_done.value.id})
 
         await phase("revoked")
+        peer_end, owner_end = await end(view), await end(closing)
         refusals = {
             "history": await outcome(lambda: view.history(MessageHistoryQuery(limit=1), OPTIONS)),
             "read_replay": await outcome(lambda: view.report_read(
@@ -121,7 +132,7 @@ async def main(spec):
                     await client.close(OPTIONS)
                 except SdkError:
                     pass
-        emit({"phase": "revoked", "refusals": refusals, "fresh": fresh})
+        emit({"phase": "revoked", "peer_end": peer_end, "owner_end": owner_end, "refusals": refusals, "fresh": fresh})
     finally:
         for client in (peer, owner):
             try:

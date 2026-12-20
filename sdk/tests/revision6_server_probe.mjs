@@ -11,13 +11,15 @@ const lines=createInterface({input:process.stdin})[Symbol.asyncIterator]();
 const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');
 async function phase(expected){const next=await lines.next();if(next.value!==expected)throw Error('expected phase '+expected);}
 function failure(error){
- if(error instanceof CanonicalError)return {kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null};
+ if(error instanceof CanonicalError)return {kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null,answered:error.problem!==undefined&&error.problem!==null};
  return {error:String(error?.message??error)};
 }
 async function outcome(work){
  try{const value=await work();if(value&&typeof value.wait==='function')await value.wait(opts);return {accepted:true};}
  catch(error){return failure(error);}
 }
+// Read until this client itself reports its end. Afterwards it sends nothing.
+async function end(view){const reads=[];for(;;){reads.push(await outcome(()=>view.history({limit:1},opts)));if(reads.at(-1).answered!==true||reads.length===10000)return reads;}}
 const caps={audio:['g.711-mu']};
 const owner=new NodeClient({config:spec.owner_config,executable:spec.executable});
 const peer=new NodeClient({config:spec.peer_config,executable:spec.executable});
@@ -43,6 +45,7 @@ try{
  const closeReference=close.referenceJson(),closeDone=await close.wait(opts);
  emit({phase:'allowed',history:page.messages.map(m=>m.messageId),read_record:readDone.snapshot.recordId,read_message:readDone.value.messageId,read_participant:readDone.value.participantId,read_epoch:readDone.value.membershipEpoch,close_record:closeDone.snapshot.recordId,closed_id:closeDone.value.id});
  await phase('revoked');
+ const peer_end=await end(view),owner_end=await end(closing);
  const refusals={
   history:await outcome(()=>view.history({limit:1},opts)),
   read_replay:await outcome(()=>view.reportRead(spec.message_id,spec.read_at,mutation(tag+'-read'))),
@@ -61,7 +64,7 @@ try{
   fresh.read_restore=await outcome(()=>peer2.operations.restore(readReference,peer2.operationKinds.message_read).status(opts));
   fresh.close_restore=await outcome(()=>owner2.operations.restore(closeReference,owner2.operationKinds.conversation_close).status(opts));
  }finally{for(const client of [peer2,owner2]){try{await client.close(opts);}catch{}}}
- emit({phase:'revoked',refusals,fresh});
+ emit({phase:'revoked',peer_end,owner_end,refusals,fresh});
 }catch(error){emit({phase:'failed',error:String(error?.stack??error),detail:failure(error)});process.exitCode=1;}
 finally{
  for(const client of [peer,owner]){try{await client.close(opts);}catch{}}

@@ -133,6 +133,7 @@ os.execv(os.environ['CONNECT_G6_PYTHON_CONNECT'],[os.environ['CONNECT_G6_PYTHON_
         "saved":f.temp.path().join("python-native-reference.json")})).unwrap()).unwrap();
     let mut path = vec![bin];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    crate::warm_connect_helper().await;
     let mut child = tokio::process::Command::new(&python)
         .arg("-I")
         .arg(&script)

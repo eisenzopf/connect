@@ -137,7 +137,34 @@ fn certainty_name(certainty: sdk::Certainty) -> String {
 
 fn rust_failure(error: &sdk::Error) -> Value {
     json!({"kind": kind_name(error.kind), "certainty": certainty_name(error.certainty),
-           "observation": error.observation.is_some()})
+           "observation": error.observation.is_some(), "answered": error.problem.is_some()})
+}
+
+/// Read until this client itself reports that its authority ended. Until then
+/// the server still answers, so the connection is alive; afterwards the client
+/// sends nothing, so every later call is known to be unsent.
+async fn rust_end(view: &sdk::Conversation) -> Value {
+    let mut reads = Vec::new();
+    loop {
+        let read = match view
+            .history(
+                sdk::MessageHistoryQuery {
+                    limit: Some(1),
+                    ..Default::default()
+                },
+                options(),
+            )
+            .await
+        {
+            Ok(_) => json!({"accepted": true}),
+            Err(error) => rust_failure(&error),
+        };
+        let answered = read["answered"] == true;
+        reads.push(read);
+        if !answered || reads.len() == MAXIMUM_READS {
+            return json!(reads);
+        }
+    }
 }
 
 async fn rust_outcome<T>(reply: sdk::Result<sdk::Operation<T>>) -> Value {
@@ -149,6 +176,9 @@ async fn rust_outcome<T>(reply: sdk::Result<sdk::Operation<T>>) -> Value {
         },
     }
 }
+
+/// Far more reads than fit between a revocation and its notice.
+const MAXIMUM_READS: usize = 10_000;
 
 struct Target {
     name: &'static str,
@@ -259,6 +289,8 @@ impl RustProbe {
             }
             "revoked" => {
                 let (read_saved, close_saved) = self.saved.clone().unwrap();
+                let peer_end = rust_end(&view).await;
+                let owner_end = rust_end(&room).await;
                 let history = match view.history(query(), options()).await {
                     Ok(_) => json!({"accepted": true}),
                     Err(error) => rust_failure(&error),
@@ -340,7 +372,7 @@ impl RustProbe {
                         json!({"connect_peer": connect(&peer2), "connect_owner": connect(&owner2)})
                     }
                 };
-                json!({"phase":"revoked","refusals":{"history":history,"read_replay":read_replay,
+                json!({"phase":"revoked","peer_end":peer_end,"owner_end":owner_end,"refusals":{"history":history,"read_replay":read_replay,
                     "close_replay":close_replay,"read_restore":read_restore,"close_restore":close_restore},
                     "fresh": fresh})
             }
@@ -472,8 +504,13 @@ fn safe(value: &Value, call: &str) {
     assert_ne!(value["observation"], true, "{call} disclosed the original");
 }
 
-/// Definite, never uncertain: refused after submission, or refused while a
-/// new connection opens (not-submitted / read-only).
+/// The one answer for a read, and for a call never sent, on the retired peer.
+fn refused(value: &Value) -> bool {
+    value["kind"] == "authentication" && value["certainty"] == "refused"
+}
+
+/// Definite, never uncertain, for a fresh connection: refused after submission,
+/// or refused while it opens (not-submitted / read-only).
 fn definite(value: &Value) -> bool {
     value["kind"] == "authentication"
         && ["refused", "not-submitted", "read-only"]
@@ -488,6 +525,7 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
         std::env::var_os("CONNECT_REVISION6_EVIDENCE").expect("evidence directory under .local"),
     );
     std::fs::create_dir_all(&evidence).unwrap();
+    crate::warm_connect_helper().await;
     let f = Fixture::with_extra_scopes(
         "EdDSA",
         16,
@@ -643,6 +681,22 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
         revoke(&f, &peer.credential).await;
         revoke(&f, &issuer.credential).await;
         let revoked = probe.phase(&t, "revoked").await;
+        for side in ["peer_end", "owner_end"] {
+            let reads = revoked[side].as_array().expect("reads until the end");
+            for value in reads {
+                safe(value, &format!("{name} {side}"));
+                // A read changes nothing: sent or not, it is refused.
+                if !refused(value) {
+                    indefinite.push(format!("{name} {side}: {value}"));
+                }
+            }
+            assert_eq!(
+                reads.last().unwrap()["answered"],
+                false,
+                "{name} {side}: the client never reported its own end"
+            );
+        }
+        // Both clients know their authority ended, so none of these was sent.
         for call in [
             "history",
             "read_replay",
@@ -652,7 +706,7 @@ async fn revision_6_methods_and_solo_admission_agree_across_rust_node_and_python
         ] {
             let value = &revoked["refusals"][call];
             safe(value, &format!("{name} open {call}"));
-            if !definite(value) {
+            if !refused(value) || value["answered"] != false {
                 indefinite.push(format!("{name} {call}: {value}"));
             }
         }
