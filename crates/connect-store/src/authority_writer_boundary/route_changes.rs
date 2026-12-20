@@ -201,6 +201,14 @@ impl State {
         }
         self.record_established_change(established::Key::new(relation, id, None), false)
             .map_err(|_| Error::storage())?;
+        // The journal has no endpoint UPDATE to trigger this notice.
+        if relation == "endpoint" {
+            self.slot
+                .lock()
+                .map_err(|_| Error::storage())?
+                .pending_changes
+                .session_authority = true;
+        }
         Ok(())
     }
 

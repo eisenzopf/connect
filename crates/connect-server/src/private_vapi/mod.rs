@@ -156,47 +156,42 @@ async fn store_call<T: Send + 'static>(
         .await
         .map_err(|_| Error::storage())?
 }
-async fn preflight<T, F, Fut>(mut work: F, stop: &CancellationToken) -> Result<T>
+/// Bounded admission: a busy attempt parks on its exact holder's release.
+async fn preflight<T, F, W>(prepare: F, stop: &CancellationToken) -> Result<T>
 where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
+    F: FnMut() -> W,
+    W: FnOnce() -> Result<T> + Send + 'static,
+    T: Send + 'static,
 {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        match work().await {
-            Err(e)
-                if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable")
-                    && tokio::time::Instant::now() < deadline =>
-            {
-                tokio::select! {_=stop.cancelled()=>return Err(e),_=tokio::time::sleep(Duration::from_millis(20))=>{}}
-            }
-            result => return result,
-        }
-    }
+    // Cross-process contention has no in-process release signal: original
+    // 20 ms recheck within the 5 s admission deadline.
+    let recheck = crate::store_wait::Recheck::fixed(
+        &["authority-busy", "storage-unavailable"],
+        Duration::from_millis(20),
+    );
+    crate::store_wait::until_released(stop, Some(deadline), Some(recheck), prepare).await
 }
 /// Observation retry never reacquires an IO permit or repeats a network write.
+/// It resumes only after the exact busy holder released, or ends on stop.
 async fn record(
     store: &Arc<Store>,
     f: impl Fn(&Store) -> Result<()> + Send + Sync + 'static,
     stop: &CancellationToken,
 ) -> Result<()> {
     let f = Arc::new(f);
-    loop {
+    // Cross-process contention and journal capacity have no in-process
+    // release signal: original 20 ms recheck until stop.
+    let recheck = crate::store_wait::Recheck::fixed(
+        &["authority-busy", "storage-unavailable", "capacity-exceeded"],
+        Duration::from_millis(20),
+    );
+    crate::store_wait::until_released(stop, None, Some(recheck), || {
         let work = f.clone();
         let s = store.clone();
-        match store_call(move || work(&s)).await {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if matches!(
-                    e.code.as_str(),
-                    "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                ) =>
-            {
-                tokio::select! {_ = stop.cancelled()=>return Err(e),_=tokio::time::sleep(Duration::from_millis(20))=>{}}
-            }
-            Err(e) => return Err(e),
-        }
-    }
+        move || work(&s)
+    })
+    .await
 }
 async fn run(
     service: Arc<Service>,
@@ -253,9 +248,9 @@ async fn run(
             let command = command.clone();
             let context_key = context_key.clone();
             let endpoint = endpoint.clone();
-            store_call(move || {
+            move || {
                 svc.prepare_private_provider_context(&execution, command, &context_key, &endpoint)
-            })
+            }
         },
         &stop,
     )
@@ -373,6 +368,59 @@ mod record_tests {
             .unwrap(),
         );
         (root, store)
+    }
+
+    #[tokio::test]
+    async fn historical_record_resumes_on_holder_release_with_same_original_capture() {
+        use connect_store::{AuthorityMode, AuthorityScope};
+        let (_dir, store) = store();
+        let held = store
+            .try_acquire_authority(&[
+                AuthorityScope::identity("record", AuthorityMode::Read).unwrap()
+            ])
+            .unwrap();
+        let write = AuthorityScope::identity("record", AuthorityMode::Write).unwrap();
+        let original = Arc::new("original-captured-provider-outcome".to_owned());
+        let expected = Arc::as_ptr(&original) as usize;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let owned = original.clone();
+        let count = attempts.clone();
+        let output = seen.clone();
+        let waiter = {
+            let store = store.clone();
+            tokio::spawn(async move {
+                record(
+                    &store,
+                    move |s| {
+                        output.lock().unwrap().push(Arc::as_ptr(&owned) as usize);
+                        count.fetch_add(1, Ordering::SeqCst);
+                        s.try_acquire_authority(std::slice::from_ref(&write))
+                            .map(drop)
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
+            })
+        };
+        while attempts.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "parked without retrying"
+        );
+        drop(held);
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(*seen.lock().unwrap(), vec![expected; 2]);
+        assert_eq!(Arc::strong_count(&original), 1);
     }
 
     #[tokio::test]

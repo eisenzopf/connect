@@ -626,7 +626,9 @@ async fn replace_target_revoked_before_readiness_never_completes_and_call_contin
     .await;
     let (confirmed, prepared, terminal) = outcome;
     replacement_allocation::assert_continuous(&during, start);
-    replacement_allocation::assert_revoked(confirmed);
+    let status = controller.status(&command).await.unwrap();
+    assert_eq!(status.record_id, terminal.record_id);
+    replacement_allocation::assert_revoked(confirmed, &status);
     assert!(prepared.record_id.is_some());
     assert_eq!(terminal.record_id, prepared.record_id);
     assert_eq!(terminal.operation_id.as_str(), command.operation_id);

@@ -33,13 +33,21 @@ impl OwnedChild {
             anyhow::ensure!(raw > 1, "Invalid owned host process ID");
             let pid = Pid::from_raw(raw).context("Missing host process ID")?;
             let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            // Register for SIGCHLD before the first check: an exit between a
+            // refused check and the await is retained by the signal stream.
+            let mut exited = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())
+                .context("Could not observe owned host exit")?;
             loop {
                 match waitid(WaitId::Pid(pid), options) {
                     Ok(Some(_)) => break,
-                    Ok(None) | Err(rustix::io::Errno::INTR) => {}
+                    Ok(None) => {
+                        if exited.recv().await.is_none() {
+                            anyhow::bail!("Owned host exit notification closed");
+                        }
+                    }
+                    Err(rustix::io::Errno::INTR) => {}
                     Err(error) => return Err(error).context("Could not observe owned host exit"),
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             Self::stop_for_wait(child).await?;
         }

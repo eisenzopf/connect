@@ -8,8 +8,11 @@ use std::time::Duration;
 fn fixture() -> (tempfile::TempDir, Arc<connect_store::Store>, Arc<Runtime>) {
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        connect_store::Store::initialize(&directory.path().join("state.sqlite3"), Default::default())
-            .unwrap(),
+        connect_store::Store::initialize(
+            &directory.path().join("state.sqlite3"),
+            Default::default(),
+        )
+        .unwrap(),
     );
     let runtime = Runtime::new(store.clone()).unwrap();
     (directory, store, runtime)
@@ -85,7 +88,9 @@ async fn blocking_attempts_count_their_own_releases_and_keep_a_gap_release() {
 
     events.arm().unwrap();
     let attempt_store = store.clone();
-    let busy = events.turn(store_call(move || attempt(&attempt_store))).await;
+    let busy = events
+        .turn(store_call(move || attempt(&attempt_store)))
+        .await;
     assert_eq!(busy.unwrap_err().code, "authority-busy");
     assert!(
         tokio::time::timeout(Duration::from_millis(60), events.changed(true))
@@ -96,10 +101,65 @@ async fn blocking_attempts_count_their_own_releases_and_keep_a_gap_release() {
 
     events.arm().unwrap();
     let attempt_store = store.clone();
-    let busy = events.turn(store_call(move || attempt(&attempt_store))).await;
+    let busy = events
+        .turn(store_call(move || attempt(&attempt_store)))
+        .await;
     assert_eq!(busy.unwrap_err().code, "authority-busy");
     holder.release();
     tokio::time::timeout(Duration::from_secs(2), events.changed(true))
         .await
         .expect("a release before the park was lost");
+}
+
+/// SQLite busy from another connection notifies nobody in this process. The
+/// original contract is one fresh lookup, then a park until a real event.
+#[tokio::test]
+async fn a_refusal_without_a_release_owner_keeps_one_fresh_lookup() {
+    let (_directory, store, _runtime) = fixture();
+    let mut events = MovementWait::new(&store);
+    let refused = || -> connect_protocol::Result<()> {
+        drop(store.try_acquire_authority(&[scope("own")])?);
+        Err(connect_protocol::Error::storage())
+    };
+    for _ in 0..2 {
+        events.arm().unwrap();
+        assert!(events.turn_sync(refused).is_err());
+        tokio::time::timeout(Duration::from_secs(2), events.changed(true))
+            .await
+            .expect("an unowned refusal lost its fresh lookup");
+        events.arm().unwrap();
+        assert!(events.turn_sync(refused).is_err());
+        let mut parked = std::pin::pin!(events.changed(true));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(60), parked.as_mut())
+                .await
+                .is_err(),
+            "an unowned refusal spins"
+        );
+        hold(&store, "shared").release();
+        tokio::time::timeout(Duration::from_secs(2), parked)
+            .await
+            .expect("another holder's release was lost");
+    }
+}
+
+/// A turn can admit a read that the caller then drops because the facts do
+/// not fit yet. That drop is the caller's own and must not spin the wait.
+#[tokio::test]
+async fn a_read_dropped_after_its_turn_does_not_wake_the_wait() {
+    let (_directory, store, _runtime) = fixture();
+    let mut events = MovementWait::new(&store);
+    let mut parked = 0;
+    for _ in 0..4 {
+        events.arm().unwrap();
+        let read = events.turn_sync(|| store.try_acquire_authority(&[scope("own")]));
+        drop(read.unwrap());
+        if tokio::time::timeout(Duration::from_millis(40), events.changed(true))
+            .await
+            .is_err()
+        {
+            parked += 1;
+        }
+    }
+    assert!(parked >= 2, "the wait spun on its own dropped read");
 }

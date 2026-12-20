@@ -501,6 +501,16 @@ impl Replay {
     ) -> Result<crate::identity::directory::Person> {
         self.1.before(c, seq)?.identities.get(id).map_err(err)
     }
+    pub(crate) fn original_room(
+        &mut self,
+        c: &Connection,
+        seq: i64,
+        id: &str,
+        tenant: &str,
+        address: (i64, i64),
+    ) -> Result<bool> {
+        self.1.matches_room(c, seq, id, tenant, address)
+    }
     pub(crate) fn apply(
         &mut self,
         c: &Connection,

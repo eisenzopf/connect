@@ -2,6 +2,7 @@
 //! migrating. Keep a single installation-wide cursor, independent of the
 //! bounded general notification registry. A cursor conveys no authority.
 use super::{Arc, Ordering, Result, Store};
+use crate::release_wait::{StoreRelease, StoreReleaseWait};
 use event_listener::{Event, EventListener};
 use std::sync::atomic::AtomicU64;
 
@@ -34,15 +35,33 @@ pub struct NativeRecoveryWait(Option<Release>);
 
 enum Release {
     Local(EventListener),
+    Exact(StoreReleaseWait),
     Journal(connect_durable::worker::WriterActivity),
     /// The guarded state already changed during the refused attempt.
     Changed,
 }
 
+/// What a running attempt recorded. An exact lock keeps counting the
+/// attempt's own later releases until the attempt returns.
+enum Recorded {
+    Exact(StoreRelease),
+    Journal(connect_durable::worker::WriterActivity),
+    Changed,
+}
+impl Recorded {
+    fn settle(self) -> Release {
+        match self {
+            Self::Exact(release) => Release::Exact(release.busy()),
+            Self::Journal(activity) => Release::Journal(activity),
+            Self::Changed => Release::Changed,
+        }
+    }
+}
+
 thread_local! {
     /// The release recorded by the busy points that one synchronous Store
     /// attempt crosses. Only `NativeRecoveryWait::recording` installs it.
-    static RECORDING: std::cell::RefCell<Option<Option<Release>>> =
+    static RECORDING: std::cell::RefCell<Option<Option<Recorded>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -52,7 +71,7 @@ fn is_busy<T>(result: &Result<T>) -> bool {
         .is_err_and(|error| error.code == "authority-busy")
 }
 
-fn record(release: Option<Release>) {
+fn record(release: Option<Recorded>) {
     RECORDING.with(|slot| {
         if let Some(recorded) = slot.borrow_mut().as_mut() {
             *recorded = release;
@@ -64,49 +83,62 @@ fn recording() -> bool {
     RECORDING.with(|slot| slot.borrow().is_some())
 }
 
-/// An exact nonblocking lock refused a recording attempt: arm its release,
-/// then recheck that same lock once, so a release in between is kept.
+/// An exact nonblocking lock refused a recording attempt: capture its
+/// release count, then recheck that same lock once, so a release in between
+/// is kept. The attempt's own later releases of that signal do not count.
 /// Outside a recording attempt this returns `first` unchanged.
 pub(crate) fn recheck<T>(
     first: Result<T>,
-    listen: impl FnOnce() -> EventListener,
+    signal: &Arc<crate::wake::Signal>,
     acquire: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    if !is_busy(&first) || !recording() {
+    if !is_busy(&first) {
         return first;
     }
-    let released = listen();
+    crate::release_wait::note_refused(signal);
+    if !recording() {
+        return first;
+    }
+    let released = StoreRelease::exact(signal);
     let result = acquire();
-    record(is_busy(&result).then_some(Release::Local(released)));
+    record(is_busy(&result).then_some(Recorded::Exact(released)));
     result
 }
 
-/// A blocking wait on `signal` ended busy at its deadline. Keep its release
-/// armed; a release after `seen` already happened, so retry at once.
-pub(crate) fn expired(signal: &crate::wake::Signal, seen: u64) {
-    if !recording() {
-        return;
+/// A blocking wait on `signal` ended busy at its deadline. Keep its release;
+/// one that already happened after `seen` retries at once.
+pub(crate) fn expired(signal: &Arc<crate::wake::Signal>, seen: u64) {
+    crate::release_wait::note_refused(signal);
+    if recording() {
+        record(Some(Recorded::Exact(StoreRelease::exact_since(
+            signal, seen,
+        ))));
     }
-    let released = signal.listen();
-    record(Some(if signal.seen() != seen {
-        Release::Changed
-    } else {
-        Release::Local(released)
-    }));
 }
 
 /// The state read by a recording attempt changed under it. The change has
 /// already happened, so its retry needs no further wait.
 pub(crate) fn changed() {
-    record(Some(Release::Changed));
+    record(Some(Recorded::Changed));
 }
 
 /// A refused BEGIN lost to this journal turn.
 pub(crate) fn journal(activity: connect_durable::worker::WriterActivity) {
-    record(Some(Release::Journal(activity)));
+    record(Some(Recorded::Journal(activity)));
 }
 
 impl Store {
+    /// Run one nonblocking Store operation as a recording attempt. The caller
+    /// may retry only an authority-busy refusal that is `blocked()`, after
+    /// `released()`, its own cancellation or its real deadline.
+    pub fn contended_attempt<T>(
+        work: impl FnOnce() -> Result<T>,
+    ) -> (Result<T>, NativeRecoveryWait) {
+        let mut wake = NativeRecoveryWait::default();
+        let result = wake.recording(work);
+        (result, wake)
+    }
+
     /// BEGIN IMMEDIATE for a recording attempt. A refusal that lost to an
     /// overlapping Session journal turn keeps that turn's release and is
     /// reported busy; every other refusal stays storage-unavailable, as
@@ -148,7 +180,7 @@ impl NativeRecoveryWait {
     /// The listener is armed and the lock rechecked before the attempt
     /// returns, so a release between the refusal and a park is never lost.
     pub fn recording<T>(&mut self, work: impl FnOnce() -> Result<T>) -> Result<T> {
-        struct Restore(Option<Option<Option<Release>>>);
+        struct Restore(Option<Option<Option<Recorded>>>);
         impl Drop for Restore {
             fn drop(&mut self) {
                 if let Some(previous) = self.0.take() {
@@ -161,7 +193,7 @@ impl NativeRecoveryWait {
         let result = work();
         let recorded = RECORDING.with(|slot| slot.borrow_mut().take()).flatten();
         RECORDING.with(|slot| *slot.borrow_mut() = restore.0.take().flatten());
-        self.0 = if is_busy(&result) { recorded } else { None };
+        self.0 = recorded.filter(|_| is_busy(&result)).map(Recorded::settle);
         result
     }
 
@@ -212,10 +244,6 @@ impl NativeRecoveryWait {
         self.0 = Some(Release::Local(released));
     }
 
-    pub(crate) fn signal_journal(&mut self, activity: connect_durable::worker::WriterActivity) {
-        self.0 = Some(Release::Journal(activity));
-    }
-
     pub(crate) fn signal_sql<'a>(
         &mut self,
         store: &'a Store,
@@ -247,6 +275,7 @@ impl NativeRecoveryWait {
         };
         match listener {
             Release::Local(event) => event.await,
+            Release::Exact(released) => released.await,
             Release::Journal(activity) => activity.released().await,
             Release::Changed => {}
         }
@@ -454,6 +483,98 @@ mod tests {
         drop(held);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_recording_begin_keeps_only_an_overlapping_journal_turn() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+        let writer = Arc::new(
+            connect_durable::Durable::open(
+                store.path(),
+                connect_durable::Config {
+                    installation_id: [3; 16],
+                    id_secret: [7; 32],
+                    transition_journal: Some(crate::runtime_transition_journal()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        store.bind_session_writer(&writer).unwrap();
+        let begin = |wake: &mut NativeRecoveryWait| {
+            wake.recording(|| {
+                let mut c = store.try_connection()?;
+                let tx = store.recording_immediate_transaction(&mut c)?;
+                tx.rollback()
+                    .map_err(|_| connect_protocol::Error::storage())
+            })
+        };
+        let mut wake = NativeRecoveryWait::default();
+        let (entered, running) = tokio::sync::oneshot::channel();
+        let (release, hold) = std::sync::mpsc::channel();
+        let job = writer
+            .try_write(move |_| {
+                entered.send(()).unwrap();
+                hold.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        running.await.unwrap();
+        assert_eq!(begin(&mut wake).unwrap_err().code, "authority-busy");
+        assert!(wake.blocked());
+        // The attempt's own SQL release cannot end the journal turn's wait.
+        assert!(poll_pending(&mut wake));
+        release.send(()).unwrap();
+        assert!(job.wait().await.is_ok());
+        tokio::time::timeout(Duration::from_secs(5), wake.released())
+            .await
+            .unwrap();
+        begin(&mut wake).unwrap();
+        assert!(!wake.blocked());
+        // Another writer gives no release event: still storage-unavailable.
+        let other = rusqlite::Connection::open(store.path()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(begin(&mut wake).unwrap_err().code, "storage-unavailable");
+        assert!(!wake.blocked());
+        other.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_attempts_own_later_release_never_wakes_it() {
+        let signal = crate::wake::Signal::new();
+        let busy = || Err::<(), _>(connect_protocol::Error::new("authority-busy", "held"));
+        let mut wake = NativeRecoveryWait::default();
+        for other in [false, true] {
+            let refused = wake.recording(|| {
+                let result = recheck(busy(), &signal, busy);
+                if other {
+                    std::thread::scope(|scope| scope.spawn(|| signal.notify()).join()).unwrap();
+                }
+                // Partial custody of the refused attempt is dropped last.
+                signal.notify();
+                signal.notify();
+                result
+            });
+            assert!(refused.is_err() && wake.blocked());
+            assert_eq!(poll_pending(&mut wake), !other);
+        }
+        // The wakeup its own releases consumed does not lose a later one.
+        assert!(wake
+            .recording(|| {
+                let result = recheck(busy(), &signal, busy);
+                signal.notify();
+                result
+            })
+            .is_err());
+        assert!(poll_pending(&mut wake));
+        signal.notify();
+        tokio::time::timeout(std::time::Duration::from_secs(5), wake.released())
+            .await
+            .unwrap();
+        assert!(!wake.blocked());
+    }
+
     #[test]
     fn a_release_between_the_refusal_and_the_recheck_is_kept() {
         let signal = crate::wake::Signal::new();
@@ -461,10 +582,12 @@ mod tests {
         let refused: Result<()> = wake.recording(|| {
             recheck(
                 Err(connect_protocol::Error::new("authority-busy", "held")),
-                || signal.listen(),
+                &signal,
                 || {
                     // The holder releases after arming, before the park.
-                    signal.notify();
+                    std::thread::scope(|s| {
+                        s.spawn(|| signal.notify());
+                    });
                     Err(connect_protocol::Error::new("authority-busy", "held again"))
                 },
             )
@@ -582,5 +705,113 @@ mod tests {
         other.begin_scan();
         assert!(!other.pending());
         assert!(first.pending());
+    }
+
+    #[tokio::test]
+    async fn contended_sql_attempt_wakes_on_release_after_refusal_and_before_park() {
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+        let held = store.connection().unwrap();
+        let (result, mut wake) = Store::contended_attempt(|| store.try_connection().map(drop));
+        assert_eq!(result.unwrap_err().code, "authority-busy");
+        assert!(wake.blocked());
+        assert!(poll_pending(&mut wake), "no release has happened yet");
+        // Release between the refusal and the park: the armed listener keeps it.
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(1), wake.released())
+            .await
+            .expect("a retained release wakes without reaching the deadline");
+        let (result, wake) = Store::contended_attempt(|| store.try_connection().map(drop));
+        result.unwrap();
+        assert!(!wake.blocked());
+        // Outside an attempt the nonblocking call is unchanged.
+        let held = store.connection().unwrap();
+        assert_eq!(store.try_connection().err().unwrap().code, "authority-busy");
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn contended_authority_attempt_ignores_its_own_earlier_sql_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+        let read =
+            crate::AuthorityScope::identity("contended", crate::AuthorityMode::Read).unwrap();
+        let write =
+            crate::AuthorityScope::identity("contended", crate::AuthorityMode::Write).unwrap();
+        let held = store.try_acquire_authority(&[read]).unwrap();
+        // Take and drop a SQL guard, then fail busy on authority: the attempt's
+        // own release precedes the arm and is on another signal.
+        let (result, mut wake) = Store::contended_attempt(|| {
+            drop(store.try_connection()?);
+            let granted = store.try_acquire_authority(std::slice::from_ref(&write))?;
+            drop(store.try_connection()?);
+            Ok(granted)
+        });
+        assert_eq!(result.unwrap_err().code, "authority-busy");
+        assert!(wake.blocked());
+        drop(store.connection().unwrap());
+        assert!(
+            poll_pending(&mut wake),
+            "own SQL release must not wake an authority wait"
+        );
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(1), wake.released())
+            .await
+            .expect("the holder's release wakes the waiter");
+        let (result, wake) =
+            Store::contended_attempt(|| store.try_acquire_authority(std::slice::from_ref(&write)));
+        drop(result.unwrap());
+        assert!(!wake.blocked());
+    }
+
+    #[tokio::test]
+    async fn contended_attempt_ignores_its_own_later_authority_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+        let identity = |id, mode| crate::AuthorityScope::identity(id, mode).unwrap();
+        let held = store
+            .try_acquire_authority(&[identity("contended", crate::AuthorityMode::Read)])
+            .unwrap();
+        let mine = store
+            .try_acquire_authority(&[identity("consumed", crate::AuthorityMode::Read)])
+            .unwrap();
+        let write = identity("contended", crate::AuthorityMode::Write);
+        // A consumed read is dropped by the attempt after its refusal; that
+        // guard release belongs to the attempt and must not wake its retry.
+        let (result, mut wake) = Store::contended_attempt(|| {
+            let consumed = mine;
+            let granted = store.try_acquire_authority(std::slice::from_ref(&write));
+            drop(consumed);
+            granted
+        });
+        assert_eq!(result.unwrap_err().code, "authority-busy");
+        assert!(wake.blocked());
+        assert!(
+            poll_pending(&mut wake),
+            "own release must not wake the retry"
+        );
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(1), wake.released())
+            .await
+            .expect("the holder's release wakes the waiter");
+    }
+
+    #[test]
+    fn contended_attempt_never_arms_for_a_failure_without_a_release_owner() {
+        let (result, wake) =
+            Store::contended_attempt::<()>(|| Err(connect_protocol::Error::storage()));
+        assert_eq!(result.unwrap_err().code, "storage-unavailable");
+        assert!(!wake.blocked());
+        let (result, wake) = Store::contended_attempt::<()>(|| {
+            Err(connect_protocol::Error::new(
+                "authority-busy",
+                "unowned refusal",
+            ))
+        });
+        assert_eq!(result.unwrap_err().code, "authority-busy");
+        assert!(!wake.blocked(), "only an exact lock can arm a wait");
     }
 }
