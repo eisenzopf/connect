@@ -88,7 +88,11 @@ where
 // Linearize the test rendezvous transition. In particular, a stale observed
 // dropped phase3/7 must never overwrite its companion's resume9/10.
 #[cfg(any(test, feature = "test-support"))]
-fn enter_probe(value: &std::sync::atomic::AtomicUsize, from: usize, entered: usize) -> bool {
+fn enter_probe(
+    value: &crate::canonical_media::registry_probe::RegistryProbe,
+    from: usize,
+    entered: usize,
+) -> bool {
     value
         .compare_exchange(
             from,
@@ -101,7 +105,7 @@ fn enter_probe(value: &std::sync::atomic::AtomicUsize, from: usize, entered: usi
 
 #[cfg(feature = "test-support")]
 pub(super) async fn probe(
-    value: Option<&std::sync::atomic::AtomicUsize>,
+    value: Option<&crate::canonical_media::registry_probe::RegistryProbe>,
     from: usize,
     entered: usize,
     released: usize,
@@ -111,17 +115,15 @@ pub(super) async fn probe(
     use std::sync::atomic::Ordering;
     if let Some(value) = value {
         if enter_probe(value, from, entered) {
-            while value.load(Ordering::Acquire) == entered {
-                if Instant::now() >= until || cancellation.iter().any(|t| t.is_cancelled()) {
-                    return Err(Error::forbidden());
-                }
-                tokio::select! {biased;
-                    _=cancellation[0].cancelled()=>return Err(Error::forbidden()),
-                    _=cancellation[1].cancelled()=>return Err(Error::forbidden()),
-                    _=cancellation[2].cancelled()=>return Err(Error::forbidden()),
-                    _=cancellation[3].cancelled()=>return Err(Error::forbidden()),
-                    _=tokio::time::sleep_until(until.min(Instant::now()+Duration::from_millis(1)))=>{},
-                }
+            // Only the releasing write, a cancellation or the original cutoff
+            // ends this wait; the probe is armed before its value is read.
+            tokio::select! {biased;
+                _=cancellation[0].cancelled()=>return Err(Error::forbidden()),
+                _=cancellation[1].cancelled()=>return Err(Error::forbidden()),
+                _=cancellation[2].cancelled()=>return Err(Error::forbidden()),
+                _=cancellation[3].cancelled()=>return Err(Error::forbidden()),
+                _=tokio::time::sleep_until(until)=>return Err(Error::forbidden()),
+                _=value.changed_from(entered)=>{},
             }
             if value.load(Ordering::Acquire) != released {
                 return Err(Error::forbidden());
@@ -154,7 +156,7 @@ mod tests {
         // the companion publishes9/10 after our load of3/7 but BEFORE entry.
         // A plain store of entered would lose the original resume here.
         for (dropped, resume) in [(3, 9), (7, 10)] {
-            let probe = AtomicUsize::new(dropped);
+            let probe = crate::canonical_media::registry_probe::RegistryProbe::new(dropped);
             let observed = probe.load(Ordering::Acquire);
             probe.store(resume, Ordering::Release);
             assert!(!enter_probe(&probe, observed, observed));
@@ -167,7 +169,7 @@ mod tests {
         }
         // Ordinary forward transitions still enter exactly once.
         for (from, entered, released) in [(0, 1, 2), (4, 5, 6)] {
-            let probe = AtomicUsize::new(from);
+            let probe = crate::canonical_media::registry_probe::RegistryProbe::new(from);
             assert!(enter_probe(&probe, from, entered));
             assert_eq!(probe.load(Ordering::Acquire), entered);
             probe.store(released, Ordering::Release);
@@ -327,5 +329,57 @@ mod tests {
         .await;
         assert_eq!(result.unwrap_err().code, "forbidden");
         assert_eq!(held.load(Ordering::SeqCst), 0);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test(start_paused = true)]
+    async fn rendezvous_probe_parks_until_its_releasing_write() {
+        use crate::canonical_media::registry_probe::RegistryProbe;
+        use std::task::Poll;
+        async fn poll_once<F: Future>(mut future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+            std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
+        }
+        // Prompt wake: the releasing write alone ends the park.
+        let t = tokens();
+        let value = RegistryProbe::new(0);
+        let until = Instant::now() + Duration::from_secs(30);
+        let waiting = probe(Some(&value), 0, 1, 2, until, [&t[0], &t[1], &t[2], &t[3]]);
+        tokio::pin!(waiting);
+        assert!(poll_once(waiting.as_mut()).await.is_pending());
+        assert_eq!(value.load(Ordering::Acquire), 1);
+        let released = Instant::now();
+        value.store(2, Ordering::Release);
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .expect("the releasing write must wake the parked probe")
+            .unwrap();
+        assert_eq!(Instant::now(), released, "woken by the write, not a timer");
+
+        // A write that lands after arming but before the next poll is kept.
+        let value = RegistryProbe::new(0);
+        let waiting = probe(Some(&value), 0, 1, 2, until, [&t[0], &t[1], &t[2], &t[3]]);
+        tokio::pin!(waiting);
+        assert!(poll_once(waiting.as_mut()).await.is_pending());
+        value.store(2, Ordering::Release);
+        assert!(poll_once(waiting.as_mut()).await.is_ready());
+
+        // Cancellation ends it without a write.
+        let t = tokens();
+        let value = RegistryProbe::new(0);
+        let waiting = probe(Some(&value), 0, 1, 2, until, [&t[0], &t[1], &t[2], &t[3]]);
+        tokio::pin!(waiting);
+        assert!(poll_once(waiting.as_mut()).await.is_pending());
+        t[2].cancel();
+        assert_eq!(waiting.await.unwrap_err().code, "forbidden");
+
+        // Idle: nothing wakes it before the original cutoff.
+        let t = tokens();
+        let value = RegistryProbe::new(0);
+        let started = Instant::now();
+        let cutoff = started + Duration::from_secs(7);
+        let result = probe(Some(&value), 0, 1, 2, cutoff, [&t[0], &t[1], &t[2], &t[3]]).await;
+        assert_eq!(result.unwrap_err().code, "forbidden");
+        assert_eq!(Instant::now(), cutoff);
+        assert_eq!(value.load(Ordering::Acquire), 1);
     }
 }

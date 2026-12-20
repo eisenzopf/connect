@@ -3,16 +3,13 @@ use super::*;
 use futures_util::FutureExt;
 use std::{
     panic::AssertUnwindSafe,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
+    sync::{atomic::Ordering, Arc},
 };
 use tokio::sync::oneshot;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 async fn reached(
-    probe: &AtomicUsize,
+    probe: &connect_service::RegistryProbe,
     expected: usize,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
@@ -27,15 +24,17 @@ async fn reached(
             )
             .into());
         }
-        tokio::time::sleep_until(until.min(tokio::time::Instant::now() + Duration::from_millis(1)))
-            .await;
+        tokio::select! {
+            _ = tokio::time::sleep_until(until) => {}
+            _ = probe.changed_from(actual) => {}
+        }
     }
 }
 
 pub(super) async fn settle_under_real_sql_exclusion(
     f: &Fixture,
     record: &str,
-    probe: Arc<AtomicUsize>,
+    probe: Arc<connect_service::RegistryProbe>,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
     let mut release = None;
@@ -89,7 +88,7 @@ pub(super) async fn settle_before_start_under_real_sql_exclusion(
     f: &Fixture,
     _cid: &str,
     record: &str,
-    probe: Arc<AtomicUsize>,
+    probe: Arc<connect_service::RegistryProbe>,
     until: tokio::time::Instant,
 ) -> TestResult<()> {
     let mut release = None;
