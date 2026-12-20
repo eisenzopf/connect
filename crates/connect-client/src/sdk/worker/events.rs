@@ -212,10 +212,7 @@ impl Driver {
                 .await
             {
                 Ok(exchange) => exchange,
-                Err(error) => {
-                    let error = peer.with_owned_signaling_cause(error).await;
-                    return Err(Error::transport(error, None));
-                }
+                Err(error) => return Err(Error::transport(error, None)),
             };
             self.retired.push_back((
                 source.exchange.id.clone(),

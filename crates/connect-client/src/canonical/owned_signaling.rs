@@ -234,6 +234,7 @@ impl OwnedSignaling {
         pin_until: chrono::DateTime<chrono::Utc>,
         deadline: Duration,
         native_video: Arc<native_video::Shared>,
+        #[cfg(test)] verify_pause: Option<Arc<super::tests::sdk_native::isolation::WritePause>>,
     ) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let changed = Arc::new(Notify::new());
@@ -296,6 +297,11 @@ impl OwnedSignaling {
                             .await
                             .map_err(|_| ClientError::Transport)?;
                         let frame = Envelope::parse(&bytes).map_err(|_| ClientError::Protocol)?;
+                        // Only controlled unit fixtures can hold a received frame.
+                        #[cfg(test)]
+                        if let Some(pause) = &verify_pause {
+                            pause.enter().await;
+                        }
                         // Nobody is known to have said this. It ends the peer,
                         // but it is no evidence that authority was withdrawn.
                         verifier
@@ -469,6 +475,8 @@ impl CanonicalClient {
             self.server_key_expires_at,
             self.deadline,
             self.native_video.clone(),
+            #[cfg(test)]
+            self.verify_pause.clone(),
         ));
         current.complete = true;
         Ok(())

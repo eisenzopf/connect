@@ -482,6 +482,7 @@ pub(super) async fn controlled(
         native_datagram_reader: Arc::new(AtomicBool::new(false)),
         native_video: Arc::new(native_video::Shared::default()),
         write_pause: None,
+        verify_pause: None,
     };
     (client, task, ready)
 }
