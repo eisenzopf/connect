@@ -1,5 +1,6 @@
 //! Controlled purpose/context and authority interval tests, not physical DTMF.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::connection_control::private_consultation::{self as context, Purpose};
 
 fn current(s: &Scene, purpose: Purpose) -> Result<context::Context> {
@@ -28,7 +29,7 @@ fn without_media(s: &Scene, key: &str) {
             "UPDATE credentials SET operations=?2 WHERE id=?1",
             params![key, serde_json::to_string(&operations).unwrap()],
         )
-        .unwrap();
+        .changed();
 }
 
 #[test]
@@ -65,7 +66,7 @@ fn private_sip_signal_context_requires_captured_application_and_current_pending_
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.root.credential],
         )
-        .unwrap();
+        .changed();
     assert!(current(&s, Purpose::Signal).is_err());
     s.f.store
         .complete_native_consultation(&receipt)
@@ -167,7 +168,7 @@ fn native_primary_signal_read_owns_external_private_route_interval_and_releases_
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [&s.f.pids[3]],
         )
-        .unwrap();
+        .changed();
     let route =
         s.f.store
             .revalidate(&s.policy.route_credential_id)

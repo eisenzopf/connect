@@ -1,5 +1,6 @@
 //! Controlled journal captures; physical movement is qualified by production fixtures.
 use super::*;
+use crate::changed_rows::Changed as _;
 mod return_lineage;
 mod signal;
 mod snapshots;
@@ -341,7 +342,7 @@ fn telephone_commit_records_actual_capture_before_projection_and_established_rea
             "UPDATE credentials SET revoked=1 WHERE id IN (?1,?2)",
             params![old, f.keys[0]],
         )
-        .unwrap();
+        .changed();
     assert!(f
         .store
         .try_telephone_media_read(established.clone())
@@ -349,7 +350,7 @@ fn telephone_commit_records_actual_capture_before_projection_and_established_rea
         .current());
     fixture_change(&f, &[&key])
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-        .unwrap();
+        .changed();
     assert!(f.store.try_telephone_media_read(established).is_err());
     assert_eq!(f.count("telephone_replacement_commits"), 1);
     assert_eq!(f.count("telephone_connection_lifetimes"), 1);
@@ -623,7 +624,7 @@ fn telephone_established_pair_requires_independent_named_subscribe_and_both_reci
             "UPDATE credentials SET operations='[\"sip_dial\"]' WHERE id=?1",
             [&key],
         )
-        .unwrap();
+        .changed();
     let pair = f
         .store
         .try_telephone_native_media_read(established.clone(), sources[1].clone())
@@ -636,7 +637,7 @@ fn telephone_established_pair_requires_independent_named_subscribe_and_both_reci
             "UPDATE credentials SET recipients=?2 WHERE id=?1",
             params![key, json!([logical]).to_string()],
         )
-        .unwrap();
+        .changed();
     assert!(f
         .store
         .try_telephone_media_read(established.clone())
@@ -651,7 +652,7 @@ fn telephone_established_pair_requires_independent_named_subscribe_and_both_reci
             "UPDATE credentials SET recipients='[\"*\"]' WHERE id=?1",
             [&key],
         )
-        .unwrap();
+        .changed();
     let native_actor = {
         let c = f.store.connection().unwrap();
         f.store.native_media_route_actor(&c, &sources[1]).unwrap()
@@ -661,7 +662,7 @@ fn telephone_established_pair_requires_independent_named_subscribe_and_both_reci
             "UPDATE credentials SET recipients='[]' WHERE id=?1",
             [&native_actor.credential_id],
         )
-        .unwrap();
+        .changed();
     assert!(f
         .store
         .try_telephone_native_media_read(established, sources[1].clone())
@@ -709,7 +710,7 @@ fn native_selection(
     request
 }
 fn grant_native_subscription(f: &Fixture) {
-    fixture_change(f, &[]).execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','stream.subscribe') WHERE id=?1",[&f.keys[1]]).unwrap();
+    fixture_change(f, &[]).execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','stream.subscribe') WHERE id=?1",[&f.keys[1]]).changed();
 }
 #[test]
 fn telephone_stream_pair_uses_exact_signed_attempt_and_independent_receive_permissions() {
@@ -728,7 +729,7 @@ fn telephone_stream_pair_uses_exact_signed_attempt_and_independent_receive_permi
             "UPDATE credentials SET operations='[\"sip_dial\"]' WHERE id=?1",
             [&key],
         )
-        .unwrap();
+        .changed();
     let request = native_selection(&f, &sources[1], "select-actual-telephone");
     let proof = f.admit(&request);
     f.store

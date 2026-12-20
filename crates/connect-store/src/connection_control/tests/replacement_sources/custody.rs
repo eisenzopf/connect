@@ -1,6 +1,7 @@
 //! Controlled preparation custody only. Observations here are fixture facts,
 //! never qualification of actual Core tickets, allocated media or phone calls.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{
     NativeReplacementOrigin, NativeReplacementPreparationAttempt,
     NativeReplacementPreparationLease, ReplacementConfirmation, ReplacementPreparationRequest,
@@ -454,10 +455,10 @@ fn replacement_preparation_current_policy_loss_prevents_begin_and_capture_is_not
                             .as_str()
                             .unwrap()],
                     )
-                    .unwrap();
+                    .changed();
             }
             "role" => {
-                f.change_fixture().execute("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1",[&f.pids[0]]).unwrap();
+                f.change_fixture().execute("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1",[&f.pids[0]]).changed();
             }
             "candidate" => {
                 assert!(f
@@ -912,7 +913,7 @@ fn replacement_local_stop_cannot_assert_cleanup_after_target_allocation_started(
     let c = f.change_fixture();
     c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state,attempt,submission_generation) VALUES('allocation-effect',?1,'native-replacement-allocate','allocation-effect','none','prepared',0,0)", [origin.record_id()]).unwrap();
     c.execute("INSERT INTO native_replacement_steps(operation_record_id,phase,attempt_id,effect_id) VALUES(?1,'allocate','allocation-attempt','allocation-effect')", [origin.record_id()]).unwrap();
-    c.execute("UPDATE native_replacement_steps SET started=1 WHERE operation_record_id=?1 AND phase='allocate'", [origin.record_id()]).unwrap();
+    c.execute("UPDATE native_replacement_steps SET started=1 WHERE operation_record_id=?1 AND phase='allocate'", [origin.record_id()]).changed();
     drop(c);
     assert_eq!(
         f.store

@@ -1,4 +1,5 @@
 //! Controlled reservation and authorization evidence only; no physical SIP IO.
+use crate::changed_rows::Changed as _;
 mod initial;
 mod planning;
 mod scheduling;
@@ -321,7 +322,7 @@ fn sip_reservation_original_scope_must_authorize_both_private_identities() {
                     "UPDATE credentials SET recipients=?2 WHERE id=?1",
                     params![key, json!([identity]).to_string()],
                 )
-                .unwrap();
+                .changed();
             assert!(f
                 .store
                 .reserve_sip_consultation_leg(&origin, policy)
@@ -355,7 +356,7 @@ fn sip_reservation_is_immutable_and_retirement_survives_revocation_without_resur
         .to_string()
         .contains("private SIP reservation remains reserved"));
     c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
+        .changed();
     drop(c);
     assert!(f
         .store
@@ -405,7 +406,7 @@ fn sip_reservation_cleanup_refuses_foreign_owner_or_observed_physical_custody() 
         "UPDATE connections SET observed_runtime_id='controlled-observation' WHERE id=?1",
         [reservation.connection_id()],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert!(f
         .store
@@ -436,8 +437,8 @@ fn sip_reservation_cannot_rebind_to_a_later_membership_epoch() {
         "UPDATE participants SET active=0 WHERE participant_id=?1",
         [&f.pids[2]],
     )
-    .unwrap();
-    c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&f.pids[2]]).unwrap();
+    .changed();
+    c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&f.pids[2]]).changed();
     let actor = crate::identity::actor_from_connection(&c, &f.keys[2]).unwrap();
     assert!(!private::visible(&c, &actor, reservation.connection_id()).unwrap());
     drop(c);
@@ -526,7 +527,7 @@ fn sip_reservation_refuses_unknown_physical_custody_before_creating_a_slot() {
             "UPDATE connections SET state='unknown' WHERE participant_id=?1",
             [&f.pids[2]],
         )
-        .unwrap();
+        .changed();
     let before = counts(&f);
     assert!(f
         .store

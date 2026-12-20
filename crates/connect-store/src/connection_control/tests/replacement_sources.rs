@@ -1,5 +1,6 @@
 //! Controlled Store facts only; these tests perform no Core IO or callback.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{OperationAction, TransitionCommand, TransitionIntent};
 
 // Explicitly adversarial file-owner access only. Ordinary fixture setup uses
@@ -291,7 +292,7 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
                         [&target],
                     )
-                    .unwrap();
+                    .changed();
             }
             "device-revoked" => {
                 f.change_fixture()
@@ -299,7 +300,7 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE devices SET revoked=1 WHERE id='device-replacement'",
                         [],
                     )
-                    .unwrap();
+                    .changed();
             }
             "source-generation" => {
                 f.change_fixture()
@@ -307,7 +308,7 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [command.connection_id.as_ref().unwrap()],
                     )
-                    .unwrap();
+                    .changed();
             }
             "remote-retired" => {
                 f.change_fixture()
@@ -315,7 +316,7 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
                         [command.intent.retained()],
                     )
-                    .unwrap();
+                    .changed();
             }
             "membership" => {
                 f.change_fixture()
@@ -323,10 +324,10 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE participants SET active=0 WHERE participant_id=?1",
                         [&f.pids[0]],
                     )
-                    .unwrap();
+                    .changed();
             }
             "topology" => {
-                f.change_fixture().execute("UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",[]).unwrap();
+                f.change_fixture().execute("UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",[]).changed();
             }
             "cancel" => {
                 f.store
@@ -400,7 +401,7 @@ fn replacement_source_refuses_same_foreign_unverified_and_non_audio_endpoint_sel
                             "UPDATE endpoints SET verification_state='unverified' WHERE id=?1",
                             [&target],
                         )
-                        .unwrap();
+                        .changed();
                 }
                 "non-audio" => *endpoint_id = Some(endpoint(&f, vec!["video".into()], "non-audio")),
                 _ => unreachable!(),
@@ -428,7 +429,7 @@ fn replacement_candidate_metadata_is_pinned_to_its_original_endpoint_and_does_no
             "UPDATE connections SET observed_runtime_id=?2 WHERE id=?1",
             params![request.intent.connection_id, f.store.runtime_epoch()],
         )
-        .unwrap();
+        .changed();
     if let TransitionIntent::Replace {
         endpoint_id,
         candidate_connid,
@@ -488,7 +489,7 @@ fn replacement_metadata_preserves_an_observer_role_without_promoting_or_changing
             |r| r.get(0),
         )
         .unwrap();
-    f.change_fixture().execute("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1",[&f.pids[0]]).unwrap();
+    f.change_fixture().execute("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1",[&f.pids[0]]).changed();
     f.store
         .admit_transition_command(&key, command.clone())
         .unwrap();

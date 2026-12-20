@@ -2,6 +2,7 @@
 //! receive permissions the Store projects, plans the same device replacement.
 //! The Store scene is the oracle; neither side performs IO or publication.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_session_runtime as rt;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -243,7 +244,7 @@ fn a_withdrawn_receive_permission_narrows_the_owner_cut_but_not_the_store_audien
             "UPDATE credentials SET operations=?2 WHERE id=?1",
             params![credential, serde_json::to_string(&operations).unwrap()],
         )
-        .unwrap();
+        .changed();
     let read =
         m.f.store
             .try_native_replacement_scene_read(&m.origin, &m.sources)

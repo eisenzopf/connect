@@ -1,5 +1,6 @@
 //! Controlled call-intent/dialog custody. These are not physical SIP proofs.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{InitialTelephoneOrigin, InitialTelephoneParent, InitialTelephoneSignaling};
 use std::sync::Arc;
 mod answer;
@@ -63,7 +64,7 @@ fn private_call_intent_uses_original_consultation_and_reserved_id_without_public
         .connection()
         .unwrap()
         .execute("UPDATE sessions SET state='active' WHERE id='session'", [])
-        .unwrap();
+        .changed();
     f.store.limits.connections = 4;
     let reservation = f
         .store
@@ -308,7 +309,7 @@ fn private_call_intent_cannot_retire_through_unused_metadata_cleanup_or_redial_a
         .is_err());
     f.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
+        .changed();
     for _ in 0..2 {
         f.store
             .abandon_initial_telephone_unstarted(&initial)
@@ -391,7 +392,7 @@ fn private_call_prepare_refuses_claimed_root_and_receipt_capacity_without_partia
                     "UPDATE operations SET lease_owner='another-worker' WHERE record_id=?1",
                     [parent.record_id()],
                 )
-                .unwrap();
+                .changed();
         }
         assert!(f
             .store
@@ -433,7 +434,7 @@ fn private_call_pending_allocation_prevents_false_parent_failure_until_owned_cle
         .unwrap());
     f.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
+        .changed();
     for _ in 0..2 {
         f.store
             .settle_initial_telephone_cleanup(&signal, &ControlledAbsent(true))
@@ -561,19 +562,19 @@ fn private_call_pending_child_is_excluded_from_terminal_parent_purge_selection()
         "UPDATE operations SET state='interrupted' WHERE record_id=?1",
         [parent.record_id()],
     )
-    .unwrap();
+    .changed();
     c.execute(
         "UPDATE operations SET state='failed',updated_at=?2 WHERE record_id=?1",
         params![parent.record_id(), old],
     )
-    .unwrap();
+    .changed();
     c.execute("UPDATE conversations SET closed=1 WHERE id=?1", [&f.cid])
-        .unwrap();
+        .changed();
     c.execute(
         "UPDATE conversations SET closed_at=?2 WHERE id=?1",
         params![f.cid, old],
     )
-    .unwrap();
+    .changed();
     drop(c);
     f.store.purge_transition_results(100).unwrap();
     let c = f.store.connection().unwrap();

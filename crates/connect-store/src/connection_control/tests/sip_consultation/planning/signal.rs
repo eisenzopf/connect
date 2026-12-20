@@ -1,5 +1,6 @@
 //! Controlled current signal readers and immutable receive custody, not wire IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{SipSignalOrigin, TelephoneSignalDirection};
 use TelephoneSignalDirection::{FromTelephone, ToTelephone};
 
@@ -13,7 +14,7 @@ impl Scene {
                     "UPDATE credentials SET operations=?2 WHERE id=?1",
                     params![key, serde_json::to_string(&operations).unwrap()],
                 )
-                .unwrap();
+                .changed();
         }
     }
     pub(super) fn signal(
@@ -49,7 +50,7 @@ fn without(s: &Scene, key: &str, removed: &[&str]) -> Vec<String> {
             "UPDATE credentials SET operations=?2 WHERE id=?1",
             params![key, serde_json::to_string(&operations).unwrap()],
         )
-        .unwrap();
+        .changed();
     original
 }
 
@@ -80,7 +81,7 @@ fn private_sip_signal_requires_applied_pair_then_sealed_current_physical_lifetim
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.root.credential],
         )
-        .unwrap();
+        .changed();
     assert!(s.signal(0, FromTelephone).is_err());
     s.f.store
         .complete_native_consultation(&receipt)
@@ -132,7 +133,7 @@ fn private_sip_signal_independent_named_directions_withdraw_and_recover() {
                 "UPDATE credentials SET operations=?2 WHERE id=?1",
                 params![key, serde_json::to_string(&original).unwrap()],
             )
-            .unwrap();
+            .changed();
         for direction in [FromTelephone, ToTelephone] {
             assert!(s.signal(0, direction).unwrap().current());
         }
@@ -151,7 +152,7 @@ fn private_sip_signal_survives_media_right_and_codec_preference_withdrawal_witho
             "UPDATE session_presence_capabilities SET capabilities_json=?2 WHERE participant_id=?1",
             params![pid, json!({"audio":["g.711-a"]}).to_string()],
         )
-        .unwrap();
+        .changed();
     }
     drop(c);
     for direction in [FromTelephone, ToTelephone] {

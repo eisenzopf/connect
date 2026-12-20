@@ -1,5 +1,6 @@
 //! Actual-observer-shaped metadata hints; no SIP/Core runtime qualification.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 #[test]
 fn sip_ready_hint_tracks_original_connected_generation_runtime_and_captured_retirement() {
@@ -34,7 +35,7 @@ fn sip_ready_hint_tracks_original_connected_generation_runtime_and_captured_reti
                         "UPDATE connections SET observed_runtime_id='other-runtime' WHERE id=?1",
                         [initial.connection_id()],
                     )
-                    .unwrap();
+                    .changed();
             }
             "generation" => {
                 f.change_fixture()
@@ -42,7 +43,7 @@ fn sip_ready_hint_tracks_original_connected_generation_runtime_and_captured_reti
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [initial.connection_id()],
                     )
-                    .unwrap();
+                    .changed();
             }
             _ => f
                 .store
@@ -82,7 +83,7 @@ fn sip_ready_hint_needs_current_named_consult_authority_and_owns_no_idle_reader(
         .unwrap());
     f.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .unwrap();
+        .changed();
     assert!(f
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())

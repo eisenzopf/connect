@@ -1,5 +1,6 @@
 //! Controlled established-call authority only; these tests do not assert SIP IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 mod audience;
 mod gateways;
 mod received;
@@ -16,14 +17,19 @@ fn established() -> (
     f.store
         .record_telephone_replacement_committed(&capture)
         .unwrap();
-    let phone = f.store.prepare_telephone_route_publication(&capture).unwrap();
+    let phone = f
+        .store
+        .prepare_telephone_route_publication(&capture)
+        .unwrap();
     // This helper establishes the prerequisite route for the signal tests.
     // Production retries this five-millisecond control admission on the same
     // projection. A refused credential or an expired route still fails here.
     let deadline = std::time::Instant::now() + crate::authority_fences::DEFAULT_WAIT;
     loop {
         match f.store.complete_telephone_route_publication(&phone) {
-            Err(error) if error.code == "authority-busy" && std::time::Instant::now() < deadline => {
+            Err(error)
+                if error.code == "authority-busy" && std::time::Instant::now() < deadline =>
+            {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             result => break result.unwrap(),
@@ -40,7 +46,7 @@ fn permissions(f: &Fixture, key: &str, names: &[&str]) {
             "UPDATE credentials SET operations=?2 WHERE id=?1",
             params![key, serde_json::to_string(names).unwrap()],
         )
-        .unwrap();
+        .changed();
 }
 
 #[test]
@@ -51,7 +57,7 @@ fn established_signal_requires_independent_named_directions_without_codec_or_med
     fixture_change(&f, &[]).execute(
         "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
         params![phone.snapshot().session_id, phone.snapshot().participant_id, json!({"audio":["g.711-a"]}).to_string()],
-    ).unwrap();
+    ).changed();
     assert!(f.store.try_telephone_media_read(phone.clone()).is_err());
     for (names, send, receive) in [
         (
@@ -161,7 +167,7 @@ fn established_signal_pair_requires_opposite_native_direction_and_both_recipient
             .unwrap();
         fixture_change(&f, &[key])
             .execute("UPDATE credentials SET recipients='[]' WHERE id=?1", [key])
-            .unwrap();
+            .changed();
         for direction in [FromTelephone, ToTelephone] {
             assert!(
                 f.store
@@ -175,7 +181,7 @@ fn established_signal_pair_requires_opposite_native_direction_and_both_recipient
                 "UPDATE credentials SET recipients=?2 WHERE id=?1",
                 params![key, recipients],
             )
-            .unwrap();
+            .changed();
     }
     assert!(f
         .store

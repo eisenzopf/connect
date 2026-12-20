@@ -1,6 +1,7 @@
 //! Real Store custody and rollback; native absence is an explicit fixture fact.
 use super::super::candidate::Absent;
 use super::*;
+use crate::changed_rows::Changed as _;
 
 #[test]
 fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup() {
@@ -348,12 +349,12 @@ fn live_negative_capture_resolves_unknown_metadata_without_crossing_runtime_owne
     {
         let mut c = m.f.change_fixture();
         let tx = c.transaction().unwrap();
-        tx.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND provider='native-replacement-commit'",[&record_id]).unwrap();
+        tx.execute("UPDATE operation_effects SET state='unknown' WHERE operation_record_id=?1 AND provider='native-replacement-commit'",[&record_id]).changed();
         tx.execute(
             "UPDATE operations SET state='unknown' WHERE record_id=?1",
             [&record_id],
         )
-        .unwrap();
+        .changed();
         tx.commit().unwrap();
     }
     assert_eq!(

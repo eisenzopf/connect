@@ -1,5 +1,6 @@
 //! Controlled trusted-observer boundary, not a physical SIP/Core qualification.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{
     InitialTelephoneMediaOrigin, InitialTelephoneReadyObservation,
     PrivateInitialTelephoneRuntimeObservation,
@@ -207,7 +208,7 @@ fn private_admission_rechecks_original_authority_and_cannot_outlive_root_claim()
                     "UPDATE participants SET active=0 WHERE participant_id=?1",
                     [key],
                 )
-                .unwrap();
+                .changed();
         }
         f.change_fixture().execute(sql, [key]).unwrap();
         assert!(
@@ -308,7 +309,7 @@ fn private_ready_cleanup_records_original_absence_after_revocation_and_cannot_re
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [policy.endpoint_credential_id],
         )
-        .unwrap();
+        .changed();
     assert!(f
         .store
         .try_private_initial_telephone_admission_read(media.clone())
@@ -370,9 +371,9 @@ fn private_ready_is_not_public_reconnect_coverage_when_public_connections_are_lo
         "UPDATE connections SET state='interrupted' WHERE id!=?1",
         [initial.connection_id()],
     )
-    .unwrap();
+    .changed();
     c.execute("UPDATE sessions SET state='active' WHERE id='session'", [])
-        .unwrap();
+        .changed();
     drop(c);
     let (_, pending) = f.store.session_reconnect_page("").unwrap();
     assert!(

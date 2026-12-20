@@ -1,5 +1,6 @@
 //! Actual four-source Store boundaries for one exact private receive packet.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 fn selected(m: &Movement) -> Vec<Arc<NativeMediaOrigin>> {
     assert_eq!(m.sources.len(), 4);
@@ -120,14 +121,14 @@ fn one_private_packet_ignores_only_unrelated_origin_and_rechecks_selected_operat
                         _ => &m.key,
                     };
                     c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [credential])
-                        .unwrap();
+                        .changed();
                 }
                 "root-cancel" => {
                     c.execute(
                         "UPDATE operations SET cancel_requested=1 WHERE operation_id=?1",
                         [&m.command.operation_id],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "target-subscribe" => {
                     let credential = &m.target_request.credentials[0];
@@ -144,7 +145,7 @@ fn one_private_packet_ignores_only_unrelated_origin_and_rechecks_selected_operat
                         "UPDATE credentials SET operations=?2 WHERE id=?1",
                         params![credential, serde_json::to_string(&operations).unwrap()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 _ => unreachable!(),
             }

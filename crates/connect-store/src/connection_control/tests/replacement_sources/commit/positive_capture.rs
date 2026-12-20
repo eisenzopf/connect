@@ -1,6 +1,7 @@
 //! Actual published native audio custody around an opaque controlled Core capture.
 //! Store metadata fixture: no decoded media/Core effect execution is claimed here.
 use super::*;
+use crate::changed_rows::Changed as _;
 use std::collections::BTreeMap;
 
 fn capture(m: &Movement) -> crate::NativeReplacementCommitted {
@@ -262,7 +263,7 @@ fn positive_commit_capture_does_not_preserve_epoch_across_real_credential_revoca
         .connection_with_authority(&writer)
         .unwrap()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [credential])
-        .unwrap();
+        .changed();
     drop(writer);
     assert!(
         captured_result.is_ok() && before_revoke,

@@ -1,5 +1,6 @@
 //! Custodian metadata only; no physical call, IO permit or reader is fabricated.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::PrivateInitialTelephonePhase::*;
 
 impl Scene {
@@ -38,7 +39,7 @@ fn private_sip_phase_tracks_original_claim_application_and_sealed_lifetime_witho
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.root.credential],
         )
-        .unwrap();
+        .changed();
     assert_eq!(s.phase().unwrap(), Established);
     let writer = [AuthorityScope::conversation(&s.f.cid, AuthorityMode::Write).unwrap()];
     drop(s.f.store.try_acquire_authority(&writer).unwrap());
@@ -65,7 +66,7 @@ fn private_sip_phase_keeps_presence_after_media_withdrawal_but_current_route_sti
                 "UPDATE credentials SET operations=?2 WHERE id=?1",
                 params![key, serde_json::to_string(&operations).unwrap()],
             )
-            .unwrap();
+            .changed();
     }
     assert!(s.packets().is_err());
     assert_eq!(s.phase().unwrap(), Established);
@@ -74,7 +75,7 @@ fn private_sip_phase_keeps_presence_after_media_withdrawal_but_current_route_sti
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.policy.route_credential_id],
         )
-        .unwrap();
+        .changed();
     assert!(s.phase().is_err());
 }
 
@@ -154,7 +155,7 @@ fn answered_private_sip_can_finish_quarantined_admission_before_connected_record
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.policy.route_credential_id],
         )
-        .unwrap();
+        .changed();
     assert!(s.phase().is_err());
 }
 

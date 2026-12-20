@@ -1,5 +1,6 @@
 //! Actual Store full4+2 topology; controlled Store facts, not physical AV proof.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope};
 use connect_protocol::membership::{MembershipAction, MembershipOutcome, MembershipRequest};
 use std::time::Duration;
@@ -461,7 +462,7 @@ fn full_scene_under_rechecks_selected_unrelated_operator_and_target_permission_w
                         _ => &m.key,
                     };
                     c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [key])
-                        .unwrap();
+                        .changed();
                 }
                 "target-subscribe" => {
                     let credential = &m.target_request.credentials[0];
@@ -478,14 +479,14 @@ fn full_scene_under_rechecks_selected_unrelated_operator_and_target_permission_w
                         "UPDATE credentials SET operations=?2 WHERE id=?1",
                         params![credential, serde_json::to_string(&operations).unwrap()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "root-cancel" => {
                     c.execute(
                         "UPDATE operations SET cancel_requested=1 WHERE operation_id=?1",
                         [m.command.operation_id.clone()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "root-expiry" => (),
                 _ => unreachable!(),
@@ -632,7 +633,7 @@ fn full_scene_under_preserves_actual_original_source_expiry_and_refuses_renewed_
                     "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                     params![m.f.keys[2], cap],
                 )
-                .unwrap();
+                .changed();
             }
         }
         let captured =
@@ -662,7 +663,7 @@ fn full_scene_under_preserves_actual_original_source_expiry_and_refuses_renewed_
                     "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                     params![m.f.keys[2], crate::now() + 600],
                 )
-                .unwrap();
+                .changed();
             assert!(m
                 .f
                 .store

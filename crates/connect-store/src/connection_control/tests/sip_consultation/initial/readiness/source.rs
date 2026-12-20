@@ -1,5 +1,6 @@
 //! Physical metadata and source discrimination only, not private scene/audio qualification.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 #[test]
 fn private_sip_source_requires_committed_readiness_and_never_seeds_public_cache() {
@@ -284,7 +285,7 @@ fn private_sip_captured_revision_and_cleanup_keep_original_kind_without_reauthor
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [policy.endpoint_credential_id],
         )
-        .unwrap();
+        .changed();
         assert!(Store::recorded_sip_live(&c, &binding, f.store.runtime_epoch()).unwrap());
         assert!(!Store::recorded_sip_departure(&c, &binding, f.store.runtime_epoch()).unwrap());
         binding
