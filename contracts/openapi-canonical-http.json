@@ -218,7 +218,7 @@
             }
           },
           "503": {
-            "description": "Authority or storage unavailable; retain the original logical ID.",
+            "description": "Authority, storage or Session owner temporarily unavailable; retain the original logical ID.",
             "content": {
               "application/json": {
                 "schema": {
