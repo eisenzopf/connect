@@ -630,7 +630,7 @@ fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql(
     use connect_protocol::transitions::{OperationRecord, OperationState};
     use std::cell::Cell;
     thread_local! { static SQL: Cell<usize> = const { Cell::new(0) }; }
-    let (f, original) = unloaded();
+    let (f, original) = unassigned();
     let cid = &original.conversation;
     let earlier_expiry = crate::now() + 180;
     let earlier = f

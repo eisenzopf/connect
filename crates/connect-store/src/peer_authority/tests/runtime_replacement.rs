@@ -7,14 +7,21 @@ fn wait() -> AuthorityWait {
 }
 
 fn unloaded() -> (Fixture, RuntimeReplacement) {
+    let (f, original) = unassigned();
+    f.store
+        .record_identity_durable_keys(&f.identity, 1, 2)
+        .unwrap();
+    (f, original)
+}
+
+/// Without hand-written keys, for a test whose Session writer assigns them.
+/// Binding `first` before this identity gives it the expected (1, 2).
+fn unassigned() -> (Fixture, RuntimeReplacement) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
         .operations
         .extend(["connection.replace".into(), "operation.cancel".into()]);
     let f = Fixture::with_scope(600, scope);
-    f.store
-        .record_identity_durable_keys(&f.identity, 1, 2)
-        .unwrap();
     let original = original_for(&f, "retained");
     (f, original)
 }
@@ -256,7 +263,7 @@ fn held_operation_membership_proves_the_same_http_credential_without_sql() {
 #[cfg(feature = "test-support")]
 #[test]
 fn installed_replacement_reads_hold_the_exact_grant_without_borrowing_the_writer() {
-    let (f, original) = unloaded();
+    let (f, original) = unassigned();
     let first = f.store.create_identity("first").unwrap().id;
     let _writer = crate::artifacts::bind_test_writer(
         &f.store,
