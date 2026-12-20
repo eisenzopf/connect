@@ -123,7 +123,6 @@ struct State {
     routes: providers::Routes,
     positions: recall::Positions,
     private_positions: HashMap<String, recall::Positions>,
-    bytes: u64,
     deliveries: u64,
     originals: HashMap<(String, String), Arc<Change>>,
     public: BTreeMap<i64, Arc<Change>>,
@@ -342,14 +341,6 @@ impl Index {
             state.last_activity.insert(cid, at);
         }
         drop(activity);
-        // Historical messages share the byte ceiling with journal history.
-        state.bytes = c
-            .query_row(
-                "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM messages",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(storage)?;
         state.routes.load_historical_rooms(c)?;
         state.bootstrap_reports(c)?;
         state.replies.restore_pending(c)?;
@@ -479,6 +470,28 @@ impl Index {
         }
         state.routes.recover_stops(&originals.routing)?;
         Ok(Arc::new(Self(RwLock::new(state))))
+    }
+
+    /// Fold the immutable bodies to restore the installation's byte budget.
+    /// Each later commit debits that budget directly.
+    pub(crate) fn body_bytes(&self) -> Result<u64> {
+        let state = self.0.read().map_err(storage)?;
+        state
+            .messages
+            .values()
+            .try_fold(0u64, |sum, (_, change)| {
+                sum.checked_add(change.body_bytes())
+            })
+            .ok_or_else(Error::storage)
+    }
+}
+impl Change {
+    /// Bytes this fact adds to message storage.
+    fn body_bytes(&self) -> u64 {
+        match &self.operation {
+            Operation::Send { message, .. } => message.body.len() as u64,
+            _ => 0,
+        }
     }
 }
 impl State {
@@ -663,8 +676,7 @@ impl State {
         let key = (v.actor.participant.clone(), v.actor.epoch);
         let cid = v.cid()?.to_owned();
         match &v.operation {
-            Operation::Send { message, .. } => {
-                self.bytes += message.body.len() as u64;
+            Operation::Send { .. } => {
                 self.anchors.push(v.legacy_anchor);
                 let rank = v
                     .legacy_anchor

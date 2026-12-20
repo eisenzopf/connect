@@ -205,9 +205,14 @@ pub(crate) fn conversation_id_in(c: &Connection, key: i64) -> Result<Option<Stri
     if let Some(index) = crate::membership::journal::index(c) {
         return crate::membership::journal::address_id(&index, key);
     }
-    c.prepare_cached("SELECT id FROM conversations WHERE conversation_k=?1")
+    let stored = c
+        .prepare_cached("SELECT id FROM conversations WHERE conversation_k=?1")
         .and_then(|mut s| rusqlite::OptionalExtension::optional(s.query_row([key], |r| r.get(0))))
-        .map_err(|_| Error::storage())
+        .map_err(|_| Error::storage())?;
+    match stored {
+        Some(id) => Ok(Some(id)),
+        None => crate::membership::journal::opening::id_at(c, key),
+    }
 }
 
 /// Prepare a connection that is not a Store handle (connect-durable's write

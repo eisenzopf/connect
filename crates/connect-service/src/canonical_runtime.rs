@@ -2,13 +2,13 @@
 mod audience_metadata;
 mod control_work;
 pub(crate) use control_work::Work as ControlWork;
+#[cfg(test)]
+mod busy_metadata_wait_tests;
 mod guarded_media;
 mod listeners;
 #[cfg(test)]
 mod packet_observers;
 mod role_scopes;
-#[cfg(test)]
-mod busy_metadata_wait_tests;
 use crate::StoreInvocationAuthority;
 pub(crate) use audience_metadata::capture_audience_metadata;
 use connect_protocol::{Error, Result};
@@ -186,6 +186,13 @@ impl connect_store::RuntimeRetirementSignal for Retirement {
         self.stop.cancel();
     }
 }
+/// Name the startup recovery step that refused. Both fields are fixed labels.
+fn recovering<T>(step: &'static str, result: Result<T>) -> Result<T> {
+    result.inspect_err(|error| {
+        tracing::error!(step, code = %error.code, "Canonical startup recovery refused");
+    })
+}
+
 impl Runtime {
     /// A stopped custodian gets one metadata-cleanup budget even when no caller
     /// invokes Service::drain_canonical_runtime (for example, server Drop).
@@ -368,30 +375,42 @@ impl Runtime {
             .map_err(|_| Error::storage())?;
         // Recovery reads journal rows through the Session source view, which
         // requires the installed membership owner: load it first.
-        store.load_runtime_memberships()?;
-        store.recover_native_offer_cleanup(&crate::canonical_native::Recovery([
-            native.clone(),
-            webtransport_native.clone(),
-        ]))?;
-        store.recover_native_candidate_claims(&crate::canonical_native::Recovery([
-            native.clone(),
-            webtransport_native.clone(),
-        ]))?;
-        store.recover_native_replacement_activations(&crate::canonical_native::Recovery([
-            native.clone(),
-            webtransport_native.clone(),
-        ]))?;
-        store.recover_native_replacement_cleanup(&crate::canonical_native::Recovery([
-            native.clone(),
-            webtransport_native.clone(),
-        ]))?;
+        recovering("memberships", store.load_runtime_memberships())?;
+        recovering(
+            "native-offer-cleanup",
+            store.recover_native_offer_cleanup(&crate::canonical_native::Recovery([
+                native.clone(),
+                webtransport_native.clone(),
+            ])),
+        )?;
+        recovering(
+            "native-candidate-claims",
+            store.recover_native_candidate_claims(&crate::canonical_native::Recovery([
+                native.clone(),
+                webtransport_native.clone(),
+            ])),
+        )?;
+        recovering(
+            "native-replacement-activations",
+            store.recover_native_replacement_activations(&crate::canonical_native::Recovery([
+                native.clone(),
+                webtransport_native.clone(),
+            ])),
+        )?;
+        recovering(
+            "native-replacement-cleanup",
+            store.recover_native_replacement_cleanup(&crate::canonical_native::Recovery([
+                native.clone(),
+                webtransport_native.clone(),
+            ])),
+        )?;
         for _ in 0..limits.connections.div_ceil(256) {
-            if store.recover_native_streams(256)? < 256 {
+            if recovering("native-streams", store.recover_native_streams(256))? < 256 {
                 break;
             }
         }
         loop {
-            if store.recover_native_data_writes(256)? < 256 {
+            if recovering("native-data-writes", store.recover_native_data_writes(256))? < 256 {
                 break;
             }
         }
@@ -404,7 +423,7 @@ impl Runtime {
         let media_authorization_watcher = store.start_media_authorization_watcher()?;
         // Binding recovers both signed and telephone DTMF receipts from the
         // journal before publishing the runtime, including lost custody.
-        store.bind_session_writer(&durable)?;
+        recovering("session-writer", store.bind_session_writer(&durable))?;
         let control_polls = Arc::new(control_work::Polls::default());
         let runtime = Arc::new(Self {
             model,

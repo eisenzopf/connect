@@ -952,14 +952,12 @@ async fn actual_https_reference_expiry_and_shutdown_abort_stalled_tls_and_releas
             }
         }
         // Runtime retirement intentionally rejects old Store handles. Reopen
-        // administration to prove the old socket no longer owns record guards.
+        // as the next owner to prove the old socket no longer holds record
+        // guards. The deletion must spend that owner's journal capacity.
         if shutdown {
             store = std::sync::Arc::new(
-                connect_store::Store::open_administration(
-                    &r.f.config.database,
-                    r.f.config.limits.clone(),
-                )
-                .unwrap(),
+                connect_store::Store::open(&r.f.config.database, r.f.config.limits.clone())
+                    .unwrap(),
             );
         }
         let bytes = stream.finish(false).await;

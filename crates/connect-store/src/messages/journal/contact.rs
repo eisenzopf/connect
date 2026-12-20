@@ -139,14 +139,17 @@ impl Prepared {
     pub(crate) fn commit(
         self,
         tx: MovementTransaction<'_>,
+        store: &Store,
         writer: &crate::ephemeral_journal::SessionWriter,
         current: impl FnOnce() -> bool,
     ) -> Result<i64> {
+        let stored = store.reserve_message_bytes(&tx, self.change.body_bytes())?;
         let mut state = writer.messages.0.write().map_err(storage)?;
         if !current() || crate::now() >= self.until {
             return Err(Error::forbidden());
         }
         let seq = tx.commit().map_err(storage)?;
+        stored.committed();
         state.apply(seq, self.change, &writer.originals)?;
         Ok(seq)
     }

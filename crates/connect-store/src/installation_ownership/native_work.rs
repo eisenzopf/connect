@@ -483,6 +483,98 @@ mod tests {
         drop(held);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_recording_begin_keeps_only_an_overlapping_journal_turn() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+        let writer = Arc::new(
+            connect_durable::Durable::open(
+                store.path(),
+                connect_durable::Config {
+                    installation_id: [3; 16],
+                    id_secret: [7; 32],
+                    transition_journal: Some(crate::runtime_transition_journal()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        store.bind_session_writer(&writer).unwrap();
+        let begin = |wake: &mut NativeRecoveryWait| {
+            wake.recording(|| {
+                let mut c = store.try_connection()?;
+                let tx = store.recording_immediate_transaction(&mut c)?;
+                tx.rollback()
+                    .map_err(|_| connect_protocol::Error::storage())
+            })
+        };
+        let mut wake = NativeRecoveryWait::default();
+        let (entered, running) = tokio::sync::oneshot::channel();
+        let (release, hold) = std::sync::mpsc::channel();
+        let job = writer
+            .try_write(move |_| {
+                entered.send(()).unwrap();
+                hold.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        running.await.unwrap();
+        assert_eq!(begin(&mut wake).unwrap_err().code, "authority-busy");
+        assert!(wake.blocked());
+        // The attempt's own SQL release cannot end the journal turn's wait.
+        assert!(poll_pending(&mut wake));
+        release.send(()).unwrap();
+        assert!(job.wait().await.is_ok());
+        tokio::time::timeout(Duration::from_secs(5), wake.released())
+            .await
+            .unwrap();
+        begin(&mut wake).unwrap();
+        assert!(!wake.blocked());
+        // Another writer gives no release event: still storage-unavailable.
+        let other = rusqlite::Connection::open(store.path()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(begin(&mut wake).unwrap_err().code, "storage-unavailable");
+        assert!(!wake.blocked());
+        other.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_attempts_own_later_release_never_wakes_it() {
+        let signal = crate::wake::Signal::new();
+        let busy = || Err::<(), _>(connect_protocol::Error::new("authority-busy", "held"));
+        let mut wake = NativeRecoveryWait::default();
+        for other in [false, true] {
+            let refused = wake.recording(|| {
+                let result = recheck(busy(), &signal, busy);
+                if other {
+                    std::thread::scope(|scope| scope.spawn(|| signal.notify()).join()).unwrap();
+                }
+                // Partial custody of the refused attempt is dropped last.
+                signal.notify();
+                signal.notify();
+                result
+            });
+            assert!(refused.is_err() && wake.blocked());
+            assert_eq!(poll_pending(&mut wake), !other);
+        }
+        // The wakeup its own releases consumed does not lose a later one.
+        assert!(wake
+            .recording(|| {
+                let result = recheck(busy(), &signal, busy);
+                signal.notify();
+                result
+            })
+            .is_err());
+        assert!(poll_pending(&mut wake));
+        signal.notify();
+        tokio::time::timeout(std::time::Duration::from_secs(5), wake.released())
+            .await
+            .unwrap();
+        assert!(!wake.blocked());
+    }
+
     #[test]
     fn a_release_between_the_refusal_and_the_recheck_is_kept() {
         let signal = crate::wake::Signal::new();

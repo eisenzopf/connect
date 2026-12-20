@@ -4,7 +4,7 @@ pub(crate) mod grants;
 mod offline;
 use crate::{now, random_secret, verifier, Store};
 use connect_protocol::{Error, Identity, Result};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) use offline::test_installation;
 pub(crate) use offline::History;
 use rusqlite::{params, OptionalExtension};
