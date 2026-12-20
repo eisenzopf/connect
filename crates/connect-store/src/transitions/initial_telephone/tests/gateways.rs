@@ -94,7 +94,7 @@ fn configured_gateway_tel_and_identity_selectors_keep_original_member_and_once_o
     );
     assert_eq!(
         c.query_row(
-            "SELECT count(*) FROM initial_telephone_operations",
+            "SELECT count(*) FROM issued_initial_telephone_operations",
             [],
             |r| r.get::<_, u64>(0)
         )
@@ -252,7 +252,7 @@ fn gateway_selectors_refuse_current_credential_device_endpoint_host_and_recipien
         );
         assert_eq!(
             c.query_row(
-                "SELECT count(*) FROM initial_telephone_operations",
+                "SELECT count(*) FROM issued_initial_telephone_operations",
                 [],
                 |r| r.get::<_, u64>(0)
             )
@@ -460,7 +460,7 @@ fn frozen_uri_revision_cannot_adopt_a_later_verified_endpoint_revision() {
             .connection()
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM initial_telephone_operations",
+                "SELECT count(*) FROM issued_initial_telephone_operations",
                 [],
                 |r| r.get::<_, u64>(0),
             )

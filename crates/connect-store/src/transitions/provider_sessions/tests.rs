@@ -241,6 +241,17 @@ impl Fixture {
             .unwrap();
     }
     fn count(&self, table: &str) -> u64 {
+        if table == "provider_session_voice" {
+            // The owner keeps every call in its journal.
+            return journal::counts(&self.store.connection().unwrap())
+                .unwrap()
+                .0 as u64;
+        }
+        let table = match table {
+            "initial_telephone_operations" => "issued_initial_telephone_operations",
+            "connections" => "current_native_connections",
+            table => table,
+        };
         self.store
             .connection()
             .unwrap()
