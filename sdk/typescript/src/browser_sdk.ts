@@ -168,7 +168,7 @@ import {
     type BrowserTransportClientOptions,
     type BrowserOperationReference,
 } from "./browser_transport_client.js";
-import { BrowserClient, type RequestOptions } from "./browser_client.js";
+import { BrowserAuthorityRetired, BrowserClient, type RequestOptions } from "./browser_client.js";
 import {
     CanonicalError,
     type CanonicalErrorKind,
@@ -1009,12 +1009,16 @@ function mutationRemainder(
         );
     }
 }
+// The notice arrived after this call's command may have been written.
+const retiredAfterSubmission = new WeakSet<BrowserSdkError>();
 function translated(
     error: unknown,
     certainty: Certainty,
     key?: BrowserOperationReference,
 ): BrowserSdkError {
     if (error instanceof BrowserSdkError) {
+        if (key && certainty === "uncertain" && retiredAfterSubmission.has(error))
+            return new BrowserSdkError("authentication", "uncertain", key);
         if (key && !error.operation)
             return new BrowserSdkError(
                 error.kind,
@@ -1024,6 +1028,13 @@ function translated(
             );
         return error;
     }
+    // A signed retirement refuses every read and every command not yet written.
+    if (error instanceof BrowserAuthorityRetired)
+        return new BrowserSdkError(
+            "authentication",
+            error.submitted && certainty === "uncertain" ? "uncertain" : "refused",
+            key,
+        );
     if (error instanceof ConnectError) {
         if (error.code === "media-denied")
             return new BrowserSdkError("application", certainty, key, {
@@ -1163,6 +1174,14 @@ class State {
         throw new BrowserSdkError("protocol", certainty, key);
     }
     observe(peer: BrowserClient, epoch: number) {
+        if (peer.retired(true)) {
+            const error = new BrowserSdkError("authentication", "refused");
+            retiredAfterSubmission.add(error);
+            throw error;
+        }
+        // Losing the transport is not a cancellation by the caller.
+        if (peer.lost)
+            throw new BrowserSdkError("transport-uncertain", "read-only");
         if (
             peer.closed ||
             this.owner.status.physicalEpoch !== epoch ||
@@ -1578,7 +1597,11 @@ export class BrowserOperation<T> {
                 if (
                     budget.signal?.aborted ||
                     !(error instanceof BrowserSdkError) ||
-                    !["cancelled", "transport-uncertain"].includes(error.kind) ||
+                    !(
+                        ["cancelled", "transport-uncertain"].includes(error.kind) ||
+                        // The old peer's notice, not a server refusal.
+                        (error.kind === "authentication" && !error.problem)
+                    ) ||
                     !moved.changed
                 )
                     throw error;
@@ -1894,6 +1917,7 @@ export class BrowserSdkClient {
             const budget = new Budget(options),
                 s = current(this),
                 transport = s.owner.status;
+            if (s.owner.retired) void s.peer;
             if (transport.state !== "connected" || !transport.selectedTransport)
                 throw new BrowserSdkError("cancelled", "read-only");
             const expiresAt = s.peer.authenticationExpiresAt;

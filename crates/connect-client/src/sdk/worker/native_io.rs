@@ -35,6 +35,7 @@ pub(super) async fn run(
     inbox: Arc<media::Inbox>,
     mut requests: mpsc::Receiver<MediaCommand>,
     stop: CancellationToken,
+    lifetime: Arc<Lifetime>,
 ) -> ErrorKind {
     // At most one original waits for local queue capacity. It parks on the
     // transport's capacity notice, route retirement, its caller's
@@ -86,6 +87,10 @@ pub(super) async fn run(
         Ok(kind) => *kind,
         Err(_) => ErrorKind::Protocol,
     };
+    // Readers of this inbox see its end before the parent reports a cause.
+    if failure != ErrorKind::Cancelled {
+        lifetime.record(failure);
+    }
     // Wake a parent currently inside any original signed write. The parent owns
     // and joins this exact child before it completes canonical shutdown.
     stop.cancel();

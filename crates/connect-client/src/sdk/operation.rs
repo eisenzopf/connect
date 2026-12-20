@@ -595,7 +595,7 @@ impl<T> Operation<T> {
             .shared
             .operations
             .wait(self.reference.key.operation_id.as_str(), ready)
-            .map_err(|kind| self.wait_error(kind))?;
+            .map_err(|kind| self.end_error(kind))?;
         loop {
             if options.signal.is_cancelled() {
                 return Err(self.wait_error(ErrorKind::Cancelled));
@@ -604,7 +604,7 @@ impl<T> Operation<T> {
             if remaining.is_zero() {
                 return Err(self.wait_error(cutoff));
             }
-            hints.begin_read().map_err(|kind| self.wait_error(kind))?;
+            hints.begin_read().map_err(|kind| self.end_error(kind))?;
             let observed = tokio::select! { biased;
                 _ = options.signal.cancelled() => return Err(self.wait_error(ErrorKind::Cancelled)),
                 _ = tokio::time::sleep_until(deadline) => return Err(self.wait_error(cutoff)),
@@ -660,6 +660,12 @@ impl<T> Operation<T> {
                 changed = hints.changed() => changed.map_err(|kind| self.wait_error(kind))?,
             }
         }
+    }
+    /// A read after the peer ended. Authority loss refuses it.
+    fn end_error(&self, kind: ErrorKind) -> Error {
+        let mut error = Error::ended(kind, None, false);
+        error.operation = Some(self.reference.key.clone());
+        error
     }
     fn wait_error(&self, kind: ErrorKind) -> Error {
         let mut error = Error::request(kind, None, false);

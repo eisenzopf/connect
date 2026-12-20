@@ -80,6 +80,7 @@ export declare class BrowserTransportClient {
     private preferred;
     private current?;
     private stopWatching?;
+    private authorityRetired;
     private round?;
     private phase;
     private selected?;
@@ -88,6 +89,8 @@ export declare class BrowserTransportClient {
     private constructor();
     static connect(options: BrowserTransportClientOptions, request?: RequestOptions): Promise<BrowserTransportClient>;
     get status(): BrowserTransportState;
+    /** The server's signed notice ended the last physical peer. */
+    get retired(): boolean;
     /** The actual authenticated physical client. It grants no media readiness. */
     get client(): BrowserClient;
     reconnect(options?: RequestOptions & {

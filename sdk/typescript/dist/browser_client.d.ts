@@ -31,6 +31,12 @@ export interface RequestOptions {
     timeoutMs?: number;
     signal?: AbortSignal;
 }
+/** The server's signed notice ended this peer's authority. A command whose
+ * write had started keeps an uncertain outcome; every other call was refused. */
+export declare class BrowserAuthorityRetired extends ConnectError {
+    readonly submitted: boolean;
+    constructor(submitted: boolean);
+}
 /** No application command is submitted by open. The phase distinguishes a
  * physical opening failure from an unresolved/refused authentication exchange. */
 export declare class BrowserClientOpenError extends ConnectError {
@@ -61,6 +67,8 @@ export declare class BrowserClient {
     private readonly listeners;
     private readonly closeListeners;
     private failure?;
+    private receiving?;
+    private handling;
     private writes;
     private queuedWrites;
     private auth?;
@@ -86,9 +94,14 @@ export declare class BrowserClient {
     /** Media owns these streams; one datagram reader/writer per physical peer. */
     get datagrams(): WebTransportDatagramDuplexStream;
     private timeout;
+    /** Present only after the server's signed notice ended this peer. */
+    retired(submitted: boolean): BrowserAuthorityRetired | undefined;
+    /** The transport ended without a notice and without a local close. */
+    get lost(): boolean;
     private check;
     private bound;
     private pump;
+    private receive;
     /** Wait for the server's notice that an operation moved. Open it before the
      * first status read and close it when done; each notice means read again. */
     watchOperation(operationId: string, wants?: (state: unknown) => boolean): OperationWatch;
