@@ -2,6 +2,8 @@
 use super::*;
 #[path = "av.rs"]
 mod av;
+#[path = "executor.rs"]
+mod executor;
 #[path = "gates.rs"]
 mod gates;
 #[path = "ice.rs"]

@@ -419,9 +419,9 @@ impl Runtime {
             {
                 return Err(Error::new("busy", "RTC control workers are at capacity"));
             }
-            work.spawn(async move {
+            work.spawn(self.drive_admitted(async move {
                 Box::pin(runtime.ice_worker(a, physical, credential, tx)).await;
-            });
+            }));
         }
         rx.await.map_err(|_| Error::storage())?
     }

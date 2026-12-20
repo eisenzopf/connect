@@ -1006,6 +1006,7 @@ dependencies = [
  "connect-store",
  "hex",
  "ring",
+ "rusqlite",
  "rvoip-auth-core",
  "rvoip-core",
  "rvoip-core-traits",

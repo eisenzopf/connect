@@ -304,12 +304,15 @@ impl Runtime {
                     physical.validate(&a, authority)?;
                     let transport =
                         crate::canonical_runtime::endpoint_transport(physical.binding.transport())?;
+                    let transport = physical.binding.media().map(|_| transport);
+                    let store = self.media.store.clone();
+                    let record = self
+                        .owned_store_call(move || {
+                            store.prepare_native_offer_with_peer(&credential, proof(&a)?, transport)
+                        })
+                        .await?;
                     return Ok(Reply {
-                        record: self.media.store.prepare_native_offer_with_peer(
-                            &credential,
-                            proof(&a)?,
-                            physical.binding.media().map(|_| transport),
-                        )?,
+                        record,
                         answered: false,
                     });
                 }
@@ -317,7 +320,7 @@ impl Runtime {
             } else {
                 None
             };
-            work.spawn(async move {
+            work.spawn(self.drive_admitted(async move {
                 let original: OriginalWorker<'_, ()> =
                     Box::pin(runtime.clone().native_worker(a, physical, credential, tx, registration.as_ref()));
                 let retired = original.await;
@@ -327,7 +330,7 @@ impl Runtime {
                 } else if let Some(guard) = registration {
                     guard.complete();
                 }
-            });
+            }));
         }
         rx.await.map_err(|_| Error::storage())?
     }
