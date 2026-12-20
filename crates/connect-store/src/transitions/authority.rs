@@ -91,19 +91,22 @@ fn add_member(
     Ok(m)
 }
 fn add_endpoint(c: &Connection, id: &str, owner: &str, sources: &mut Sources) -> Result<()> {
+    let (revision, _) = verified_endpoint(c, id, owner)?;
+    sources.endpoints.insert(id.into(), revision);
+    Ok(())
+}
+/// The revision and device of an identity's verified endpoint. The installed
+/// owner keeps endpoints in its directory, where SQL has no row.
+pub(crate) fn verified_endpoint(c: &Connection, id: &str, owner: &str) -> Result<(u64, String)> {
     if let Some(index) = crate::operations::application::installed(c) {
         let endpoint = index.resources.endpoint(id)?.ok_or_else(Error::forbidden)?;
         if endpoint.device.identity != owner || !endpoint.verified() {
             return Err(Error::forbidden());
         }
-        sources.endpoints.insert(id.into(), endpoint.revision);
-        return Ok(());
+        return Ok((endpoint.revision, endpoint.device.spec.id));
     }
-    let revision: Option<u64> = c.query_row("SELECT e.revision FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-    sources
-        .endpoints
-        .insert(id.into(), revision.ok_or_else(Error::forbidden)?);
-    Ok(())
+    let row: Option<(u64, String)> = c.query_row("SELECT e.revision,e.device_id FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+    row.ok_or_else(Error::forbidden)
 }
 /// A current native activation or captured telephone compound move records `ready`.
 /// A declared ready row alone is not a settled retained route. This recognizes
