@@ -33,6 +33,11 @@ impl<T> BackRef<T> {
     pub(crate) fn upgrade(&self) -> Option<Arc<T>> {
         (self.typed)(self.owner.upgrade()?)
     }
+    /// Whether this refers to exactly `owner`. The reference keeps the
+    /// allocation, so a dropped owner's address cannot be taken by another.
+    pub(crate) fn is(&self, owner: &Arc<T>) -> bool {
+        std::ptr::addr_eq(self.owner.as_ptr(), Arc::as_ptr(owner))
+    }
     /// How many owners are left; only for retention and diagnostics.
     pub(crate) fn strong_count(&self) -> usize {
         self.owner.strong_count()
@@ -95,6 +100,9 @@ mod tests {
         let back: BackRef<u32> = Arc::downgrade(&owner).into();
         assert!(Arc::ptr_eq(&back.clone().upgrade().unwrap(), &owner));
         assert_eq!(Arc::strong_count(&owner), 1);
+        assert!(back.is(&owner));
+        assert!(!back.is(&Arc::new(7)));
+        assert!(!BackRef::default().is(&owner));
         drop(owner);
         assert!(back.upgrade().is_none());
     }

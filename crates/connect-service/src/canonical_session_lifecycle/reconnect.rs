@@ -64,7 +64,7 @@ struct Worker {
     inputs: Arc<Inputs>,
     rx: tokio::sync::mpsc::Receiver<String>,
     stop: CancellationToken,
-    runtime: Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     agenda: Agenda,
     claims: HashSet<String>,
     cursor: String,

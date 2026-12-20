@@ -44,7 +44,11 @@ impl Service {
         origin: NativeConsultationOrigin,
     ) -> Result<Option<String>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
-        let Some(host) = runtime.initial_telephone_host.get().and_then(Weak::upgrade) else {
+        let Some(host) = runtime
+            .initial_telephone_host
+            .get()
+            .and_then(crate::back_reference::BackRef::upgrade)
+        else {
             return Ok(None);
         };
         host.prepare_private(origin).await
@@ -136,7 +140,7 @@ impl Host {
                 state.active.insert(key.clone(), job);
                 state.private.insert(key.clone(), receiver.clone());
                 let active = Active {
-                    host: Arc::downgrade(self),
+                    host: Arc::downgrade(self).into(),
                     key: key.clone(),
                     done,
                 };

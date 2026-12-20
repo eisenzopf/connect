@@ -34,7 +34,7 @@ fn denied<T>(_: T) -> Error {
     Error::forbidden()
 }
 struct Job {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     record: Option<String>,
 }
 impl Job {
@@ -327,7 +327,7 @@ impl Runtime {
         let sip_candidate = if let Some(host) = self
             .initial_telephone_host
             .get()
-            .and_then(std::sync::Weak::upgrade)
+            .and_then(crate::back_reference::BackRef::upgrade)
         {
             host.prepare_private(origin.clone()).await?.is_some()
         } else {

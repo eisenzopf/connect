@@ -37,7 +37,7 @@ impl Lifecycle {
                 }
                 source
                     .installed
-                    .set(Arc::downgrade(&entry))
+                    .set(Arc::downgrade(&entry).into())
                     .map_err(|_| Error::forbidden())?;
                 if let Some(root) = source.root.upgrade() {
                     if let Some(receipt) =
@@ -57,10 +57,10 @@ pub(in crate::canonical_media) struct Source {
     id: ConnectionId,
     record: String,
     generation: u64,
-    root: Weak<NativeMove>,
+    root: crate::back_reference::BackRef<NativeMove>,
     offer: ReplacementOffer,
     video: Option<Arc<crate::canonical_webrtc::ReservedReplacementVideo>>,
-    installed: OnceLock<Weak<Connection>>,
+    installed: OnceLock<crate::back_reference::BackRef<Connection>>,
     pub(super) markers: Arc<super::receipt::Markers>,
     pub(super) receipt: OnceLock<Arc<super::ReadyReceipt>>,
     adopted: CancellationToken,
@@ -117,7 +117,7 @@ pub(in crate::canonical_media) struct Custody {
     pub(in crate::canonical_media) before_activation: Option<crate::canonical_native::Reply>,
     cancel: CancellationToken,
     physical: CancellationToken,
-    endpoint: Weak<Physical>,
+    endpoint: crate::back_reference::BackRef<Physical>,
     deadline: Instant,
 }
 
@@ -125,7 +125,12 @@ impl Drop for Custody {
     fn drop(&mut self) {
         // Seal even a cancelled pre-adoption worker. A late activation
         // cannot publish an inbox with no physical owner left to receive it.
-        if let Some(entry) = self.source.installed.get_or_init(Weak::new).upgrade() {
+        if let Some(entry) = self
+            .source
+            .installed
+            .get_or_init(Default::default)
+            .upgrade()
+        {
             entry.physical_retirement.end.close();
         }
     }
@@ -144,7 +149,7 @@ impl Custody {
             id: root.candidate.clone(),
             record: start.record.clone(),
             generation: start.pending.generation(),
-            root: Arc::downgrade(root),
+            root: Arc::downgrade(root).into(),
             video: root.allocated.get().and_then(|a| a.video.clone()),
             offer: ReplacementOffer {
                 participant_id: start.target.connection.participant_id.clone(),
@@ -163,7 +168,7 @@ impl Custody {
             before_activation,
             cancel: root.cancel.clone(),
             physical: physical.lifetime.clone(),
-            endpoint: Arc::downgrade(physical),
+            endpoint: Arc::downgrade(physical).into(),
             deadline,
         }
     }
@@ -199,7 +204,7 @@ impl Custody {
             Some(driver) if started => self.lifetime(runtime, driver.as_ref()).await,
             _ => None,
         };
-        let installed = self.source.installed.get_or_init(Weak::new);
+        let installed = self.source.installed.get_or_init(Default::default);
         if let Some(entry) = installed.upgrade() {
             entry.physical_retirement.end.close();
         } else if started {

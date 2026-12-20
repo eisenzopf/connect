@@ -6,13 +6,13 @@ use connect_store::{
 };
 
 pub(super) struct SignedMember {
-    original: Weak<Connection>,
+    original: crate::back_reference::BackRef<Connection>,
     credential: ArcSwapOption<RtpCredentialOwner>,
 }
 impl SignedMember {
     pub(super) fn new(entry: &Arc<Connection>) -> Self {
         Self {
-            original: Arc::downgrade(entry),
+            original: Arc::downgrade(entry).into(),
             credential: ArcSwapOption::empty(),
         }
     }

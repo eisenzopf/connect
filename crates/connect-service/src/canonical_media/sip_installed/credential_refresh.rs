@@ -69,7 +69,7 @@ impl Policy {
                     route
                         .native
                         .as_ref()
-                        .is_some_and(|captured| captured.ptr_eq(&Arc::downgrade(entry)))
+                        .is_some_and(|captured| captured.is(entry))
                         && route.lease.epoch.current()
                 })
             };

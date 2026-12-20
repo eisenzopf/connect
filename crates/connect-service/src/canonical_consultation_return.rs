@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 struct Job {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     record: String,
 }
 impl Drop for Job {

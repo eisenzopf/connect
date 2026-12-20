@@ -235,10 +235,10 @@ impl PrivateGroup {
 
 enum Stage {
     Start {
-        policy: Weak<Policy>,
+        policy: crate::back_reference::BackRef<Policy>,
     },
     Exit {
-        policy: Weak<Policy>,
+        policy: crate::back_reference::BackRef<Policy>,
         exit: Arc<Exit>,
     },
 }
@@ -507,7 +507,7 @@ impl Policy {
             let source = source
                 .map(|(entry, _)| ConnectionId::from_string(entry.origin.runtime_connection_id()));
             cut.routes.push(StagedRoute {
-                target: Arc::downgrade(&target),
+                target: Arc::downgrade(&target).into(),
                 source: source.clone(),
                 ports: ports.clone(),
                 route: route.clone(),
@@ -682,7 +682,7 @@ impl Policy {
         Ok(Staged {
             group,
             stage: Stage::Start {
-                policy: Arc::downgrade(self),
+                policy: Arc::downgrade(self).into(),
             },
         })
     }
@@ -836,8 +836,7 @@ impl Policy {
         record: &str,
     ) -> connect_protocol::Result<()> {
         let groups = self.private_rtp.snapshot();
-        let Some(group) = groups.for_record(record).find(|group| group.selected())
-        else {
+        let Some(group) = groups.for_record(record).find(|group| group.selected()) else {
             return Ok(());
         };
         if group.successor || group.previous.get().is_some() {
@@ -983,7 +982,7 @@ impl Policy {
         Ok(Staged {
             group,
             stage: Stage::Exit {
-                policy: Arc::downgrade(self),
+                policy: Arc::downgrade(self).into(),
                 exit,
             },
         })

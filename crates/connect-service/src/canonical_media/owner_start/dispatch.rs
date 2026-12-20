@@ -167,7 +167,7 @@ impl Runtime {
                     if !replacer
                         .native_plan(&record)
                         .is_some_and(|p| Arc::ptr_eq(&p, &root))
-                        || !Weak::ptr_eq(&allocated.physical, &Arc::downgrade(&physical))
+                        || !allocated.physical.is(&physical)
                         || !exchange.peer_admission().is_some_and(|peer| {
                             Weak::ptr_eq(&allocated.peer, &Arc::downgrade(peer))
                         })

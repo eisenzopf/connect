@@ -55,7 +55,7 @@ pub(crate) struct OperationEntry {
     observed: Mutex<Option<UnsettledObservation>>,
 }
 pub(crate) struct ObservationCustody {
-    runtime: std::sync::Weak<Runtime>,
+    runtime: crate::back_reference::BackRef<Runtime>,
     entry: Arc<OperationEntry>,
     binding: (String, String, String),
 }
@@ -314,7 +314,7 @@ impl<'a> PostCustody<'a> {
             actual,
         });
         ObservationCustody {
-            runtime: Arc::downgrade(self.runtime),
+            runtime: Arc::downgrade(self.runtime).into(),
             entry: self.entry.clone(),
             binding: self.binding.clone(),
         }

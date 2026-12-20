@@ -115,7 +115,7 @@ impl StorePeerAuthority {
             capacity,
             record_references,
             Arc::new(Default::default()),
-            Weak::new(),
+            Weak::new().into(),
         )
         .await
     }
@@ -124,7 +124,7 @@ impl StorePeerAuthority {
         capacity: usize,
         record_references: Option<Arc<rvoip_uctp::v2::recording::RecordReferenceRegistry>>,
         assurance: Arc<crate::canonical_assurance::Policy>,
-        runtime: Weak<crate::canonical_runtime::Runtime>,
+        runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
     ) -> Result<Arc<Self>, DispatchError> {
         if capacity == 0 || capacity > MAX_BINDINGS {
             return Err(DispatchError::Capacity);

@@ -15,7 +15,7 @@ pub(super) struct Invite {
     recorded: OnceLock<String>,
     from: OnceLock<String>,
     confirmed: OnceLock<SipReplacementDialog>,
-    established: OnceLock<Weak<Line>>,
+    established: OnceLock<crate::back_reference::BackRef<Line>>,
 }
 
 fn denied() -> Error {
@@ -68,7 +68,7 @@ impl Invite {
             return Err(denied());
         }
         self.established
-            .set(Arc::downgrade(line))
+            .set(Arc::downgrade(line).into())
             .map_err(|_| denied())
     }
 

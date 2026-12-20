@@ -656,7 +656,7 @@ async fn notice_worker(
 }
 
 async fn owner_worker(
-    owner: std::sync::Weak<SessionRuntime>,
+    owner: crate::back_reference::BackRef<SessionRuntime>,
     mut rx: UnboundedReceiver<(SlotRef, OriginalId)>,
     carriers: Arc<dyn Carriers>,
     depths: Arc<Depths>,

@@ -31,7 +31,7 @@ struct Interest {
     owner: String,
     provisional: bool,
     operation: String,
-    peer: Weak<Physical>,
+    peer: crate::back_reference::BackRef<Physical>,
     lifetime: CancellationToken,
     missed: ArcSwapOption<OperationStateChange>,
     visibility: Watch,
@@ -289,7 +289,7 @@ impl Interests {
         readers: &'a Readers,
         owner: &str,
         operation: &str,
-        peer: Weak<Physical>,
+        peer: crate::back_reference::BackRef<Physical>,
         lifetime: &CancellationToken,
     ) -> Result<Read<'a>> {
         let mut active = readers.active.lock().map_err(|_| Error::storage())?;

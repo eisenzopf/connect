@@ -276,7 +276,7 @@ impl Runtime {
                 .reserve_scoped(scope)
                 .map_err(admission::authority_error)?;
             Some(super::installation::ReleaseOrigin {
-                physical: Arc::downgrade(&physical),
+                physical: Arc::downgrade(&physical).into(),
                 track_digest: digest,
                 dispatch,
                 reservation,

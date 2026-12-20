@@ -470,7 +470,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_final_service_cancels_host_job_retaining_runtime() {
         struct RetainingHost {
-            runtime: std::sync::Weak<crate::canonical_runtime::Runtime>,
+            runtime: crate::back_reference::BackRef<crate::canonical_runtime::Runtime>,
             stop: tokio_util::sync::CancellationToken,
             entered: Arc<tokio::sync::Notify>,
             jobs: Mutex<tokio::task::JoinSet<()>>,
