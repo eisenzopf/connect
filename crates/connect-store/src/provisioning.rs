@@ -1,5 +1,7 @@
 //! Current-authority administrative provisioning, serialized with durable receipts.
 mod claims;
+#[cfg(test)]
+pub(crate) mod endpoint_fixture;
 pub(crate) mod journal;
 pub(crate) mod resources;
 use crate::{identity::actor_from_connection, now, Actor, Store};
