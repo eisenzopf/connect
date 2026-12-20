@@ -17,6 +17,7 @@ mod handoff_preparation;
 mod handoff_reads;
 mod handoff_roles;
 mod handoff_sources;
+mod movement_restart;
 mod native_operation_writer;
 mod observation_routes;
 mod private_consultation;

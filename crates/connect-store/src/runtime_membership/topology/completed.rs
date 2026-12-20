@@ -234,17 +234,17 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                         AND (root.actor_k=f.actor_k OR json_extract(CAST(f.body AS TEXT),'$.state')='cancelled')
                         AND root.conversation_k=f.conversation_k AND root.session_k=f.session_k
                         AND root.occurred_ms=f.occurred_ms,
-                    i.durable_tenant_k=f.tenant_k AND i.durable_principal_k=f.actor_k,
+                    f.seq,
                     EXISTS(SELECT 1 FROM durable_journal_deliveries d WHERE d.seq=f.seq
                          AND d.recipient_k=f.actor_k AND d.membership_epoch=m.membership_epoch AND d.projection=1),
                     CASE WHEN root.subject_kind=17 THEN json_extract(CAST(root.body AS TEXT),'$.record') END,
                     EXISTS(SELECT 1 FROM issued_native_returns r
                         WHERE r.operation_record_id=json_extract(CAST(f.body AS TEXT),'$.cancelled_by[0]')
-                        AND r.consultation_record_id=o.record_id)
+                        AND r.consultation_record_id=o.record_id),
+                    f.tenant_k,f.actor_k
              FROM durable_journal_facts f
              LEFT JOIN handoff_operations o ON o.record_id=json_extract(CAST(f.body AS TEXT),'$.record')
              LEFT JOIN handoff_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
-             LEFT JOIN identities i ON i.id=o.owner_id
              LEFT JOIN durable_journal_facts root ON root.seq=f.seq-
                 CASE json_extract(CAST(f.body AS TEXT),'$.preparing') WHEN 1 THEN 2 ELSE 1 END
              WHERE f.subject_kind=?1 AND json_extract(CAST(f.body AS TEXT),'$.state') IN ('completed','cancelled')
@@ -253,10 +253,15 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         let mut rows = stmt
             .query([SUBJECT_TOPOLOGY_PROGRESS])
             .map_err(|_| Error::storage())?;
+        let mut people = crate::identity::History::default();
         while let Some(r) = rows.next().map_err(|_| Error::storage())? {
             let body: Vec<u8> = r.get(0).map_err(|_| Error::storage())?;
             let decision = Decision::decode(&body, r.get(1).map_err(|_| Error::storage())?)?;
             let p = &decision.progress;
+            // Identities issued by the mounted owner have no SQL parent here.
+            // Their principal comes from the signed issuance before this fact.
+            let seq = r.get(17).map_err(|_| Error::storage())?;
+            let keys = people.before(c, seq)?.identities.get(&p.issuer)?.keys;
             let exact = || -> rusqlite::Result<bool> {
                 Ok(r.get::<_, Vec<u8>>(2)? == Sha256::digest(&body).to_vec()
                     && r.get::<_, String>(3)? == progress_name(&p.record, p.state)
@@ -272,7 +277,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                     && r.get::<_, String>(13)? == p.participant
                     && r.get::<_, u64>(14)? == p.epoch
                     && r.get::<_, bool>(16)?
-                    && r.get::<_, bool>(17)?
+                    && keys == Some((r.get(21)?, r.get(22)?))
                     && r.get::<_, bool>(18)?
                     && match &p.cancelled_by {
                         None => r.get::<_, i64>(15)? == 7,
