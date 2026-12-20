@@ -201,6 +201,97 @@ async fn an_external_leg_settles_only_after_its_absence_is_proven() {
 }
 
 #[tokio::test]
+async fn an_owner_that_cannot_answer_leaves_an_external_leg_fenced() {
+    use end_attempt::Holder::{Absent, Present, Unknown};
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("unknown.sqlite");
+    let legs = ["leg-1", "leg-2"].map(|id| end_attempt::Leg {
+        owner: "sip".into(),
+        id: id.into(),
+    });
+    interrupted(&path, end_attempt::Release::Legs(legs.to_vec())).await;
+    let w = writer(&path);
+    let load = |answers: [end_attempt::Holder; 2]| {
+        let journal = w.journal.clone();
+        async move {
+            Catalog::load_installed_with(&journal, 64, &|legs| {
+                end_attempt::proven_absent(legs, &|leg| answers[usize::from(leg.id == "leg-2")])
+            })
+            .await
+            .unwrap()
+        }
+    };
+    for answers in [
+        [Unknown, Unknown],
+        [Absent, Unknown],
+        [Unknown, Absent],
+        [Absent, Present],
+    ] {
+        assert!(load(answers).await.ends.unresolved(9, 101), "{answers:?}");
+        assert_eq!(recovered_tail(&path).await.len(), 2, "{answers:?}");
+    }
+    // Production has no owner adapter yet, so every owner answers unknown.
+    let production = Catalog::load_installed(&w.journal, 64).await.unwrap();
+    assert!(production.ends.unresolved(9, 101));
+    assert_eq!(recovered_tail(&path).await.len(), 2);
+    assert!(!load([Absent, Absent]).await.ends.unresolved(9, 101));
+    assert_eq!(recovered_tail(&path).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_recipient_withdrawn_after_issue_is_not_in_the_recovered_settlement() {
+    use connect_session_runtime::membership::RevocationCause;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("withdrawn.sqlite");
+    let w = writer(&path);
+    let d = room();
+    let (stamp, fact) = prepared(&w, &d).await;
+    assert!(fact.deliveries.iter().any(|x| x.recipient_k == 2));
+    end_attempt::issue(
+        &w.journal,
+        &fact,
+        &stamp,
+        w.clock,
+        end_attempt::Release::Core,
+        || true,
+    )
+    .await
+    .unwrap();
+    let withdrawn = w
+        .withdraw(
+            &d,
+            &Original {
+                id: OriginalId::new("binding-close").unwrap(),
+                digest: "original".into(),
+            },
+            &IdentityId::new("id2").unwrap(),
+            RevocationCause::IdentityRevoked,
+            1_765_432_100_100,
+            |_, _| {},
+        )
+        .await;
+    assert_eq!(withdrawn, Ok(()), "the withdrawal itself");
+    drop(w);
+    let restored = writer(&path);
+    Catalog::load(&restored.journal).await.unwrap();
+    let tail = recovered_tail(&path).await;
+    let settlement = tail
+        .iter()
+        .find(|e| matches!(e.fact.phase, Phase::Settlement { terminal: true, .. }))
+        .expect("one recovered Settlement");
+    let audience: Vec<_> = settlement
+        .fact
+        .deliveries
+        .iter()
+        .map(|x| x.recipient_k)
+        .collect();
+    assert!(
+        !audience.contains(&2),
+        "withdrawn recipient still addressed: {audience:?}"
+    );
+}
+
+#[tokio::test]
 async fn exact_end_proof_rejects_crossed_attempt_swapped_audience_and_duplicate_settlement() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("joined.sqlite");
