@@ -203,8 +203,9 @@ impl Store {
             .ok_or_else(Error::forbidden)?;
         authority::read(c, &actor, &row)?;
         // A stale reader cannot switch to recovery or upgrade.
+        // Admission took exactly these readers for a status with no recovery.
         if !admission::read_only_status(c, &row, self)?
-            || !self.authority_covers(authority, &admission::status_scopes(c, &row)?)
+            || !self.authority_covers(authority, &admission::owner_and_conversation_readers(&row)?)
         {
             return Err(admission::native_recovery_busy());
         }
