@@ -620,8 +620,8 @@ impl Store {
             "../migrations/063_native_assistant_context_phases.sql"
         ))
         .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/064_agent_observation_contracts.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/064_agent_observation_contracts.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/065_initial_telephone.sql"))

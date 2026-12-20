@@ -32,6 +32,7 @@ pub(crate) fn declarations(source: &'static str) -> String {
       .replace(" id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES identities(id),\n peer TEXT NOT NULL REFERENCES identities(id), credential TEXT NOT NULL REFERENCES credentials(id),"," id TEXT PRIMARY KEY, owner TEXT NOT NULL,\n peer TEXT NOT NULL, credential TEXT NOT NULL,")
       .replace(" peer_credential TEXT REFERENCES credentials(id)\n"," peer_credential TEXT\n")
       .replace("actor TEXT NOT NULL REFERENCES identities(id),operation_id TEXT NOT NULL);","actor TEXT NOT NULL,operation_id TEXT NOT NULL);")
+      .replace(" delivery_id TEXT NOT NULL REFERENCES context_deliveries(id),\n memory_kind"," delivery_id TEXT NOT NULL,\n memory_kind")
       .replace(",\n FOREIGN KEY(participant_id,conversation_id) REFERENCES participants(participant_id,conversation_id)","")
       .replace(",\n FOREIGN KEY(participant_id,identity_id,tenant_id) REFERENCES participants(participant_id,identity_id,tenant_id)","")
       .replace(" REFERENCES participants(participant_id)","")
@@ -764,6 +765,7 @@ pub(crate) fn validate(c: &Connection) -> Result<()> {
         (t.name='journal_context' AND fk.\"from\"='actor') OR
         (t.name='contact_pairings' AND fk.\"from\" IN('owner','peer','credential','peer_credential')) OR
         (t.name='sip_legs' AND fk.\"from\" IN('actor_id','credential_id')) OR
+        (t.name='agent_observation_contracts' AND fk.\"from\"='delivery_id') OR
         (t.name='media_end_intents' AND fk.\"from\"='credential_id') OR
         (t.name IN('audience_resources','operations') AND fk.\"from\"='owner_id') OR
         (t.name IN('incoming_contact_deliveries','incoming_contact_audit','incoming_contact_rejections')
