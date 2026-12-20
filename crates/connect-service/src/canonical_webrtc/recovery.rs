@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 /// True once the contended release happened. False on any stop or at the
 /// original deadline; the caller then ends without another attempt.
-pub(super) async fn park(
+pub(crate) async fn park(
     wake: &mut NativeRecoveryWait,
     stops: &[&CancellationToken],
     deadline: Option<Instant>,
@@ -45,7 +45,7 @@ pub(super) async fn park(
 }
 
 /// One synchronous Store attempt with the release it recorded.
-pub(super) fn recorded<T>(work: impl FnOnce() -> Result<T>) -> (Result<T>, NativeRecoveryWait) {
+pub(crate) fn recorded<T>(work: impl FnOnce() -> Result<T>) -> (Result<T>, NativeRecoveryWait) {
     let mut wake = NativeRecoveryWait::default();
     let result = wake.recording(work);
     (result, wake)
@@ -56,7 +56,7 @@ pub(super) fn recorded<T>(work: impl FnOnce() -> Result<T>) -> (Result<T>, Nativ
 /// refusal, or with `expired` when no attempt may start.
 /// `unsourced` names the refusals that have no release source: they keep
 /// their previous short bounded retry.
-pub(super) async fn retry<T, F>(
+pub(crate) async fn retry<T, F>(
     stops: &[&CancellationToken],
     deadline: Instant,
     expired: Error,
