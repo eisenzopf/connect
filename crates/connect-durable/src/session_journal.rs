@@ -519,6 +519,17 @@ impl Fact {
             })
     }
 
+    /// A late cancel of a finished command outside any conversation, such as
+    /// provisioning. It keeps its public logical ID and has no inbox.
+    pub fn is_private_decision(&self) -> bool {
+        self.subject_kind == SUBJECT_NATIVE_CONTROL
+            && self.conversation_k.is_none()
+            && self.session_k.is_none()
+            && self.deliveries.is_empty()
+            && self.revision == Some(1)
+            && self.body.starts_with(b"{\"finished\":")
+    }
+
     /// Grant revision two closes an existing grant. There is no new user
     /// request ID to reserve, even when the installation is at capacity.
     pub fn is_task_grant_revocation(&self) -> bool {

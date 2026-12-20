@@ -301,7 +301,8 @@ impl Durable {
                         SUBJECT_PROVISIONING
                             | SUBJECT_INCOMING_CONTACT
                             | crate::session_journal::SUBJECT_CREDENTIAL_GRANT
-                    ) || fact.is_record_policy()))
+                    ) || fact.is_record_policy()
+                        || fact.is_private_decision()))
             || (matches!(
                 fact.subject_kind,
                 SUBJECT_PROVISIONING
@@ -337,6 +338,7 @@ impl Durable {
                             ["decision"]["problem"]
                             .is_null())))
             || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_CONTROL
+                && !fact.is_private_decision()
                 && (fact.deliveries.len() != 1 || fact.deliveries[0].recipient_k != fact.actor_k))
             || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_ATTEMPT
                 && (fact.deliveries.len() != 1

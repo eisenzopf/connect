@@ -5,6 +5,7 @@ use crate::Scope;
 use connect_protocol::{Limits, Outcome};
 use serde_json::json;
 mod gateways;
+mod late_cancel;
 mod packet_observers;
 mod signal;
 struct Fixture {
@@ -74,6 +75,9 @@ impl Fixture {
         let dir = tempfile::tempdir().unwrap();
         let store =
             Store::initialize_owned_for_test(&dir.path().join("initial.sqlite3"), limits).unwrap();
+        Self::in_store(dir, store)
+    }
+    fn in_store(dir: tempfile::TempDir, store: Store) -> Self {
         let mut ids = vec![];
         let mut keys = vec![];
         for name in ["caller", "phone", "other"] {
