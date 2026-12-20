@@ -96,6 +96,14 @@ impl Drop for EphemeralJournal {
     }
 }
 
+/// Name the recovery check that refused startup. The check name and error
+/// code are fixed labels: no ID, credential, payload or SQL detail is logged.
+pub(crate) fn recovering<T>(check: &'static str, result: Result<T>) -> Result<T> {
+    result.inspect_err(|error| {
+        tracing::error!(check, code = %error.code, "Startup recovery check refused");
+    })
+}
+
 impl Store {
     pub fn claim_ephemeral_journal(&self) -> Result<EphemeralJournal> {
         let _owner = self.require_runtime_owner()?;
@@ -157,75 +165,128 @@ impl Store {
                         |r| r.get(0),
                     )
                     .map_err(|_| Error::storage())?;
-                let movement_fences = crate::transitions::handoff_control::InitialFences::load(
-                    &c,
-                    self.limits().operation_receipts,
+                let movement_fences = recovering(
+                    "movement-fences",
+                    crate::transitions::handoff_control::InitialFences::load(
+                        &c,
+                        self.limits().operation_receipts,
+                    ),
                 )?;
-                let end_receipts = crate::runtime_journal::ends::Receipts::restore(
-                    &c,
-                    self.limits().operation_receipts,
+                let end_receipts = recovering(
+                    "end-receipts",
+                    crate::runtime_journal::ends::Receipts::restore(
+                        &c,
+                        self.limits().operation_receipts,
+                    ),
                 )?;
-                let custody =
-                    crate::protected_sdp::Vault::begin_activation(self, writer.ids(), &c)?;
+                let custody = recovering(
+                    "protected-media",
+                    crate::protected_sdp::Vault::begin_activation(self, writer.ids(), &c),
+                )?;
                 let sdp = &custody.vault;
                 let originals =
                     Arc::new(crate::operations::application::Originals::with_identities(
                         owner.identities.get().cloned().ok_or_else(Error::storage)?,
                     ));
-                originals.bootstrap_roles(&c)?;
-                originals.resources.bootstrap(&c)?;
-                originals.routing.bootstrap(&c, sdp, &originals)?;
-                crate::enrollment::journal::bootstrap(&c, &originals)?;
-                sdp.preparations.restore_originals(sdp, &originals)?;
-                let telephone = crate::voice::journal::recover(&c, sdp, &originals)?;
-                let assistants = crate::assistant_lifecycle::recover(&c, sdp)?;
-                let voice = crate::transitions::provider_sessions::journal::recover(&c, sdp)?;
-                let releases = crate::runtime_membership::releases::Index::recover(&c, sdp)?;
-                let artifacts =
-                    crate::artifacts::Registry::activate(self, writer.ids(), &c, &originals)?;
-                let signals = crate::session_signal::Index::recover(
-                    &c,
-                    writer.ids(),
-                    self.limits().operation_receipts,
+                recovering("roles", originals.bootstrap_roles(&c))?;
+                recovering("resources", originals.resources.bootstrap(&c))?;
+                recovering("routing", originals.routing.bootstrap(&c, sdp, &originals))?;
+                recovering(
+                    "enrollment",
+                    crate::enrollment::journal::bootstrap(&c, &originals),
                 )?;
-                let work = Arc::new(crate::tasks::journal::Work::activate(&c)?);
-                let task_grants = Arc::new(crate::tasks::grants::journal::Index::activate(&c)?);
-                let recall = crate::tasks::recall::Positions::activate(&c)?;
+                recovering(
+                    "preparations",
+                    sdp.preparations.restore_originals(sdp, &originals),
+                )?;
+                let telephone = recovering(
+                    "telephone",
+                    crate::voice::journal::recover(&c, sdp, &originals),
+                )?;
+                let assistants =
+                    recovering("assistants", crate::assistant_lifecycle::recover(&c, sdp))?;
+                let voice = recovering(
+                    "provider-voice",
+                    crate::transitions::provider_sessions::journal::recover(&c, sdp),
+                )?;
+                let releases = recovering(
+                    "membership-releases",
+                    crate::runtime_membership::releases::Index::recover(&c, sdp),
+                )?;
+                let artifacts = recovering(
+                    "artifacts",
+                    crate::artifacts::Registry::activate(self, writer.ids(), &c, &originals),
+                )?;
+                let signals = recovering(
+                    "signals",
+                    crate::session_signal::Index::recover(
+                        &c,
+                        writer.ids(),
+                        self.limits().operation_receipts,
+                    ),
+                )?;
+                let work = Arc::new(recovering(
+                    "tasks",
+                    crate::tasks::journal::Work::activate(&c),
+                )?);
+                let task_grants = Arc::new(recovering(
+                    "task-grants",
+                    crate::tasks::grants::journal::Index::activate(&c),
+                )?);
+                let recall =
+                    recovering("task-recall", crate::tasks::recall::Positions::activate(&c))?;
                 let effects = Arc::new(crate::tasks::EffectIndex::default());
                 let records = Arc::new(crate::records::mutations::journal::Records::new(self));
-                let private_executions =
-                    crate::transitions::private_execution::Index::restore(&c, &owner)?;
-                voice.require_disjoint(&private_executions)?;
-                let messages = crate::messages::journal::Index::recover(
-                    &c,
-                    writer,
-                    &work,
-                    &originals,
-                    &records,
-                    &effects,
-                    &task_grants,
-                    &voice,
+                let private_executions = recovering(
+                    "private-executions",
+                    crate::transitions::private_execution::Index::restore(&c, &owner),
                 )?;
-                effects.bootstrap_events(&c)?;
-                records.vault.check_files(self)?;
-                originals
-                    .signing
-                    .validate_with(&c, Some(&originals.credentials))?;
+                recovering(
+                    "private-execution-owners",
+                    voice.require_disjoint(&private_executions),
+                )?;
+                let messages = recovering(
+                    "messages",
+                    crate::messages::journal::Index::recover(
+                        &c,
+                        writer,
+                        &work,
+                        &originals,
+                        &records,
+                        &effects,
+                        &task_grants,
+                        &voice,
+                    ),
+                )?;
+                recovering("task-effects", effects.bootstrap_events(&c))?;
+                recovering("record-files", records.vault.check_files(self))?;
+                recovering(
+                    "signing-keys",
+                    originals
+                        .signing
+                        .validate_with(&c, Some(&originals.credentials)),
+                )?;
                 crate::peer_credentials::bindings::register(
                     &c,
                     &Arc::downgrade(&owner),
                     Some(Arc::downgrade(&originals)),
                 )?;
                 let _ = self.authority_projection.set(());
-                let direct =
+                let direct = recovering(
+                    "direct-conversations",
                     crate::enrollment::journal::during_recovery(&mut c, &originals, |c| {
                         crate::identity::direct::Directory::activate(c, &owner, &originals)
-                    })?;
-                let grants = crate::membership::journal::Index::recover(&c, writer, &originals)?;
+                    }),
+                )?;
+                let grants = recovering(
+                    "membership-grants",
+                    crate::membership::journal::Index::recover(&c, writer, &originals),
+                )?;
                 crate::membership::journal::register(&c, &Arc::downgrade(&owner))?;
                 owner.check(&self.path)?;
-                let snapshot_history = crate::events::History::load(&c)?;
-                let sdp = custody.finish()?;
+                let snapshot_history =
+                    recovering("event-history", crate::events::History::load(&c))?;
+                let sdp = recovering("protected-media-custody", custody.finish())?;
                 owner.session_writer.get_or_init(|| SessionWriter {
                     snapshot_history,
                     movement_fences,
@@ -264,9 +325,12 @@ impl Store {
             *bound.recovering.write().map_err(|_| Error::storage())? =
                 Some(std::thread::current().id());
             let _recovery = Recovery(bound);
-            self.restore_voice_releases(&bound.voice)?;
+            recovering("voice-releases", self.restore_voice_releases(&bound.voice))?;
             owner.check(&self.path)?;
-            self.apply_startup_record_retention(&owner)?;
+            recovering(
+                "record-retention",
+                self.apply_startup_record_retention(&owner),
+            )?;
             // A caller can supply Session capacity before opening the durable
             // writer. Reconstruct any such early count with the restored
             // task and membership owners visible before recovering workers.
@@ -298,8 +362,14 @@ impl Store {
                 .physical
                 .bootstrap(&*self.connection()?)?;
             while crate::assistant_lifecycle::reconcile(self, 1000, true)? == 1000 {}
-            crate::transitions::handoff_control::recover_batch(self, u32::MAX)?;
-            self.purge_orphan_artifact_blobs(crate::STARTUP_BLOB_CLEANUP_LIMIT)?;
+            recovering(
+                "handoffs",
+                crate::transitions::handoff_control::recover_batch(self, u32::MAX),
+            )?;
+            recovering(
+                "artifact-cleanup",
+                self.purge_orphan_artifact_blobs(crate::STARTUP_BLOB_CLEANUP_LIMIT),
+            )?;
             owner.check(&self.path)?;
             bound.ready.store(true, Ordering::Release);
         }

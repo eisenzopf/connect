@@ -289,6 +289,7 @@ pub(crate) fn projection(body: &[u8]) -> Result<(Progress, String)> {
 }
 
 pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<()> {
+    use crate::ephemeral_journal::recovering;
     let index = &owner.memberships.2 .2 .0;
     if index.get().is_some() {
         return Ok(());
@@ -326,25 +327,31 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE
                 {
-                    commands.replay_write(&entry)?;
+                    recovering("native-data-writes", commands.replay_write(&entry))?;
                     continue;
                 }
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_NATIVE_COMMAND
                 {
-                    commands.replay_into(&entry, &mut media)?;
+                    recovering("native-commands", commands.replay_into(&entry, &mut media))?;
                     continue;
                 }
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION
                 {
-                    private.apply(c, &entry, &signer, &mut media, &controls)?;
+                    recovering(
+                        "private-consultations",
+                        private.apply(c, &entry, &signer, &mut media, &controls),
+                    )?;
                     continue;
                 }
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_NATIVE_CONTROL
                 {
-                    controls.replay(c, &signer, &entry, &records, &mut private)?;
+                    recovering(
+                        "native-controls",
+                        controls.replay(c, &signer, &entry, &records, &mut private),
+                    )?;
                     continue;
                 }
                 let env = decode(&entry)?;
