@@ -1064,6 +1064,8 @@ pub(super) fn commit_with_history(
         &tx,
         fact.deliveries.len() + history.as_ref().map_or(0, |h| h.fact.deliveries.len()),
     )?;
+    let stored =
+        store.reserve_message_bytes(&tx, history.as_ref().map_or(0, |h| h.body_bytes()))?;
     let mut group = vec![fact];
     if let Some(history) = &history {
         group.push(history.fact.clone());
@@ -1103,6 +1105,7 @@ pub(super) fn commit_with_history(
         debit.committed();
     }
     debit.committed();
+    stored.committed();
     let result = next
         .decision
         .as_ref()

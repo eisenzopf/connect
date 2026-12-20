@@ -206,6 +206,10 @@ impl Store {
                     &task_grants,
                     &voice,
                 )?;
+                owner
+                    .facts()
+                    .session_budget()
+                    .restore_message_bytes(messages.body_bytes()?);
                 effects.bootstrap_events(&c)?;
                 records.vault.check_files(self)?;
                 originals
