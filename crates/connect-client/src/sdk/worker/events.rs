@@ -202,10 +202,16 @@ impl Driver {
                 conversation_id: Some(source.inbox.cid.as_str().into()),
                 ..Default::default()
             };
-            let exchange = peer
+            let exchange = match peer
                 .begin_exchange("conversation.subscribe", payload(&source.cursor), scope)
                 .await
-                .map_err(|e| Error::transport(peer.with_owned_signaling_cause(e), None))?;
+            {
+                Ok(exchange) => exchange,
+                Err(error) => {
+                    let error = peer.with_owned_signaling_cause(error).await;
+                    return Err(Error::transport(error, None));
+                }
+            };
             self.retired.push_back((
                 source.exchange.id.clone(),
                 Instant::now() + Duration::from_secs(LEASE_SECONDS + 2),

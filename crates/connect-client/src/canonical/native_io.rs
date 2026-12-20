@@ -462,14 +462,20 @@ impl OwnedNativeIo {
         }
         super::native_admission::try_submit(&self.connection, bytes)
     }
+    pub(crate) async fn settled(&self, error: ClientError) -> ClientError {
+        self.status.settled_error(&self.connection, error).await
+    }
     pub(crate) async fn receive(&self) -> Result<Vec<u8>> {
-        self.current()?;
-        let bytes = self.connection.read_datagram().await.map_err(|_| {
-            self.status
-                .terminal_error()
-                .unwrap_or(ClientError::Transport)
-        })?;
-        self.current()?;
+        // A close can outrun the signed notice that explains it.
+        if let Err(error) = self.current() {
+            return Err(self.settled(error).await);
+        }
+        let Ok(bytes) = self.connection.read_datagram().await else {
+            return Err(self.settled(ClientError::Transport).await);
+        };
+        if let Err(error) = self.current() {
+            return Err(self.settled(error).await);
+        }
         if bytes.len() > super::native::MAX_NATIVE_MEDIA_DATAGRAM + 16 {
             return Err(ClientError::Protocol);
         }
