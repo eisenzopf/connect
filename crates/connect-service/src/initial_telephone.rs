@@ -49,6 +49,63 @@ pub(crate) struct Host {
     state: Mutex<State>,
     capacity: usize,
 }
+fn enrollment_error(error: StreamControlError) -> Error {
+    match error {
+        StreamControlError::NotReady | StreamControlError::MetadataBusy => {
+            Error::new("authority-busy", "Telephone media metadata is busy")
+        }
+        _ => Error::forbidden(),
+    }
+}
+/// Repeat one metadata step of an owned call when the lock that refused it is
+/// released. Only contention repeats; any other refusal ends the step. The
+/// step never redials, admits or publishes.
+async fn contended<T>(
+    store: &connect_store::Store,
+    stops: [&CancellationToken; 2],
+    deadline: tokio::time::Instant,
+    mut step: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let mut events = crate::canonical_consultation::MovementWait::new(store);
+    loop {
+        events.arm()?;
+        let error = match events.turn_sync(&mut step) {
+            Ok(value) => return Ok(value),
+            Err(error) if error.code == "authority-busy" => error,
+            Err(error) => return Err(error),
+        };
+        tokio::select! { biased;
+            _ = stops[0].cancelled() => return Err(Error::forbidden()),
+            _ = stops[1].cancelled() => return Err(Error::forbidden()),
+            _ = tokio::time::sleep_until(deadline) => return Err(error),
+            _ = events.changed(true) => {}
+        }
+    }
+}
+/// Repeat after a named wake, and exactly once more when the deadline arrives.
+struct LastAttempt {
+    deadline: tokio::time::Instant,
+    last: bool,
+}
+impl LastAttempt {
+    fn new(deadline: tokio::time::Instant) -> Self {
+        Self {
+            deadline,
+            last: false,
+        }
+    }
+    /// False once the attempt at the deadline has failed too.
+    async fn next(&mut self, woken: impl std::future::Future<Output = ()>) -> bool {
+        if self.last {
+            return false;
+        }
+        tokio::select! { biased;
+            _ = tokio::time::sleep_until(self.deadline) => self.last = true,
+            _ = woken => {}
+        }
+        true
+    }
+}
 struct Active {
     host: Weak<Host>,
     key: String,
@@ -614,70 +671,22 @@ impl Runner {
         let revision = runtime
             .participant_revision_until(&sid, deadline, &cancel)
             .await?;
-        let admission_read = loop {
-            let (enrolled, refused) = rvoip_core::staged_streams::metadata_release::recording(|| {
-                leg.enroll_snapshot_route(&runtime.media.store, None)
-            });
-            if let Err(error) = enrolled {
-                if matches!(
-                    error,
-                    StreamControlError::NotReady | StreamControlError::MetadataBusy
-                ) && tokio::time::Instant::now() < deadline
-                    && !cancel.is_cancelled()
-                    && !runtime.stop.is_cancelled()
-                {
-                    // A recorded Core metadata refusal wakes on its release.
-                    // NotReady and unsignalled refusals have no event source.
-                    let recheck =
-                        refused.is_empty() || matches!(error, StreamControlError::NotReady);
-                    tokio::select! {biased;
-                        _=runtime.stop.cancelled()=>return Err(Error::forbidden()),
-                        _=cancel.cancelled()=>return Err(Error::forbidden()),
-                        _=tokio::time::sleep_until(deadline)=>return Err(Error::forbidden()),
-                        _=refused.released()=>{},
-                        _=tokio::time::sleep(Duration::from_millis(2)), if recheck=>{},
-                    }
-                    continue;
-                }
-                return Err(Error::forbidden());
-            }
-            let notice = runtime.media.store.release_notice();
-            let attempt = leg.current_media_read();
-            let released = match &attempt {
-                Err(error) if error.code == "authority-busy" => Some(notice.busy()),
-                _ => {
-                    drop(notice);
-                    None
-                }
-            };
-            match attempt {
-                Ok(read) => break Arc::new(read),
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "storage-unavailable" | "authority-busy"
-                    ) && tokio::time::Instant::now() < deadline =>
-                {
-                    // An in-process holder notifies on release. Cross-process
-                    // SQLite contention has no notification: original recheck.
-                    let recheck = released.is_none();
-                    let released = async move {
-                        match released {
-                            Some(released) => released.await,
-                            None => std::future::pending().await,
-                        }
-                    };
-                    tokio::select! {biased;
-                        _=runtime.stop.cancelled()=>return Err(Error::forbidden()),
-                        _=leg.cancel.cancelled()=>return Err(Error::forbidden()),
-                        _=tokio::time::sleep_until(deadline)=>return Err(error),
-                        _=released=>{},
-                        _=tokio::time::sleep(Duration::from_millis(10)), if recheck=>{},
-                    }
-                }
-                Err(error) => return Err(error),
-            }
-        };
+        // Answered but not yet admitted. Unavailable storage ends this attempt
+        // and its cleanup owns the call; contention waits for its release.
+        contended(&runtime.media.store, [&runtime.stop, &cancel], deadline, || {
+            leg.enroll_snapshot_route(&runtime.media.store, None)
+                .map_err(enrollment_error)
+        })
+        .await?;
+        let admission_read = Arc::new(
+            contended(
+                &runtime.media.store,
+                [&runtime.stop, &leg.cancel],
+                deadline,
+                || leg.current_media_read(),
+            )
+            .await?,
+        );
         let callback_read = admission_read.clone();
         let callback_cancel = cancel.clone();
 
@@ -756,88 +765,81 @@ impl Runner {
         leg.admitted.set(joined).map_err(|_| Error::forbidden())?;
         // Core admission is already observed. Retain this exact owned leg and
         // retry only its durable metadata, never originate/admit a second call.
+        // The call is live here: unavailable storage waits for the next commit
+        // or release. Storage can also recover without either, so the setup
+        // deadline makes one last attempt before the normal teardown.
+        let store = runtime.media.store.clone();
+        let mut events = crate::canonical_consultation::MovementWait::new(&store);
+        let mut attempts = LastAttempt::new(deadline);
         loop {
-            let store = runtime.media.store.clone();
+            events.arm()?;
+            let scope = events.release_scope();
+            let store = store.clone();
             let saved = origin.clone();
             let ready = policy::Ready { leg: leg.clone() };
-            let mut released = None;
-            match crate::canonical_consultation::store_call(move || {
-                // Capture and arm on the attempt's own thread, so its own
-                // guard releases never wake this retry.
-                let notice = store.release_notice();
-                let result = if private {
-                    store.record_private_initial_telephone_connected(saved, &ready)
-                } else {
-                    store.record_initial_telephone_connected(saved, &ready)
-                };
-                let wait = match &result {
-                    Err(error) if error.code == "authority-busy" => Some(notice.busy()),
-                    _ => None,
-                };
-                Ok((result, wait))
-            })
-            .await
-            .and_then(|(result, wait)| {
-                released = wait;
-                result
-            }) {
-                Ok(_) => break,
-                Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "storage-unavailable" | "capacity-exceeded" | "authority-busy"
-                    ) && tokio::time::Instant::now() < deadline =>
-                {
-                    // authority-busy waits for an in-process release. The
-                    // cross-process and capacity refusals have no release
-                    // notification: they keep the original recheck.
-                    let recheck = released.is_none();
-                    let released = async move {
-                        match released {
-                            Some(released) => released.await,
-                            None => std::future::pending().await,
+            let (result, mut turn) = crate::canonical_consultation::store_call(move || {
+                Ok(crate::canonical_consultation::in_scope(scope, || {
+                    connect_store::Store::contended_attempt(|| {
+                        if private {
+                            store.record_private_initial_telephone_connected(saved, &ready)
+                        } else {
+                            store.record_initial_telephone_connected(saved, &ready)
                         }
-                    };
-                    tokio::select! { biased;
-                        _=runtime.stop.cancelled()=>return Err(Error::forbidden()),
-                        _=leg.cancel.cancelled()=>return Err(Error::forbidden()),
-                        _=tokio::time::sleep_until(deadline)=>return Err(error),
-                        _=released=>{},
-                        _=tokio::time::sleep(Duration::from_millis(50)), if recheck=>{},
-                    }
+                    })
+                }))
+            })
+            .await?;
+            let Err(error) = result else { break };
+            if !matches!(
+                error.code.as_str(),
+                "storage-unavailable" | "capacity-exceeded" | "authority-busy"
+            ) {
+                return Err(error);
+            }
+            let woken = async {
+                tokio::select! { biased;
+                    _ = turn.released(), if turn.blocked() => {}
+                    _ = events.changed(true) => {}
                 }
-                Err(error) => return Err(error),
+            };
+            tokio::select! { biased;
+                _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
+                _ = leg.cancel.cancelled() => return Err(Error::forbidden()),
+                again = attempts.next(woken) => if !again { return Err(error) },
             }
         }
         if !private {
+            // NotReady may mean that Core has not selected a publisher yet.
+            // Its selection hint is registered before each attempt.
+            let selection = runtime
+                .core
+                .staged_media_selection_clock(&sid)
+                .map_err(|_| Error::forbidden())?
+                .notifier();
+            let mut events = crate::canonical_consultation::MovementWait::new(&store);
             loop {
-                let (enrolled, refused) =
-                    rvoip_core::staged_streams::metadata_release::recording(|| {
-                        runtime.media.enroll_selected_route(
-                            &runtime.core,
-                            &sid,
-                            &leg.connection(),
-                            None,
-                        )
-                    });
-                match enrolled {
+                let selected = selection.notified();
+                tokio::pin!(selected);
+                selected.as_mut().enable();
+                events.arm()?;
+                match events.turn_sync(|| {
+                    runtime.media.enroll_selected_route(
+                        &runtime.core,
+                        &sid,
+                        &leg.connection(),
+                        None,
+                    )
+                }) {
                     Ok(()) => break,
-                    Err(error @ (StreamControlError::NotReady | StreamControlError::MetadataBusy))
-                        if tokio::time::Instant::now() < deadline =>
-                    {
-                        // A recorded Core metadata refusal wakes on its
-                        // release; NotReady and unsignalled ones recheck.
-                        let recheck =
-                            refused.is_empty() || matches!(error, StreamControlError::NotReady);
-                        tokio::select! { biased;
-                            _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
-                            _ = cancel.cancelled() => return Err(Error::forbidden()),
-                            _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
-                            _ = refused.released() => {},
-                            _ = tokio::time::sleep(Duration::from_millis(5)), if recheck => {},
-                        }
-                    }
+                    Err(StreamControlError::NotReady | StreamControlError::MetadataBusy) => {}
                     Err(_) => return Err(Error::forbidden()),
+                }
+                tokio::select! { biased;
+                    _ = runtime.stop.cancelled() => return Err(Error::forbidden()),
+                    _ = cancel.cancelled() => return Err(Error::forbidden()),
+                    _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
+                    _ = selected => {},
+                    _ = events.changed(true) => {},
                 }
             }
         }
@@ -1029,3 +1031,5 @@ impl connect_store::TelephoneConnectionRuntimeObservation for Absence {
         }
     }
 }
+#[cfg(test)]
+mod contended_tests;
