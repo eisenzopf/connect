@@ -1068,3 +1068,32 @@ async fn validator_a_pin_lost_at_any_check_never_strands_the_close() {
         service.drain_canonical_runtime().await.unwrap();
     }
 }
+
+// An explicit close that finds receipt admission held queues behind the
+// writer, and a writer that outlives the deadline gives Deadline with nothing
+// recorded, so the same close then commits.
+#[tokio::test]
+async fn a_close_waits_for_a_held_receipt_writer_and_its_deadline_records_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("close-wait.sqlite"));
+    let dir = room();
+    let held = dir.receipts.clone().write_owned().await;
+    let mut late = command(&dir);
+    late.deadline = tick(w.clock) + 150;
+    let refused = w.close_explicit(late).await;
+    assert!(matches!(refused, Err(Refusal::Deadline)), "{refused:?}");
+    assert!(!dir.owner.lock().unwrap().is_fenced());
+    let close = w.close_explicit(command(&dir));
+    tokio::pin!(close);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut close)
+            .await
+            .is_err(),
+        "the close must wait while the writer holds receipts"
+    );
+    drop(held);
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(5), close)
+        .await
+        .expect("released receipts admit the waiting close");
+    assert!(matches!(closed, Ok(Close::Closed { .. })), "{closed:?}");
+}
