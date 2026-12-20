@@ -144,7 +144,7 @@ pub(super) fn topology(
     };
     if saved.operation != record.operation_id
         || saved.command != record.command_type
-        || record.session_id.as_ref() != Some(&saved.session)
+        || record.session_id.as_deref().unwrap_or_default() != saved.session
         || record.conversation_id.as_ref() != Some(&saved.conversation)
         || saved.revision != revision
         || revision > record.revision
@@ -159,7 +159,8 @@ pub(super) fn topology(
             event_id,
             cursor: String::new(),
             conversation_id: saved.conversation,
-            session_id: Some(saved.session),
+            // A finished command outside any Session has none to name.
+            session_id: record.session_id,
             connection_id: None,
             participant_id: None,
             operation_id: Some(saved.operation.clone()),
