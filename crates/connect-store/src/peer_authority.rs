@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
 mod connection_media;
 pub(crate) use connection_media::register_assistant_ready;
+pub(crate) use connection_media::held_connection;
 pub(crate) use connection_media::SessionOffers;
 pub(crate) mod credential_witness;
 mod held_credential;

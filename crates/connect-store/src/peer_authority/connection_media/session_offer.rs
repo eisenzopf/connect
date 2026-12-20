@@ -15,6 +15,8 @@ mod control;
 mod control_origin;
 mod credential;
 mod flow;
+mod held;
+pub(crate) use held::held_connection;
 mod private_scope;
 pub(super) use private_scope::{attach_private_keys, require_private_scope};
 mod selection;

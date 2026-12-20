@@ -53,6 +53,7 @@ mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
 use session_offer::{attach_private_keys, require_private_scope};
+pub(crate) use session_offer::held_connection;
 pub use session_offer::{
     ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
 };

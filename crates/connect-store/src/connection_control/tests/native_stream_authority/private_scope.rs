@@ -47,6 +47,35 @@ impl Call {
             .try_native_signal_read(self.origin(to), self.origin(from), &mut wake)
             .map(|_| ())
     }
+    fn ask(
+        &self,
+        operation: &str,
+        primary: usize,
+        retained: &str,
+    ) -> crate::Result<connect_protocol::transitions::OperationRecord> {
+        use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
+        let revision = runtime_session_on(&self.f.store.connection().unwrap(), "session")
+            .session
+            .topology_revision;
+        self.f.store.admit_transition_command(
+            &self.f.keys[AGENT],
+            TransitionCommand {
+                operation_id: operation.into(),
+                conversation_id: self.f.cid.clone(),
+                session_id: "session".into(),
+                connection_id: Some(self.origin(primary).connection_id().into()),
+                expected_revision: revision,
+                intent: TransitionIntent::Consult {
+                    retained_connid: retained.into(),
+                    private_participants: [AGENT, THIRD]
+                        .map(|of| self.origin(of).participant_id().to_owned())
+                        .into(),
+                    hold_treatment: HoldTreatment::Silence,
+                },
+                payload_extensions: Default::default(),
+            },
+        )
+    }
     fn consulted<'a>(&'a self, candidate: &'a str) -> Consulted<'a> {
         let member = |of: usize| {
             let origin = self.origin(of);
@@ -251,4 +280,31 @@ fn only_the_consulted_connection_hears_the_agent_until_the_end_is_certain() {
     consulted.abandon(&record, &held);
     drop(held);
     private();
+}
+
+/// The public command selects its two callers from the Session owner. They have
+/// no row that it could read instead.
+#[test]
+fn a_consultation_is_admitted_for_connections_only_the_session_owner_holds() {
+    use connect_protocol::transitions::OperationState;
+    let call = Call::new();
+    let caller = call.origin(CALLER).connection_id().to_owned();
+    assert_eq!(call.f.count("connections"), 0, "the owner keeps no row");
+    assert!(refused(call.ask("unknown", AGENT, "connection-unknown")));
+    let record = call.ask("consult", AGENT, &caller).unwrap();
+    assert_eq!(record.state, OperationState::Accepted);
+
+    // A caller whose connection ended cannot be held by a new consultation.
+    call.leases[CALLER].retire();
+    assert!(refused(call.ask("ended", AGENT, &caller)));
+}
+
+/// Until its owner's cleanup runs, an ended connection is still listed.
+#[test]
+fn a_consultation_cannot_hold_a_caller_whose_credential_was_withdrawn() {
+    let call = Call::new();
+    let caller = call.origin(CALLER).connection_id().to_owned();
+    let admin = call.f.store.revalidate(&call.f.admin).unwrap();
+    call.f.store.revoke(&admin, &call.f.keys[CALLER]).unwrap();
+    assert!(call.ask("consult", AGENT, &caller).is_err());
 }

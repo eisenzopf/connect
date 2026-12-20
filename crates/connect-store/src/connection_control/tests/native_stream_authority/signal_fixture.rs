@@ -98,6 +98,9 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
     if matches!(kind, RoomKind::Handoff) {
         scope.operations.push("session.handoff".into());
     }
+    if matches!(kind, RoomKind::NativeTrio) {
+        scope.operations.push("session.consult".into());
+    }
     if matches!(kind, RoomKind::CodecPair) {
         scope.operations.retain(|op| {
             !matches!(
