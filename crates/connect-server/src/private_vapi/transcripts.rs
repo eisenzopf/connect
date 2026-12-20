@@ -17,8 +17,6 @@ pub(super) struct Archive {
     pending: Option<JoinHandle<Result<()>>>,
     writer: Writer,
     failed: Option<Error>,
-    /// A refusal with no release owner: retrying it would be polling.
-    stalled: bool,
     /// Ends a parked write wait at stop or the finish deadline.
     withdraw: CancellationToken,
 }
@@ -37,7 +35,7 @@ impl Archive {
             let parked = parked.clone();
             // A busy write parks on its exact holder's release, never a tick.
             tokio::spawn(async move {
-                crate::store_wait::until_released(&parked, None, || {
+                crate::store_wait::until_released(&parked, None, None, || {
                     let (s, c, p, entry) = (s.clone(), c.clone(), p.clone(), entry.clone());
                     move || {
                         s.try_record_private_provider_transcript(
@@ -64,7 +62,6 @@ impl Archive {
             pending: None,
             writer,
             failed: None,
-            stalled: false,
             withdraw: CancellationToken::new(),
         }
     }
@@ -81,7 +78,7 @@ impl Archive {
         Ok(())
     }
     fn start(&mut self) {
-        if self.pending.is_none() && self.failed.is_none() && !self.stalled {
+        if self.pending.is_none() && self.failed.is_none() {
             if let Some(entry) = self.entries.front() {
                 self.pending = Some((self.writer)(entry.clone()));
             }
@@ -103,12 +100,9 @@ impl Archive {
                 self.bytes -= entry.source.len() + entry.role.len() + entry.body.len();
                 Ok(())
             }
-            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => {
-                // The writer already waited for any release owner. Keep the
-                // entry unconfirmed rather than retrying on the media clock.
-                self.stalled = true;
-                Ok(())
-            }
+            // The writer already parked on any in-process release owner. A
+            // cross-process refusal is retried by the callers' original clocks.
+            Err(e) if matches!(e.code.as_str(), "authority-busy" | "storage-unavailable") => Ok(()),
             Err(e) => {
                 self.failed = Some(e.clone());
                 Err(e)
@@ -129,6 +123,7 @@ impl Archive {
     pub async fn finish(mut self, stop: &CancellationToken) -> Result<()> {
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
+            let mut refused = false;
             if let Some(pending) = self.pending.as_mut() {
                 let joined = tokio::select! {biased;
                     joined = pending => Some(joined),
@@ -138,7 +133,9 @@ impl Archive {
                 match joined {
                     Some(joined) => {
                         self.pending = None;
+                        let queued = self.entries.len();
                         self.settle(joined)?;
+                        refused = self.entries.len() == queued;
                     }
                     None => {
                         // Withdraw a parked wait, but join an admitted write.
@@ -153,13 +150,22 @@ impl Archive {
             if self.entries.is_empty() {
                 return Ok(());
             }
-            if self.stalled
-                || self.withdraw.is_cancelled()
+            if self.withdraw.is_cancelled()
                 || stop.is_cancelled()
                 || tokio::time::Instant::now() >= until
             {
                 self.withdraw.cancel();
                 return Err(problem("private-transcript-unconfirmed"));
+            }
+            if refused {
+                // A refused write saw no in-process release owner (another
+                // process's SQLite writer has no notification): keep the
+                // original 20 ms recheck within the finish deadline.
+                tokio::select! {biased;
+                    _ = stop.cancelled() => continue,
+                    _ = tokio::time::sleep_until(until) => continue,
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
             }
             self.start();
         }
@@ -222,14 +228,20 @@ mod tests {
         );
     }
     #[tokio::test]
-    async fn archive_never_polls_a_busy_result_that_already_waited_for_release() {
+    async fn archive_retries_same_callback_only_after_busy_store_result() {
         let attempts = Arc::new(Mutex::new(Vec::new()));
+        let count = Arc::new(AtomicUsize::new(0));
         let recorded = attempts.clone();
         let mut archive = Archive::with_writer(Arc::new(move |entry| {
             let recorded = recorded.clone();
+            let count = count.clone();
             tokio::spawn(async move {
                 recorded.lock().unwrap().push(entry.source);
-                Err(Error::new("authority-busy", "fixture writer busy"))
+                if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(Error::new("authority-busy", "fixture writer busy"))
+                } else {
+                    Ok(())
+                }
             })
         }));
         archive
@@ -239,19 +251,11 @@ mod tests {
                 "actual final".into(),
             )
             .unwrap();
-        for _ in 0..5 {
-            archive.tick().await.unwrap();
-            tokio::task::yield_now().await;
-        }
-        let error = tokio::time::timeout(
-            Duration::from_secs(1),
-            archive.finish(&CancellationToken::new()),
-        )
-        .await
-        .expect("an unowned refusal is reported, not retried until the deadline")
-        .unwrap_err();
-        assert_eq!(error.code, "private-transcript-unconfirmed");
-        assert_eq!(*attempts.lock().unwrap(), vec!["same-logical-callback"]);
+        archive.finish(&CancellationToken::new()).await.unwrap();
+        assert_eq!(
+            *attempts.lock().unwrap(),
+            vec!["same-logical-callback", "same-logical-callback"]
+        );
     }
     #[tokio::test]
     async fn cancellation_drains_admitted_write_and_does_not_start_queued_callback() {

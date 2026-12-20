@@ -83,17 +83,10 @@ async fn pair(f: &Fixture, writer: &Arc<durable::Durable>) -> [crate::SessionOff
     f.store.bind_session_writer(writer).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let (host, guest) = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            Ok((
-                tx.provision_principal(tenant, "host")?,
-                tx.provision_principal(tenant, "guest")?,
-            ))
-        })
-        .await
-        .unwrap()
-        .value;
+    let (host, guest) = (
+        f.durable_principal(&writer, 0).await,
+        f.durable_principal(&writer, 1).await,
+    );
     [
         activate(f, writer, host, 0).await,
         activate(f, writer, guest, 1).await,

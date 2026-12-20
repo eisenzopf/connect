@@ -2,14 +2,36 @@
 //! Only the exact joined original can produce a public Session receipt.
 //! The operation name belongs to the admission for the entire lifetime.
 use super::*;
-use connect_durable::{session_journal::Entry, IdCodec};
+use connect_durable::{
+    session_journal::{Delivery, Entry},
+    IdCodec,
+};
 
 type Scope = (i64, i64);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Issued {
     original: Entry,
-    fingerprint: Option<[u8; 32]>,
+    attempt: Option<Attempt>,
+}
+
+/// One physical holder outside this process that a restart cannot release.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::session_runtime) struct Leg {
+    pub owner: String,
+    pub id: String,
+}
+
+/// What physically held the Session when its end was issued, signed in the
+/// private attempt so recovery reads its rule from the row it settles.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(in crate::session_runtime) enum Release {
+    /// Only in-process core media: a restart itself proves release.
+    Core,
+    /// External telephone or provider legs: their owner must prove absence.
+    Legs(Vec<Leg>),
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -18,11 +40,16 @@ pub(super) struct Fold {
     expecting: Option<Scope>,
 }
 
-#[derive(Serialize, Deserialize)]
+// Private: only Fold and the restart resolver decode this body. The exact
+// addressed publication is kept here so an interrupted end can be settled
+// with its frozen audience, never a recovered roster (OPS-005).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Attempt {
     fingerprint: [u8; 32],
     witness: [u8; 32],
+    deliveries: Vec<Delivery>,
+    release: Release,
 }
 
 fn invalid() -> Storage {
@@ -56,8 +83,50 @@ fn fingerprint(fact: &Fact) -> connect_durable::Result<[u8; 32]> {
     .into())
 }
 
-fn issue_input(original: &Fact, expected: &[u8; 32]) -> connect_durable::Result<Vec<u8>> {
-    encode(&("session.end/issue/v1", fingerprint(original)?, expected))
+fn issue_input(
+    original: &Fact,
+    expected: &[u8; 32],
+    release: &Release,
+) -> connect_durable::Result<Vec<u8>> {
+    encode(&(
+        "session.end/issue/v1",
+        fingerprint(original)?,
+        expected,
+        release,
+    ))
+}
+
+// Recovery provenance: a Settlement made by the restart resolver signs a
+// different input than one joined to a live physical release.
+fn recovered_input(seq: i64, expected: &[u8; 32]) -> connect_durable::Result<Vec<u8>> {
+    encode(&(
+        "session.end/recovered/v1",
+        seq,
+        seq.checked_add(1).ok_or_else(invalid)?,
+        expected,
+    ))
+}
+
+// The exact original command, rebuilt from the private admission and the
+// signed copy of its addressed publication.
+fn rebuilt(admission: &Fact, attempt: &Attempt) -> connect_durable::Result<Fact> {
+    let Phase::Admission {
+        mutation_id,
+        digest,
+    } = &admission.phase
+    else {
+        return Err(invalid());
+    };
+    let mut fact = admission.clone();
+    fact.phase = Phase::Immediate {
+        mutation_id: mutation_id.clone(),
+        digest: *digest,
+    };
+    fact.deliveries.clone_from(&attempt.deliveries);
+    if fingerprint(&fact)? != attempt.fingerprint {
+        return Err(invalid());
+    }
+    Ok(fact)
 }
 
 fn joined_input(seq: i64, expected: &[u8; 32]) -> connect_durable::Result<Vec<u8>> {
@@ -88,7 +157,11 @@ fn command(f: &Fact) -> connect_durable::Result<Body> {
     Ok(body)
 }
 
-fn private_batch(journal: &Durable, fact: &Fact) -> connect_durable::Result<([Fact; 2], [u8; 32])> {
+fn private_batch(
+    journal: &Durable,
+    fact: &Fact,
+    release: Release,
+) -> connect_durable::Result<([Fact; 2], [u8; 32])> {
     let body = command(fact)?;
     let Phase::Immediate {
         mutation_id,
@@ -113,8 +186,10 @@ fn private_batch(journal: &Durable, fact: &Fact) -> connect_durable::Result<([Fa
         fingerprint: expected,
         witness: journal.ids().close_witness(
             &journal.installation_id(),
-            &issue_input(&original, &expected)?,
+            &issue_input(&original, &expected, &release)?,
         ),
+        deliveries: fact.deliveries.clone(),
+        release,
     })?;
     Ok(([original, attempt], expected))
 }
@@ -124,9 +199,10 @@ pub(super) async fn issue(
     fact: &Fact,
     stamp: &MembershipStamp,
     clock: Instant,
+    release: Release,
     current: impl Fn() -> bool + Send + 'static,
 ) -> Result<Cost, Refusal> {
-    let (batch, hash) = private_batch(journal, fact).map_err(|_| Refusal::WrongScope)?;
+    let (batch, hash) = private_batch(journal, fact, release).map_err(|_| Refusal::WrongScope)?;
     let deadline = stamp.deadline();
     let at = fact.occurred_ms;
     let issued = stamp.clone();
@@ -187,6 +263,50 @@ impl Fold {
         self.open.contains_key(&(tenant, session))
     }
 
+    /// Terminal Settlements for interrupted ends whose signed release class
+    /// is proven after a restart: in-process core media always, external legs
+    /// only when `absent` proves their owner no longer holds them. Every other
+    /// interrupted end stays fenced, reported as needing reconciliation.
+    pub(super) fn recovered_settlements(
+        &self,
+        journal: &Durable,
+        absent: &dyn Fn(&[Leg]) -> bool,
+    ) -> connect_durable::Result<(Vec<Fact>, usize)> {
+        let mut settled = Vec::new();
+        let mut fenced = 0;
+        let mut open: Vec<_> = self.open.values().collect();
+        open.sort_unstable_by_key(|issued| issued.original.seq);
+        for issued in open {
+            let Some(attempt) = &issued.attempt else {
+                fenced += 1;
+                continue;
+            };
+            let proven = match &attempt.release {
+                Release::Core => true,
+                Release::Legs(legs) => !legs.is_empty() && absent(legs),
+            };
+            if !proven {
+                fenced += 1;
+                continue;
+            }
+            let first = issued.original.seq;
+            let mut fact = rebuilt(&issued.original.fact, attempt)?;
+            let mut body = command(&fact)?;
+            body.end_witness = Some(journal.ids().close_witness(
+                &journal.installation_id(),
+                &recovered_input(first, &attempt.fingerprint)?,
+            ));
+            fact.phase = Phase::Settlement {
+                original_seq: first,
+                attempt_seq: first.checked_add(1).ok_or_else(invalid)?,
+                terminal: true,
+            };
+            fact.body = encode(&body)?;
+            settled.push(fact);
+        }
+        Ok((settled, fenced))
+    }
+
     pub(super) fn complete(&self) -> connect_durable::Result<()> {
         if self.expecting.is_some() {
             return Err(invalid());
@@ -238,7 +358,7 @@ impl Fold {
                     scope,
                     Issued {
                         original: entry.clone(),
-                        fingerprint: None,
+                        attempt: None,
                     },
                 );
                 self.expecting = Some(scope);
@@ -254,19 +374,21 @@ impl Fold {
                 expected.body.clone_from(&f.body);
                 let proof: Attempt = serde_json::from_slice(&f.body).map_err(|_| invalid())?;
                 if self.expecting != Some(scope)
-                    || pending.fingerprint.is_some()
+                    || pending.attempt.is_some()
                     || *original_seq != source.seq
                     || source.seq.checked_add(1) != Some(entry.seq)
                     || *f != expected
                     || !ids.verify_close_witness(
                         installation,
-                        &issue_input(&source.fact, &proof.fingerprint)?,
+                        &issue_input(&source.fact, &proof.fingerprint, &proof.release)?,
                         &proof.witness,
                     )
                 {
                     return Err(invalid());
                 }
-                pending.fingerprint = Some(proof.fingerprint);
+                // A tampered audience cannot match the signed fingerprint.
+                rebuilt(&source.fact, &proof)?;
+                pending.attempt = Some(proof);
                 self.expecting = None;
                 Ok(true)
             }
@@ -278,18 +400,22 @@ impl Fold {
                 let pending = self.open.get(&scope).ok_or_else(invalid)?;
                 let first = pending.original.seq;
                 let original = &pending.original.fact;
-                let hash = pending.fingerprint.ok_or_else(invalid)?;
+                let hash = pending
+                    .attempt
+                    .as_ref()
+                    .map(|a| a.fingerprint)
+                    .ok_or_else(invalid)?;
                 let mut body = command(f)?;
                 let witness = body.end_witness.take().ok_or_else(invalid)?;
+                let signed = |input: connect_durable::Result<Vec<u8>>| {
+                    input.map(|input| ids.verify_close_witness(installation, &input, &witness))
+                };
                 if *original_seq != first
                     || first.checked_add(1) != Some(*attempt_seq)
                     || entry.seq <= *attempt_seq
                     || serde_jcs::to_vec(&body).map_err(|_| invalid())? != original.body
-                    || !ids.verify_close_witness(
-                        installation,
-                        &joined_input(first, &hash)?,
-                        &witness,
-                    )
+                    || !(signed(joined_input(first, &hash))?
+                        || signed(recovered_input(first, &hash))?)
                 {
                     return Err(invalid());
                 }

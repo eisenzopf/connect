@@ -81,20 +81,9 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     f.store.bind_session_writer(&db).unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
-    let principal = db
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let principal = f.durable_principal(&db, 1).await;
     let (lease, mut signed) = role_wake::activate_signed(&f, &db, principal, 1).await;
-    let host = db
-        .write(move |tx| tx.provision_principal(principal.tenant(), "host"))
-        .await
-        .unwrap()
-        .value;
+    let host = f.durable_principal(&db, 0).await;
     let (publisher, _) = role_wake::activate_signed(&f, &db, host, 0).await;
     let origin = lease.origin();
     let wire = Intent {

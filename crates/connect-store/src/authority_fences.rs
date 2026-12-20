@@ -480,8 +480,7 @@ impl Manager {
     pub(crate) fn native_recovery_release(&self) -> event_listener::EventListener {
         self.released.listen()
     }
-
-    /// The signal behind `native_recovery_release`, for an exact armed wait.
+    /// Notified after any guard set of this process released its files.
     pub(crate) fn release_signal(&self) -> &Arc<crate::wake::Signal> {
         &self.released
     }

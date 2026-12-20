@@ -8,7 +8,7 @@ pub use connect_protocol::replacement_activation::{
     SequenceMembership,
 };
 pub use native_io::NativeDatagrams;
-pub(crate) use native_io::OwnedNativeIo;
+pub(crate) use native_io::{NativeSubmission, OwnedNativeIo};
 pub use native_video::{NativeVideoDatagram, NativeVideoDatagrams};
 use rvoip_auth_core::sig9421::{
     ResolvedVerificationKey, Sig9421Signer, Sig9421Verifier, SignatureVerificationContext,

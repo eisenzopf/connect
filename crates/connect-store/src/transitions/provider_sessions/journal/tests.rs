@@ -227,3 +227,68 @@ fn imported_provider_call_never_permits_an_outbound_start_or_a_second_binding() 
         Some("route")
     );
 }
+
+/// ALIGN-029 V4: an admission that expired before the Start decision (for
+/// example across a crash window) cannot dial on replay. One tick earlier,
+/// the same admission still starts.
+#[test]
+fn an_expired_admission_never_starts_a_provider_call() {
+    // Prepare is decided at 101 and Start at 102 by the `apply` helper.
+    for (expires, started) in [(102, false), (103, true)] {
+        let mut rows = Calls::default();
+        let mut admitted = admission();
+        admitted.expires = expires;
+        apply(
+            &mut rows,
+            Change::Prepare {
+                admission: Box::new(admitted),
+            },
+        )
+        .unwrap();
+        let start = apply(&mut rows, Change::Start);
+        let call = rows.by_id.values().next().unwrap();
+        if started {
+            assert_eq!(start.unwrap(), Some(true));
+            assert!(call.create.is_some());
+        } else {
+            assert_eq!(start.unwrap_err().code, "forbidden");
+            assert!(call.create.is_none());
+            assert!(rows.interrupted.is_empty());
+        }
+    }
+}
+
+/// ALIGN-029 V7: once a call is closed, a replayed Start or End decides
+/// nothing: no attempt, no revision and no notice.
+#[test]
+fn a_closed_call_ignores_a_replayed_start_and_end() {
+    let mut rows = Calls::default();
+    apply(
+        &mut rows,
+        Change::Prepare {
+            admission: Box::new(admission()),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        apply(
+            &mut rows,
+            Change::Refuse {
+                code: "not-started".into()
+            }
+        )
+        .unwrap(),
+        Some(true)
+    );
+    let closed = rows.by_id.values().next().unwrap().as_ref().clone();
+    assert!(closed.closed.is_some());
+    let notices = rows.notices.len();
+    assert_eq!(apply(&mut rows, Change::Start).unwrap(), None);
+    assert_eq!(apply(&mut rows, Change::End).unwrap(), None);
+    let after = rows.by_id.values().next().unwrap();
+    assert!(after.create.is_none() && after.end.is_none());
+    assert_eq!(after.revision, closed.revision);
+    assert_eq!(after.closed, closed.closed);
+    assert_eq!(rows.notices.len(), notices);
+    assert!(rows.interrupted.is_empty());
+}

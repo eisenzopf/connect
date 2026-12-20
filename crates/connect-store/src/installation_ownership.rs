@@ -16,7 +16,7 @@ use std::{
 };
 
 mod native_work;
-pub(crate) use native_work::{contended, exact_admission, own_release, ATTEMPT};
+pub(crate) use native_work::{contended, exact_admission, ATTEMPT};
 pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
 
 type Fingerprint = (u64, u64, u32);

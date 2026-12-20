@@ -51,7 +51,9 @@ impl Drop for RestoreAttempt {
 pub(crate) fn contended<T>(work: impl FnOnce() -> Result<T>) -> (Result<T>, NativeRecoveryWait) {
     let _restore = RestoreAttempt(ATTEMPT.replace(Some(NativeRecoveryWait::default())));
     let result = work();
-    (result, ATTEMPT.take().unwrap_or_default())
+    let mut wake = ATTEMPT.take().unwrap_or_default();
+    wake.settle_own();
+    (result, wake)
 }
 
 /// A nonblocking exclusive admission. Outside a contended attempt this is
@@ -81,24 +83,6 @@ pub(crate) fn exact_admission<T>(
     })
 }
 
-/// A guard of `signal` was released on this thread. Inside a contended
-/// attempt armed on that signal, this is the attempt's own release, such as
-/// a read it consumed, and cannot wake its retry.
-pub(crate) fn own_release(signal: &Arc<crate::wake::Signal>) {
-    let _ = ATTEMPT.try_with(|slot| {
-        if let Ok(mut slot) = slot.try_borrow_mut() {
-            if let Some(NativeRecoveryWait(Some(Release::Exact {
-                signal: armed, own, ..
-            }))) = slot.as_mut()
-            {
-                if Arc::ptr_eq(armed, signal) {
-                    *own += 1;
-                }
-            }
-        }
-    });
-}
-
 /// One recovery pass can be blocked by a local read guard that will
 /// release without committing anything. A release is only a retry hint.
 #[derive(Default)]
@@ -108,11 +92,13 @@ enum Release {
     Local(EventListener),
     Journal(connect_durable::worker::WriterActivity),
     /// A release of `signal` after `seen` that was not one of the attempt's
-    /// own `own` releases made after the refusal.
+    /// own `own` notifications made after the refusal. While the attempt
+    /// runs, `counting` collects those in the shared own-release table.
     Exact {
         signal: Arc<crate::wake::Signal>,
         seen: u64,
         own: u64,
+        counting: Option<crate::release_wait::OwnCount>,
     },
 }
 
@@ -159,12 +145,15 @@ impl NativeRecoveryWait {
     }
 
     /// After a busy refusal: sample the holder's release count, then
-    /// recheck that exact lock. Later releases by this attempt are counted.
+    /// recheck that exact lock. Later notifications of that signal by this
+    /// attempt's thread are counted as its own and cannot wake it.
     fn recheck<T>(
         &mut self,
         signal: &Arc<crate::wake::Signal>,
         mut acquire: impl FnMut() -> Result<T>,
     ) -> Result<T> {
+        self.0 = None;
+        let counting = crate::release_wait::OwnCount::track(signal);
         let seen = signal.seen();
         let result = acquire();
         self.0 = result
@@ -174,8 +163,35 @@ impl NativeRecoveryWait {
                 signal: signal.clone(),
                 seen,
                 own: 0,
+                counting: Some(counting),
             });
         result
+    }
+
+    /// The attempt ended: fix its own-release count.
+    pub(crate) fn settle_own(&mut self) {
+        if let Some(Release::Exact { own, counting, .. }) = self.0.as_mut() {
+            if let Some(counting) = counting.take() {
+                *own = counting.finish();
+            }
+        }
+    }
+
+    pub(crate) fn exact_signal(&self) -> Option<&Arc<crate::wake::Signal>> {
+        match &self.0 {
+            Some(Release::Exact { signal, .. }) => Some(signal),
+            _ => None,
+        }
+    }
+
+    /// An exact holder released after the refusal (not this attempt itself).
+    pub(crate) fn already_released(&self) -> bool {
+        match &self.0 {
+            Some(Release::Exact {
+                signal, seen, own, ..
+            }) => signal.seen().wrapping_sub(*seen) > *own,
+            _ => false,
+        }
     }
 
     /// The caller holds the exact attempt's last-release source until this
@@ -220,7 +236,9 @@ impl NativeRecoveryWait {
         match listener {
             Release::Local(event) => event.await,
             Release::Journal(activity) => activity.released().await,
-            Release::Exact { signal, seen, own } => loop {
+            Release::Exact {
+                signal, seen, own, ..
+            } => loop {
                 let listener = signal.listen();
                 if signal.seen().wrapping_sub(*seen) > *own {
                     break;

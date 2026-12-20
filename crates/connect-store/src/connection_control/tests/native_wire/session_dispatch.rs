@@ -4,22 +4,23 @@ use super::*;
 use connect_durable as durable;
 use std::sync::Arc;
 
+mod catalog;
 mod end;
 mod lifetime_wake;
-mod role_wake;
 mod quality;
-mod selection_review;
 mod reconciliation;
+mod role_wake;
+mod selection_review;
 mod signing;
-mod catalog;
 mod sql;
 
 fn open(f: &Fixture) -> Arc<durable::Durable> {
     let config = durable::Config {
         meter: true,
         owner_epoch: 1,
-        installation_id: [3; 16],
-        id_secret: [7; 32],
+        // The fixture's Session host already journals to this installation.
+        installation_id: [4; 16],
+        id_secret: [3; 32],
         transition_journal: Some(durable::TransitionJournal::new(
             crate::register_runtime_journal_writer,
             |c, k| crate::conversation_id_in(c, k).map_err(|_| durable::Error::Storage),
@@ -111,14 +112,7 @@ async fn exercise(changed: bool, activate: bool) {
     f.store.load_runtime_memberships().unwrap();
     f.store.endpoint_directory().unwrap();
     let guest = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
-    let owner = writer
-        .write(|tx| {
-            let tenant = tx.provision_tenant("tenant")?;
-            tx.provision_principal(tenant, "guest")
-        })
-        .await
-        .unwrap()
-        .value;
+    let owner = f.durable_principal(&writer, 1).await;
     f.store
         .record_identity_durable_keys(&guest, owner.tenant().get(), owner.get())
         .unwrap();

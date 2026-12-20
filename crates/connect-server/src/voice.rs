@@ -382,8 +382,21 @@ async fn control(
         let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
         // Retry only the same immutable capture, and only after the exact busy
         // holder released. No database probing or second provider IO.
-        let saved =
-            crate::store_wait::until_released(&CancellationToken::new(), Some(deadline), || {
+        let saved = crate::store_wait::until_released(
+            &CancellationToken::new(),
+            Some(deadline),
+            // A cross-process writer or unavailable authority has no in-process
+            // release signal; keep the original 25 ms to 1 s backoff for it.
+            Some(crate::store_wait::Recheck {
+                codes: &[
+                    "storage-unavailable",
+                    "authority-busy",
+                    "authority-unavailable",
+                ],
+                every: Duration::from_millis(25),
+                max: Duration::from_secs(1),
+            }),
+            || {
                 let store = service.store.clone();
                 let captured = captured.clone();
                 let held = lease.clone();
@@ -391,8 +404,9 @@ async fn control(
                     let _lease = held;
                     store.record_voice_dispatch(&captured)
                 }
-            })
-            .await;
+            },
+        )
+        .await;
         if saved.is_err() {
             tracing::warn!(
                 "Captured voice result not committed; control stopped for reconciliation"

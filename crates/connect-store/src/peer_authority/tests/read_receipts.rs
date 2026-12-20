@@ -414,3 +414,59 @@ fn canonical_read_receipt_storage_failure_rolls_back_fact_and_ledger_then_same_i
     assert_eq!(result.state, OperationState::Completed);
     assert_eq!(r.counts(), (3, 2));
 }
+
+/// ALIGN-023 M4 and M5: the recipient's own unrestricted credential may
+/// receipt the message. The sender may not receipt their own message, and a
+/// credential of the same recipient whose recipient scope excludes the
+/// sender may not address a receipt to that sender. Neither refusal records
+/// a fact or a ledger effect.
+#[test]
+fn receipts_exclude_the_sender_and_senders_outside_the_actor_scope() {
+    let r = ReadFixture::new();
+    let f = &r.f;
+    let receipt = |id: &str| Operation::MessageReceipt {
+        request_id: id.into(),
+        conversation_id: f.cid.clone(),
+        message_id: r.command.message_id.clone(),
+        state: ClientReceiptState::Delivered,
+    };
+    let before = r.counts();
+    assert_eq!(
+        f.store
+            .execute(&r.sender_credential, &receipt("own"))
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    // The same recipient, scoped to everyone except the sender.
+    let bystander = f.store.create_identity("receipt-bystander").unwrap().id;
+    let scoped = f
+        .store
+        .issue(
+            &f.identity,
+            Scope::collaboration(vec![bystander.clone(), f.identity.clone()]),
+            crate::now() + 300,
+        )
+        .unwrap()
+        .id;
+    assert_eq!(
+        f.store
+            .execute(&scoped, &receipt("scoped"))
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(r.counts(), before);
+    // Positive control: the same narrowed credential that also names the
+    // sender reaches it with the same command.
+    let named = f
+        .store
+        .issue(
+            &f.identity,
+            Scope::collaboration(vec![bystander, f.identity.clone(), r.sender.clone()]),
+            crate::now() + 300,
+        )
+        .unwrap()
+        .id;
+    f.store.execute(&named, &receipt("scoped")).unwrap();
+}

@@ -164,7 +164,13 @@ where
     T: Send + 'static,
 {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    crate::store_wait::until_released(stop, Some(deadline), prepare).await
+    // Cross-process contention has no in-process release signal: original
+    // 20 ms recheck within the 5 s admission deadline.
+    let recheck = crate::store_wait::Recheck::fixed(
+        &["authority-busy", "storage-unavailable"],
+        Duration::from_millis(20),
+    );
+    crate::store_wait::until_released(stop, Some(deadline), Some(recheck), prepare).await
 }
 /// Observation retry never reacquires an IO permit or repeats a network write.
 /// It resumes only after the exact busy holder released, or ends on stop.
@@ -174,7 +180,13 @@ async fn record(
     stop: &CancellationToken,
 ) -> Result<()> {
     let f = Arc::new(f);
-    crate::store_wait::until_released(stop, None, || {
+    // Cross-process contention and journal capacity have no in-process
+    // release signal: original 20 ms recheck until stop.
+    let recheck = crate::store_wait::Recheck::fixed(
+        &["authority-busy", "storage-unavailable", "capacity-exceeded"],
+        Duration::from_millis(20),
+    );
+    crate::store_wait::until_released(stop, None, Some(recheck), || {
         let work = f.clone();
         let s = store.clone();
         move || work(&s)
@@ -408,23 +420,42 @@ mod record_tests {
             .unwrap();
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         assert_eq!(*seen.lock().unwrap(), vec![expected; 2]);
-        // Pressure without a release owner is reported, never polled.
+        assert_eq!(Arc::strong_count(&original), 1);
+    }
+
+    #[tokio::test]
+    async fn historical_record_retries_capacity_busy_and_storage_with_same_original_capture() {
+        let (_dir, store) = store();
+        let original = Arc::new("original-captured-provider-outcome".to_owned());
+        let expected = Arc::as_ptr(&original) as usize;
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let owned = original.clone();
         let count = attempts.clone();
-        let error = record(
+        let output = seen.clone();
+        record(
             &store,
             move |_| {
-                count.fetch_add(1, Ordering::SeqCst);
-                Err(Error::new(
-                    "capacity-exceeded",
-                    "Controlled journal pressure",
-                ))
+                output.lock().unwrap().push(Arc::as_ptr(&owned) as usize);
+                match count.fetch_add(1, Ordering::SeqCst) {
+                    0 => Err(Error::new(
+                        "capacity-exceeded",
+                        "Controlled historical journal pressure",
+                    )),
+                    1 => Err(Error::new(
+                        "authority-busy",
+                        "Controlled historical reader drain",
+                    )),
+                    2 => Err(Error::storage()),
+                    _ => Ok(()),
+                }
             },
             &CancellationToken::new(),
         )
         .await
-        .unwrap_err();
-        assert_eq!(error.code, "capacity-exceeded");
-        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        .unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+        assert_eq!(*seen.lock().unwrap(), vec![expected; 4]);
         assert_eq!(Arc::strong_count(&original), 1);
     }
 

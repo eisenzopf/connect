@@ -529,4 +529,109 @@ mod recovery_tests {
             .unwrap();
         assert!(restore_providers(&c, 4).is_err());
     }
+
+    /// ALIGN-028: a schema with one fully released replacement start and one
+    /// confirmed SIP initial cleanup. Every release conjunct holds.
+    fn released() -> rusqlite::Connection {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(r#"
+            CREATE TABLE native_replacements(operation_record_id,plan_json,runtime_epoch,generation,candidate_connection_id);
+            CREATE TABLE operations(record_id,conversation_id,session_id);
+            CREATE TABLE native_replacement_steps(operation_record_id,phase,started,effect_id,observation_json);
+            CREATE TABLE operation_effects(id,operation_record_id,provider,observation_json,state,correlation_key);
+            CREATE TABLE telephone_connection_lifetimes(operation_record_id,runtime_epoch,generation,connection_id,retired);
+            CREATE TABLE telephone_replacement_resources(operation_record_id,runtime_epoch,effect_id);
+            CREATE TABLE context_deliveries(id,conversation_id,session_id);
+            CREATE TABLE native_assistant_providers(delivery_id,creation_started,closed_at,provider_ref,rejected_at);
+            CREATE TABLE provider_session_voice(id,source_json,create_started,closed_at);
+            CREATE TABLE initial_telephone_operations(operation_record_id,source_json,signaling_started,sip_call_id,effect_id);
+            CREATE TABLE external_operation_effects(id,operation_record_id,state,provider,provider_ref,compensates_effect_id);
+            INSERT INTO operations VALUES('swap','c','s');
+            INSERT INTO native_replacements VALUES('swap','{"telephone_route":{}}','run',2,'new');
+            INSERT INTO native_replacement_steps VALUES('swap','start',1,'invite',
+              '{"call_reference":{"kind":"sip.call-id","value":"call-a"}}');
+            INSERT INTO operation_effects VALUES
+              ('invite','swap','native-replacement-start','{"transport":"sip"}','confirmed','call-a'),
+              ('media','swap','telephone-replacement-resources','{}','confirmed','call-a');
+            INSERT INTO telephone_replacement_resources VALUES('swap','run','media');
+            INSERT INTO telephone_connection_lifetimes VALUES('swap','run',2,'new',1);
+            INSERT INTO initial_telephone_operations VALUES
+              ('i','{"conversation_id":"c","session_id":"s"}',1,'orig','attempt');
+            INSERT INTO external_operation_effects VALUES
+              ('i-cleanup','i','confirmed','sip-initial','orig','attempt');
+        "#).unwrap();
+        c
+    }
+
+    fn keys(c: &rusqlite::Connection) -> Vec<String> {
+        restore_providers(c, 8)
+            .unwrap()
+            .into_iter()
+            .map(|(cid, sid, key)| {
+                assert_eq!((cid.as_str(), sid.as_str()), ("c", "s"));
+                key
+            })
+            .collect()
+    }
+
+    /// ALIGN-028 A1 to A10: each release conjunct, falsified alone in an
+    /// otherwise exact row, keeps the restart obligation. Nothing is inferred.
+    #[test]
+    fn each_release_conjunct_alone_keeps_the_restart_obligation() {
+        assert!(
+            keys(&released()).is_empty(),
+            "the exact evidence releases both"
+        );
+        for (mutant, change, kept) in [
+            ("A1 retired", "UPDATE telephone_connection_lifetimes SET retired=0", "sip-replacement:swap"),
+            ("A2 lifetime epoch", "UPDATE telephone_connection_lifetimes SET runtime_epoch='prior'", "sip-replacement:swap"),
+            ("A3 generation", "UPDATE telephone_connection_lifetimes SET generation=1", "sip-replacement:swap"),
+            ("A4 connection", "UPDATE telephone_connection_lifetimes SET connection_id='old'", "sip-replacement:swap"),
+            ("A5 resource epoch", "UPDATE telephone_replacement_resources SET runtime_epoch='prior'", "sip-replacement:swap"),
+            ("A6 allocation", "UPDATE operation_effects SET state='submitting' WHERE id='media'", "sip-replacement:swap"),
+            ("A7 issued start", "UPDATE operation_effects SET state='submitting' WHERE id='invite'", "sip-replacement:swap"),
+            ("A8 reference kind", "UPDATE native_replacement_steps SET observation_json='{\"call_reference\":{\"kind\":\"tel\",\"value\":\"call-a\"}}'", "sip-replacement:swap"),
+            ("A9 compensated attempt", "UPDATE external_operation_effects SET compensates_effect_id='other'", "sip:i"),
+            ("A10 cleanup provider", "UPDATE external_operation_effects SET provider='sip-replacement'", "sip:i"),
+            ("cleanup state", "UPDATE external_operation_effects SET state='submitting'", "sip:i"),
+        ] {
+            let c = released();
+            c.execute_batch(change).unwrap();
+            assert_eq!(keys(&c), vec![kept.to_owned()], "{mutant}");
+        }
+    }
+
+    /// ALIGN-028 A11 to A13: work that never started owes no release, while
+    /// the same row once started does.
+    #[test]
+    fn only_started_provider_work_is_held_as_an_obligation() {
+        for (mutant, row, start, key) in [
+            (
+                "A11 voice",
+                "INSERT INTO provider_session_voice VALUES('v','{\"request\":{\"conversation_id\":\"c\",\"session_id\":\"s\"}}',0,NULL)",
+                "UPDATE provider_session_voice SET create_started=1",
+                "voice:v",
+            ),
+            (
+                "A12 assistant",
+                "INSERT INTO context_deliveries VALUES('d','c','s');
+                 INSERT INTO native_assistant_providers VALUES('d',0,NULL,NULL,NULL)",
+                "UPDATE native_assistant_providers SET creation_started=1",
+                "assistant:d",
+            ),
+            (
+                "A13 replacement step",
+                "UPDATE native_replacement_steps SET started=0;
+                 UPDATE telephone_connection_lifetimes SET retired=0",
+                "UPDATE native_replacement_steps SET started=1",
+                "sip-replacement:swap",
+            ),
+        ] {
+            let c = released();
+            c.execute_batch(row).unwrap();
+            assert!(keys(&c).is_empty(), "{mutant}: never started");
+            c.execute_batch(start).unwrap();
+            assert_eq!(keys(&c), vec![key.to_owned()], "{mutant}: started");
+        }
+    }
 }

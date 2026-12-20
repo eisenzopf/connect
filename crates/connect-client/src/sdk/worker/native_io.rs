@@ -19,15 +19,29 @@ pub(super) async fn catch_work<T>(
     .await
 }
 
+async fn admit<'io>(
+    pending: &mut Option<media_admission::Pending<crate::canonical::NativeSubmission<'io>>>,
+    io: &'io crate::canonical::OwnedNativeIo,
+    stop: &CancellationToken,
+) -> Result<LocalMediaSubmission> {
+    match pending {
+        Some(original) => original.admit(stop, |bytes| io.submission(bytes)).await,
+        None => std::future::pending().await,
+    }
+}
+
 pub(super) async fn run(
     io: crate::canonical::OwnedNativeIo,
     inbox: Arc<media::Inbox>,
     mut requests: mpsc::Receiver<MediaCommand>,
     stop: CancellationToken,
 ) -> ErrorKind {
-    let mut pending: Option<media_admission::Pending> = None;
+    // At most one original waits for local queue capacity. It parks on the
+    // transport's capacity notice, route retirement, its caller's
+    // cancellation or deadline, or stop; there is no retry interval.
+    let mut pending: Option<media_admission::Pending<crate::canonical::NativeSubmission<'_>>> =
+        None;
     let work = catch_work(async { loop {
-        let wakeup = pending.as_ref().map(|p| p.wakeup());
         tokio::select! {
             _ = stop.cancelled() => break ErrorKind::Cancelled,
             result = inbox.service_route_changes() => {
@@ -41,13 +55,8 @@ pub(super) async fn run(
                 },
                 Err(error) => break Error::transport(error, None).kind,
             },
-            _ = tokio::time::sleep_until(wakeup.unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(60))), if wakeup.is_some() => {
-                let mut original = pending.take().expect("one original pending media owner");
-                match original.try_send(&io, &stop) {
-                    Ok(None) => pending = Some(original),
-                    Ok(Some(value)) => original.finish(Ok(value)),
-                    Err(error) => original.finish(Err(error)),
-                }
+            result = admit(&mut pending, &io, &stop), if pending.is_some() => {
+                pending.take().expect("one original pending media owner").finish(result);
             },
             command = requests.recv(), if pending.is_none() => {
                 let Some(command) = command else { break ErrorKind::Cancelled; };
@@ -58,14 +67,8 @@ pub(super) async fn run(
                     continue;
                 }
                 match &command.packet {
-                    MediaSend::Packet(_) => {
-                        let mut original = media_admission::Pending::new(command);
-                        match original.try_send(&io, &stop) {
-                            Ok(None) => pending = Some(original),
-                            Ok(Some(value)) => original.finish(Ok(value)),
-                            Err(error) => original.finish(Err(error)),
-                        }
-                    },
+                    // The next turn attempts it at once; capacity loss parks it.
+                    MediaSend::Packet(_) => pending = Some(media_admission::Pending::new(command)),
                     MediaSend::Keyframe{route,target} => {
                         // Exactly one feedback serial. No retry of an entered callback.
                         let result = route.deliver(||

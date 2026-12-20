@@ -34,6 +34,7 @@ impl Signal {
         if let Ok(mut epoch) = self.epoch.lock() {
             *epoch = epoch.wrapping_add(1);
         }
+        crate::release_wait::note_own(self);
         self.changed.notify_all();
         if let Some(waiters) = self.async_waiters.get() {
             waiters.notify(usize::MAX);
@@ -66,7 +67,6 @@ impl std::task::Wake for Signal {
 pub(crate) struct Released(pub(crate) Arc<Signal>);
 impl Drop for Released {
     fn drop(&mut self) {
-        crate::installation_ownership::own_release(&self.0);
         self.0.notify();
     }
 }

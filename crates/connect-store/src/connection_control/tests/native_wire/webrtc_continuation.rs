@@ -2,7 +2,9 @@
 use super::*;
 use std::sync::Arc;
 fn fixture() -> (Fixture, String, PeerAuthorityRequest) {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    // Protected WebRTC offers are held by the bound Session writer's vault.
+    f.install_signal_writer();
     let endpoint = extra_endpoint_for_transport(&f, EndpointTransport::Webrtc);
     verify_web_rtc(&f, &endpoint);
     let request = web_rtc_request(&f);
@@ -566,7 +568,10 @@ fn original_native_ready_publication_rejects_read_before_observing_a_core_result
 
 #[test]
 fn native_offer_activation_preserves_sibling_media_readers_and_commits_once() {
-    use crate::{AuthorityMode, AuthorityScope, NativeOfferObservation, NativeOfferRuntimeObservation, NativeReadyObservation};
+    use crate::{
+        AuthorityMode, AuthorityScope, NativeOfferObservation, NativeOfferRuntimeObservation,
+        NativeReadyObservation,
+    };
     use connect_protocol::native_streams::CodecBinding;
 
     struct RuntimeReady(NativeReadyObservation, CodecBinding);
@@ -581,7 +586,11 @@ fn native_offer_activation_preserves_sibling_media_readers_and_commits_once() {
         }
     }
 
-    for transport in [EndpointTransport::Quic, EndpointTransport::Webtransport, EndpointTransport::Webrtc] {
+    for transport in [
+        EndpointTransport::Quic,
+        EndpointTransport::Webtransport,
+        EndpointTransport::Webrtc,
+    ] {
         let (f, origin, attempt) = original_for_activation(transport);
         let wait = AuthorityWait::new(Duration::from_secs(1));
         // Exact identity metadata from separate control readers. Neither reader
@@ -589,17 +598,35 @@ fn native_offer_activation_preserves_sibling_media_readers_and_commits_once() {
         let owner = f.store.read_authority(&f.keys[0], None, &wait).unwrap();
         let sibling = f.store.read_authority(&f.keys[1], None, &wait).unwrap();
         let conversation = AuthorityScope::conversation(&f.cid, AuthorityMode::Read).unwrap();
-        let sibling_connection = AuthorityScope::connection("sibling-media", AuthorityMode::Read).unwrap();
-        let sibling_media = f.store.try_acquire_authority(&[conversation.clone(), sibling_connection.clone()]).unwrap();
-        let writer = f.store.resume_native_offer_activation_authority(
-            &f.keys[0], &origin, &attempt, &AuthorityWait::new(Duration::from_secs(1)),
-        ).expect("initial offer activation waited behind sibling media");
-        let connection = AuthorityScope::connection(origin.connection_id(), AuthorityMode::Write).unwrap();
+        let sibling_connection =
+            AuthorityScope::connection("sibling-media", AuthorityMode::Read).unwrap();
+        let sibling_media = f
+            .store
+            .try_acquire_authority(&[conversation.clone(), sibling_connection.clone()])
+            .unwrap();
+        let writer = f
+            .store
+            .resume_native_offer_activation_authority(
+                &f.keys[0],
+                &origin,
+                &attempt,
+                &AuthorityWait::new(Duration::from_secs(1)),
+            )
+            .expect("initial offer activation waited behind sibling media");
+        let connection =
+            AuthorityScope::connection(origin.connection_id(), AuthorityMode::Write).unwrap();
         let scopes = crate::Store::peer_scopes(&writer);
-        assert!(f.store.authority_covers(scopes, &[conversation.clone(), connection.clone()]));
-        assert!(!f.store.authority_covers(scopes, &[conversation.write_scope()]));
+        assert!(f
+            .store
+            .authority_covers(scopes, &[conversation.clone(), connection.clone()]));
+        assert!(!f
+            .store
+            .authority_covers(scopes, &[conversation.write_scope()]));
         assert!(f.store.try_acquire_authority(&[connection]).is_err());
-        assert!(f.store.try_acquire_authority(&[conversation, sibling_connection]).is_ok());
+        assert!(f
+            .store
+            .try_acquire_authority(&[conversation, sibling_connection])
+            .is_ok());
         for credential in &f.keys[..2] {
             let identity = f.store.revalidate(credential).unwrap().identity_id;
             let read = AuthorityScope::identity(&identity, AuthorityMode::Read).unwrap();
@@ -607,9 +634,15 @@ fn native_offer_activation_preserves_sibling_media_readers_and_commits_once() {
             assert!(f.store.authority_covers(scopes, &[read]));
             assert!(!f.store.authority_covers(scopes, &[write]));
         }
-        let read = f.store.native_media_read_with_peer(&origin, None, &writer).unwrap();
+        let read = f
+            .store
+            .native_media_read_with_peer(&origin, None, &writer)
+            .unwrap();
         let target = read.target();
-        let stream = target.offer["streams_offered"][0]["id"].as_str().unwrap().to_owned();
+        let stream = target.offer["streams_offered"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let ready = RuntimeReady(
             NativeReadyObservation {
                 private_consultation: target.private_consultation.clone(),
@@ -636,9 +669,10 @@ fn native_offer_activation_preserves_sibling_media_readers_and_commits_once() {
                 connection_generation: attempt.generation(),
             },
         );
-        let completed = f.store.complete_native_offer_with_peer(
-            &f.keys[0], &attempt, &writer, &ready,
-        ).unwrap();
+        let completed = f
+            .store
+            .complete_native_offer_with_peer(&f.keys[0], &attempt, &writer, &ready)
+            .unwrap();
         assert_eq!(completed.state, OperationState::Completed);
         assert_eq!(completed.record_id, attempt.record_id());
         drop(read);

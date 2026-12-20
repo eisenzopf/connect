@@ -346,9 +346,20 @@ async fn bounded_read<T>(
     if Instant::now() >= deadline {
         return Err(Error::new("timeout", "WebRTC metadata deadline"));
     }
-    match crate::store_wait::until_released_inline(stop, deadline, read).await {
+    // Cross-process SQLite or authority contention has no in-process release
+    // signal; keep the original 5 ms metadata recheck within the deadline.
+    const RECHECK: crate::store_wait::Recheck = crate::store_wait::Recheck::fixed(
+        &["authority-busy", "storage-unavailable"],
+        Duration::from_millis(5),
+    );
+    match crate::store_wait::until_released_inline(stop, deadline, Some(RECHECK), read).await {
         Err(_) if stop.is_cancelled() => Err(Error::new("closed", "WebRTC peer retired")),
-        Err(error) if error.code == "authority-busy" && Instant::now() >= deadline => {
+        Err(error)
+            if matches!(
+                error.code.as_str(),
+                "authority-busy" | "storage-unavailable"
+            ) && Instant::now() >= deadline =>
+        {
             Err(Error::new("timeout", "WebRTC metadata deadline"))
         }
         result => result,

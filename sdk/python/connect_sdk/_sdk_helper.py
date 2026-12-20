@@ -24,7 +24,8 @@ T = TypeVar("T")
 # The profile 4 reader action tags are fixed. Each wait yields a single
 # observation, failure or deadline. Controls remain strictly FIFO.
 _WAITS = frozenset(("events_poll", "incoming_poll"))
-_READERS = _WAITS | {"events_close", "incoming_close"}
+# A cancel ends one parked wait by its reader ID without closing the reader.
+_READERS = _WAITS | {"events_close", "incoming_close", "events_cancel", "incoming_cancel"}
 # Local expiry abandons the result. Allow the helper to return its own
 # deadline frame before declaring the entire child unresponsive.
 _REPLY_GRACE = 5.0

@@ -193,6 +193,9 @@ impl Host {
                 ));
         loop {
             let outcome = receiver.borrow().clone();
+            // No outcome yet: only the job's publication can change that.
+            let mut released = None;
+            let mut recheck = false;
             if let Some(outcome) = outcome {
                 let leg = outcome.map_err(|code| {
                     Error::new(&code, "Original private SIP candidate is unavailable")
@@ -200,12 +203,22 @@ impl Host {
                 if leg.signal.origin().source().parent.record_id() != origin.record_id() {
                     return Err(Error::forbidden());
                 }
+                let notice = runtime.media.store.release_notice();
                 match current_private_candidate(&leg) {
                     Ok(()) => return Ok(Some(leg.signal.origin().connection_id().into())),
-                    Err(error) if retryable_metadata(&error) => {}
+                    // An in-process holder notifies on release.
+                    Err(error) if error.code == "authority-busy" => released = Some(notice.busy()),
+                    // Cross-process SQLite contention has no notification.
+                    Err(error) if retryable_metadata(&error) => recheck = true,
                     Err(error) => return Err(error),
                 }
             }
+            let released = async move {
+                match released {
+                    Some(released) => released.await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {biased;
                 _=self.stop.cancelled()=>return Err(Error::forbidden()),
                 _=tokio::time::sleep_until(deadline)=>{
@@ -213,7 +226,8 @@ impl Host {
                     return Err(Error::new("deadline-exceeded","Original private SIP admission expired"));
                 },
                 changed=receiver.changed()=>if changed.is_err(){return Err(Error::new("reconciliation-required","Original private SIP job ended without capture"));},
-                _=tokio::time::sleep(Duration::from_millis(10))=>{},
+                _=released=>{},
+                _=tokio::time::sleep(Duration::from_millis(10)), if recheck=>{},
             }
         }
     }

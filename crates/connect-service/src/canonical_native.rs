@@ -346,16 +346,20 @@ impl Runtime {
             {
                 return Err(Error::forbidden());
             }
-            match read() {
-                Err(error) if error.code == "authority-busy" => {
-                    tokio::select! {
-                        biased;
-                        _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                        _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
-                        _ = tokio::time::sleep(Duration::from_millis(5)) => {},
-                    }
-                }
+            // Capture before the attempt; on contention wait for another
+            // holder's in-process release, never on a timer.
+            let notice = self.media.store.release_notice();
+            let released = match read() {
+                Err(error) if error.code == "authority-busy" => notice.busy(),
                 result => return result,
+            };
+            let invocation = authorized.invocation_cancellation();
+            tokio::select! {
+                biased;
+                _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                _ = invocation.cancelled() => return Err(Error::forbidden()),
+                _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
+                _ = released => {},
             }
         }
     }

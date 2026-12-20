@@ -258,9 +258,19 @@ async fn a_private_end_attempt_is_never_treated_as_an_unissued_child() {
     else {
         panic!("missing staged end")
     };
-    end_attempt::issue(&w.journal, &fact, &stamp, w.clock, || true)
-        .await
-        .unwrap();
+    end_attempt::issue(
+        &w.journal,
+        &fact,
+        &stamp,
+        w.clock,
+        end_attempt::Release::Legs(vec![end_attempt::Leg {
+            owner: "sip".into(),
+            id: "leg-1".into(),
+        }]),
+        || true,
+    )
+    .await
+    .unwrap();
     drop(w);
     for _ in 0..2 {
         let (cold, index) = reopen(&path).await;

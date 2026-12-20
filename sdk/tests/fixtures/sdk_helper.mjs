@@ -101,7 +101,9 @@ createInterface({input:process.stdin}).on('line',line=>{
    if(config.mode==='events-duplicate')fact.eventId='event-1';
    result={Ok:{reader_id:config.mode==='events-reader'?'foreign':a.reader_id,conversation_id:a.conversation_id,ready:true,cursor:a.after??'baseline-original',event:a.ready||config.mode==='events-empty'?null:fact,done:false}};
   }
- } else if(a.type==='events_close') {eventReaders.delete(a.reader_id);result={Ok:{reader_id:a.reader_id,conversation_id:a.conversation_id,closed:true}};}
+ } else if(a.type==='events_cancel') {result={Ok:{reader_id:a.reader_id,conversation_id:a.conversation_id,cancelled:readerWaits.has(a.reader_id)}};}
+ else if(a.type==='incoming_cancel') {result={Ok:{reader_id:a.reader_id,cancelled:readerWaits.has(a.reader_id)}};}
+ else if(a.type==='events_close') {eventReaders.delete(a.reader_id);result={Ok:{reader_id:a.reader_id,conversation_id:a.conversation_id,closed:true}};}
  else if(a.type==='incoming_poll') {
   incomingPolls++;
   if(config.mode==='incoming-revoked-after-first'&&incomingPolls>1)result={Err:{kind:'authentication',certainty:'read-only',operation:null,problem:null,observation:null}};
@@ -334,7 +336,7 @@ createInterface({input:process.stdin}).on('line',line=>{
   process.stdout.write(raw+'\n'+coalesced+'\n');return;
  }
  const delay=a.type==='events_poll'?(eventPolls===1?(config.eventsDelayMs??config.delayMs):(config.eventsLaterDelayMs??config.eventsDelayMs??config.delayMs)):a.type==='incoming_poll'?(incomingPolls===1?(config.incomingDelayMs??config.delayMs):(config.incomingLaterDelayMs??config.incomingDelayMs??config.delayMs)):config.delayMs;
- if(a.type==='events_close'||a.type==='incoming_close')readerWaits.get(a.reader_id)?.('cancelled');
+ if(['events_close','incoming_close','events_cancel','incoming_cancel'].includes(a.type))readerWaits.get(a.reader_id)?.('cancelled');
  if(a.type==='events_poll'||a.type==='incoming_poll'){
   const quiet=result.Ok&&(a.type==='events_poll'?!a.ready&&result.Ok.event===null:result.Ok.invitation===null);
   if(quiet||delay){
