@@ -857,6 +857,8 @@ impl Tx<'_> {
         if std::mem::replace(&mut self.session_appended, true) {
             return self.poison(Error::Conflict("one Session journal batch per job"));
         }
+        #[cfg(feature = "fault-injection")]
+        self.arm_commit_fault(facts)?;
         match task_session_charge(self, facts)
             .and_then(|count| self.charge_task_events(count))
             .and_then(|()| self.append_session_batch(facts))
@@ -874,6 +876,8 @@ impl Tx<'_> {
         if std::mem::replace(&mut self.session_appended, true) {
             return self.poison(Error::Conflict("one Session journal batch per job"));
         }
+        #[cfg(feature = "fault-injection")]
+        self.arm_commit_fault(facts)?;
         if facts.iter().any(|f| {
             matches!(
                 f.subject_kind,

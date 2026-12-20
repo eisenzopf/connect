@@ -16,6 +16,8 @@ struct Ready {
     cost: Cost,
     finished: Vec<OperationRecord>,
     appended: Vec<i64>,
+    #[cfg(feature = "fault-injection")]
+    fault_hit: bool,
 }
 
 impl State {
@@ -177,6 +179,10 @@ impl State {
                     appended: Vec::new(),
                     bytes: 0,
                     poisoned: None,
+                    #[cfg(feature = "fault-injection")]
+                    commit_fault: &self.published.commit_fault,
+                    #[cfg(feature = "fault-injection")]
+                    fault_hit: false,
                 };
                 let Some(ran) = run(Some(&mut tx)) else {
                     continue;
@@ -201,6 +207,8 @@ impl State {
                     appended,
                     bytes: job_bytes,
                     poisoned,
+                    #[cfg(feature = "fault-injection")]
+                    fault_hit,
                     ..
                 } = tx;
                 let error = poisoned.or(ran.error).or_else(|| {
@@ -238,6 +246,8 @@ impl State {
                             cost: meter::since(started),
                             finished,
                             appended,
+                            #[cfg(feature = "fault-injection")]
+                            fault_hit,
                         });
                     }
                     Some(error) => {
@@ -290,6 +300,12 @@ impl State {
             // All shard waits and later jobs are behind us. A sibling may
             // depend on any provisional row, so a denied guard invalidates
             // the group. Never convert an uncertain rollback into a refusal.
+            // Test fault: a proven rollback of the whole group, reported to
+            // guarded jobs exactly as a group lost before COMMIT.
+            #[cfg(feature = "fault-injection")]
+            if ready.iter().any(|job| job.fault_hit) {
+                aborted = true;
+            }
             let mut _installation = None;
             let denied = if aborted {
                 None

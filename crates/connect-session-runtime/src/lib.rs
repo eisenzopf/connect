@@ -33,6 +33,8 @@ mod slab;
 
 /// The lifecycle input to a move comes from the Session owner.
 pub use connect_orchestration::typed::connection_selection::SessionEngagement;
+#[cfg(any(test, feature = "test-support"))]
+pub use directory::ResolveFault;
 pub use directory::{
     ResidentCursor, Runtime, RuntimeError, RuntimeStats, SessionKey, SlotRef, WithdrawalStamp,
 };
