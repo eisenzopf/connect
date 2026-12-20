@@ -29,8 +29,10 @@ impl Ready {
                     &[&invocation.cancel],
                     invocation.deadline,
                     Error::forbidden(),
-                    // SQLite refused BEGIN without a local release source.
-                    |error| error.code == "storage-unavailable",
+                    // Contention records its release. Unavailable storage has
+                    // none: it ends this attempt, and the caller may repeat
+                    // the original request ID.
+                    |_| false,
                     || {
                         let attempt = || {
                             invocation.check(&self.runtime.media).map_err(denied)?;
