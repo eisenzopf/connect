@@ -8,6 +8,88 @@ impl Scene {
     }
 }
 
+/// Counts exactly what the call's watcher waits for: committed Store writes.
+pub(super) struct Commits(std::sync::atomic::AtomicUsize);
+impl crate::StoreChangeSignal for Commits {
+    fn changed(&self, _: &crate::StoreChange) {}
+    fn committed(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl Commits {
+    pub(super) fn watch(store: &Store) -> std::sync::Arc<Self> {
+        let commits = std::sync::Arc::new(Self(Default::default()));
+        let signal: std::sync::Arc<dyn crate::StoreChangeSignal> = commits.clone();
+        store.register_store_changes(&signal).unwrap();
+        commits
+    }
+    pub(super) fn take(&self) -> usize {
+        self.0.swap(0, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The watcher reads a phase only after a commit or at the expiry the probe
+/// returned, so each write that moves the phase must signal a commit.
+/// `Closed` is covered beside its own fixture in `returning`.
+#[test]
+fn every_private_sip_phase_write_signals_a_commit_and_names_its_expiry() {
+    let s = Scene::with_controller(Some("phase-commits"));
+    let commits = Commits::watch(&s.f.store);
+    let until = || {
+        let (phase, until) =
+            s.f.store
+                .private_initial_telephone_phase_until(&s.phone)
+                .unwrap();
+        assert!(until.expect("an open phase names its expiry") > crate::now());
+        phase
+    };
+    assert_eq!(until(), Quarantined);
+    // Reading a phase is not a change of one.
+    assert_eq!(commits.take(), 0);
+    let receipt = s.applied();
+    assert_eq!(until(), Prepared);
+    assert!(commits.take() > 0, "prepared without a commit");
+    s.f.store
+        .record_native_consultation_applied(&receipt)
+        .unwrap();
+    assert_eq!(until(), Applied);
+    assert!(commits.take() > 0, "applied without a commit");
+    s.f.store
+        .record_native_consultation_decoded(&receipt)
+        .unwrap();
+    commits.take();
+    s.f.store
+        .complete_native_consultation(&receipt)
+        .unwrap()
+        .unwrap();
+    assert_eq!(until(), Established);
+    assert!(commits.take() > 0, "established without a commit");
+}
+
+/// A prepared attempt that nobody applies ends with its lease, and nothing
+/// commits then. The probe must name a moment no later than that lease.
+#[test]
+fn a_prepared_private_sip_phase_names_its_operation_lease() {
+    let s = Scene::with_controller(Some("phase-lease"));
+    let _receipt = s.applied();
+    let lease: i64 =
+        s.f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT lease_expires_at FROM private_execution_operations WHERE record_id=?1",
+                [s.root.record_id()],
+                |r| r.get(0),
+            )
+            .unwrap();
+    let (phase, until) =
+        s.f.store
+            .private_initial_telephone_phase_until(&s.phone)
+            .unwrap();
+    assert_eq!(phase, Prepared);
+    assert!(until.unwrap() <= lease);
+}
+
 #[test]
 fn private_sip_phase_tracks_original_claim_application_and_sealed_lifetime_without_idle_readers() {
     let s = Scene::with_controller(Some("phase-controller"));

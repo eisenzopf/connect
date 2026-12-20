@@ -178,6 +178,20 @@ impl Leg {
             .is_some_and(|context| context.admitted_route_is_live())
     }
 
+    /// Resolve once that dialog is over, also when it already was.
+    pub(crate) fn admitted_dialog_ended(
+        &self,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let context = self.context.get().and_then(Weak::upgrade);
+        async move {
+            if let Some(context) = context {
+                let ended = context.admitted_route_ended();
+                drop(context);
+                ended.await;
+            }
+        }
+    }
+
     pub fn connection(&self) -> ConnectionId {
         ConnectionId::from_string(self.signal.runtime_connection_id().to_owned())
     }

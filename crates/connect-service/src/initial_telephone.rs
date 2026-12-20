@@ -1,4 +1,5 @@
 //! Own configured telephone agent, using the original canonical Session invite.
+mod changes;
 pub(crate) mod policy;
 mod private_candidate;
 mod write;
@@ -673,10 +674,15 @@ impl Runner {
             .await?;
         // Answered but not yet admitted. Unavailable storage ends this attempt
         // and its cleanup owns the call; contention waits for its release.
-        contended(&runtime.media.store, [&runtime.stop, &cancel], deadline, || {
-            leg.enroll_snapshot_route(&runtime.media.store, None)
-                .map_err(enrollment_error)
-        })
+        contended(
+            &runtime.media.store,
+            [&runtime.stop, &cancel],
+            deadline,
+            || {
+                leg.enroll_snapshot_route(&runtime.media.store, None)
+                    .map_err(enrollment_error)
+            },
+        )
         .await?;
         let admission_read = Arc::new(
             contended(
@@ -859,158 +865,227 @@ impl Runner {
         let mut projected = std::collections::BTreeSet::new();
         // Core has already installed this selection. Only its durable observation may be retried.
         let mut pending_projection: Option<(String, u64)> = None;
+        let mut changes = changes::CallChanges::new(runtime, &sid, leg.admitted_dialog_ended());
         loop {
+            changes.arm()?;
             if leg.cancel.is_cancelled() || runtime.stop.is_cancelled() {
                 return Ok(());
             }
             if !leg.admitted_dialog_is_live() {
                 return Ok(());
             }
-            match leg.ordinary_lifetime_is_current(&origin, || {
-                runtime
-                    .media
-                    .store
-                    .try_initial_telephone_media_read(origin.clone())
-                    .map(|read| read.current())
-            }) {
-                Ok(true) => {
-                    #[cfg(feature = "test-support")]
-                    leg.watcher_turns
-                        .fetch_add(1, std::sync::atomic::Ordering::Release);
+            let turn = changes.turn(self.established_turn(
+                runtime,
+                &leg,
+                &origin,
+                &mut projected,
+                &mut pending_projection,
+                &mut received,
+            ));
+            let Some(open) = turn.await? else {
+                return Ok(());
+            };
+            let input = async {
+                match received.as_mut() {
+                    Some(subscription) => subscription.recv().await,
+                    None => std::future::pending().await,
                 }
-                Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
-                    // Named signal authority is independent of media/codec
-                    // permission. Keeping this existing physical call alive
-                    // grants no RTP; every packet still uses its media guard.
-                    let mut alive = false;
-                    let mut busy = false;
-                    for direction in [
-                        connect_store::InitialTelephoneSignalDirection::FromTelephone,
-                        connect_store::InitialTelephoneSignalDirection::ToTelephone,
-                    ] {
-                        match runtime
-                            .media
-                            .store
-                            .try_initial_telephone_signal_read(origin.clone(), direction)
-                        {
-                            Ok(read) => alive |= read.current(),
-                            Err(e) => {
-                                busy |= !matches!(e.code.as_str(), "forbidden" | "unauthorized")
-                            }
-                        }
-                    }
-                    if !alive && !busy {
-                        tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Current initial telephone media and signal authority withdrawn");
-                        return Ok(());
-                    }
-                }
-                // The packet owner enforces its own grant during a control refresh.
-                Err(_) => {}
-                Ok(false) => return Ok(()),
-            }
-            if leg.installed_routes().needs_refresh() {
-                leg.enrollment.invalidate();
-            }
-            runtime.enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment);
-            if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
-                for source in &leg.signal.origin().source().audience {
-                    if source.participant_id == leg.signal.origin().source().target.participant_id
-                        || projected.contains(&source.participant_id)
-                    {
-                        continue;
-                    }
-                    let participant = &source.participant_id;
-                    let before = if let Some((pending, before)) = &pending_projection {
-                        if pending != participant {
-                            continue;
-                        }
-                        *before
-                    } else {
-                        if runtime
-                            .media
-                            .enroll_initial_receive_participant(&leg, participant)
-                            .is_err()
-                        {
-                            continue;
-                        }
-                        let before = controller.revision();
-                        let selection = rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(
-                            ParticipantId::from_string(participant.clone()),
-                        );
-                        let result = runtime.core.change_staged_audio_subscriptions(
-                            &sid, &leg.connection(), before,
-                            rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![selection]),
-                            tokio::time::Instant::now() + Duration::from_secs(2), leg.cancel.clone(), None,
-                        ).await;
-                        match result {
-                            Ok(after) if after == before + 1 => before,
-                            Err(_) if controller.revision() == before => continue,
-                            _ => {
-                                return Err(Error::new(
-                                    "reconciliation-required",
-                                    "Initial receive projection is uncertain",
-                                ))
-                            }
-                        }
-                    };
-                    let store = runtime.media.store.clone();
-                    let saved = origin.clone();
-                    let selected = participant.clone();
-                    let ready = policy::Ready { leg: leg.clone() };
-                    let recorded = crate::canonical_consultation::store_call(move || {
-                        store.record_initial_telephone_receive_projection(
-                            saved, &selected, before, &ready,
-                        )
-                    })
-                    .await;
-                    match recorded {
-                        Ok(()) => {
-                            pending_projection = None;
-                            projected.insert(participant.clone());
-                        }
-                        Err(error)
-                            if matches!(
-                                error.code.as_str(),
-                                "authority-busy" | "storage-unavailable" | "capacity-exceeded"
-                            ) =>
-                        {
-                            tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,before,"Initial telephone receive projection awaits durable recording");
-                            pending_projection = Some((participant.clone(), before));
-                            break;
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-            }
-            if received.is_none() {
-                if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
-                    match self.adapter.subscribe_managed_dtmf_source(
-                        &runtime.core,
-                        leg.connection(),
-                        &controller,
-                        leg.target.principal.clone(),
-                    ) {
-                        Ok(subscription) => received = Some(subscription),
-                        Err(_) => (), // Metadata-only retry; this never redials or grants media.
-                    }
-                }
-            }
-            if let Some(subscription) = received.as_mut() {
-                tokio::select! {biased;
-                    _ = runtime.stop.cancelled() => return Ok(()),
-                    _ = leg.cancel.cancelled() => return Ok(()),
-                    input = subscription.recv() => match input {
-                        Some(observed) => if let Err(error) = runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed) {
-                            tracing::debug!(code=%error.code, "Received SIP signal refused before journal admission");
-                        },
-                        None => received = None,
+            };
+            tokio::select! { biased;
+                _ = runtime.stop.cancelled() => return Ok(()),
+                _ = leg.cancel.cancelled() => return Ok(()),
+                input = input => match input {
+                    Some(observed) => if let Err(error) = runtime.enqueue_received_dtmf(crate::canonical_sip_signal::SipLeg::Initial(leg.clone()), observed) {
+                        tracing::debug!(code=%error.code, "Received SIP signal refused before journal admission");
                     },
-                    _ = tokio::time::sleep(Duration::from_millis(25)) => {},
-                }
-            } else {
-                tokio::select! {biased;_ = runtime.stop.cancelled()=>return Ok(()),_ = leg.cancel.cancelled()=>return Ok(()),_ = tokio::time::sleep(Duration::from_millis(25))=>{}}
+                    None => received = None,
+                },
+                _ = changes.changed(open) => {}
             }
         }
+    }
+
+    /// One pass over an established public call. `None` means its authority is
+    /// withdrawn and the call must end; anything unfinished is in `Open`.
+    #[allow(clippy::too_many_arguments)]
+    async fn established_turn(
+        &self,
+        runtime: &Arc<Runtime>,
+        leg: &Arc<policy::Leg>,
+        origin: &Arc<connect_store::InitialTelephoneMediaOrigin>,
+        projected: &mut std::collections::BTreeSet<String>,
+        pending_projection: &mut Option<(String, u64)>,
+        received: &mut Option<rvoip_core::orchestrator::dtmf_routing::DtmfSourceSubscription>,
+    ) -> Result<Option<changes::Open>> {
+        let mut open = changes::Open::default();
+        let sid = SessionId::from_string(leg.signal.origin().source().session_id.clone());
+        let mut read_expires = None;
+        match leg.ordinary_lifetime_is_current(origin, || {
+            runtime
+                .media
+                .store
+                .try_initial_telephone_media_read(origin.clone())
+                .map(|read| {
+                    read_expires = Some(read.expires_at());
+                    read.current()
+                })
+        }) {
+            Ok(true) => {
+                #[cfg(feature = "test-support")]
+                leg.watcher_turns
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
+            Err(error) if matches!(error.code.as_str(), "forbidden" | "unauthorized") => {
+                // Named signal authority is independent of media/codec
+                // permission. Keeping this existing physical call alive
+                // grants no RTP; every packet still uses its media guard.
+                let mut alive = false;
+                for direction in [
+                    connect_store::InitialTelephoneSignalDirection::FromTelephone,
+                    connect_store::InitialTelephoneSignalDirection::ToTelephone,
+                ] {
+                    match runtime
+                        .media
+                        .store
+                        .try_initial_telephone_signal_read(origin.clone(), direction)
+                    {
+                        Ok(read) => {
+                            alive |= read.current();
+                            open.until(read.expires_at());
+                        }
+                        Err(e) => {
+                            open.busy |= !matches!(e.code.as_str(), "forbidden" | "unauthorized")
+                        }
+                    }
+                }
+                if !alive && !open.busy {
+                    tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,"Current initial telephone media and signal authority withdrawn");
+                    return Ok(None);
+                }
+            }
+            // The packet owner enforces its own grant during a control refresh.
+            Err(_) => open.busy = true,
+            Ok(false) => return Ok(None),
+        }
+        if let Some(expires) = read_expires {
+            open.until(expires);
+        }
+        if leg.installed_routes().needs_refresh() {
+            leg.enrollment.invalidate();
+        }
+        open.busy |= runtime
+            .try_enroll_selected_media_routes(&sid, &leg.connection(), &leg.enrollment)
+            .is_err();
+        if let Some(expires) = leg.installed_routes().next_expiry() {
+            open.until(expires);
+        }
+        if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
+            for source in &leg.signal.origin().source().audience {
+                if source.participant_id == leg.signal.origin().source().target.participant_id
+                    || projected.contains(&source.participant_id)
+                {
+                    continue;
+                }
+                let participant = &source.participant_id;
+                let before = if let Some((pending, before)) = &*pending_projection {
+                    if pending != participant {
+                        continue;
+                    }
+                    *before
+                } else {
+                    if runtime
+                        .media
+                        .enroll_initial_receive_participant(leg, participant)
+                        .is_err()
+                    {
+                        open.busy = true;
+                        continue;
+                    }
+                    // Listen before the attempt that needs the publication.
+                    open.publication = leg.snapshot_changes();
+                    let before = controller.revision();
+                    let selection =
+                        rvoip_core::staged_streams::audio_subscriptions::AudioSubscription::Participant(
+                            ParticipantId::from_string(participant.clone()),
+                        );
+                    let result = runtime.core.change_staged_audio_subscriptions(
+                        &sid, &leg.connection(), before,
+                        rvoip_core::staged_streams::audio_subscriptions::AudioSubscriptionChange::Subscribe(vec![selection]),
+                        tokio::time::Instant::now() + Duration::from_secs(2), leg.cancel.clone(), None,
+                    ).await;
+                    match result {
+                        Ok(after) if after == before + 1 => before,
+                        Err(_) if controller.revision() == before => {
+                            open.busy = true;
+                            continue;
+                        }
+                        _ => {
+                            return Err(Error::new(
+                                "reconciliation-required",
+                                "Initial receive projection is uncertain",
+                            ))
+                        }
+                    }
+                };
+                let store = runtime.media.store.clone();
+                let saved = origin.clone();
+                let selected = participant.clone();
+                let ready = policy::Ready { leg: leg.clone() };
+                // One capture serves one attempt.
+                let held = runtime.media.store.release_scope();
+                let attempt = held.clone();
+                let (recorded, turn) = crate::canonical_consultation::store_call(move || {
+                    Ok(crate::canonical_consultation::in_scope(
+                        Some(attempt),
+                        || {
+                            connect_store::Store::contended_attempt(|| {
+                                store.record_initial_telephone_receive_projection(
+                                    saved, &selected, before, &ready,
+                                )
+                            })
+                        },
+                    ))
+                })
+                .await?;
+                match recorded {
+                    Ok(()) => {
+                        *pending_projection = None;
+                        projected.insert(participant.clone());
+                    }
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "authority-busy" | "storage-unavailable" | "capacity-exceeded"
+                        ) =>
+                    {
+                        tracing::debug!(target:"connect_service::initial_telephone",code=%error.code,before,"Initial telephone receive projection awaits durable recording");
+                        *pending_projection = Some((participant.clone(), before));
+                        open.recording = Some(held);
+                        open.journal_turn = Some(turn);
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        if received.is_none() {
+            if let Some(controller) = leg.controller.get().and_then(Weak::upgrade) {
+                if open.publication.is_none() {
+                    open.publication = leg.snapshot_changes();
+                }
+                match self.adapter.subscribe_managed_dtmf_source(
+                    &runtime.core,
+                    leg.connection(),
+                    &controller,
+                    leg.target.principal.clone(),
+                ) {
+                    Ok(subscription) => *received = Some(subscription),
+                    // Metadata only; this never redials or grants media.
+                    Err(_) => open.busy = true,
+                }
+            }
+        }
+        Ok(Some(open))
     }
 }
 struct Absence {
