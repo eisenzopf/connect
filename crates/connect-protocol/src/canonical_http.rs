@@ -35,6 +35,9 @@ impl Problem {
             "authority-busy" | "authority-unavailable" => {
                 (503, "authorization", "authority_unavailable")
             }
+            // A fenced, reloading or stopping Session owner. Nothing was
+            // recorded; retry with the same logical operation ID.
+            "unavailable" => (503, "state", "session_unavailable"),
             "capacity-exceeded" => (429, "capacity", "capacity_exceeded"),
             "conflict" | "request-conflict" | "revision-conflict" => {
                 (409, "conflict", "operation_conflict")

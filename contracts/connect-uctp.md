@@ -178,7 +178,9 @@ invalid input or cursor, 501 `unsupported/unsupported_feature` for missing featu
 409 `conflict/operation_conflict` for intent or revision conflicts and
 410 `state/operation_gone` after replacement result retirement for authorized exact replay,
 status or a new cancellation. Saved decisions keep their own IDs. Storage failure returns
-503 `storage/storage_unavailable`, capacity refusal 429 `capacity/capacity_exceeded`
+503 `storage/storage_unavailable`, a fenced, reloading or stopping Session owner
+503 `state/session_unavailable` (nothing recorded; retry with the same logical
+operation ID), capacity refusal 429 `capacity/capacity_exceeded`
 and other refusals 400 `state/operation_rejected`. Replies preserve correlation
 and scope. They never echo Store errors, credentials or private payloads.
 
