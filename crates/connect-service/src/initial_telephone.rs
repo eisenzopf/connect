@@ -181,10 +181,12 @@ impl Initializer {
             let Action::Invite { .. } = &invocation.request.action else {
                 return Ok(());
             };
-            let members = runtime
-                .media
-                .store
-                .initial_telephone_invitees(&invocation.credential_id, &invocation.request)?;
+            let store = runtime.media.store.clone();
+            let source = invocation.clone();
+            let members = crate::canonical_consultation::store_call(move || {
+                store.initial_telephone_invitees(&source.credential_id, &source.request)
+            })
+            .await?;
             for profile in &host.profiles {
                 let Some(member) = members.iter().find(|m| m.identity_id == profile.identity)
                 else {
@@ -374,10 +376,12 @@ impl Runner {
                 return Ok(None);
             };
             let attempt = Arc::new(attempt);
-            let read = runtime
-                .media
-                .store
-                .initial_telephone_allocation_read(&attempt)?;
+            let store = runtime.media.store.clone();
+            let original = attempt.clone();
+            let read = crate::canonical_consultation::store_call(move || {
+                store.initial_telephone_allocation_read(&original)
+            })
+            .await?;
             let target = policy::target(runtime, &read)?;
             Ok(Some((attempt, target)))
         }

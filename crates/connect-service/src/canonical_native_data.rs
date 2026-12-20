@@ -110,9 +110,9 @@ impl Runtime {
                     "Native publication workers are at capacity",
                 ));
             }
-            work.spawn(async move {
+            work.spawn(self.drive_admitted(async move {
                 runtime.data_worker(a, physical, credential, tx).await;
-            });
+            }));
         }
         rx.await.map_err(|_| Error::storage())?
     }

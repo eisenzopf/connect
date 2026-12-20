@@ -51,6 +51,8 @@ connect-session-runtime = { path = "../connect-session-runtime", features = ["st
 rvoip-core-traits = { path = "../../.deps/rvoip/crates/foundation/rvoip-core-traits" }
 tracing-subscriber = { workspace = true, features = ["json"] }
 tempfile.workspace = true
+# Tests damage a closed journal file, which no product code may do.
+rusqlite.workspace = true
 base64.workspace = true
 
 [lints]

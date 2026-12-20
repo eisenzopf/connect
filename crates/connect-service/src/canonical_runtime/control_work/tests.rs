@@ -45,16 +45,16 @@ async fn owned_control_result_releases_pending_poll_and_preserves_original_resul
         owner
             .owned_control_call(async move {
                 let _ = resolving.send(());
-                let first = store.credential_metadata(&credential.id)?;
+                let first = store.revalidate(&credential.id)?;
                 calls.fetch_add(1, Ordering::AcqRel);
-                if first.actor.identity_id != *original {
+                if first.identity_id != *original {
                     return Err(Error::forbidden());
                 }
                 let _ = waiting.send(());
                 answered.await.map_err(|_| Error::storage())?;
-                let second = store.credential_metadata(&credential.id)?;
+                let second = store.revalidate(&credential.id)?;
                 calls.fetch_add(1, Ordering::AcqRel);
-                if second.actor.identity_id != *original {
+                if second.identity_id != *original {
                     return Err(Error::forbidden());
                 }
                 Ok(original)
@@ -155,9 +155,11 @@ async fn native_control_sql_wait_preserves_executor_progress_and_original_join()
         .spawn_native_control(async move {
             entered.store(true, Ordering::Release);
             let _ = started_tx.send(());
+            // Credential metadata is answered from memory. This read always
+            // takes the primary SQL connection.
             let result = store
-                .credential_metadata(&credential.id)
-                .map(|metadata| metadata.actor.identity_id == identity.id);
+                .revalidate(&credential.id)
+                .map(|actor| actor.identity_id == identity.id);
             marked.store(true, Ordering::Release);
             let _ = result_tx.send(result);
         })
@@ -350,9 +352,9 @@ async fn cancelled_native_control_retains_running_sql_poll_through_drain() {
             entered.store(true, Ordering::Release);
             let _ = sent.send(());
             let observed = store
-                .credential_metadata(&credential.id)
+                .revalidate(&credential.id)
                 .expect("original credential read");
-            assert_eq!(observed.actor.identity_id, identity.id);
+            assert_eq!(observed.identity_id, identity.id);
             finished.store(true, Ordering::Release);
         })
         .expect("original control");

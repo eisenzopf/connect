@@ -784,6 +784,19 @@ fn a_missing_recipient_mapping_refuses_recovery_before_admission() {
     // check must refuse the installation before any recovery job runs.
     world.release_view();
     Arc::try_unwrap(durable).ok().unwrap().close();
+    let removed = rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "DELETE FROM durable_journal_facts
+             WHERE subject_kind=?1 AND revision=3 AND tenant_k=?2 AND subject_k=?3",
+            [
+                durable::session_journal::SUBJECT_PROVISIONING,
+                owner.tenant().get(),
+                owner.get(),
+            ],
+        )
+        .unwrap();
+    assert_eq!(removed, 1, "the owner has exactly one journaled binding");
     assert!(matches!(
         durable::Durable::open(&path, crate::session_runtime::durable_open::test_config(3)),
         Err(durable::Error::Conflict("ambiguous Store operation owner"))

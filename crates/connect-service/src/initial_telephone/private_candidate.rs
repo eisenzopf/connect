@@ -248,7 +248,13 @@ pub(super) async fn wait_private(
         }
         // No reader is retained while idle. Phases only keep the exact owned
         // call; every packet/signal still obtains its own purpose-bound grant.
-        let phase = match runtime.media.store.private_initial_telephone_phase(&origin) {
+        let store = runtime.media.store.clone();
+        let original = origin.clone();
+        let phase = crate::canonical_consultation::store_call(move || {
+            store.private_initial_telephone_phase(&original)
+        })
+        .await;
+        let phase = match phase {
             Ok(PrivateInitialTelephonePhase::Closed) => return Ok(()),
             Ok(phase) => {
                 let ready = policy::Ready { leg: leg.clone() };

@@ -129,7 +129,7 @@ impl Runtime {
         let Ok(mut work) = self.work.lock() else {
             return;
         };
-        work.spawn(async move {
+        work.spawn(self.drive_admitted(async move {
             let result = runtime
                 .apply_consultation(credential.clone(), command.clone(), record, &mut job)
                 .await;
@@ -144,7 +144,7 @@ impl Runtime {
                 }
                 tracing::debug!(target:"connect_service::canonical_consultation",code=%error.code,detail=%error.message,"Native consultation did not apply");
             }
-        });
+        }));
     }
     fn plan_consultation(
         &self,
