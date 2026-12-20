@@ -85,6 +85,10 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     let offline = std::sync::Weak::new();
     crate::runtime_membership::journal_audience::register(&c, &offline).unwrap();
     crate::membership::journal::register_bindings(&c, &offline).unwrap();
+    crate::identity::directory::register(&c, &offline, None).unwrap();
+    // The route query reads the journal and the older rows through one view.
+    crate::runtime_membership::topology::register(&c, &offline).unwrap();
+    crate::runtime_membership::topology::install(&c).unwrap();
     c.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
     let triggers = measure(&c,
         "SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name IN
@@ -99,6 +103,7 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     }
     c.execute_batch(include_str!("test_data.sql")).unwrap();
     let small = page(&c);
+    let few_routes = routes(&c);
     assert_eq!(
         small
             .rows
@@ -128,13 +133,20 @@ fn runtime_sql_indexes_bound_native_scene_and_current_visibility_work() {
     assert_eq!(route.rows, ["route-1", "route-2", "route-3"]);
     assert_eq!(route.rows, old_routes.rows);
     assert!(
-        route.steps < 250 && route.scans == 0,
-        "route steps={} scans={}",
+        // Ten thousand unrelated connections and lifetimes add no work.
+        route.steps <= few_routes.steps && route.steps < 450 && route.scans == 0,
+        "route steps={} with few rows={} scans={}",
         route.steps,
+        few_routes.steps,
         route.scans
     );
-    assert!(plan(&c, INSTALLED_CONNECTIONS, &["session", "runtime"])
-        .contains("COVERING INDEX connections_session_runtime_state"));
+    // The merged view also reads each row's payload, so the index seeks this
+    // one Session's rows but cannot cover them.
+    let detail = plan(&c, INSTALLED_CONNECTIONS, &["session", "runtime"]);
+    assert!(
+        detail.contains("USING INDEX connections_session_runtime_state (session_id=?)"),
+        "{detail}"
+    );
     let current = page(&c);
     assert_eq!(current.rows, small.rows);
     assert_eq!(
