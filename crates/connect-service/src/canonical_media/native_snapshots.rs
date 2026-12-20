@@ -855,6 +855,15 @@ impl Connection {
         Ok(())
     }
 
+    /// The next publication, refusal or revocation of this Connection's own
+    /// route. `None` while it has none; enroll it first.
+    pub(crate) fn own_snapshot_changes(
+        &self,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        let routes = self.snapshots.snapshot().ok()?;
+        let published = routes.get(&key(None, None, None))?;
+        Some(published.snapshot.changes())
+    }
     pub(super) fn snapshot_read_for(
         self: &Arc<Self>,
         source: Option<&Arc<Connection>>,
