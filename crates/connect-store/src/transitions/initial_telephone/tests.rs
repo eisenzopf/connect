@@ -114,31 +114,17 @@ impl Fixture {
                 },
             )
             .unwrap();
-        {
-            // Ordinary fixture facts only. Derive the real complete parent
-            // Conversation/Identity Write set, release SQL before admission,
-            // then pin that same-Manager proof to this setup SQL unit.
-            let scopes = {
-                let c = store.connection().unwrap();
-                crate::authority_admission::conversation_scopes(
-                    &c,
-                    &room.id,
-                    crate::AuthorityMode::Write,
-                )
-                .unwrap()
-            };
-            let writer = store
-                .acquire_authority(
-                    &scopes,
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                )
-                .unwrap();
-            let c = store.connection_with_authority(&writer).unwrap();
-            c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('initial-phone-device',?1,'tnt_default','phone','pstn')",[&ids[1]]).unwrap();
-            c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('initial-phone',?1,'tnt_default','initial-phone-device','telephone','+15555550111','[\"audio\"]','verified','fixture',?2,'initial-trunk',?3)",params![ids[1],crate::now(),ids[0]]).unwrap();
-        }
+        let endpoint = crate::provisioning::endpoint_fixture::verified(
+            &store,
+            &keys[0],
+            &ids[1],
+            "initial-phone",
+            "phone",
+            connect_protocol::provisioning::EndpointTransport::Telephone,
+            "+15555550111",
+        );
         let policy = InitialTelephonePolicy {
-            endpoint_id: "initial-phone".into(),
+            endpoint_id: endpoint,
             endpoint_credential_id: keys[1].clone(),
             route_credential_id: keys[0].clone(),
             route_reference: "initial-trunk".into(),
@@ -541,20 +527,17 @@ fn initial_withdrawal_in_allocation_to_signaling_gap_performs_no_submission() {
 fn initial_endpoint_policy_change_cannot_derive_a_second_child_under_the_same_invitation() {
     let f = Fixture::new();
     let original = f.origin();
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f.ids[1],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('initial-phone-other',?1,'tnt_default','initial-phone-device','telephone','+15555550112','[\"audio\"]','verified','fixture',?2,'initial-trunk',?3)",params![f.ids[1],crate::now(),f.ids[0]]).unwrap();
-    }
+    let other = crate::provisioning::endpoint_fixture::verified(
+        &f.store,
+        &f.keys[0],
+        &f.ids[1],
+        "initial-phone-other",
+        "phone",
+        connect_protocol::provisioning::EndpointTransport::Telephone,
+        "+15555550112",
+    );
     let mut changed = f.policy.clone();
-    changed.endpoint_id = "initial-phone-other".into();
+    changed.endpoint_id = other;
     assert_eq!(
         f.store
             .prepare_initial_telephone(&f.keys[0], f.request.clone(), &f.parts[1], changed)
@@ -574,12 +557,12 @@ fn initial_endpoint_policy_change_cannot_derive_a_second_child_under_the_same_in
     );
     assert_eq!(
         c.query_row(
-            "SELECT endpoint_id FROM connections WHERE id=?1",
+            "SELECT endpoint_id FROM current_native_connections WHERE id=?1",
             [original.connection_id()],
             |r| r.get::<_, String>(0)
         )
         .unwrap(),
-        "initial-phone"
+        f.policy.endpoint_id
     );
 }
 #[test]

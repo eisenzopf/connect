@@ -459,49 +459,13 @@ pub(super) fn issue_endpoint(
     name: &str,
     address: &str,
 ) -> String {
-    use connect_protocol::provisioning::{
-        DeviceSpec, EndpointTransport, ProvisioningCommand, ProvisioningOutcome,
-    };
+    use connect_protocol::provisioning::EndpointTransport;
     let (kind, transport) = if index == 0 {
         ("ai-provider", EndpointTransport::VapiVoice)
     } else {
         ("telephone", EndpointTransport::Telephone)
     };
-    let ProvisioningOutcome::Endpoint {
-        endpoint_id,
-        revision,
-        ..
-    } = store
-        .execute_provisioning(
-            key,
-            ProvisioningCommand::Endpoint {
-                operation_id: format!("issue-{name}"),
-                identity_id: identity.into(),
-                device: DeviceSpec {
-                    id: format!("device-{name}"),
-                    kind: kind.into(),
-                    platform: "isolated-fixture".into(),
-                },
-                transport,
-                address: address.into(),
-                capabilities: vec!["audio".into()],
-                secret_ref: Some("initial-trunk".into()),
-            },
-        )
-        .unwrap()
-    else {
-        panic!()
-    };
-    store
-        .execute_provisioning(
-            key,
-            ProvisioningCommand::VerifyEndpoint {
-                operation_id: format!("verify-{name}"),
-                endpoint_id: endpoint_id.clone(),
-                expected_revision: revision,
-                evidence_ref: "isolated-fixture".into(),
-            },
-        )
-        .unwrap();
-    endpoint_id
+    crate::provisioning::endpoint_fixture::verified(
+        store, key, identity, name, kind, transport, address,
+    )
 }

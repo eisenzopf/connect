@@ -1,4 +1,6 @@
 //! Current-authority administrative provisioning, serialized with durable receipts.
+#[cfg(test)]
+pub(crate) mod endpoint_fixture;
 mod claims;
 pub(crate) mod journal;
 pub(crate) mod resources;

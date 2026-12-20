@@ -128,33 +128,6 @@ impl Fixture {
                 )
                 .unwrap();
         }
-        if !incoming {
-            // Ordinary fixture facts only. Derive the real complete parent
-            // Conversation/Identity Write set, release SQL before admission,
-            // then pin that same-Manager proof to this setup SQL unit.
-            let scopes = {
-                let c = store.connection().unwrap();
-                crate::authority_admission::conversation_scopes(
-                    &c,
-                    &room.id,
-                    crate::AuthorityMode::Write,
-                )
-                .unwrap()
-            };
-            let writer = store
-                .acquire_authority(
-                    &scopes,
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                )
-                .unwrap();
-            let c = store.connection_with_authority(&writer).unwrap();
-            c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('initial-phone-device',?1,'tnt_default','phone','pstn')",[&ids[1]]).unwrap();
-            c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('initial-phone',?1,'tnt_default','initial-phone-device','telephone','+15555550111','[\"audio\"]','verified','fixture',?2,'initial-trunk',?3)",params![ids[1],crate::now(),ids[0]]).unwrap();
-            // Same ordinary setup and same derived writer: both the phone
-            // and assistant identities are active members of this parent.
-            c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES('provider-assistant-device',?1,'tnt_default','ai-provider','vapi')",[&ids[0]]).unwrap();
-            c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at,secret_ref,route_owner_id) VALUES('provider-assistant',?1,'tnt_default','provider-assistant-device','vapi-voice','12345678-1234-1234-1234-123456789012','[\"audio\"]','verified','fixture',?2,'initial-trunk',?1)",params![ids[0],crate::now()]).unwrap();
-        }
         let mut policy = ProviderSessionVoicePolicy {
             endpoint_id: "initial-phone".into(),
             endpoint_credential_id: keys[1].clone(),
@@ -171,26 +144,26 @@ impl Fixture {
         let mounted = incoming.then(|| {
             crate::artifacts::bind_test_writer(&store, &[&root, &ids[0], &ids[1], &ids[2]])
         });
-        let invitations = incoming.then(|| {
+        if incoming {
             store.load_runtime_memberships().unwrap();
-            policy.endpoint_id = incoming_custody::issue_endpoint(
-                &store,
-                &keys[0],
-                &ids[1],
-                1,
-                "initial-phone",
-                "+15555550111",
-            );
-            policy.assistant_endpoint_id = incoming_custody::issue_endpoint(
-                &store,
-                &keys[0],
-                &ids[0],
-                0,
-                "provider-assistant",
-                &policy.assistant_id,
-            );
-            incoming_resolution::installed::host::install(&store)
-        });
+        }
+        policy.endpoint_id = incoming_custody::issue_endpoint(
+            &store,
+            &keys[0],
+            &ids[1],
+            1,
+            "initial-phone",
+            "+15555550111",
+        );
+        policy.assistant_endpoint_id = incoming_custody::issue_endpoint(
+            &store,
+            &keys[0],
+            &ids[0],
+            0,
+            "provider-assistant",
+            &policy.assistant_id,
+        );
+        let invitations = incoming.then(|| incoming_resolution::installed::host::install(&store));
         Self {
             _session_host: session_host,
             _mounted: mounted,
@@ -439,24 +412,7 @@ fn own_endpoint_route_revision_and_policy_are_bound_to_original_invitation() {
             .code,
         "conflict"
     );
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f._ids[1],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id='initial-phone'",
-                [],
-            )
-            .changed();
-    }
+    crate::provisioning::endpoint_fixture::withdraw(&f.store, &f.keys[0], &f.policy.endpoint_id);
     assert!(f
         .store
         .begin_provider_session_voice(&w, &o, ProviderSessionVoiceAction::Start, &manifest())
@@ -1163,24 +1119,11 @@ fn established_provider_uses_own_credentials_and_current_assistant_endpoint() {
     f.revoke(0);
     assert!(f.store.provider_session_voice_current(&o, false).is_err());
     assert!(f.store.provider_session_voice_current(&o, true).unwrap());
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::identity(
-                &f._ids[0],
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id='provider-assistant'",
-                [],
-            )
-            .changed();
-    }
+    crate::provisioning::endpoint_fixture::withdraw(
+        &f.store,
+        &f.keys[0],
+        &f.policy.assistant_endpoint_id,
+    );
     assert!(f.store.provider_session_voice_current(&o, true).is_err());
     let captured = f
         .begin(&worker, &o, ProviderSessionVoiceAction::End)
