@@ -17,14 +17,17 @@ pub(in crate::session_runtime::membership_journal) struct Record {
 
 #[cfg(test)]
 impl Record {
-    /// The issued child this parked close still has to join, if any.
+    /// The child this parked close still has to join, and whether its end
+    /// was already issued.
     pub(in crate::session_runtime::membership_journal) fn parked_child_for_test(
         &self,
-    ) -> Option<(Ticket, Child, Request)> {
+    ) -> Option<(Ticket, Child, Request, bool)> {
         match &self.finalize {
-            Some(Resume::Child(work)) => Some(work.next_for_test()),
+            Some(Resume::Child(work)) => Some((work.next_for_test(), true)),
+            Some(Resume::Unissued(work)) => Some((work.next_for_test(), false)),
             _ => None,
         }
+        .map(|((ticket, child, request), issued)| (ticket, child, request, issued))
     }
 }
 
