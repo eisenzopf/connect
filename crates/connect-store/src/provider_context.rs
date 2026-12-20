@@ -192,6 +192,7 @@ impl Store {
             &id,
             &authority.conversation_id,
         )?;
+        self.authority_writer_boundary.message_body(&stored_body)?;
         tx.execute(
             "INSERT INTO messages(id,conversation_id,sender,body,audience_mode,content_type,label,sender_participant_id,accepted_at) VALUES(?1,?2,?3,?4,'explicit','application/json',?5,?6,?7)",
             params![id, authority.conversation_id, sender, stored_body,event_kind,sender_member.participant_id,crate::now()],
