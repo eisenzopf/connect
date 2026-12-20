@@ -17,8 +17,7 @@ use std::{
 
 mod native_work;
 pub(crate) use native_work::{
-    changed as native_work_changed, expired as native_work_expired,
-    note_own as native_work_note_own, recheck as native_work_recheck,
+    changed as native_work_changed, expired as native_work_expired, recheck as native_work_recheck,
 };
 pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
 

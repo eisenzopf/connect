@@ -213,7 +213,7 @@ async fn durable_redaction_and_deletion_recover_original_facts_without_resurrect
     assert!(records.put(&f.scope, original.clone()).await.is_err());
     assert!(records.list_for_session(&f.scope).await.unwrap().is_empty());
     let reopened = Records::new(Arc::new(
-        Store::open_administration(f.store.path(), Limits::default()).unwrap(),
+        Store::open(f.store.path(), Limits::default()).unwrap(),
     ));
     assert_eq!(
         reopened
@@ -269,7 +269,7 @@ async fn durable_record_read_fences_other_handle_writer_while_independent_record
     let other = records.put(&f.scope, value("independent")).await.unwrap();
     let held = records.get(&f.scope, &first).await.unwrap().unwrap();
     let independent = Records::new(Arc::new(
-        Store::open_administration(f.store.path(), Limits::default()).unwrap(),
+        Store::open(f.store.path(), Limits::default()).unwrap(),
     ));
     let remove = VconDeletion::new("blocked_delete".into(), first.clone()).unwrap();
     let scope = f.scope.clone();
@@ -297,7 +297,7 @@ fn record_delete_process_helper() {
         serde_json::from_str(&std::env::var("CONNECT_RECORD_CHILD_SCOPE").unwrap()).unwrap();
     let expected: durable::RecordHandle =
         serde_json::from_str(&std::env::var("CONNECT_RECORD_CHILD_HANDLE").unwrap()).unwrap();
-    let store = Store::open_administration(std::path::Path::new(&path), Limits::default()).unwrap();
+    let store = Store::open(std::path::Path::new(&path), Limits::default()).unwrap();
     std::fs::write(
         std::env::var_os("CONNECT_RECORD_CHILD_READY").unwrap(),
         b"ready",
@@ -448,7 +448,7 @@ async fn terminal_session_without_core_or_media_recovers_one_original_metadata_o
         .unwrap()
         .is_empty());
     // Reopen as a fresh Service; no Core runtime or captured media exists.
-    let reopened = Arc::new(Store::open_administration(f.store.path(), Limits::default()).unwrap());
+    let reopened = Arc::new(Store::open(f.store.path(), Limits::default()).unwrap());
     let service = crate::Service::new(reopened.clone());
     let batch = service.finalize_record_outcomes(1).await.unwrap();
     assert_eq!((batch.examined, batch.stored, batch.failed), (1, 1, 0));
@@ -563,7 +563,7 @@ async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_res
     let batch = service.expire_record_outcomes(32).await.unwrap();
     assert_eq!((batch.examined, batch.stored, batch.failed), (1, 1, 0));
     assert!(records.get(&f.scope, &handle).await.unwrap().is_none());
-    let reopened = Arc::new(Store::open_administration(f.store.path(), Limits::default()).unwrap());
+    let reopened = Arc::new(Store::open(f.store.path(), Limits::default()).unwrap());
     let service = crate::Service::new(reopened.clone());
     assert_eq!(
         service.finalize_record_outcomes(32).await.unwrap().stored,

@@ -13,6 +13,9 @@
 //! `ReleaseScope` is the same capture for an attempt that runs on another
 //! thread or across awaits: it is `Send`, and every thread that runs the
 //! attempt's Store work enters it, so those releases count as its own.
+//!
+//! `NativeRecoveryWait::recording` uses the same capture on the one lock that
+//! refused (`StoreRelease::exact`), so unrelated releases do not wake it.
 use crate::wake::Signal;
 use std::{
     cell::RefCell,
@@ -23,11 +26,79 @@ use std::{
     },
 };
 
-/// One live capture: the two signal addresses and its own release count.
+/// One live capture: its signal addresses and its own release count.
 struct Entry {
-    sql: usize,
-    authority: usize,
-    own: Arc<AtomicU64>,
+    keys: [Option<usize>; 2],
+    attempt: Arc<Attempt>,
+}
+
+/// What an attempt itself did to its captured signals, on any thread.
+#[derive(Default)]
+struct Attempt {
+    own: AtomicU64,
+    /// A lock that reports on one of the signals refused the attempt.
+    refused: AtomicBool,
+}
+
+/// The release count of one or two signals before an attempt, and how many
+/// of the later releases the attempt issued itself.
+struct Capture {
+    signals: [Option<Arc<Signal>>; 2],
+    seen: u64,
+    attempt: Arc<Attempt>,
+}
+impl Capture {
+    fn new(signals: [Option<Arc<Signal>>; 2]) -> Self {
+        let mut capture = Self {
+            signals,
+            seen: 0,
+            attempt: Arc::default(),
+        };
+        capture.seen = capture.total();
+        capture
+    }
+    fn store(store: &crate::Store) -> Self {
+        Self::new([
+            Some(store.sql_released.clone()),
+            Some(store.authority.release_signal().clone()),
+        ])
+    }
+    fn total(&self) -> u64 {
+        self.signals
+            .iter()
+            .flatten()
+            .fold(0, |total, signal| total.wrapping_add(signal.seen()))
+    }
+    /// Count this thread's releases as the attempt's own until `pop`.
+    fn push(&self) {
+        let keys = self.signals.each_ref().map(|s| s.as_deref().map(key));
+        let attempt = self.attempt.clone();
+        let _ = OWN.try_with(|entries| entries.borrow_mut().push(Entry { keys, attempt }));
+    }
+    /// Remove the latest entry for this exact counter (captures nest strictly).
+    fn pop(&self) {
+        let _ = OWN.try_with(|entries| {
+            let mut entries = entries.borrow_mut();
+            if let Some(at) = entries
+                .iter()
+                .rposition(|e| Arc::ptr_eq(&e.attempt, &self.attempt))
+            {
+                entries.remove(at);
+            }
+        });
+    }
+    /// Listen first, then compare the count, so no release is lost.
+    fn arm(&self) -> StoreReleaseWait {
+        let listeners = self
+            .signals
+            .each_ref()
+            .map(|signal| signal.as_ref().map(|signal| signal.listen()));
+        let changed = self.total().wrapping_sub(self.seen);
+        StoreReleaseWait {
+            released: changed > self.attempt.own.load(Ordering::Acquire),
+            listeners,
+        }
+    }
 }
 
 thread_local! {
@@ -37,81 +108,73 @@ thread_local! {
 fn key(signal: &Signal) -> usize {
     signal as *const Signal as usize
 }
-fn push(sql: &Signal, authority: &Signal, own: &Arc<AtomicU64>) {
-    let _ = OWN.try_with(|entries| {
-        entries.borrow_mut().push(Entry {
-            sql: key(sql),
-            authority: key(authority),
-            own: own.clone(),
-        })
-    });
-}
-/// Remove the latest entry for this exact counter (captures nest strictly).
-fn pop(own: &Arc<AtomicU64>) {
-    let _ = OWN.try_with(|entries| {
-        let mut entries = entries.borrow_mut();
-        if let Some(at) = entries.iter().rposition(|e| Arc::ptr_eq(&e.own, own)) {
-            entries.remove(at);
-        }
-    });
-}
 /// Called by `Signal::notify`: count a release this thread issued itself
 /// while one of its captures of that exact signal is live.
 pub(crate) fn note_own(signal: &Signal) {
+    each_live(signal, |attempt| {
+        attempt.own.fetch_add(1, Ordering::AcqRel);
+    });
+}
+/// A lock whose holder notifies `signal` refused work on this thread.
+pub(crate) fn note_refused(signal: &Signal) {
+    each_live(signal, |attempt| {
+        attempt.refused.store(true, Ordering::Release);
+    });
+}
+fn each_live(signal: &Signal, f: impl Fn(&Attempt)) {
     let key = key(signal);
     let _ = OWN.try_with(|entries| {
         if let Ok(entries) = entries.try_borrow() {
-            for entry in entries.iter().filter(|e| e.sql == key || e.authority == key) {
-                entry.own.fetch_add(1, Ordering::AcqRel);
+            for entry in entries.iter().filter(|e| e.keys.contains(&Some(key))) {
+                f(&entry.attempt);
             }
         }
     });
 }
-fn total(sql: &Signal, authority: &Signal) -> u64 {
-    sql.seen().wrapping_add(authority.seen())
-}
-fn arm(sql: &Signal, authority: &Signal, seen: u64, own: &AtomicU64) -> StoreReleaseWait {
-    let sql_listener = sql.listen();
-    let authority_listener = authority.listen();
-    let changed = total(sql, authority).wrapping_sub(seen);
-    StoreReleaseWait {
-        released: changed > own.load(Ordering::Acquire),
-        sql: sql_listener,
-        authority: authority_listener,
-    }
-}
-
 /// Release generation captured before a nonblocking attempt. It stays on
 /// the capturing thread (not `Send`), so it cannot be held across an await.
 #[must_use = "call `busy` after a busy attempt"]
 pub struct StoreRelease {
-    sql: Arc<Signal>,
-    authority: Arc<Signal>,
-    seen: u64,
-    own: Arc<AtomicU64>,
+    capture: Capture,
     _thread: PhantomData<*const ()>,
 }
 
 /// An armed wait for another holder's release.
 pub struct StoreReleaseWait {
     released: bool,
-    sql: event_listener::EventListener,
-    authority: event_listener::EventListener,
+    listeners: [Option<event_listener::EventListener>; 2],
 }
 
 impl StoreRelease {
+    fn live(capture: Capture) -> Self {
+        capture.push();
+        Self {
+            capture,
+            _thread: PhantomData,
+        }
+    }
+    /// Capture the one signal of a lock that just refused this attempt.
+    pub(crate) fn exact(signal: &Arc<Signal>) -> Self {
+        Self::live(Capture::new([Some(signal.clone()), None]))
+    }
+    /// The same for a blocking wait that sampled `seen` before its attempt.
+    pub(crate) fn exact_since(signal: &Arc<Signal>, seen: u64) -> Self {
+        let mut capture = Capture::new([Some(signal.clone()), None]);
+        capture.seen = seen;
+        Self::live(capture)
+    }
     /// Call synchronously after the busy attempt returned, on the same thread
     /// and before any await. The returned wait is armed: a later release by
     /// another holder resolves it even before its first poll.
     pub fn busy(self) -> StoreReleaseWait {
-        pop(&self.own);
-        arm(&self.sql, &self.authority, self.seen, &self.own)
+        self.capture.pop();
+        self.capture.arm()
     }
 }
 
 impl Drop for StoreRelease {
     fn drop(&mut self) {
-        pop(&self.own);
+        self.capture.pop();
     }
 }
 
@@ -122,10 +185,7 @@ impl Drop for StoreRelease {
 #[derive(Clone)]
 pub struct ReleaseScope(Arc<ScopeState>);
 struct ScopeState {
-    sql: Arc<Signal>,
-    authority: Arc<Signal>,
-    seen: u64,
-    own: Arc<AtomicU64>,
+    capture: Capture,
     entered: AtomicBool,
 }
 
@@ -137,7 +197,7 @@ thread_local! {
 struct Entered<'a>(&'a ReleaseScope);
 impl Drop for Entered<'_> {
     fn drop(&mut self) {
-        pop(&self.0 .0.own);
+        self.0 .0.capture.pop();
         let _ = CURRENT.try_with(|current| current.borrow_mut().pop());
     }
 }
@@ -148,7 +208,7 @@ impl ReleaseScope {
     pub fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
         let state = &self.0;
         state.entered.store(true, Ordering::Release);
-        push(&state.sql, &state.authority, &state.own);
+        state.capture.push();
         let _ = CURRENT.try_with(|current| current.borrow_mut().push(self.clone()));
         let _entered = Entered(self);
         f()
@@ -173,10 +233,15 @@ impl ReleaseScope {
     pub fn entered(&self) -> bool {
         self.0.entered.load(Ordering::Acquire)
     }
+    /// Whether one of this Store's own locks refused the attempt, so that
+    /// its holder's release is the event to wait for. Any other refusal
+    /// (SQLite busy, journal capacity) has no in-process release owner.
+    pub fn refused(&self) -> bool {
+        self.0.capture.attempt.refused.load(Ordering::Acquire)
+    }
     /// Arm after the busy refusal returned and its guards were dropped.
     pub fn busy(&self) -> StoreReleaseWait {
-        let state = &self.0;
-        arm(&state.sql, &state.authority, state.seen, &state.own)
+        self.0.capture.arm()
     }
 }
 
@@ -210,11 +275,14 @@ impl std::future::Future for StoreReleaseWait {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<()> {
-        use std::{future::Future, pin::Pin, task::Poll};
+        use std::{pin::Pin, task::Poll};
         let this = &mut *self;
         if this.released
-            || Pin::new(&mut this.sql).poll(cx).is_ready()
-            || Pin::new(&mut this.authority).poll(cx).is_ready()
+            || this
+                .listeners
+                .iter_mut()
+                .flatten()
+                .any(|listener| Pin::new(listener).poll(cx).is_ready())
         {
             this.released = true;
             return Poll::Ready(());
@@ -227,27 +295,12 @@ impl crate::Store {
     /// Capture before a nonblocking attempt that may refuse with
     /// `authority-busy`. See the module documentation.
     pub fn release_notice(&self) -> StoreRelease {
-        let sql = self.sql_released.clone();
-        let authority = self.authority.release_signal().clone();
-        let own = Arc::new(AtomicU64::new(0));
-        push(&sql, &authority, &own);
-        StoreRelease {
-            seen: total(&sql, &authority),
-            sql,
-            authority,
-            own,
-            _thread: PhantomData,
-        }
+        StoreRelease::live(Capture::store(self))
     }
     /// A `Send` capture for an attempt that runs elsewhere. See `ReleaseScope`.
     pub fn release_scope(&self) -> ReleaseScope {
-        let sql = self.sql_released.clone();
-        let authority = self.authority.release_signal().clone();
         ReleaseScope(Arc::new(ScopeState {
-            seen: total(&sql, &authority),
-            sql,
-            authority,
-            own: Arc::new(AtomicU64::new(0)),
+            capture: Capture::store(self),
             entered: AtomicBool::new(false),
         }))
     }
