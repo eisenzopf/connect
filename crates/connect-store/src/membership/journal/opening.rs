@@ -107,8 +107,8 @@ impl Opening {
             deliveries: self.addresses.iter().map(Address::delivery).collect(),
         })
     }
-    /// The seal proves which installation wrote this, not who issued it. Live
-    /// folding and early replay ask the same question.
+    /// The seal proves which installation wrote this, not who issued it. Early
+    /// replay publishes no room, so it asks only about the issuer.
     fn issued_by_its_principal(
         &self,
         identities: &crate::identity::directory::Directory,
@@ -291,7 +291,8 @@ pub(super) fn fold(
     if v.seal(w)? != env.seal {
         return Err(Error::storage());
     }
-    v.issued_by_its_principal(&originals.identities)?;
+    // `decode` proved that the issuer is one of these addresses, so checking
+    // each of them also checks the issuer's keys and tenant.
     for a in &v.addresses {
         let person = originals.identities.get(&a.identity).map_err(storage)?;
         if person.keys != Some((v.tenant, a.principal))

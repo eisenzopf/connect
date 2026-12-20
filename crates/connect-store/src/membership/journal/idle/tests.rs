@@ -252,6 +252,12 @@ fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
         )
         .unwrap();
     let replay = || History::default().matches_room(&c, seq + 1, &cid, &tenant, (owner, address));
+    // Startup folds the same opening into the live room directory.
+    let starts = || {
+        Store::open(&db, Default::default())
+            .unwrap()
+            .bind_session_writer(&writer)
+    };
     let sealed = |opening: &serde_json::Value| {
         let mut canonical = serde_json::json!(["room-opening/v1", opening]);
         canonical.sort_all_objects();
@@ -270,6 +276,7 @@ fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
     // Control: sealing the original facts again here is accepted.
     sealed(&opening);
     assert!(replay().unwrap());
+    starts().unwrap();
     // The right issuer and keys, naming a tenant the issuer is not in. Every
     // part of the opening and the question agree on that tenant.
     let mut elsewhere = opening.clone();
@@ -281,6 +288,10 @@ fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
             .matches_room(&c, seq + 1, &cid, "tnt_elsewhere", (owner, address))
             .is_err(),
         "a sealed opening moved its issuer to another tenant"
+    );
+    assert!(
+        starts().is_err(),
+        "startup moved the issuer to another tenant"
     );
     let issuer = opening["issuer"].as_str().unwrap().to_owned();
     assert_ne!(issuer, other.id);
@@ -294,6 +305,10 @@ fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
     assert!(
         replay().is_err(),
         "a sealed opening from the wrong issuer recovered its room"
+    );
+    assert!(
+        starts().is_err(),
+        "startup opened a room for the wrong issuer"
     );
 }
 
