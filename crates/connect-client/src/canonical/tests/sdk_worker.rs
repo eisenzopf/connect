@@ -3,7 +3,7 @@ use super::*;
 mod advisory;
 mod conversation;
 pub(super) mod operation_wait;
-mod retirement;
+pub(super) mod retirement;
 use crate::sdk::{self, Client, MutationOptions, NonEmpty, RequestOptions};
 #[derive(Clone, Copy)]
 pub(in crate::canonical) enum Traffic {

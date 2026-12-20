@@ -6,6 +6,9 @@ use super::*;
 pub(in crate::canonical) enum Case {
     /// The signed notice arrives first, then the complete held reply.
     Notice,
+    /// The server closes the connection as soon as its transport acknowledges
+    /// the notice, before this client can have verified it.
+    NoticeThenClose,
     /// The signaling stream ends without any notice.
     Lost,
 }
@@ -48,6 +51,10 @@ pub(super) async fn emit(
     }
     // One write: the reply is already here when the client reads the notice.
     let _ = writer.write_all(&bytes).await;
+    if matches!(case, Case::NoticeThenClose) {
+        writer.finish().unwrap();
+        let _ = writer.stopped().await;
+    }
 }
 
 async fn connected(case: Case) -> (Client, tokio::task::JoinHandle<()>) {
@@ -128,6 +135,20 @@ async fn a_sent_mutation_stays_uncertain_under_its_original_id_after_the_notice(
     let key = error.operation.unwrap();
     assert_eq!(key.operation_id.as_str(), "original-send");
     assert_eq!(key.command, "message.send");
+    later_calls_are_refused(&client).await;
+    finish(client, host).await;
+}
+
+#[tokio::test]
+async fn a_close_that_outruns_the_verified_notice_is_still_authority_loss() {
+    let (client, host) = connected(Case::NoticeThenClose).await;
+    let error = mutate(&client).await;
+    assert_eq!(error.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(error.certainty, sdk::Certainty::Uncertain);
+    assert_eq!(
+        error.operation.unwrap().operation_id.as_str(),
+        "original-send"
+    );
     later_calls_are_refused(&client).await;
     finish(client, host).await;
 }

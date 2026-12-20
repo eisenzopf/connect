@@ -349,8 +349,9 @@ async fn exercise(case: Case) {
             assert!(matches!(control_error.kind, sdk::ErrorKind::Cancelled | sdk::ErrorKind::Authentication | sdk::ErrorKind::TransportUncertain));
             client.close(options()).await.unwrap();
             let ended = audio.send_rtp(sdk::RtpPacket::new(901, raw_rtp(0)).unwrap(), options()).await.unwrap_err();
-            assert_eq!(ended.kind, sdk::ErrorKind::Cancelled);
-            assert_eq!(ended.certainty, sdk::Certainty::NotSubmitted);
+            // A later close by the caller does not hide why the peer ended.
+            assert_eq!(ended.kind, sdk::ErrorKind::Authentication);
+            assert_eq!(ended.certainty, sdk::Certainty::Refused);
         }
     }).await;
     // Even an OLD intended media failure must qualify ORIGINAL cleanup first.

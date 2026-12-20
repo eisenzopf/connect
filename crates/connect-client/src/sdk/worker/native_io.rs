@@ -25,7 +25,14 @@ async fn admit<'io>(
     stop: &CancellationToken,
 ) -> Result<LocalMediaSubmission> {
     match pending {
-        Some(original) => original.admit(stop, |bytes| io.submission(bytes)).await,
+        Some(original) => match original.admit(stop, |bytes| io.submission(bytes)).await {
+            Err(error) if error.kind == ErrorKind::TransportUncertain => {
+                // Nothing was queued; only the reason may still be arriving.
+                let cause = io.settled(crate::ClientError::Transport).await;
+                Err(Error::media(Error::transport(cause, None).kind, false))
+            }
+            result => result,
+        },
         None => std::future::pending().await,
     }
 }

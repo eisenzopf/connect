@@ -405,7 +405,7 @@ impl Shared {
                         match result {
                             Ok(exchange)=>{if let Some(inbox)=command.events {events.start(exchange,inbox,command.reply,command.slot);continue;}if let Some(key)=command.key.as_ref() {if let Err(error)=reconciliations::issued(&owned_native,key) {break error.kind;}}active.push(InFlight {observe_until:None,exchange,key:command.key,reply:Some(command.reply),native:command.native,control,_slot:command.slot})},
                             Err(error)=> {
-                                let mut error=Error::transport(peer.with_owned_signaling_cause(error),command.key.as_ref());
+                                let mut error=Error::transport(peer.with_owned_signaling_cause(error).await,command.key.as_ref());
                                 if error.kind==ErrorKind::Authentication {error=Error::ended(error.kind,command.key.as_ref(),true);}
                                 let kind=error.kind;
                                 let _=command.reply.send(Err(error));
