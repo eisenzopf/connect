@@ -28,6 +28,10 @@ pub(crate) struct Host {
     ready: OnceCell<()>,
 }
 
+/// The named fault point after an end's private attempt is committed.
+#[cfg(feature = "fault-injection")]
+pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
+
 pub(crate) fn refused(r: Refusal) -> Error {
     Error::new(r.code(), "Session membership command refused")
 }
@@ -166,6 +170,13 @@ impl Host {
         let at_commit = current.clone();
         let issue_cost =
             end_attempt::issue(journal, fact, stamp, clock, release, move || at_commit()).await?;
+        // Test fault: hold an issued end, neither fenced nor settled, until the
+        // server stops, as a crash between the two appends would leave it.
+        #[cfg(feature = "fault-injection")]
+        if connect_durable::fault::hit(END_AFTER_ISSUE, &request.operation_id) {
+            runtime.stop.cancelled().await;
+            return Err(Refusal::Unavailable);
+        }
         // Keep the incarnation fenced even if withdrawal wins immediately
         // after COMMIT. A fresh authorization cannot issue this attempt again.
         let release = owner
