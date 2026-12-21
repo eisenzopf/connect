@@ -157,16 +157,39 @@ fn bind_recovery_writer(world: &TestStore, db: &Arc<durable::Durable>) {
 
 /// A released observer cannot grant a post-restart cursor. Recover the
 /// Session from its own persisted grants on the successor installation.
-async fn restored_reader(world: TestStore, db: &Arc<durable::Durable>) -> TestStore {
+async fn restored_reader(
+    world: TestStore,
+    previous: Arc<durable::Durable>,
+    expected_holds: Vec<connect_session_runtime::recovery::Rehold>,
+) -> (TestStore, Arc<durable::Durable>) {
     use crate::session_runtime::{membership_journal, replace_wiring};
+    // A Store installation and the writer that mounted its operation
+    // names retire together. The reader restart must recover both from disk.
+    let epoch = previous.owner_epoch();
+    world.release_view();
+    Arc::try_unwrap(previous).ok().unwrap().close();
     let world = world.reopen();
-    bind_recovery_writer(&world, db);
+    let db = Arc::new(
+        durable::Durable::open(world.store.path(), durable_open::test_config(epoch + 1)).unwrap(),
+    );
+    assert_ne!(db.owner_epoch(), epoch);
+    bind_recovery_writer(&world, &db);
+    let recovered = recover_unfinished(
+        &db,
+        world.store.clone(),
+        chrono::Utc::now().timestamp_millis() as u64,
+    )
+    .await
+    .unwrap();
+    assert!(recovered.closed.is_empty());
+    assert_eq!(recovered.effects, 0);
+    assert_eq!(recovered.rehold, expected_holds);
     let (owner, _replacer) = replace_wiring::start_owner(
         crate::RuntimeModel::compiled(),
         world.store.clone(),
         db.clone(),
-        replace_wiring::recovered_capacity(Vec::new()).unwrap(),
-        Arc::new(membership_journal::Catalog::load(db).await.unwrap()),
+        replace_wiring::recovered_capacity(recovered.rehold).unwrap(),
+        Arc::new(membership_journal::Catalog::load(&db).await.unwrap()),
         Default::default(),
         Default::default(),
     );
@@ -201,7 +224,7 @@ async fn restored_reader(world: TestStore, db: &Arc<durable::Durable>) -> TestSt
             .await
     );
     *world.session_view.lock().unwrap() = Some(observer);
-    world
+    (world, db)
 }
 
 fn inputs(world: &TestStore) -> (Admission, Request) {
@@ -497,7 +520,7 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
     assert_eq!(interrupted.fact.phase, Phase::Observation { original_seq });
     assert_eq!(retry.fact.phase, Phase::Observation { original_seq });
     assert_eq!(cancelled.fact.phase, Phase::Final { original_seq });
-    let world = rt.block_on(restored_reader(world, &db));
+    let (world, db) = rt.block_on(restored_reader(world, db, result.rehold));
     let events = world.operation_events(&start);
     let states: Vec<_> = events
         .iter()

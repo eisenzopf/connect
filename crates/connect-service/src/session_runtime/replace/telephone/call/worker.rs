@@ -40,6 +40,17 @@ impl Call {
         self.allocate()?;
         self.submit().await?;
         let ready = self.prepare().await?;
+        // Core may retire the old port inside the SIP cut. Hold only its
+        // Session detach until this exact attempt has returned to the
+        // owner. Physical closure, revocation and the final live checks
+        // still run immediately, including before any external attempt.
+        let projection = self
+            .destination
+            .pair
+            .source
+            .physical_retirement
+            .before_projection()
+            .ok_or_else(Error::forbidden)?;
         let (mut issued, outcome) = self.publish(&ready).await?;
         let Outcome::Moved(publication) = outcome else {
             // Dropping the issued token returns Unpublished or Uncertain
@@ -53,6 +64,7 @@ impl Call {
                     .is_some_and(|p| p.is_committed())
             {
                 drop(issued);
+                drop(projection);
                 self.destination.retirement_failed();
                 ready.line().end().await;
                 self.joined = self
@@ -94,6 +106,7 @@ impl Call {
             // the physical cut, authorize another dial, or certify success.
             issued.unobserved(&self.stamp);
         }
+        drop(projection);
         self.destination.pair.retire_source();
         if installed
             && self

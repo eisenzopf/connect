@@ -123,26 +123,24 @@ impl Drop for WireAudioPeer {
     }
 }
 
-/// Inspect the durable binding, rather than inferring it from a Session whose
-/// other peer can legitimately remain ready after this connection disappears.
-pub(crate) async fn wait_binding_ended(
-    database: &std::path::Path,
-    session: &str,
-    credential: &str,
-) {
-    let connection =
-        rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let (total, ready): (u32, u32) = connection.query_row(
-                "SELECT COUNT(*),COALESCE(SUM(state='ready'),0) FROM session_bindings WHERE session_id=?1 AND credential_id=?2",
-                [session, credential], |row| Ok((row.get(0)?, row.get(1)?)),
-            ).unwrap();
-            if total == 1 && ready == 0 { break; }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }).await.unwrap();
+pub(crate) type SocketTrace =
+    tokio::sync::watch::Receiver<std::collections::HashMap<String, (String, String, bool)>>;
+
+/// Observe the exact socket's removal. The other physical peer can still
+/// keep the Session ready. No observation is never evidence of release.
+pub(crate) async fn wait_binding_ended(trace: &mut SocketTrace, session: &str, credential: &str) {
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        trace.wait_for(|sockets| {
+            let mut found = sockets
+                .values()
+                .filter(|(sid, subject, _)| sid == session && subject == credential);
+            found.next().is_some_and(|(_, _, live)| !*live) && found.next().is_none()
+        }),
+    )
+    .await
+    .expect("missing exact socket release")
+    .expect("session owner stopped before socket release");
 }
 
 async fn next(

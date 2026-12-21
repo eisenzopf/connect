@@ -6053,7 +6053,7 @@
   }
  },
  "crates/connect-service/src/canonical_consultation.rs": {
-  "sha256": "249af9c22ed1f1e7ebdc8cda50a13e12434d87092b7ea0663c28ffdf4202f5c8",
+  "sha256": "d363477f33b19fa2060e93fb747be63cb802c987f217b1b58fa99b577afde2fa",
   "sites": {
    "119": [
     [
@@ -6168,28 +6168,28 @@
   }
  },
  "crates/connect-service/src/canonical_handoff.rs": {
-  "sha256": "56cef5c908f8d643d046fadcb8bb6fc63f7ac361c5d720bcfdc6beb79bc6afc6",
+  "sha256": "d86c8c9f1f151cdc3fc6f5bf310ab8b340a27bd8ef9c78b894f695239d50c03e",
   "sites": {
-   "253": [
+   "260": [
     [
-     253,
-     320,
+     260,
+     327,
      "Runtime::queue_handoff"
     ],
     []
    ],
-   "520": [
+   "527": [
     [
-     520,
-     848,
+     527,
+     859,
      "Runtime::apply_handoff"
     ],
     []
    ],
-   "965": [
+   "976": [
     [
-     965,
-     1027,
+     976,
+     1038,
      "Runtime::settle_original_handoff"
     ],
     []
@@ -6380,20 +6380,20 @@
   }
  },
  "crates/connect-service/src/canonical_media/lifetime.rs": {
-  "sha256": "c26fa631b72fac1b890b0793819cdb243c2945fa8bde1b90fd00924439cc4f4f",
+  "sha256": "ba08d961d074df53899f39614c57c02b3550c580dadceca9e5c8be4938ed2dc0",
   "sites": {
-   "157": [
+   "162": [
     [
-     157,
-     163,
+     162,
+     168,
      "Policy::connection_lifetime_current"
     ],
     []
    ],
-   "167": [
+   "172": [
     [
-     167,
      172,
+     177,
      "Policy::connection_custody_current"
     ],
     []
@@ -7679,22 +7679,30 @@
   }
  },
  "crates/connect-service/src/canonical_runtime.rs": {
-  "sha256": "80289ea33e443cd3f17cb897cd74d52a3f0f5c40f738a649fee621d9e95c538a",
+  "sha256": "20d8144421fab7d12abf420d64efdda2d771110e56d9963405b4cc9ed9237da1",
   "sites": {
-   "384": [
+   "349": [
     [
-     335,
-     536,
+     349,
+     362,
      "Runtime::with_control_owners"
+    ],
+    []
+   ],
+   "422": [
+    [
+     367,
+     574,
+     "Runtime::with_transport"
     ],
     [
      "Arc::new"
     ]
    ],
-   "800": [
+   "838": [
     [
-     758,
-     804,
+     796,
+     842,
      "Runtime::snapshot"
     ],
     [
@@ -7703,36 +7711,36 @@
      "peers.iter"
     ]
    ],
-   "808": [
+   "846": [
     [
-     808,
-     834,
+     846,
+     872,
      "Runtime::project_session_container_base"
     ],
     []
    ],
-   "846": [
+   "884": [
     [
-     835,
-     853,
+     873,
+     891,
      "Runtime::enable_missing_participant_control"
     ],
     [
      "map_err"
     ]
    ],
-   "854": [
+   "892": [
     [
-     854,
-     871,
+     892,
+     909,
      "Runtime::project_session_container"
     ],
     []
    ],
-   "945": [
+   "983": [
     [
-     900,
-     952,
+     938,
+     990,
      "Runtime::attach_until"
     ],
     [
@@ -7740,10 +7748,10 @@
      "participant_observation_error"
     ]
    ],
-   "953": [
+   "991": [
     [
-     953,
-     982,
+     991,
+     1020,
      "Runtime::attach"
     ],
     []
@@ -8509,24 +8517,32 @@
   }
  },
  "crates/connect-service/src/lib.rs": {
-  "sha256": "9e1d9ef7fb8516df43d75a41058872ee1f2421914462f140c35a35d255efbc59",
+  "sha256": "a745b5a0c44921167c72d55d549786883be2697784ce31d635a87e5646066ebd",
   "sites": {
-   "1286": [
+   "255": [
     [
-     1050,
-     1291,
+     255,
+     273,
+     "Service::connector_host"
+    ],
+    []
+   ],
+   "1321": [
+    [
+     1085,
+     1326,
      "Service::drain_canonical_runtime"
     ],
     []
    ],
-   "1293": [
+   "1328": [
     null,
     []
    ],
-   "1294": [
+   "1329": [
     [
-     1294,
-     1297,
+     1329,
+     1332,
      "Service::execute"
     ],
     []
@@ -10383,12 +10399,12 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/routed.rs": {
-  "sha256": "cad295f6df27e16d29466fd98367e7e0e2e221d206fa49281d9afd244b2043f2",
+  "sha256": "6483ce73b7bb4b1ca99f8450c61e30a45280088bc9a512b22ff1027357d4d712",
   "sites": {
-   "9": [
+   "50": [
     [
-     9,
-     136,
+     50,
+     150,
      "Runtime::install_routed_adapter"
     ],
     []
@@ -10414,7 +10430,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs": {
-  "sha256": "3e2f788acf65b3b1518aa3b999001e3b6f83a1dc3dfa0fac9e060697072be8d8",
+  "sha256": "1c7a22cdae7c2ed958f6f62224194a1cc91ff5b78dd84de73322404e15f14440",
   "sites": {
    "42": [
     [
@@ -10791,7 +10807,7 @@
   }
  },
  "crates/connect-service/src/session_runtime/offer_journal/tests.rs": {
-  "sha256": "385ba1daa1f39b8c244fd0fb6777effe51f8765c427c94d7547acb7b48d39207",
+  "sha256": "2db51ad365ff4db009ab0db2dbe53933f8d50ea47661cebca8558a3eff7bcb67",
   "sites": {
    "40": [
     [

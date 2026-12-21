@@ -102,12 +102,14 @@ pub struct Worker {
     handle: tokio::runtime::Handle,
 }
 async fn database<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f).await.map_err(|_| {
-        Error::new(
-            "storage-unavailable",
-            "Provider Session metadata job failed",
-        )
-    })?
+    connect_service::Service::spawn_session_worker(f)
+        .await
+        .map_err(|_| {
+            Error::new(
+                "storage-unavailable",
+                "Provider Session metadata job failed",
+            )
+        })?
 }
 impl Worker {
     pub(crate) fn start(

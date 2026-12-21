@@ -6407,6 +6407,7 @@
         "crates/connect-durable/tests/movement.rs",
         "crates/connect-durable/tests/movement_ledger.rs",
         "crates/connect-durable/tests/support/movement_history.rs",
+        "crates/connect-server/src/private_vapi/mod.rs",
         "crates/connect-server/tests/behaviour/connection_replace.rs",
         "crates/connect-server/tests/behaviour/replace_harness.rs",
         "crates/connect-server/tests/behaviour/replace_native.rs",
@@ -7100,6 +7101,9 @@
         "crates/connect-server/src/media_lifecycle/cleanup.rs",
         "crates/connect-server/src/media_lifecycle/watches.rs",
         "crates/connect-server/tests/behaviour/assistant_support.rs",
+        "crates/connect-server/tests/gate3_media_authorization.rs",
+        "crates/connect-server/tests/gate3_media_faults.rs",
+        "crates/connect-server/tests/gate3_webrtc_security.rs",
         "crates/connect-server/tests/gate6_voice_worker.rs",
         "crates/connect-server/tests/provider_flow.rs",
         "crates/connect-server/tests/support/canonical_native_connections/cleanup.rs",
@@ -7169,6 +7173,7 @@
         "crates/connect-service/src/session_init.rs",
         "crates/connect-service/src/session_runtime/membership_journal/recovery.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs",
         "crates/connect-service/src/session_runtime/offer_journal/tests/uncertainty.rs",
         "crates/connect-service/src/session_runtime/replace/telephone/begin.rs",
         "crates/connect-service/src/session_runtime/replace/tests/telephone_begin.rs",
@@ -7499,6 +7504,26 @@
         [
           "crates/connect-server/src/canonical_webrtc/tests/reservation.rs",
           "rtc_offer_witness_names_only_the_issued_origin_and_physical_reservation"
+        ],
+        [
+          "crates/connect-server/tests/gate3_media_authorization.rs",
+          "expiry_closes_an_active_authenticated_media_peer"
+        ],
+        [
+          "crates/connect-server/tests/gate3_media_faults.rs",
+          "reordered_rtp_unknown_stream_burst_and_peer_drop_preserve_control"
+        ],
+        [
+          "crates/connect-server/tests/gate3_media_faults.rs",
+          "production_audio_configuration_obeys_the_frozen_queue_budget"
+        ],
+        [
+          "crates/connect-server/tests/gate3_webrtc_security.rs",
+          "invalid_credential_and_oversized_offer_never_reach_media_admission"
+        ],
+        [
+          "crates/connect-server/tests/gate3_webrtc_security.rs",
+          "other_valid_credentials_cannot_assume_the_configured_browser_route"
         ]
       ],
       "remaining": "Qualify erasure, loss, release and delayed confirmations with the live transports."
@@ -8839,6 +8864,7 @@
         "crates/connect-server/src/main.rs",
         "crates/connect-server/src/store_wait.rs",
         "crates/connect-server/src/voice.rs",
+        "crates/connect-server/tests/gate3_media_authorization.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/credential_refresh.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/received/refresh.rs",
@@ -9861,7 +9887,9 @@
         "crates/connect-server/tests/gate6_voice_worker.rs",
         "crates/connect-server/tests/runtime_replace_cost.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/credential_refresh.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/journal.rs",
@@ -9890,6 +9918,7 @@
         "crates/connect-service/src/canonical_invitations/resolution.rs",
         "crates/connect-service/src/canonical_media/final_control.rs",
         "crates/connect-service/src/canonical_media/handoff.rs",
+        "crates/connect-service/src/canonical_media/lifetime/projection.rs",
         "crates/connect-service/src/canonical_media/owner_execution.rs",
         "crates/connect-service/src/canonical_media/replacement.rs",
         "crates/connect-service/src/canonical_media/sip_installed.rs",
@@ -9962,6 +9991,7 @@
         "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs",
         "crates/connect-service/src/session_runtime/replace.rs",
         "crates/connect-service/src/session_runtime/replace/stop_probe.rs",
+        "crates/connect-service/src/session_runtime/replace/telephone/call/worker.rs",
         "crates/connect-service/src/session_runtime/replace_adapter.rs",
         "crates/connect-store/src/audience.rs",
         "crates/connect-store/src/authority_writer_boundary/tests.rs",
@@ -10628,6 +10658,10 @@
         [
           "crates/connect-server/tests/behaviour/replacement_stop.rs",
           "started_candidate_stop_settles_while_the_last_route_writer_is_queued"
+        ],
+        [
+          "crates/connect-service/src/canonical_media/lifetime/projection.rs",
+          "only_the_reserved_incarnation_can_report_a_pending_detach"
         ]
       ],
       "remaining": "Run public route and SDK cases on each supported profile and retain independent evidence."
@@ -11761,8 +11795,23 @@
         "crates/connect-durable/src/session_invitation_turn.rs",
         "crates/connect-durable/src/session_invitees.rs",
         "crates/connect-server/src/canonical.rs",
+        "crates/connect-server/src/canonical_provider_voice.rs",
+        "crates/connect-server/src/config.rs",
+        "crates/connect-server/src/media_ingress.rs",
+        "crates/connect-server/src/media_lifecycle.rs",
+        "crates/connect-server/src/media_lifecycle/bindings.rs",
+        "crates/connect-server/src/private_vapi/mod.rs",
+        "crates/connect-server/src/runtime.rs",
         "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
+        "crates/connect-server/tests/gate3_media_authorization.rs",
+        "crates/connect-server/tests/gate3_media_faults.rs",
+        "crates/connect-server/tests/gate3_support/wire_audio.rs",
+        "crates/connect-server/tests/gate3_webrtc_security.rs",
+        "crates/connect-server/tests/support/native_media.rs",
+        "crates/connect-service/src/canonical_consultation.rs",
+        "crates/connect-service/src/canonical_runtime.rs",
         "crates/connect-service/src/canonical_sessions.rs",
+        "crates/connect-service/src/lib.rs",
         "crates/connect-service/src/session_runtime/membership_journal.rs",
         "crates/connect-service/src/session_runtime/membership_journal/catalog.rs",
         "crates/connect-service/src/session_runtime/membership_journal/projection/prepare.rs",
@@ -11771,6 +11820,7 @@
         "crates/connect-service/src/session_runtime/membership_journal/routed.rs",
         "crates/connect-service/src/session_runtime/membership_journal/tests.rs",
         "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs",
+        "crates/connect-service/src/tasks.rs",
         "crates/connect-store/src/authority_admission.rs",
         "crates/connect-store/src/authority_admission/runtime.rs",
         "crates/connect-store/src/authority_writer_boundary/route_changes.rs",
@@ -11795,12 +11845,14 @@
         "crates/connect-store/src/records/objects/write.rs",
         "crates/connect-store/src/records/retention.rs",
         "crates/connect-store/src/records/retention/policy.rs",
+        "crates/connect-store/src/runtime_membership/bindings.rs",
         "crates/connect-store/src/runtime_membership/routed.rs",
         "crates/connect-store/src/runtime_membership/snapshots.rs",
         "crates/connect-store/src/session_admission.rs",
         "crates/connect-store/src/session_control/ending/budget/occupancy.rs",
         "crates/connect-store/src/session_gateways.rs",
         "crates/connect-store/src/session_media.rs",
+        "crates/connect-store/src/sessions.rs",
         "crates/connect-store/src/sip_legs/commands.rs",
         "crates/connect-store/src/tasks/claims.rs",
         "crates/connect-store/src/tasks/effects/journal.rs",
@@ -11928,6 +11980,26 @@
         [
           "crates/connect-store/src/tasks/tests/native_resource_boundaries.rs",
           "narrow_invocation_created_session_keeps_provenance_across_explicit_grant_replacement"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/routed.rs",
+          "session_worker_permission_is_scoped_and_never_enters_the_executor"
+        ],
+        [
+          "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs",
+          "connector_workers_route_task_invite_and_peer_accept_on_current_thread"
+        ],
+        [
+          "crates/connect-service/src/canonical_runtime.rs",
+          "connector_ingress_limit_does_not_widen_native_media_capacity"
+        ],
+        [
+          "crates/connect-server/src/config.rs",
+          "wildcard_sip_requires_a_concrete_media_bind_interface"
+        ],
+        [
+          "crates/connect-server/src/media_ingress.rs",
+          "cancelled_route_wait_joins_the_original_end_and_preserves_its_failure"
         ]
       ],
       "remaining": "Verify release and grant withdrawal at each adapter boundary, including the approved provider profiles."
@@ -12580,12 +12652,21 @@
         "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption/reconnect.rs",
         "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption/roster.rs",
         "crates/connect-orchestration/tests/native_handoff_model_versions.rs",
+        "crates/connect-server/src/config.rs",
+        "crates/connect-server/src/media_ingress.rs",
+        "crates/connect-server/src/media_lifecycle.rs",
+        "crates/connect-server/src/media_lifecycle/bindings.rs",
+        "crates/connect-server/src/runtime.rs",
         "crates/connect-server/tests/behaviour/connection_replace.rs",
         "crates/connect-server/tests/behaviour/peer_operations.rs",
         "crates/connect-server/tests/behaviour/replace_harness.rs",
         "crates/connect-server/tests/behaviour/replace_native.rs",
         "crates/connect-server/tests/behaviour/session_future_reply.rs",
         "crates/connect-server/tests/behaviour/sip_harness.rs",
+        "crates/connect-server/tests/behaviour/telephone.rs",
+        "crates/connect-server/tests/gate3_media_faults.rs",
+        "crates/connect-server/tests/gate3_support/wire_audio.rs",
+        "crates/connect-server/tests/gate3_webrtc_security.rs",
         "crates/connect-server/tests/runtime_replace_cost.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs",
@@ -12593,11 +12674,13 @@
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/evidence.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
+        "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/journal.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial/received/authority.rs",
         "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/sdk_movements.rs",
+        "crates/connect-server/tests/support/native_media.rs",
         "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/post_commit_data.rs",
         "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/readiness/ready_replay.rs",
         "crates/connect-server/tests/support/sdk_handles/replacement_video_recovery/representative.rs",
@@ -12619,6 +12702,8 @@
         "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs",
         "crates/connect-service/src/canonical_media/final_post.rs",
         "crates/connect-service/src/canonical_media/final_resources.rs",
+        "crates/connect-service/src/canonical_media/lifetime.rs",
+        "crates/connect-service/src/canonical_media/lifetime/projection.rs",
         "crates/connect-service/src/canonical_media/native_snapshots.rs",
         "crates/connect-service/src/canonical_media/owner_adoption.rs",
         "crates/connect-service/src/canonical_media/owner_continuation.rs",
@@ -12664,6 +12749,7 @@
         "crates/connect-service/src/canonical_replacement/public_video/test_support.rs",
         "crates/connect-service/src/canonical_replacement/watch.rs",
         "crates/connect-service/src/canonical_replacement/webrtc.rs",
+        "crates/connect-service/src/canonical_runtime.rs",
         "crates/connect-service/src/lib.rs",
         "crates/connect-service/src/peer_authority/lifetime.rs",
         "crates/connect-service/src/session_runtime/deadlines.rs",
@@ -12675,7 +12761,11 @@
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs",
         "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/routed.rs",
         "crates/connect-service/src/session_runtime/membership_journal/tests/consultation.rs",
+        "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/tests.rs",
+        "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs",
         "crates/connect-service/src/session_runtime/publications.rs",
         "crates/connect-service/src/session_runtime/publications/history.rs",
         "crates/connect-service/src/session_runtime/publications/history/adapter.rs",
@@ -12695,6 +12785,7 @@
         "crates/connect-service/src/session_runtime/replace_submit.rs",
         "crates/connect-service/src/session_runtime/replace_target.rs",
         "crates/connect-service/src/session_runtime/terminal.rs",
+        "crates/connect-service/src/tasks.rs",
         "crates/connect-service/src/telephone_replacement/established.rs",
         "crates/connect-service/src/telephone_replacement/established/snapshots.rs",
         "crates/connect-service/src/telephone_replacement/movement.rs",
@@ -12859,6 +12950,7 @@
         "crates/connect-store/src/protected_sdp/tests.rs",
         "crates/connect-store/src/runtime_journal.rs",
         "crates/connect-store/src/runtime_journal/tests/holds/replace.rs",
+        "crates/connect-store/src/runtime_membership/bindings.rs",
         "crates/connect-store/src/runtime_membership/routed.rs",
         "crates/connect-store/src/runtime_membership/snapshots.rs",
         "crates/connect-store/src/runtime_membership/topology.rs",
@@ -12870,6 +12962,7 @@
         "crates/connect-store/src/runtime_membership/topology/completed.rs",
         "crates/connect-store/src/session_gateways.rs",
         "crates/connect-store/src/session_gateways/runtime.rs",
+        "crates/connect-store/src/sessions.rs",
         "crates/connect-store/src/transitions/actions.rs",
         "crates/connect-store/src/transitions/admission.rs",
         "crates/connect-store/src/transitions/authority.rs",
@@ -12926,11 +13019,13 @@
         "dependencies/source-lock.json",
         "orchestration/native-handoff-recovery.json",
         "patches/rvoip/connect-committed-subscription-bindings.patch",
+        "patches/rvoip/connect-handoff-duplex-wake.patch",
         "patches/rvoip/connect-ice-transport-progress.patch",
         "patches/rvoip/connect-native-executor-join-ownership.patch",
         "patches/rvoip/connect-refuse-withdrawn-route-submission.patch",
         "patches/rvoip/connect-signal-route-delivery-release.patch",
         "patches/rvoip/connect-sip-route-ending-signal.patch",
+        "patches/rvoip/connect-test-subscription-validation.patch",
         "patches/rvoip/connect-test-vetoed-audience-cut.patch",
         "patches/rvoip/connect-webrtc-transport-wakes.patch"
       ],
@@ -13234,6 +13329,18 @@
         [
           "crates/connect-store/src/peer_authority/connection_media/handoff_lifetime/private_floor.rs",
           "successor_presence_requires_the_same_pair_and_exact_primary_incarnation"
+        ],
+        [
+          "crates/connect-service/src/canonical_handoff.rs",
+          "native_preflight_unrelated_not_ready_stays_parked_until_cancellation"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
+          "production_private_partner_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
+          "production_private_held_remote_revocation_after_core_move_captures_once_stops_and_releases_live_server_owners"
         ]
       ],
       "remaining": "Qualify decoded continuity, withheld acknowledgements and rollback across the approved device and transport profiles."
@@ -13595,7 +13702,7 @@
     "crates/connect-server/src/assistant_vapi/updates.rs": "7c0c6cfed555f0077b2bd1dc921b1ed520376a84b8aa4aa83103d6b316d946a3",
     "crates/connect-server/src/canonical.rs": "45f4a6837a963fa98ba2c211db8e86e04ef4d23bbabc248175731c2b645def24",
     "crates/connect-server/src/canonical/datagram_io.rs": "e0296cd9b19ac6a504a985a0bdfad509ee33ed348e75144b4dff8142ace78615",
-    "crates/connect-server/src/canonical_provider_voice.rs": "0f7326c59540fd5370b315396b994528d9d6a922bc59a409a3d0b94a5a54a9ef",
+    "crates/connect-server/src/canonical_provider_voice.rs": "60d675c23893bdfab33dce2b759fa687e4ff0544b7f695a50bfdd4b73e345e10",
     "crates/connect-server/src/canonical_webrtc.rs": "41fb3ff40c85eac5ed9eaf4f13ee01db18c92c6e3d633898dcaac0f4d89b38cb",
     "crates/connect-server/src/canonical_webrtc/replacement.rs": "b49d7443a6e672fa19145301aedd76a0192feb7c57781ed63c1a1503475d9013",
     "crates/connect-server/src/canonical_webrtc/signaling.rs": "ae0a7bb2e61cc13b9b8bd9437baf5488e36c46f44a248f3522bb5c3bd5f2a2e3",
@@ -13611,20 +13718,22 @@
     "crates/connect-server/src/cli/serve.rs": "3cbdffb1907369bf54475c31d4c9c7de5df22cd85bafd00e383bc6baa0c3db53",
     "crates/connect-server/src/cli/task_access/codex_host/child.rs": "c77434bde7217ef6d6ec036f185361d560dd5bb6ae1aa5d5ce95f44a6d49c8a6",
     "crates/connect-server/src/cli/vapi_task.rs": "890427f635f04132c38055d9cfa221c0b96e3ed2cecf934ed82773cd094f0000",
+    "crates/connect-server/src/config.rs": "782d5b6ed8d545c0312eb28255accccb8b5888b9178da87401198d507f20c819",
     "crates/connect-server/src/lib.rs": "73c2df5118a7dc80178ae2b7531a91fc7eb5d7f838c22a502115aa61df0e0bb1",
     "crates/connect-server/src/main.rs": "f96a821984b7bbbc987c6c067e65cf6a20d9edc277ecc712d4228df3eba4c33d",
-    "crates/connect-server/src/media_lifecycle.rs": "ee96b1a029d2753120bd19af71fbc0e5c0d8395743a96f897cfc75f5b7557ec6",
-    "crates/connect-server/src/media_lifecycle/bindings.rs": "08fb188f9f91d1f9f190e59939004e654b164e7907f4e01257e5cead8fa2d764",
+    "crates/connect-server/src/media_ingress.rs": "c3eb1675ba04b8c8e5b946c11e14b226c70af11a2a9b85684233e61b816a4b73",
+    "crates/connect-server/src/media_lifecycle.rs": "8035c31cb84b895ffc177511f85abcd453a62db768ae4ec1c7fa072998656aaa",
+    "crates/connect-server/src/media_lifecycle/bindings.rs": "b9a3e60d1a61d32b13f588143ea1826d276da5653d531ecb5d53ce3ed1ff5223",
     "crates/connect-server/src/media_lifecycle/cleanup.rs": "d9ac19f1c184cf4eaee6c62c95b9df845191dbd2d70255c6057d4c4181b9f423",
     "crates/connect-server/src/media_lifecycle/watches.rs": "506ac6786ad564f5d84057794a29bdb0b01b15b6cfd32dd422eb4d65521adb9c",
     "crates/connect-server/src/private_vapi/coordinator.rs": "0b237e8b168e5f1e47f6fcc6292e2e4d9afd62df4a74206dd5d1b451bc5b5ded",
-    "crates/connect-server/src/private_vapi/mod.rs": "0efda65e2a6b8dd1409cfe3e3e9951672e2b6e45d5d520f82ca0f531545bbbdc",
+    "crates/connect-server/src/private_vapi/mod.rs": "11082f883ad3dce710a742634cf636e401a888e021a94d24e2bbf1f6e251b9a3",
     "crates/connect-server/src/private_vapi/transcripts.rs": "1f2726c22be2a3c5d88d2203f9c165f64e5e810c9b0c3e149eac5b3398cb26c7",
     "crates/connect-server/src/private_vapi/transport.rs": "1b044bf891400a84a11f5e1244ffc8d46eace4c2bbf10f5f9ff416323a876dd7",
     "crates/connect-server/src/providers.rs": "a982ff34807356528615712ce70a65228e764658f844ed33337166341ba9ada9",
     "crates/connect-server/src/registration_monitor.rs": "38d2c932a2b163c43aa97857b3bbd69eccc7bf524356ea676061c571cf55869c",
     "crates/connect-server/src/registration_monitor/tests.rs": "4a93dd229b227234e5468eada3608c62bf0ea0706ac1688bc312e0164181729e",
-    "crates/connect-server/src/runtime.rs": "a6ca8617b3f7928080aad840251f11fff639c113d5347be57bf30da7877dd1ee",
+    "crates/connect-server/src/runtime.rs": "e6ba549eb1d3d1a026ab2cb03036055b82dac53f1507addc17d36c582039ada7",
     "crates/connect-server/src/sip_outbound.rs": "b57eea59fafc5a7a027e3c5e99990d6fd7a6878724cf978c8238b3d1d12f3750",
     "crates/connect-server/src/sip_outbound/activation.rs": "86a0398e0df6d84592f282e72a7c3b48fb50036eb3f8a87fdb80060fef039daa",
     "crates/connect-server/src/sip_outbound/tests.rs": "8032a7ad69e40dde9a876b5ebf2feff191a0efa97bf3c181aee01f7333da6d30",
@@ -13656,12 +13765,16 @@
     "crates/connect-server/tests/behaviour/session_future_pending.rs": "e747d327d7d9074991dbd371538a3119a4d5f01c14478d66a5fbf10da7575f2d",
     "crates/connect-server/tests/behaviour/session_future_reply.rs": "cca422365e16a9c1599d32a6e9576eb1e63df5a1831ab9fd378e192aa2bc8f17",
     "crates/connect-server/tests/behaviour/sip_harness.rs": "f0d2697d1f6229323d2a4e21a143e2b4421a38ab15a1076871658e7fe8964d1e",
-    "crates/connect-server/tests/behaviour/telephone.rs": "e942da801cdd6b3c4231e67d05ebf405fcd2c54c2eceeb20cc7dcd3d340f0231",
+    "crates/connect-server/tests/behaviour/telephone.rs": "19e3daa63d970724034b45d8d7fd83fc9065c0b7702294f3135f8e02eec799d1",
     "crates/connect-server/tests/behaviour_private_consultation.rs": "a37f97ed43a152019dde3bec951885c019d73cc843cdfb540429520ba8fbccd7",
     "crates/connect-server/tests/behaviour_session_delivery.rs": "5fa2bd196d847970d85a7c9dd096e48cdf2235bf01c681f5a754e79ea3eb68d3",
     "crates/connect-server/tests/behaviour_session_end.rs": "bae91adb838c6d357bc377870b21d40797797c206c80fbb6ca5ae7bc763090ee",
     "crates/connect-server/tests/behaviour_telephone.rs": "8ecd4aba8cc3ef906d012afe364e9e63d99f813a0d6aba2b01590f3a5046d2b1",
     "crates/connect-server/tests/fixtures/gate6-enrollment-browser/revision6-browser.mjs": "637ed00645abac2a3371bdba9af4c9bb8d18c14f478c799fd65946ca4540abab",
+    "crates/connect-server/tests/gate3_media_authorization.rs": "8129642dbc001d7253e6295e8e9da5e0285d2c56a5bde1f88a12b770bc18d0d3",
+    "crates/connect-server/tests/gate3_media_faults.rs": "959083ed1d076b0642e4182106f3405ed7a503224f1f512c1757269d086530cd",
+    "crates/connect-server/tests/gate3_support/wire_audio.rs": "b01a6d0bb6a4ffd8fc8ab64fcad1f4462b329ca9bad7d4b2314d7f947a9493d7",
+    "crates/connect-server/tests/gate3_webrtc_security.rs": "fea2c11b36d25a1c1567865ce242cf6d80d7e821cc159a97f5f2e8c8994cab17",
     "crates/connect-server/tests/gate4_native_media_revocation.rs": "6a7b6802db35d1fea0e51b9788511fecc10bc964b3120b97af8aa7e82aa4d9a3",
     "crates/connect-server/tests/gate6_canonical_runtime.rs": "39c08b3c9ff38744590e2ecadf3609ed7ebd4e2bdc642ebb001714bdd463c140",
     "crates/connect-server/tests/gate6_enrollment.rs": "299e02155cffb5617990f6765c6b0cf80ff0c51015d21250b1acce82868b4251",
@@ -13677,17 +13790,18 @@
     "crates/connect-server/tests/support/canonical_native_connections/cleanup.rs": "965817dfb0f3b0fc54710b5513f06580a58551d47698ece7dbc9973e4c194469",
     "crates/connect-server/tests/support/canonical_native_connections/codecs.rs": "7ff47e41a767e4f7cffac9e3b8b011b98134a557407aa4ab9fed9d3f40a3b5c0",
     "crates/connect-server/tests/support/canonical_native_connections/consultation.rs": "4969b73447ec9c02886013637bfd2400651b6fc52119c3544b6a44990ab89dec",
-    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups.rs": "fa93caaaf065a97a3cccce9363458e10f3293dc05f2d4b4302784f269b379b2e",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups.rs": "029af0d9aaed2ea270f81769b6f5138cfadf7faf56f6909a1ec56aa179187381",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/credential_refresh.rs": "497d6cff245d3854050b1bcda0dfb7358bb370ccca4d2f1815808dc559bc42b8",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/handoff.rs": "4cb0ca3aef06d3abb51902d29eac668e862fce977571914d5c82ebc16b1edde9",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/operation_watch.rs": "b4a5a82409d0239552a3f3b7c6ba65c696cb00fa3685f281336279bfceee0b73",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_audio.rs": "0221c631305d113d0774459941ff4d0a45e58a91d7262d1ef8c72778dc8243ea",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs": "e44c9f25d9c47e6dd62033370743aff1004b0e043635e970394564ce386b9df9",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement.rs": "ce432e8d78532e09e655961bc8d6da7dd282078101107d6e06c18db7fae010c2",
-    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs": "fd524a72fb818825da943747fb8a1b1e1ab279aea0e918be48c83ff0e11d60a6",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs": "46af32e92656b139fee6f8ec07eab3771295b04d9286e4979f2b87591110d71f",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/evidence.rs": "6f7eb93c51857e0c064188560109d1811ce8d14b9596b9b7a0c4095eaf7737e6",
-    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs": "f32bc9ed2bdf2010cefa70afb1c7738bf0bdd92bc50299aac2cbb70247f94440",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs": "eb20dba6d4bbe77c147803fa2ca45b1784a5a4c16c754facca263f4213287cf4",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/route_enrollment.rs": "90bb60534aca4ac00fa628cba589bd858d7b676e0a9212f97748d45d89ab847b",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness.rs": "b9e5bc721a790b3cbf3b7f6fcb48bdb1a34fbba4e406c0184671bd572c593363",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs": "284d46787a912e74a5c79fd198e943b05545baefe72e2c365bd791c962af6d6f",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/dtmf.rs": "30ec2e00b70b542fdea8be611bec47044ce4a36e50d7d3fc5131a493d68ead0c",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs": "2351058a5753941da1f18c31a9427e39eaa6c72457bc6b90b7a550ae2a3e088b",
@@ -13743,6 +13857,7 @@
     "crates/connect-server/tests/support/canonical_websocket_control/webrtc/restart.rs": "1556795e87556c2dd391dd4a47c7c5423f33b56add47528efb02dea521c23d40",
     "crates/connect-server/tests/support/canonical_websocket_control/webrtc/subscriptions.rs": "cca5bd91c023945f4f4a4647d818fe1afa8cd930ff367e6281d96544bd7e2650",
     "crates/connect-server/tests/support/enrollment_browser.rs": "4467c27e13beeff1dbd406c055cd4522d02a9fa87eae4873afdf9555b7445027",
+    "crates/connect-server/tests/support/native_media.rs": "718cca68d76acea6c6ace771ddee11138e190d5a901e397db4928e2ecaab0809",
     "crates/connect-server/tests/support/python_sdk.rs": "333114b6eddc60ac750a927496e6f41e96a518ff38505a4f46879e53fd1dbf9e",
     "crates/connect-server/tests/support/revision6_sdk_targets.rs": "8b11e25a48eeae375a080edd9417e4aa873028567c39eb7e59b08cc4036f3185",
     "crates/connect-server/tests/support/sdk_handles.rs": "94bbe01a000cd12dfc98c9d5170f5ba24e3e2e3e6d9a2b38ebea03c0b16a9057",
@@ -13770,12 +13885,12 @@
     "crates/connect-service/src/canonical.rs": "254773dfa9a48ec9a81ce7982ad33e2e94ce11e3a8eb6b33e2a3ce62fe3d8f07",
     "crates/connect-service/src/canonical_assurance.rs": "182ee72c8f4258b010e693da61b75c6efd92988fbc419b2e558bf4a8d94347d3",
     "crates/connect-service/src/canonical_capability_delivery.rs": "b6ed130d0bddc1fb7a03d91ba9ba19af1a14cea5da87ae73137cfd7b48ffd7bf",
-    "crates/connect-service/src/canonical_consultation.rs": "249af9c22ed1f1e7ebdc8cda50a13e12434d87092b7ea0663c28ffdf4202f5c8",
+    "crates/connect-service/src/canonical_consultation.rs": "d363477f33b19fa2060e93fb747be63cb802c987f217b1b58fa99b577afde2fa",
     "crates/connect-service/src/canonical_consultation/movement_wait_tests.rs": "5586712471eaf69ca8349b21e0fb6965d1e13f03316f434287616ad319118ba1",
     "crates/connect-service/src/canonical_consultation/session_owner.rs": "d167c87fb91f3f01a03a1cb841f0aa5851590a3618b3adf44b49b72486332d92",
     "crates/connect-service/src/canonical_consultation_return.rs": "99b5c0f5d4938f7733442ebca4d83fef7497f87f2a9f7592ec729dba2151e5ac",
     "crates/connect-service/src/canonical_conversations.rs": "42e03ebe6991fcc56ae6562ab1fc8828cf275c783ba5f4e8feeac21982412e8c",
-    "crates/connect-service/src/canonical_handoff.rs": "56cef5c908f8d643d046fadcb8bb6fc63f7ac361c5d720bcfdc6beb79bc6afc6",
+    "crates/connect-service/src/canonical_handoff.rs": "d86c8c9f1f151cdc3fc6f5bf310ab8b340a27bd8ef9c78b894f695239d50c03e",
     "crates/connect-service/src/canonical_handoff/managed_final.rs": "475a8c52bc11ce3367db422f14968a2b9b3461c47ab13bfb3025945624ed70b1",
     "crates/connect-service/src/canonical_handoff/managed_final/publication.rs": "5f7fcd975403a2b9e494bdb2759fb4305143f2bb7ddb8577a2321b74e011cf23",
     "crates/connect-service/src/canonical_http.rs": "459f7e346604c21657fc0d5d8c70cc5d4da5e5826c362b624c5175d5834c452c",
@@ -13784,7 +13899,7 @@
     "crates/connect-service/src/canonical_invitations/delivery/queue.rs": "379b2f728b9dd62079302ee4b43ca76ac62f884d60b458e25a2fec93b9a356f7",
     "crates/connect-service/src/canonical_media.rs": "309c80cf8741ce219e9288e1d3000da8e3b1b670c52fa5cf340e736177d515ce",
     "crates/connect-service/src/canonical_media/consultation.rs": "576e66845bce450807f4ed2ce829b8a3359280a6f78985bb9388ba52398b0f53",
-    "crates/connect-service/src/canonical_media/continuation_fixture.rs": "931946ba5930530f948827a7553e164b63039918d255112b079fd923a691e19b",
+    "crates/connect-service/src/canonical_media/continuation_fixture.rs": "a7346e38d9ca9d1405183e866a49504a786079e896e64005f47e72bd038af6a5",
     "crates/connect-service/src/canonical_media/credential_refresh.rs": "ce4b2034e965e63d6a2bb1b8e1b6439a8ae2ab4447972df6aa55caaad73b5810",
     "crates/connect-service/src/canonical_media/established_native.rs": "68c571082a8448bde43fc76c57c31c43ef420a6a3cf06201f9338890d51b407d",
     "crates/connect-service/src/canonical_media/established_native/credential_rtp.rs": "0d9e3cd8cb6cd7f49d596f1437d13951ca5b88f20eb1320d6acf5e226dfa4c12",
@@ -13796,7 +13911,8 @@
     "crates/connect-service/src/canonical_media/final_post.rs": "ae9fd2b0e8f4ebb0512aabc2e8198796c1d8a408e6a8ae3837529b6ce7b29e9e",
     "crates/connect-service/src/canonical_media/final_resources.rs": "33a8ead1f888496947d910d0a62597bd7e39d2ab3d8ec4083c656658c83136a8",
     "crates/connect-service/src/canonical_media/handoff.rs": "621a178b1fb4a9fac2a270fee56b8d59fb7e0b808d47042e729c05dd25c3ea52",
-    "crates/connect-service/src/canonical_media/lifetime.rs": "c26fa631b72fac1b890b0793819cdb243c2945fa8bde1b90fd00924439cc4f4f",
+    "crates/connect-service/src/canonical_media/lifetime.rs": "ba08d961d074df53899f39614c57c02b3550c580dadceca9e5c8be4938ed2dc0",
+    "crates/connect-service/src/canonical_media/lifetime/projection.rs": "06fee164c19b9ce9a6d6affd7e9cc1bb5553816aea98305f62297d81bf237c6b",
     "crates/connect-service/src/canonical_media/native_snapshots.rs": "b9cf6ab7f3e22d16a83dddf4847afadf7c29e0b2b69d011fa172951f3996d6c5",
     "crates/connect-service/src/canonical_media/owner_adoption.rs": "fad16dadf21853dfafb7998e9b33064e77471b04ffb1b73100801a17172bc908",
     "crates/connect-service/src/canonical_media/owner_allocation.rs": "e1153165d2d0d5d02fc2b57e4907f7827bfbeb122ed9c58a0b95f8a9c7a71b7e",
@@ -13810,7 +13926,7 @@
     "crates/connect-service/src/canonical_media/owner_observation.rs": "d83e11477b2d30aff05448278ff2a17a5a95e56bf4f34187df24e3b62bc9173c",
     "crates/connect-service/src/canonical_media/owner_packets.rs": "12d06d998b4374804a2c1cd9a2e24b84151750e0a5425f11cc26fca442daf82c",
     "crates/connect-service/src/canonical_media/owner_program.rs": "f954aebb43922e5887bf67a066080bd3ed63d343340acc68712c4e695a693e06",
-    "crates/connect-service/src/canonical_media/owner_program/pair.rs": "4beab7b39b603325e86a79bf2a326f36e363200ea7caab4d2e54c0dc5ba35a20",
+    "crates/connect-service/src/canonical_media/owner_program/pair.rs": "9c15fb7e0a29f1c1dac51e9da26383bf351c345535e37f1a32a73a86f721a372",
     "crates/connect-service/src/canonical_media/owner_program/renewal.rs": "edd8d57fa4a50470a2b7ab977e6eaed35db3af7d24451046c307081b7f1fbc7b",
     "crates/connect-service/src/canonical_media/owner_projection.rs": "bc8aadeeaa9d99f2e3a0685d3606ca792a884c75f72c17fd07dcb9fb9c033a06",
     "crates/connect-service/src/canonical_media/owner_retirement.rs": "eb223fc30fb84a73e46dc910245c81bbdfae4a3ec199471c83a74e2060425cbb",
@@ -13927,7 +14043,7 @@
     "crates/connect-service/src/canonical_replacement/webrtc.rs": "29b77cf451bd9d8c70a4362ac3424a2acd72f44b43c45dec8417205c370c7ac7",
     "crates/connect-service/src/canonical_replacement/webrtc/admission.rs": "eaf4a0e089a13dd03c30991c33e693e11e32b70c87c67ef503ac13dfdf845616",
     "crates/connect-service/src/canonical_replacement/webrtc/prestart.rs": "b9dcbeb2f384aeada2342cd6f91f786086c9db46621079f2b810b1e9ba996f31",
-    "crates/connect-service/src/canonical_runtime.rs": "80289ea33e443cd3f17cb897cd74d52a3f0f5c40f738a649fee621d9e95c538a",
+    "crates/connect-service/src/canonical_runtime.rs": "20d8144421fab7d12abf420d64efdda2d771110e56d9963405b4cc9ed9237da1",
     "crates/connect-service/src/canonical_runtime/busy_metadata_wait_tests.rs": "edbe8974fbe6058dd327d8c1bd3f4758f5d334de26217e2028240a99fce168a0",
     "crates/connect-service/src/canonical_runtime/control_work.rs": "cc32846708c696a67ef220a8a024a0e8dd147184920b0e9b401081a694a42a97",
     "crates/connect-service/src/canonical_runtime/control_work/tests.rs": "27c69e905fe593bfba94727922ad9644a0fea1ca4e00d95ef418da96dc7f45f1",
@@ -13974,7 +14090,7 @@
     "crates/connect-service/src/initial_telephone/policy/snapshots.rs": "9f258e0148b931f7b5d920c0991122d9bb2e4aee44630d7722bf32dfcd6f6af7",
     "crates/connect-service/src/initial_telephone/private_candidate.rs": "0d85b6eaaccda08a5a3b37896f9fe4235248e679645720551f2a77ada7d5b004",
     "crates/connect-service/src/initial_telephone/write.rs": "70c729f9ab0e4a41442a83e04b0a53fc01060a3fc003a446c16e0f39f6fe8f25",
-    "crates/connect-service/src/lib.rs": "9e1d9ef7fb8516df43d75a41058872ee1f2421914462f140c35a35d255efbc59",
+    "crates/connect-service/src/lib.rs": "a745b5a0c44921167c72d55d549786883be2697784ce31d635a87e5646066ebd",
     "crates/connect-service/src/lock_release.rs": "ddf827a86a22394e040925c2e91d8ab20f72572467b433626e3a343336080ad7",
     "crates/connect-service/src/orchestration_owner.rs": "5ddd6ed040e4a6d663d05ba9e42047bcf691ad92e759852e708b197812b7ec04",
     "crates/connect-service/src/orchestration_owner/effects.rs": "d154f30a5cefbfd069cc0d0b02b13b8a2211bece1189f570383bf61d44059c72",
@@ -14046,7 +14162,7 @@
     "crates/connect-service/src/session_runtime/membership_journal/races.rs": "6e12874d7d6d8574433d949ecf1126cd56596e14fd0a1ff0b2bed74eb070a18e",
     "crates/connect-service/src/session_runtime/membership_journal/receipt.rs": "1b246cd24dc45841bc1399a2605f879a59ba080dad74d5c00265b204e4c8fb4b",
     "crates/connect-service/src/session_runtime/membership_journal/recovery.rs": "93e11d844d9333c3511c97811ebb6f44f32dce8b4f7b6ab4e40d4e334304a490",
-    "crates/connect-service/src/session_runtime/membership_journal/routed.rs": "cad295f6df27e16d29466fd98367e7e0e2e221d206fa49281d9afd244b2043f2",
+    "crates/connect-service/src/session_runtime/membership_journal/routed.rs": "6483ce73b7bb4b1ca99f8450c61e30a45280088bc9a512b22ff1027357d4d712",
     "crates/connect-service/src/session_runtime/membership_journal/tests.rs": "bec4613ade12764796b4b340e73c366ff93982b2d3a52aaf451e7acb0af43a4f",
     "crates/connect-service/src/session_runtime/membership_journal/tests/consultation.rs": "e6222898409cb09ba2ca7e9c41796f4829d2bbec214c8715e75dbb148b9c8095",
     "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close.rs": "bbbc5896b765e03e792a7745ea850ecc01f00d44f102db4e7a433938dae7aa1b",
@@ -14055,7 +14171,7 @@
     "crates/connect-service/src/session_runtime/membership_journal/tests/end_attempt.rs": "1d8e1f3f6efa80e2956d154b3d450ca7ace79d7b067912d4dc8e65bf49e1e40a",
     "crates/connect-service/src/session_runtime/membership_journal/tests/invitation_delivery.rs": "8c48ef7dfa17e4edf4bd57c82e098406a9340db12e1e11a11f2474b4f28c428f",
     "crates/connect-service/src/session_runtime/membership_journal/tests/retained_original.rs": "13597c9ce485c5930692f08c8a3ae0fbdae9a8a86f0317113a320b886268c173",
-    "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs": "3e2f788acf65b3b1518aa3b999001e3b6f83a1dc3dfa0fac9e060697072be8d8",
+    "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs": "1c7a22cdae7c2ed958f6f62224194a1cc91ff5b78dd84de73322404e15f14440",
     "crates/connect-service/src/session_runtime/membership_journal/topology.rs": "b55b19d2b0b324c913d865e02ae13b92b1508d0d423c91adabd52d287321da8b",
     "crates/connect-service/src/session_runtime/membership_journal/withdrawal.rs": "9dd8526f5d30acc16497c910959d8645d4a7d58a9c1ba89225ee61e0f5a2f378",
     "crates/connect-service/src/session_runtime/offer_journal.rs": "892215271f391ca6a727613b164ad2add77d7e170deb4f0582e4faf8fb2b2c28",
@@ -14070,8 +14186,8 @@
     "crates/connect-service/src/session_runtime/offer_journal/live/publication.rs": "a1517fe9a32a4ac5b44bb7971ad40f5b1826aec05a02cdcdf3a4528403cef2c7",
     "crates/connect-service/src/session_runtime/offer_journal/observation.rs": "bedf7f74d041728021b6563c6ddc583c74a3eede9901008737e5344fe86f1ba4",
     "crates/connect-service/src/session_runtime/offer_journal/ready.rs": "fac0b3dab3170063ff0eb0f58802fe3257ed622ae634af2c9fd09a9a73be5b62",
-    "crates/connect-service/src/session_runtime/offer_journal/tests.rs": "385ba1daa1f39b8c244fd0fb6777effe51f8765c427c94d7547acb7b48d39207",
-    "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs": "dc6a9298ed98397e4e3d9f82e0c6022c6e9fdd312ebc5c88e967b686042a07bc",
+    "crates/connect-service/src/session_runtime/offer_journal/tests.rs": "2db51ad365ff4db009ab0db2dbe53933f8d50ea47661cebca8558a3eff7bcb67",
+    "crates/connect-service/src/session_runtime/offer_journal/tests/controls.rs": "eba3b16b3aeb516dd73a7607628db1445d6c146294d33939b9c10558caedff66",
     "crates/connect-service/src/session_runtime/offer_journal/tests/controls/control_precommit.rs": "b35e68339c336d4dc93abcb0716c1477b522aba76bc592153deab3a4365264ac",
     "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs": "dda8edbcb0cd7d6f2ca91b6193e25b4a81b1bfd2d489673914bc1213a34fe820",
     "crates/connect-service/src/session_runtime/offer_journal/tests/dispatch/controls.rs": "a68647418deb9700ce361f45a8f8c2f994f816c32e33260526a33e8a8eece197",
@@ -14103,6 +14219,7 @@
     "crates/connect-service/src/session_runtime/replace/stop_probe.rs": "2985a7c8bb39292ba28c6126a86946fdc869273634f7ee439626bb38a5a5d010",
     "crates/connect-service/src/session_runtime/replace/telephone/begin.rs": "58fd2faad83c2026c493efcf353048d3e47a6f3948a4bc6c4c9adccdd335f306",
     "crates/connect-service/src/session_runtime/replace/telephone/call.rs": "11039532419c6402fe4a93f6ad892dd1507f15fc5f4ef06347a6e56bb6dd1a8e",
+    "crates/connect-service/src/session_runtime/replace/telephone/call/worker.rs": "fc293a0e6046d46d9d9a9a92ee6191472fcbf22fd7493f267d68163aa5892314",
     "crates/connect-service/src/session_runtime/replace/telephone/handoff.rs": "ec2ad26b4b1c614db54cf86cf765dcfc06ed47c5304a9217bac9dcc81b905f4f",
     "crates/connect-service/src/session_runtime/replace/tests/capacity.rs": "20d093f76c3bbec654a9bb98c2cb0c8882b3f303a9ed718cc131557a53e98717",
     "crates/connect-service/src/session_runtime/replace/tests/ordering.rs": "5989c408d71bdcad38ba467d62eb8708dfb19d3802d9f75444c5dc1d99ef3c2c",
@@ -14139,6 +14256,7 @@
     "crates/connect-service/src/session_signal.rs": "5cc760aa9ef4f6300bd0bc56b518f582ba2b83062bf4a32c772206b5c97c49db",
     "crates/connect-service/src/session_update_pilot.rs": "8927c75784a3cf8108e1f75727dc25db4a16c107a71b1d3572b9e466e95c0216",
     "crates/connect-service/src/store_commits.rs": "bf81143da49b8ee9d9a75c2936f30e999460a939ef54ebcfc5f1fd9614da6419",
+    "crates/connect-service/src/tasks.rs": "899a7e2a4e94affc6c79695c116a411de807ee20c188e761c862f04581023a0b",
     "crates/connect-service/src/telephone_replacement/admission.rs": "3c6cb6162a60cd048f5cde87b35bc3b922912fbd7524e420883cb442daf0311c",
     "crates/connect-service/src/telephone_replacement/allocation.rs": "e37d53fbfb5c8cada0af5c7f5e469e9d5dd1088ee17765e0cf7b11315bbbe23e",
     "crates/connect-service/src/telephone_replacement/established.rs": "f74d2d62858ef89e026b887eb5c918defaa11a8e8f107ad78fdf291b4f262635",
@@ -14766,7 +14884,7 @@
     "crates/connect-store/src/runtime_membership.rs": "9639e19008eec2c733fb04e2a062257ff54e8372da306381f6a261ef75373c1a",
     "crates/connect-store/src/runtime_membership/adapters.rs": "386424bc804b3c454020bd49c254ef70fc496778f9dae7d392f835f88fbc8ca7",
     "crates/connect-store/src/runtime_membership/assistant.rs": "3eb1c531adbc2c222937013645c76864f078c26dec9520e5238d439cd2b053b9",
-    "crates/connect-store/src/runtime_membership/bindings.rs": "b58c3e1611e815fe8c84beedad69853af2f587c543c511c3e2c8203ac6f692ba",
+    "crates/connect-store/src/runtime_membership/bindings.rs": "13647a975a3f08ccbdf908a27212e3be1708182c935e785a80e6997d93214508",
     "crates/connect-store/src/runtime_membership/controller.rs": "73d259c30f8e331fce3fa3c9d7d5cc8bf44f6f7b78349a8c5f33c2e02633d46c",
     "crates/connect-store/src/runtime_membership/controls.rs": "d8c5931119fab66bcc3d20c0e9b67b857b7542f70e2cd71fc8110f1bf691640a",
     "crates/connect-store/src/runtime_membership/generation.rs": "2e76c95266b869696d4fe59fbd37f725361dcaa39ef12bd805486054faf32dfd",
@@ -14833,7 +14951,7 @@
     "crates/connect-store/src/session_signal/evidence/tests.rs": "e035b31632aecc4b61c1913443b58b59ef2cb23961f86988e23f602a1b19f35b",
     "crates/connect-store/src/session_signal/read.rs": "39767e150d896341908b402a4754824392be30178a154eb7a9ae0fd202d20a80",
     "crates/connect-store/src/session_signal/restore.rs": "ec6e77726adda8dba347ad85fa84b42c261fc5f86f6ef57884757ce6df559881",
-    "crates/connect-store/src/sessions.rs": "050aebbd017be7d816bfc49dfc495b1344af1e10b7b12f31ef57fb5869dc1e04",
+    "crates/connect-store/src/sessions.rs": "272fd8f1ce39a6cb5d733e1a5489feddd52942b2bce8f798800aba90289a2071",
     "crates/connect-store/src/sessions/commands.rs": "5234049ba35079e8968ed49d3ae4e0b23470073b52d1a65ed3f4d5c29348a5fa",
     "crates/connect-store/src/sessions/media_lifetime.rs": "b463482d9196c98f89be13ab20cc8909a9be056fa2ce8f7ca510758af360e556",
     "crates/connect-store/src/sip_established.rs": "d2797e8c87252b7afa10bceb449625aede2d0333d3a71bd1762aaa066d6ed289",
@@ -15117,7 +15235,7 @@
     "crates/connect-store/tests/signal_witness.rs": "b72addadadceea5cc10b9b43209a7645f69c5943c095dec16fc62a1e7d1e875d",
     "crates/connect-store/tests/video_binding.rs": "df14253e1970a5f4532c20c32703f3db5b45634c6479bc4145bd4c5b06eb7c85",
     "crates/connect-store/tests/voice.rs": "eec92f5213ec45b30cd3e4188151b1ec6caf8c07718727c009be59cd67e7c65f",
-    "dependencies/source-lock.json": "5ddc881db11e5d221b5a162f13199a6c4c9cb5fa027d5abdd4f72f3cf487e20b",
+    "dependencies/source-lock.json": "b114a4102b3fe4c9c6548fcb5298344bf0ccdfee0f7f8c2309f296acfde0fdc5",
     "docs/developer/connect-preparation-bindings.json": "69996033204413824b8fafbf5595977198dccb7f6971f9581aa728d5a054f4f6",
     "docs/developer/connect-session-fixture-ports.json": "9fea5cd75b8a21ea2b118815dbbf6c598409d2f8c8c9da8df3684e814a5ce2a9",
     "orchestration/connect.yaml": "185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b",
@@ -15129,12 +15247,14 @@
     "orchestration/review/registry.json": "49f7cdaf91048d55cd47e9e5685676f6d1b6e09905eeba5e494b8cb9546f611d",
     "orchestration/review/transitions.md": "c174b75f9505be7851468d6181e074d0693554b1529e1dac7e3ef7f04750a236",
     "patches/rvoip/connect-committed-subscription-bindings.patch": "a0ab9b2c6465e43ba1f46c922f81b2834b5602e04fed83f794f437ab8b609e4b",
+    "patches/rvoip/connect-handoff-duplex-wake.patch": "0f7e669b0e38c9157e66de5a9eaea502276904a21eec30371020cccaaef02290",
     "patches/rvoip/connect-ice-transport-progress.patch": "68d3178c3856f3b1a912f46874b7c289f2b9a6f1ac90757e8c0143826ffc80ef",
     "patches/rvoip/connect-native-executor-join-ownership.patch": "f6c570ea099198a77ade1b132720e0ceb66f75799d3ce8090f54969c534efa3e",
     "patches/rvoip/connect-refuse-withdrawn-route-submission.patch": "c70b9c98a969166e4df11873e27c270c07687e69e2ee80f025e3bf39005e8e51",
     "patches/rvoip/connect-signal-route-delivery-release.patch": "47345a15c910cb234edb1e2e8d943343b6a939d701cea1c1a1b9c957a00dc0de",
     "patches/rvoip/connect-sip-registration-wakes.patch": "a00a569ef082d33134e139473fa8f5f843a2417c2992fc9f0ff4e0390386a39b",
     "patches/rvoip/connect-sip-route-ending-signal.patch": "d53fd875ee19cead506a3dafa66c4559e43fdf6500ebf21a08ad11dd0fb446c4",
+    "patches/rvoip/connect-test-subscription-validation.patch": "b84a11d498ea9c90102ed8a662b2e7e1d56ab279f4215eb0e4e9e6ff9e3d00e2",
     "patches/rvoip/connect-test-vetoed-audience-cut.patch": "1cb1d8965fe4567586e68f918866dcfb37b16ac486a779a311127f3db8ba66fb",
     "patches/rvoip/connect-webrtc-transport-wakes.patch": "79dcb1a74698dca75d11ee4f7f2b2240b352fb766965aec1e4042455f94d81ee",
     "sdk/python/README.md": "bd23564fa6ee10e78cac46c9d7e01b351f10d7b68a3e07bf382b42b6f942d869",
@@ -15313,7 +15433,7 @@
         "RTEST-296": "Unrun",
         "RTEST-332": "Unrun"
       },
-      "inputs_sha256": "fbdd71be73c9fd14cf2fefafe51573e8d514c66df77b60855347946108e4d289"
+      "inputs_sha256": "2f962c2e015bd7de5d014bb303bac0d60ee3fcdfb28b99792f3419b5c5fc63b6"
     },
     "node": {
       "scope": "Mac arm64, December 20 integrated node selection on the recorded input hashes",
@@ -15330,7 +15450,7 @@
         "RTEST-087": "Passed"
       },
       "inputs_sha256": "5ecfacc53e2ef6acbaf37a641dbaa06d725e0f5ab5839f767037ed113dc8fd11",
-      "log_sha256": "0b032cbe602d405eb516fe458e2ee3beef3e3c0c83b45607ffcf41229b423256"
+      "log_sha256": "735eaad12d8cd74c38de889015efe5771800f3cc682120ca681811fdd32e7923"
     },
     "python": {
       "scope": "Mac arm64, December 20 integrated unittest selection on the recorded input hashes",
@@ -15346,7 +15466,7 @@
         "RTEST-088": "Passed"
       },
       "inputs_sha256": "d666d4166072dd85152daf8e059439f76770e3342ac9f70fd13ae78c79fe9a8b",
-      "log_sha256": "a94dde691485f8cb58d9309191a53aa7fe453f75abe836760ba92b803b696491"
+      "log_sha256": "3ab0359b4c677ba51e996515e56eb0a51dba7fab82b8ec0823c692da0ede028a"
     },
     "journal": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -15658,7 +15778,7 @@
         "RTEST-467": "Unrun",
         "RTEST-468": "Unrun"
       },
-      "inputs_sha256": "07cd22102e964674bb433702962380a58587a5b9be1825b03dc86ebbae6bf906"
+      "inputs_sha256": "ec107045ed948041c3901293c325d750b914875d7a0817b1c4fe71adff7eb349"
     },
     "store": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -15953,7 +16073,7 @@
         "RTEST-420": "Unrun",
         "RTEST-421": "Unrun"
       },
-      "inputs_sha256": "dbf7e419af2403b11c00b81e522624a26f4978989ffe39ce49dd4ea72ed65e87"
+      "inputs_sha256": "f1d4d98b57cb9d0b63b900214907621c513ad95648f91603c7bb7821579936f6"
     },
     "server": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -15969,10 +16089,10 @@
         "RTEST-287": "Unrun",
         "RTEST-288": "Unrun"
       },
-      "inputs_sha256": "8cd11041316ac70ba0a892420a514b8783765356093590d7b16feb00bc1e302d"
+      "inputs_sha256": "2c7d9c84ef7333db21375a534ff00f90d2e80b456df73af9665e189a4854c28e"
     },
     "durable": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "runner": "cargo",
       "modules": {
         "RTEST-026": "",
@@ -16033,64 +16153,65 @@
         "RTEST-940": ""
       },
       "cases": {
-        "RTEST-026": "Unrun",
-        "RTEST-027": "Unrun",
-        "RTEST-031": "Unrun",
-        "RTEST-033": "Unrun",
-        "RTEST-034": "Unrun",
-        "RTEST-035": "Unrun",
-        "RTEST-036": "Unrun",
-        "RTEST-037": "Unrun",
-        "RTEST-038": "Unrun",
-        "RTEST-039": "Unrun",
-        "RTEST-040": "Unrun",
-        "RTEST-041": "Unrun",
-        "RTEST-042": "Unrun",
-        "RTEST-043": "Unrun",
-        "RTEST-076": "Unrun",
-        "RTEST-137": "Unrun",
-        "RTEST-146": "Unrun",
-        "RTEST-183": "Unrun",
-        "RTEST-184": "Unrun",
-        "RTEST-185": "Unrun",
-        "RTEST-268": "Unrun",
-        "RTEST-269": "Unrun",
-        "RTEST-303": "Unrun",
-        "RTEST-304": "Unrun",
-        "RTEST-305": "Unrun",
-        "RTEST-306": "Unrun",
-        "RTEST-307": "Unrun",
-        "RTEST-308": "Unrun",
-        "RTEST-316": "Unrun",
-        "RTEST-317": "Unrun",
-        "RTEST-322": "Unrun",
-        "RTEST-323": "Unrun",
-        "RTEST-326": "Unrun",
-        "RTEST-365": "Unrun",
-        "RTEST-384": "Unrun",
-        "RTEST-385": "Unrun",
-        "RTEST-396": "Unrun",
-        "RTEST-397": "Unrun",
-        "RTEST-398": "Unrun",
-        "RTEST-399": "Unrun",
-        "RTEST-400": "Unrun",
-        "RTEST-401": "Unrun",
-        "RTEST-402": "Unrun",
-        "RTEST-403": "Unrun",
-        "RTEST-404": "Unrun",
-        "RTEST-405": "Unrun",
-        "RTEST-412": "Unrun",
-        "RTEST-413": "Unrun",
-        "RTEST-414": "Unrun",
-        "RTEST-422": "Unrun",
-        "RTEST-427": "Unrun",
-        "RTEST-428": "Unrun",
-        "RTEST-429": "Unrun",
-        "RTEST-430": "Unrun",
-        "RTEST-939": "Unrun",
-        "RTEST-940": "Unrun"
+        "RTEST-026": "Passed",
+        "RTEST-027": "Passed",
+        "RTEST-031": "Passed",
+        "RTEST-033": "Passed",
+        "RTEST-034": "Passed",
+        "RTEST-035": "Passed",
+        "RTEST-036": "Passed",
+        "RTEST-037": "Passed",
+        "RTEST-038": "Passed",
+        "RTEST-039": "Passed",
+        "RTEST-040": "Passed",
+        "RTEST-041": "Passed",
+        "RTEST-042": "Passed",
+        "RTEST-043": "Passed",
+        "RTEST-076": "Passed",
+        "RTEST-137": "Passed",
+        "RTEST-146": "Passed",
+        "RTEST-183": "Passed",
+        "RTEST-184": "Passed",
+        "RTEST-185": "Passed",
+        "RTEST-268": "Passed",
+        "RTEST-269": "Passed",
+        "RTEST-303": "Passed",
+        "RTEST-304": "Passed",
+        "RTEST-305": "Passed",
+        "RTEST-306": "Passed",
+        "RTEST-307": "Passed",
+        "RTEST-308": "Passed",
+        "RTEST-316": "Passed",
+        "RTEST-317": "Passed",
+        "RTEST-322": "Passed",
+        "RTEST-323": "Passed",
+        "RTEST-326": "Passed",
+        "RTEST-365": "Passed",
+        "RTEST-384": "Passed",
+        "RTEST-385": "Passed",
+        "RTEST-396": "Passed",
+        "RTEST-397": "Passed",
+        "RTEST-398": "Passed",
+        "RTEST-399": "Passed",
+        "RTEST-400": "Passed",
+        "RTEST-401": "Passed",
+        "RTEST-402": "Passed",
+        "RTEST-403": "Passed",
+        "RTEST-404": "Passed",
+        "RTEST-405": "Passed",
+        "RTEST-412": "Passed",
+        "RTEST-413": "Passed",
+        "RTEST-414": "Passed",
+        "RTEST-422": "Passed",
+        "RTEST-427": "Passed",
+        "RTEST-428": "Passed",
+        "RTEST-429": "Passed",
+        "RTEST-430": "Passed",
+        "RTEST-939": "Passed",
+        "RTEST-940": "Passed"
       },
-      "inputs_sha256": "c9bcabe3a98f5adada503be2a8a3592f5710bf276858724fee330ca51bd705cc"
+      "inputs_sha256": "94cc4e081aa20867ca9b1d69e8b41dc2003b6a9caadba141ef2dfbaf116a14ac",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "retained": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16108,7 +16229,7 @@
       "inputs_sha256": "580216bc1da1d31e172e117b91cb62afd47eff1268291f1d6175188dd5312983"
     },
     "runtime": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "runner": "cargo",
       "modules": {
         "RTEST-067": "connection::signal::tests",
@@ -16119,14 +16240,15 @@
         "RTEST-464": "membership::lifecycle::staging::tests"
       },
       "cases": {
-        "RTEST-067": "Unrun",
-        "RTEST-070": "Unrun",
-        "RTEST-264": "Unrun",
-        "RTEST-265": "Unrun",
-        "RTEST-348": "Unrun",
-        "RTEST-464": "Unrun"
+        "RTEST-067": "Passed",
+        "RTEST-070": "Passed",
+        "RTEST-264": "Passed",
+        "RTEST-265": "Passed",
+        "RTEST-348": "Passed",
+        "RTEST-464": "Passed"
       },
-      "inputs_sha256": "5b0ca551eefe9689337cead37db63eba9a67df88e5d54884121a6fe1e3ee803e"
+      "inputs_sha256": "5b0ca551eefe9689337cead37db63eba9a67df88e5d54884121a6fe1e3ee803e",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "replacement": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16166,7 +16288,7 @@
         "RTEST-1220": "Unrun"
       },
       "integration_target": "behaviour_connection_replace",
-      "inputs_sha256": "9bba682f262374d6e3cc502710a6107eb60b83adb79c564ca13e55c398231ac0"
+      "inputs_sha256": "445dc19ce505f0375f0fd8dcbf2cf88de6ffa65d758b6d53256c81b4b5d6329c"
     },
     "device": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16184,7 +16306,7 @@
         "RTEST-178": "Unrun"
       },
       "integration_target": "behaviour_replace_mac",
-      "inputs_sha256": "736e2c02d315808b91d608ff19c6aebf80742ccaab1e10d8bdff6c0a15493637"
+      "inputs_sha256": "f957c768aa2bfd6267efd12b380326edd310af74b8eb4cf7f0629f98412e73e9"
     },
     "presence": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16212,7 +16334,7 @@
         "RTEST-372": "Unrun"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "15ad36fa9d8029171156aabc389674e86e503b149bf6d27c22acacc10f44a706"
+      "inputs_sha256": "7954a92a39987cd51995fec9cbbdbf2651abedc9df26d3acca130bcbed3caed5"
     },
     "client_readers": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16226,22 +16348,23 @@
       "inputs_sha256": "f8a5e91dcc27a1cb8782fdcf601dd86fd9c06c02b37652651a93c2786ad8dc33"
     },
     "node_readers": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated node selection on the recorded input hashes",
       "runner": "node",
       "cases": {
-        "RTEST-104": "Unrun",
-        "RTEST-105": "Unrun",
-        "RTEST-336": "Unrun",
-        "RTEST-337": "Unrun",
-        "RTEST-338": "Unrun",
-        "RTEST-339": "Unrun",
-        "RTEST-340": "Unrun",
-        "RTEST-347": "Unrun"
+        "RTEST-104": "Passed",
+        "RTEST-105": "Passed",
+        "RTEST-336": "Passed",
+        "RTEST-337": "Passed",
+        "RTEST-338": "Passed",
+        "RTEST-339": "Passed",
+        "RTEST-340": "Passed",
+        "RTEST-347": "Passed"
       },
-      "inputs_sha256": "450f9d48c6ab33ba2beabad49637b49bb6a3c1535b796ef8b2c7c9617130cd0c"
+      "inputs_sha256": "450f9d48c6ab33ba2beabad49637b49bb6a3c1535b796ef8b2c7c9617130cd0c",
+      "log_sha256": "735eaad12d8cd74c38de889015efe5771800f3cc682120ca681811fdd32e7923"
     },
     "python_readers": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated unittest selection on the recorded input hashes",
       "runner": "unittest",
       "modules": {
         "RTEST-106": "test_python_readers.TypedPythonReaders",
@@ -16253,15 +16376,16 @@
         "RTEST-346": "test_python_readers.TypedPythonReaders"
       },
       "cases": {
-        "RTEST-106": "Unrun",
-        "RTEST-341": "Unrun",
-        "RTEST-342": "Unrun",
-        "RTEST-343": "Unrun",
-        "RTEST-344": "Unrun",
-        "RTEST-345": "Unrun",
-        "RTEST-346": "Unrun"
+        "RTEST-106": "Passed",
+        "RTEST-341": "Passed",
+        "RTEST-342": "Passed",
+        "RTEST-343": "Passed",
+        "RTEST-344": "Passed",
+        "RTEST-345": "Passed",
+        "RTEST-346": "Passed"
       },
-      "inputs_sha256": "450f9d48c6ab33ba2beabad49637b49bb6a3c1535b796ef8b2c7c9617130cd0c"
+      "inputs_sha256": "450f9d48c6ab33ba2beabad49637b49bb6a3c1535b796ef8b2c7c9617130cd0c",
+      "log_sha256": "3ab0359b4c677ba51e996515e56eb0a51dba7fab82b8ec0823c692da0ede028a"
     },
     "controls": {
       "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
@@ -16272,8 +16396,8 @@
       "cases": {
         "RTEST-107": "Passed"
       },
-      "inputs_sha256": "a5d7ad69e78d40cd6c3bbb6584fce129f0215b3e7a33844c235ba9d5f39bf3bb",
-      "log_sha256": "0ccee196c419b61e9c5a7a95552f7a9cb97e2bebd317c21363edc54def6a61e4"
+      "inputs_sha256": "6515345ac9c2b144c0a38fe1381cb1c03503a0c7da6e13e629979fa8962655df",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "projection": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16284,7 +16408,7 @@
       "cases": {
         "RTEST-147": "Unrun"
       },
-      "inputs_sha256": "a5d7ad69e78d40cd6c3bbb6584fce129f0215b3e7a33844c235ba9d5f39bf3bb"
+      "inputs_sha256": "6515345ac9c2b144c0a38fe1381cb1c03503a0c7da6e13e629979fa8962655df"
     },
     "runtime_offer_cost": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16296,7 +16420,7 @@
         "RTEST-148": "Unrun"
       },
       "integration_target": "runtime_offer_cost",
-      "inputs_sha256": "bc1a5a438f10f7d885c068130f76fb89baa1f644e41ddf7eb87f3154035a40ce"
+      "inputs_sha256": "014408f9e76a0817d9c155ef9ed68088f6cafa2fc299e2cb59213d1b1a582a89"
     },
     "runtime_replace_cost": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16310,45 +16434,47 @@
         "RTEST-175": "Unrun"
       },
       "integration_target": "runtime_replace_cost",
-      "inputs_sha256": "0855c96c99faa8fca299ee4f6c0690abd3ebdd2eff879b004552bee600594c46"
+      "inputs_sha256": "c97bf62a8650fbef641189361cd984929fbe0eb0da2d393c57db598c54bc8f40"
     },
     "counter": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "runner": "cargo",
       "modules": {
         "RTEST-151": "statement_probe::tests"
       },
       "cases": {
-        "RTEST-151": "Unrun"
+        "RTEST-151": "Passed"
       },
-      "inputs_sha256": "8cf0896202538a47789cfd5bd5e865f402f9b52b1ffd3546ed02bef90e15d78d"
+      "inputs_sha256": "8cf0896202538a47789cfd5bd5e865f402f9b52b1ffd3546ed02bef90e15d78d",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "codec_node": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated node selection on the recorded input hashes",
       "runner": "node",
       "cases": {
-        "RTEST-159": "Unrun",
-        "RTEST-160": "Unrun",
-        "RTEST-161": "Unrun",
-        "RTEST-162": "Unrun",
-        "RTEST-165": "Unrun",
-        "RTEST-166": "Unrun",
-        "RTEST-171": "Unrun",
-        "RTEST-172": "Unrun",
-        "RTEST-278": "Unrun",
-        "RTEST-279": "Unrun",
-        "RTEST-280": "Unrun",
-        "RTEST-281": "Unrun",
-        "RTEST-282": "Unrun",
-        "RTEST-284": "Unrun",
-        "RTEST-285": "Unrun",
-        "RTEST-286": "Unrun",
-        "RTEST-295": "Unrun"
+        "RTEST-159": "Passed",
+        "RTEST-160": "Passed",
+        "RTEST-161": "Passed",
+        "RTEST-162": "Passed",
+        "RTEST-165": "Passed",
+        "RTEST-166": "Passed",
+        "RTEST-171": "Passed",
+        "RTEST-172": "Passed",
+        "RTEST-278": "Passed",
+        "RTEST-279": "Passed",
+        "RTEST-280": "Passed",
+        "RTEST-281": "Passed",
+        "RTEST-282": "Passed",
+        "RTEST-284": "Passed",
+        "RTEST-285": "Passed",
+        "RTEST-286": "Passed",
+        "RTEST-295": "Passed"
       },
-      "inputs_sha256": "4b8f6226e1a1a79cb6696a2c0e74b97fe17d469416efd28892edcc14ae1618a0"
+      "inputs_sha256": "5ecbbef935ea6982e50e5f0746b30a187c79dd6f4cdf3a07db61c52a10bd9b07",
+      "log_sha256": "735eaad12d8cd74c38de889015efe5771800f3cc682120ca681811fdd32e7923"
     },
     "codec_python": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated unittest selection on the recorded input hashes",
       "runner": "unittest",
       "modules": {
         "RTEST-163": "test_python_sessions.TypedPythonSessions",
@@ -16358,37 +16484,40 @@
         "RTEST-277": "test_python_sessions.TypedPythonSessions"
       },
       "cases": {
-        "RTEST-163": "Unrun",
-        "RTEST-164": "Unrun",
-        "RTEST-167": "Unrun",
-        "RTEST-276": "Unrun",
-        "RTEST-277": "Unrun"
+        "RTEST-163": "Passed",
+        "RTEST-164": "Passed",
+        "RTEST-167": "Passed",
+        "RTEST-276": "Passed",
+        "RTEST-277": "Passed"
       },
-      "inputs_sha256": "34370b173b82d4958a6d1b0e04983b6951e16cb7861f21cbf1f3f81e3e9fb27f"
+      "inputs_sha256": "313f0fdfb0a4091c6cdee14552b8f1dc4426a7be7bff0fbb988ee6cf5182ace0",
+      "log_sha256": "3ab0359b4c677ba51e996515e56eb0a51dba7fab82b8ec0823c692da0ede028a"
     },
     "expire_offer": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "runner": "cargo",
       "modules": {
         "RTEST-272": "expiry"
       },
       "cases": {
-        "RTEST-272": "Unrun"
+        "RTEST-272": "Passed"
       },
       "integration_target": "offer_source",
-      "inputs_sha256": "10ecbbe8213355de6ae246f2b5513be14d81492404689d6c057d941b0fbc8efc"
+      "inputs_sha256": "10ecbbe8213355de6ae246f2b5513be14d81492404689d6c057d941b0fbc8efc",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "expire_stream": {
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "runner": "cargo",
       "modules": {
         "RTEST-273": "scope"
       },
       "cases": {
-        "RTEST-273": "Unrun"
+        "RTEST-273": "Passed"
       },
       "integration_target": "stream_reconcile",
-      "inputs_sha256": "10ecbbe8213355de6ae246f2b5513be14d81492404689d6c057d941b0fbc8efc"
+      "inputs_sha256": "10ecbbe8213355de6ae246f2b5513be14d81492404689d6c057d941b0fbc8efc",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "codec_repeat": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16402,7 +16531,7 @@
         "RTEST-294": "Unrun"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "acb4ae4793688f38cac296c9cff1cd027dcdaf38eab25a70383ec5ead8116d85"
+      "inputs_sha256": "66d0e1730fd9ff953712da15a3b6cd2c5bbb3ec1c02596189be566f9bd1d5792"
     },
     "native_wait": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16417,7 +16546,7 @@
         "RTEST-299": "Unrun",
         "RTEST-300": "Unrun"
       },
-      "inputs_sha256": "283e4a9d644ba05a5bc7839b65ab43d0dce26f331a8629f10075f97695ecde4f"
+      "inputs_sha256": "52e1280cd65a25d9b639950f87256b2c6bc4d664531c3000b2be4e7e003a592d"
     },
     "sdk_contract": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -16481,7 +16610,7 @@
     },
     "migration_batch": {
       "runner": "cargo",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "cases": {
         "RTEST-610": "Unrun",
         "RTEST-623": "Unrun",
@@ -16502,7 +16631,7 @@
         "RTEST-632": "Unrun",
         "RTEST-640": "Unrun",
         "RTEST-633": "Unrun",
-        "RTEST-611": "Unrun",
+        "RTEST-611": "Passed",
         "RTEST-622": "Unrun",
         "RTEST-634": "Unrun",
         "RTEST-635": "Unrun",
@@ -16536,8 +16665,8 @@
         "RTEST-520": "Unrun",
         "RTEST-521": "Unrun",
         "RTEST-522": "Unrun",
-        "RTEST-474": "Unrun",
-        "RTEST-646": "Unrun",
+        "RTEST-474": "Passed",
+        "RTEST-646": "Passed",
         "RTEST-475": "Unrun",
         "RTEST-476": "Unrun",
         "RTEST-477": "Unrun",
@@ -16555,9 +16684,9 @@
         "RTEST-478": "Unrun",
         "RTEST-479": "Unrun",
         "RTEST-480": "Unrun",
-        "RTEST-481": "Unrun",
-        "RTEST-482": "Unrun",
-        "RTEST-483": "Unrun",
+        "RTEST-481": "Passed",
+        "RTEST-482": "Passed",
+        "RTEST-483": "Passed",
         "RTEST-539": "Unrun",
         "RTEST-540": "Unrun",
         "RTEST-541": "Unrun",
@@ -16598,9 +16727,9 @@
         "RTEST-502": "Unrun",
         "RTEST-664": "Unrun",
         "RTEST-695": "Unrun",
-        "RTEST-709": "Unrun",
-        "RTEST-710": "Unrun",
-        "RTEST-711": "Unrun",
+        "RTEST-709": "Passed",
+        "RTEST-710": "Passed",
+        "RTEST-711": "Passed",
         "RTEST-698": "Unrun",
         "RTEST-699": "Unrun",
         "RTEST-700": "Unrun",
@@ -16773,8 +16902,8 @@
         "RTEST-757": "Unrun",
         "RTEST-770": "Unrun",
         "RTEST-771": "Unrun",
-        "RTEST-758": "Unrun",
-        "RTEST-759": "Unrun",
+        "RTEST-758": "Passed",
+        "RTEST-759": "Passed",
         "RTEST-760": "Unrun",
         "RTEST-761": "Unrun",
         "RTEST-762": "Unrun",
@@ -16782,9 +16911,9 @@
         "RTEST-773": "Unrun",
         "RTEST-774": "Unrun",
         "RTEST-775": "Unrun",
-        "RTEST-989": "Unrun",
-        "RTEST-990": "Unrun",
-        "RTEST-993": "Unrun"
+        "RTEST-989": "Passed",
+        "RTEST-990": "Passed",
+        "RTEST-993": "Passed"
       },
       "modules": {
         "RTEST-610": "incoming_contacts::tests",
@@ -17090,7 +17219,8 @@
         "RTEST-990": "",
         "RTEST-993": ""
       },
-      "inputs_sha256": "6d53415d7d4cdd7751af0742549f39ed3c4176e9b286b620487cc3072c6c6877"
+      "inputs_sha256": "1689d290d717c539a271f45baa89f4d4cca9837595524514d2d6eacd3c2a8eb5",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "migration_server": {
       "runner": "cargo",
@@ -17132,31 +17262,33 @@
         "RTEST-976": "public_contracts"
       },
       "integration_target": "behaviour_session_end",
-      "inputs_sha256": "2f0bc45753bc248351f316f1173990c2dcd84e9ae8899996fe5368e2bb07b2b2"
+      "inputs_sha256": "154930c9f33b4e3072e0985a1906cb57c7859ece17327283a6f753dbb0e8986c"
     },
     "field_node": {
       "runner": "node",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated node selection on the recorded input hashes",
       "cases": {
-        "RTEST-628": "Unrun",
-        "RTEST-629": "Unrun"
+        "RTEST-628": "Passed",
+        "RTEST-629": "Passed"
       },
-      "inputs_sha256": "b52c8e1e439352418bf18d2927b6db915da2a8d5e79dd6377381595ddc0b1393"
+      "inputs_sha256": "50e53862f73ded397156819b6b16a571f1a124c938c9f70a582fe959247ad60f",
+      "log_sha256": "735eaad12d8cd74c38de889015efe5771800f3cc682120ca681811fdd32e7923"
     },
     "field_unittest": {
       "runner": "unittest",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated unittest selection on the recorded input hashes",
       "cases": {
-        "RTEST-630": "Unrun"
+        "RTEST-630": "Passed"
       },
       "modules": {
         "RTEST-630": "test_python_sessions.TypedPythonSessions"
       },
-      "inputs_sha256": "b52c8e1e439352418bf18d2927b6db915da2a8d5e79dd6377381595ddc0b1393"
+      "inputs_sha256": "50e53862f73ded397156819b6b16a571f1a124c938c9f70a582fe959247ad60f",
+      "log_sha256": "3ab0359b4c677ba51e996515e56eb0a51dba7fab82b8ec0823c692da0ede028a"
     },
     "integration_review": {
       "runner": "cargo",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "cases": {
         "RTEST-776": "Unrun",
         "RTEST-777": "Unrun",
@@ -17330,22 +17462,22 @@
         "RTEST-998": "Unrun",
         "RTEST-999": "Unrun",
         "RTEST-1005": "Unrun",
-        "RTEST-1006": "Unrun",
-        "RTEST-1007": "Unrun",
-        "RTEST-1008": "Unrun",
-        "RTEST-1016": "Unrun",
+        "RTEST-1006": "Passed",
+        "RTEST-1007": "Passed",
+        "RTEST-1008": "Passed",
+        "RTEST-1016": "Passed",
         "RTEST-1019": "Unrun",
         "RTEST-1021": "Unrun",
         "RTEST-1022": "Unrun",
         "RTEST-1023": "Unrun",
-        "RTEST-1101": "Unrun",
-        "RTEST-1102": "Unrun",
-        "RTEST-1103": "Unrun",
-        "RTEST-1104": "Unrun",
-        "RTEST-1105": "Unrun",
-        "RTEST-1106": "Unrun",
-        "RTEST-1107": "Unrun",
-        "RTEST-1108": "Unrun",
+        "RTEST-1101": "Passed",
+        "RTEST-1102": "Passed",
+        "RTEST-1103": "Passed",
+        "RTEST-1104": "Passed",
+        "RTEST-1105": "Passed",
+        "RTEST-1106": "Passed",
+        "RTEST-1107": "Passed",
+        "RTEST-1108": "Passed",
         "RTEST-1109": "Unrun",
         "RTEST-1113": "Unrun",
         "RTEST-1114": "Unrun",
@@ -17454,7 +17586,19 @@
         "RTEST-1223": "Unrun",
         "RTEST-1224": "Unrun",
         "RTEST-1225": "Unrun",
-        "RTEST-1226": "Unrun"
+        "RTEST-1226": "Unrun",
+        "RTEST-1227": "Unrun",
+        "RTEST-1228": "Unrun",
+        "RTEST-1229": "Unrun",
+        "RTEST-1230": "Unrun",
+        "RTEST-1231": "Unrun",
+        "RTEST-1232": "Unrun",
+        "RTEST-1233": "Unrun",
+        "RTEST-1234": "Unrun",
+        "RTEST-1235": "Unrun",
+        "RTEST-1236": "Unrun",
+        "RTEST-1237": "Unrun",
+        "RTEST-1240": "Unrun"
       },
       "modules": {
         "RTEST-776": "session_runtime::membership_journal::tests::conversation_close::align004",
@@ -17753,40 +17897,54 @@
         "RTEST-1223": "transitions::initial_telephone::tests::signal::audience_origin",
         "RTEST-1224": "connection_control::tests::sip_consultation::scheduling",
         "RTEST-1225": "connection_control::tests::sip_consultation::initial::readiness::scheduling",
-        "RTEST-1226": "canonical_webrtc::tests::reservation"
+        "RTEST-1226": "canonical_webrtc::tests::reservation",
+        "RTEST-1227": "canonical_handoff::tests",
+        "RTEST-1228": "canonical_media::lifetime::projection::tests",
+        "RTEST-1229": "session_runtime::membership_journal::routed",
+        "RTEST-1230": "session_runtime::membership_journal::tests::task_session",
+        "RTEST-1231": "canonical_runtime",
+        "RTEST-1232": "config::tests",
+        "RTEST-1233": "",
+        "RTEST-1234": "",
+        "RTEST-1235": "",
+        "RTEST-1236": "",
+        "RTEST-1237": "",
+        "RTEST-1240": "media_ingress"
       },
-      "inputs_sha256": "b8f9a97629cb94b016f7ab69c67db2773991d0150c6e9cd55ffe35090b104ad3"
+      "inputs_sha256": "3428b82636971d0185a3a611001025bba33114099bd6f94649b1d97951109837",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "fixture_node": {
       "runner": "node",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated node selection on the recorded input hashes",
       "cases": {
-        "RTEST-828": "Unrun",
-        "RTEST-905": "Unrun",
-        "RTEST-906": "Unrun",
-        "RTEST-907": "Unrun",
-        "RTEST-921": "Unrun",
-        "RTEST-922": "Unrun",
-        "RTEST-923": "Unrun",
-        "RTEST-924": "Unrun",
-        "RTEST-925": "Unrun",
-        "RTEST-926": "Unrun",
-        "RTEST-927": "Unrun",
-        "RTEST-928": "Unrun",
-        "RTEST-929": "Unrun",
-        "RTEST-947": "Unrun",
-        "RTEST-948": "Unrun",
-        "RTEST-949": "Unrun",
-        "RTEST-950": "Unrun",
-        "RTEST-951": "Unrun",
-        "RTEST-952": "Unrun",
-        "RTEST-953": "Unrun",
-        "RTEST-977": "Unrun",
-        "RTEST-978": "Unrun",
-        "RTEST-979": "Unrun",
-        "RTEST-980": "Unrun"
+        "RTEST-828": "Passed",
+        "RTEST-905": "Passed",
+        "RTEST-906": "Passed",
+        "RTEST-907": "Passed",
+        "RTEST-921": "Passed",
+        "RTEST-922": "Passed",
+        "RTEST-923": "Passed",
+        "RTEST-924": "Passed",
+        "RTEST-925": "Passed",
+        "RTEST-926": "Passed",
+        "RTEST-927": "Passed",
+        "RTEST-928": "Passed",
+        "RTEST-929": "Passed",
+        "RTEST-947": "Passed",
+        "RTEST-948": "Passed",
+        "RTEST-949": "Passed",
+        "RTEST-950": "Passed",
+        "RTEST-951": "Passed",
+        "RTEST-952": "Passed",
+        "RTEST-953": "Passed",
+        "RTEST-977": "Passed",
+        "RTEST-978": "Passed",
+        "RTEST-979": "Passed",
+        "RTEST-980": "Passed"
       },
-      "inputs_sha256": "135114ed25229e4c05804bf9dbf8bd6a1fae57ca936b1c3d1aae1954bf173ebd"
+      "inputs_sha256": "5e22746d9fd1018b83ccdbbd34fd92c2d3b2a2ed46ce434bfbb068a9e1409e16",
+      "log_sha256": "735eaad12d8cd74c38de889015efe5771800f3cc682120ca681811fdd32e7923"
     },
     "subscription_recovery": {
       "runner": "cargo",
@@ -17800,22 +17958,23 @@
         "RTEST-899": "resource_reply",
         "RTEST-900": "resource_reply"
       },
-      "inputs_sha256": "782213dc86dae7c669e41e9a57cdc5a44d2164ed456b41888cd82a75d9116551"
+      "inputs_sha256": "0f3be956652bc3a973268c7b788671fe71fbdccc64dc3f7caf9357b0df3c1c76"
     },
     "wait_python": {
       "runner": "unittest",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated unittest selection on the recorded input hashes",
       "cases": {
-        "RTEST-908": "Unrun",
-        "RTEST-909": "Unrun",
-        "RTEST-910": "Unrun"
+        "RTEST-908": "Passed",
+        "RTEST-909": "Passed",
+        "RTEST-910": "Passed"
       },
       "modules": {
         "RTEST-908": "test_python_sdk.RecordedWaitErrors",
         "RTEST-909": "test_python_sdk.RecordedWaitErrors",
         "RTEST-910": "test_python_sdk.RecordedWaitErrors"
       },
-      "inputs_sha256": "afce8c50295c4ef42763d213da60b884435fa47150f32c3cf6363fa6e672d2e0"
+      "inputs_sha256": "ff3dc3ad52793d81146fc1db9df492ed2b8c27b173ee1b405d881bf315b592ac",
+      "log_sha256": "3ab0359b4c677ba51e996515e56eb0a51dba7fab82b8ec0823c692da0ede028a"
     },
     "live_peer_operations": {
       "runner": "cargo",
@@ -17829,57 +17988,64 @@
         "RTEST-954": "peer_operations",
         "RTEST-955": "peer_operations"
       },
-      "inputs_sha256": "782213dc86dae7c669e41e9a57cdc5a44d2164ed456b41888cd82a75d9116551"
+      "inputs_sha256": "0f3be956652bc3a973268c7b788671fe71fbdccc64dc3f7caf9357b0df3c1c76"
     },
     "private_continuation": {
       "runner": "cargo",
       "scope": "December 20 integrated sources awaiting verification",
       "cases": {
         "RTEST-972": "Unrun",
-        "RTEST-973": "Unrun"
+        "RTEST-973": "Unrun",
+        "RTEST-1238": "Unrun",
+        "RTEST-1239": "Unrun"
       },
       "integration_target": "gate6_canonical_runtime",
       "modules": {
         "RTEST-972": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation",
-        "RTEST-973": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation"
+        "RTEST-973": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation",
+        "RTEST-1238": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement",
+        "RTEST-1239": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement"
       },
-      "inputs_sha256": "782213dc86dae7c669e41e9a57cdc5a44d2164ed456b41888cd82a75d9116551"
+      "inputs_sha256": "0f3be956652bc3a973268c7b788671fe71fbdccc64dc3f7caf9357b0df3c1c76"
     },
     "private_move": {
       "runner": "cargo",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "cases": {
-        "RTEST-987": "Unrun"
+        "RTEST-987": "Passed"
       },
       "integration_target": "movement_ledger",
       "modules": {
         "RTEST-987": ""
       },
-      "inputs_sha256": "a2d09cc845748f01897effc5ac150c387416b9d597b306ceecc6a39f7297d295"
+      "inputs_sha256": "a3ca29b26a71a7a1df92c54a431a5f97ee1ee703967e2559c858b13766a2e1b1",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "invitation_controls": {
       "runner": "cargo",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "cases": {
-        "RTEST-994": "Unrun"
+        "RTEST-994": "Passed"
       },
       "integration_target": "session_invitations",
       "modules": {
         "RTEST-994": "controls"
       },
-      "inputs_sha256": "c96483e021cabbb9501e18e87a59055d7d6e3ff7fad4a7f498425a2923c1eff9"
+      "inputs_sha256": "c96483e021cabbb9501e18e87a59055d7d6e3ff7fad4a7f498425a2923c1eff9",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "invitation_epochs": {
       "runner": "cargo",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "cases": {
-        "RTEST-995": "Unrun"
+        "RTEST-995": "Passed"
       },
       "integration_target": "session_invitations",
       "modules": {
         "RTEST-995": "epochs"
       },
-      "inputs_sha256": "c96483e021cabbb9501e18e87a59055d7d6e3ff7fad4a7f498425a2923c1eff9"
+      "inputs_sha256": "c96483e021cabbb9501e18e87a59055d7d6e3ff7fad4a7f498425a2923c1eff9",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "provider_http": {
       "runner": "cargo",
@@ -17907,7 +18073,7 @@
         "RTEST-1002": "",
         "RTEST-1003": ""
       },
-      "inputs_sha256": "2e40a8866a471a828b1ee282de8560582f2cbab1958189fcffb45492bde87a1a"
+      "inputs_sha256": "8dbe4bf7b7e53a1dc376ba90c0d1b88136474120c2a9d72153d69685a1d75bb9"
     },
     "mixed_http": {
       "runner": "cargo",
@@ -17919,7 +18085,7 @@
       "modules": {
         "RTEST-1004": ""
       },
-      "inputs_sha256": "a2d09cc845748f01897effc5ac150c387416b9d597b306ceecc6a39f7297d295"
+      "inputs_sha256": "a3ca29b26a71a7a1df92c54a431a5f97ee1ee703967e2559c858b13766a2e1b1"
     },
     "interruption": {
       "runner": "cargo",
@@ -17943,42 +18109,44 @@
         "RTEST-1014": "successive_interruption",
         "RTEST-1015": "successive_interruption::checkpoint"
       },
-      "inputs_sha256": "782213dc86dae7c669e41e9a57cdc5a44d2164ed456b41888cd82a75d9116551"
+      "inputs_sha256": "0f3be956652bc3a973268c7b788671fe71fbdccc64dc3f7caf9357b0df3c1c76"
     },
     "handoff_models": {
       "runner": "cargo",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "cases": {
-        "RTEST-1017": "Unrun",
-        "RTEST-1018": "Unrun"
+        "RTEST-1017": "Passed",
+        "RTEST-1018": "Passed"
       },
       "integration_target": "native_handoff_model_versions",
       "modules": {
         "RTEST-1017": "",
         "RTEST-1018": ""
       },
-      "inputs_sha256": "c96483e021cabbb9501e18e87a59055d7d6e3ff7fad4a7f498425a2923c1eff9"
+      "inputs_sha256": "c96483e021cabbb9501e18e87a59055d7d6e3ff7fad4a7f498425a2923c1eff9",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "sdk_epoch": {
       "runner": "node",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated node selection on the recorded input hashes",
       "cases": {
-        "RTEST-1020": "Unrun"
+        "RTEST-1020": "Passed"
       },
-      "inputs_sha256": "b52c8e1e439352418bf18d2927b6db915da2a8d5e79dd6377381595ddc0b1393"
+      "inputs_sha256": "50e53862f73ded397156819b6b16a571f1a124c938c9f70a582fe959247ad60f",
+      "log_sha256": "735eaad12d8cd74c38de889015efe5771800f3cc682120ca681811fdd32e7923"
     },
     "fixture_owners": {
       "runner": "cargo",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated cargo selection on the recorded input hashes",
       "cases": {
         "RTEST-1024": "Unrun",
         "RTEST-1025": "Unrun",
-        "RTEST-1026": "Unrun",
+        "RTEST-1026": "Passed",
         "RTEST-1027": "Unrun",
         "RTEST-1028": "Unrun",
-        "RTEST-1029": "Unrun",
+        "RTEST-1029": "Passed",
         "RTEST-1030": "Unrun",
-        "RTEST-1031": "Unrun",
+        "RTEST-1031": "Passed",
         "RTEST-1032": "Unrun",
         "RTEST-1033": "Unrun",
         "RTEST-1034": "Unrun",
@@ -18011,7 +18179,7 @@
         "RTEST-1064": "Unrun",
         "RTEST-1065": "Unrun",
         "RTEST-1066": "Unrun",
-        "RTEST-1078": "Unrun",
+        "RTEST-1078": "Passed",
         "RTEST-1079": "Unrun"
       },
       "modules": {
@@ -18058,7 +18226,8 @@
         "RTEST-1078": "membership::lifecycle::tests",
         "RTEST-1079": "tasks::tests::media_custody"
       },
-      "inputs_sha256": "efa0bc908191fe82edc4be5fab293856a30240dec9ebfe5ba59cff5dd63ba75d"
+      "inputs_sha256": "61a4e3e4e0818a0ee6e9eae0bc457d929cdc3194028957585e31e6192b6ce3b8",
+      "log_sha256": "5c8d36dc1be12978a369db3dd92404e64665ff121fecdae5d7a70ec8e2085752"
     },
     "sdk_profiles": {
       "runner": "cargo",
@@ -18098,7 +18267,7 @@
         "RTEST-1157": "sdk_handles::raw"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "1a26dc046a88461bf59585a77f4aae9aa30fd3d0995b907bd86d29615b87130d"
+      "inputs_sha256": "a71aad38902d19674858e03ea8c6f364974cc77336b9b20968acf2312d7c697a"
     },
     "wire_profiles": {
       "runner": "cargo",
@@ -18121,27 +18290,28 @@
         "RTEST-1087": "canonical::tests::sdk_consultations",
         "RTEST-1093": "canonical_native::target::tests"
       },
-      "inputs_sha256": "b52c8e1e439352418bf18d2927b6db915da2a8d5e79dd6377381595ddc0b1393"
+      "inputs_sha256": "50e53862f73ded397156819b6b16a571f1a124c938c9f70a582fe959247ad60f"
     },
     "browser_profiles": {
       "runner": "node",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 20 integrated node selection on the recorded input hashes",
       "cases": {
-        "RTEST-1082": "Unrun",
-        "RTEST-1088": "Unrun",
-        "RTEST-1089": "Unrun",
-        "RTEST-1090": "Unrun",
-        "RTEST-1091": "Unrun",
-        "RTEST-1092": "Unrun",
-        "RTEST-1094": "Unrun",
-        "RTEST-1095": "Unrun",
-        "RTEST-1096": "Unrun",
-        "RTEST-1097": "Unrun",
-        "RTEST-1098": "Unrun",
-        "RTEST-1099": "Unrun",
-        "RTEST-1100": "Unrun"
+        "RTEST-1082": "Passed",
+        "RTEST-1088": "Passed",
+        "RTEST-1089": "Passed",
+        "RTEST-1090": "Passed",
+        "RTEST-1091": "Passed",
+        "RTEST-1092": "Passed",
+        "RTEST-1094": "Passed",
+        "RTEST-1095": "Passed",
+        "RTEST-1096": "Passed",
+        "RTEST-1097": "Passed",
+        "RTEST-1098": "Passed",
+        "RTEST-1099": "Passed",
+        "RTEST-1100": "Passed"
       },
-      "inputs_sha256": "b52c8e1e439352418bf18d2927b6db915da2a8d5e79dd6377381595ddc0b1393"
+      "inputs_sha256": "50e53862f73ded397156819b6b16a571f1a124c938c9f70a582fe959247ad60f",
+      "log_sha256": "735eaad12d8cd74c38de889015efe5771800f3cc682120ca681811fdd32e7923"
     },
     "decision_concurrency": {
       "runner": "cargo",
@@ -18153,7 +18323,7 @@
       "modules": {
         "RTEST-1110": "public_contracts"
       },
-      "inputs_sha256": "b52c8e1e439352418bf18d2927b6db915da2a8d5e79dd6377381595ddc0b1393"
+      "inputs_sha256": "50e53862f73ded397156819b6b16a571f1a124c938c9f70a582fe959247ad60f"
     },
     "activation_ownership": {
       "runner": "cargo",
@@ -18178,7 +18348,7 @@
       "modules": {
         "RTEST-1123": ""
       },
-      "inputs_sha256": "d7e60d58dbce06ddf070756c6f4aa8ae307fe1555b9404f4286dd3f65a52c19e"
+      "inputs_sha256": "dad35d84d2bfd0d2a25e51a8c2aa5b003f62e8176f4278111e368d7358bec825"
     },
     "sip_port": {
       "runner": "cargo",
@@ -18190,7 +18360,7 @@
         "RTEST-1051": "telephone"
       },
       "scope": "December 20 integrated sources awaiting verification",
-      "inputs_sha256": "b52c8e1e439352418bf18d2927b6db915da2a8d5e79dd6377381595ddc0b1393"
+      "inputs_sha256": "50e53862f73ded397156819b6b16a571f1a124c938c9f70a582fe959247ad60f"
     }
   },
   "unchanged_inputs": {

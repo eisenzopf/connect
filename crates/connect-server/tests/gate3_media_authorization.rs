@@ -14,8 +14,8 @@ async fn expiry_closes_an_active_authenticated_media_peer() {
     let directory = temp.path().join("state");
     init::initialize(&directory, true, "127.0.0.1:0".parse().unwrap()).unwrap();
     let config = ServerConfig::load(&directory.join("server.toml")).unwrap();
-    let database = config.database.clone();
     let server = RunningServer::start(config).await.unwrap();
+    let mut bindings = server.store.session_socket_trace_for_test().unwrap();
     let mut app_config = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
     let mut agent_config = ClientConfig::load(&directory.join("agent.toml")).unwrap();
     let app_identity = app_config.identity_id.clone();
@@ -94,7 +94,7 @@ async fn expiry_closes_an_active_authenticated_media_peer() {
     tokio::time::timeout(Duration::from_secs(6), wire.peer.connection.closed())
         .await
         .unwrap();
-    wait_binding_ended(&database, &session.id, &expiring_config.credential_id).await;
+    wait_binding_ended(&mut bindings, &session.id, &expiring_config.credential_id).await;
     assert!(wire
         .peer
         .connection

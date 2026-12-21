@@ -10,6 +10,8 @@ pub(crate) struct Fixture {
     pub h: Harness,
     pub task: TaskRecord,
     pub peer_config: ClientConfig,
+    bindings:
+        tokio::sync::watch::Receiver<std::collections::HashMap<String, (String, String, bool)>>,
 }
 impl Fixture {
     pub async fn start() -> Self {
@@ -59,10 +61,12 @@ impl Fixture {
                 .await
                 .unwrap(),
         );
+        let bindings = h.server.store.session_socket_trace_for_test().unwrap();
         Self {
             h,
             task,
             peer_config,
+            bindings,
         }
     }
     pub async fn grant(
@@ -118,28 +122,26 @@ impl Fixture {
             .unwrap()
     }
     pub async fn binding(&self, grant: &str, expected: &str) {
-        let c = rusqlite::Connection::open_with_flags(
-            self.h.server.store.path(),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        let subject = connect_protocol::tasks::task_grant_subject(grant).unwrap();
+        let ready = match expected {
+            "ready" => true,
+            "ended" => false,
+            _ => panic!("unknown socket expectation"),
+        };
+        // A second peer may legitimately keep the Session ready. Only a
+        // socket actually bound under this grant can witness its release.
+        let mut trace = self.bindings.clone();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            trace.wait_for(|sockets| {
+                sockets
+                    .values()
+                    .any(|(_, owner, live)| owner == &subject && *live == ready)
+            }),
         )
-        .unwrap();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let count: u64 = c
-                    .query_row(
-                        "SELECT COUNT(*) FROM session_bindings WHERE task_grant_id=?1 AND state=?2",
-                        [grant, expected],
-                        |r| r.get(0),
-                    )
-                    .unwrap();
-                if count > 0 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
         .await
-        .unwrap();
+        .expect("missing task socket transition")
+        .expect("session owner stopped before the socket transition");
     }
     pub async fn revoke(&self, grant: &str) {
         let response: TaskAccessResponse = grants::http()

@@ -32,8 +32,13 @@ pub(crate) struct PhysicalRetirement {
 }
 
 impl PhysicalRetirement {
-    pub(super) fn before_projection(&self) -> Option<tokio_util::sync::DropGuard> {
+    pub(crate) fn before_projection(&self) -> Option<tokio_util::sync::DropGuard> {
         self.projection.reserve()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn detach_wait_for_test(&self) -> tokio_util::sync::CancellationToken {
+        self.projection.detach_wait_for_test()
     }
 
     pub(crate) async fn before_detach(&self, stop: &tokio_util::sync::CancellationToken) {

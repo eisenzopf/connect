@@ -24,6 +24,7 @@ def render():
     with (DOC / 'connect-top-down-validation.csv').open(newline='') as source:
         index = {row['code']: row for row in csv.DictReader(source)}
     rounds = [
+        ('independent_runtime44', 'independent_sdk44'),
         ('independent_runtime42', 'independent_sdk42'),
         ('independent_runtime41', 'independent_sdk41'),
         ('independent_runtime40', 'independent_sdk40'),

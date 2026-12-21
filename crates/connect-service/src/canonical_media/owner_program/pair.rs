@@ -44,6 +44,7 @@ impl Pair {
             retained: root.retained.origin.connection_id().to_owned(),
             record: record.to_owned(),
             dormant: self.pending() && !to_phone.current() && !to_native.current(),
+            detaching: root.source.physical_retirement.detach_wait_for_test(),
             to_phone,
             to_native,
             lost: Default::default(),

@@ -245,6 +245,41 @@ impl Service {
         );
         store.own_connector_journal(writer)
     }
+    /// Maximum simultaneous wire connections on the connector listener.
+    #[doc(hidden)]
+    pub const CONNECTOR_CONNECTION_LIMIT: usize = 1024;
+
+    /// Restore one live journal and its command owners for a connector
+    /// listener. The listener binds its wire adapter to this same Core.
+    #[doc(hidden)]
+    pub fn connector_host(
+        store: Arc<Store>,
+        discovery: connect_store::DiscoveryRuntime,
+        readiness: Arc<readiness::OperationalReadiness>,
+        profile: rvoip_core::Config,
+    ) -> Result<(Arc<Self>, Arc<rvoip_core::Orchestrator>)> {
+        store.verify_durable_bindings()?;
+        let service = Self::with_readiness(store, discovery, readiness);
+        let runtime = canonical_runtime::Runtime::with_transport(
+            service.store.clone(),
+            service.control_owners.clone(),
+            RuntimeModel::compiled(),
+            false,
+            Some(profile),
+        )?;
+        let core = runtime.core.clone();
+        service.publish_canonical_runtime(runtime)?;
+        Ok((service, core))
+    }
+
+    /// Resolve a dynamically assigned local address before sharing the host.
+    #[doc(hidden)]
+    pub fn bind_browser_signaling_url(&mut self, url: String) {
+        if let Some(browser) = &mut self.runtime.browser {
+            browser.binding.signaling_url = url;
+        }
+    }
+
     /// Install the canonical Core/QUIC composition before accepting peers.
     pub fn install_canonical_runtime(&self) -> Result<()> {
         self.install_canonical_runtime_with_session_owner(false)
@@ -1466,7 +1501,7 @@ impl Service {
         } else {
             runtime_retention::Kind::Application
         };
-        runtime_retention::spawn_blocking(kind, move || {
+        Self::spawn_application_worker(kind, move || {
             store.execute_with_runtime(&credential_id, &operation, &runtime)
         })
         .await

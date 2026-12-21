@@ -1364,7 +1364,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:953",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -1947,7 +1947,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:953",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2473,7 +2473,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:953",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -2975,7 +2975,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:953",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -3517,13 +3517,13 @@
       {
         "layer": "service",
         "fn": "Runtime::queue_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:253",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:260",
         "note": "Schedule the compatible original under its existing record ID."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:520",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:527",
         "note": "Plan the takeover. A Session owner selects the owned reservation path."
       },
       {
@@ -3547,7 +3547,7 @@
       {
         "layer": "service",
         "fn": "Runtime::settle_original_handoff",
-        "ref": "crates/connect-service/src/canonical_handoff.rs:965",
+        "ref": "crates/connect-service/src/canonical_handoff.rs:976",
         "note": "Record the applied attempt and request the final operation result."
       },
       {
@@ -4158,7 +4158,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:953",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {
@@ -4717,7 +4717,7 @@
       {
         "layer": "service",
         "fn": "Runtime::attach",
-        "ref": "crates/connect-service/src/canonical_runtime.rs:953",
+        "ref": "crates/connect-service/src/canonical_runtime.rs:991",
         "note": "Conditional signed branch releases a terminal or absent view or associates the peer."
       },
       {

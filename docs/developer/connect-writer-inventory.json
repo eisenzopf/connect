@@ -575,7 +575,7 @@
           "symbol": "crate::canonical_runtime::Runtime::run_admitted_member_command"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/routed.rs:9",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/routed.rs:50",
           "symbol": "Runtime::install_routed_adapter"
         },
         {

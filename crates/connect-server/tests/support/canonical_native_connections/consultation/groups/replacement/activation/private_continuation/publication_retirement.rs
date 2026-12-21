@@ -84,8 +84,8 @@ pub(super) async fn finish(
         let control_config = party_with_capabilities(&f, &identity, 487, false, vec!["audio".into()]);
         independent = Some(CanonicalClient::open(control_config).await.unwrap());
         alive(independent.as_mut().unwrap(), cutoff).await;
-        let frozen = decoded_readiness::confirm(
-            &mut peers[3], decoder, None, &mut controller, &command, &prepared,
+        let frozen = decoded_readiness::confirm_private_pair(
+            &mut peers, &group, decoder, &mut controller, &command, &prepared,
         ).await;
         tokio::time::timeout_at(cutoff.min(tokio::time::Instant::now() + Duration::from_secs(5)), pause.entered())
             .await.expect("actual private move never reached the post-Core boundary");

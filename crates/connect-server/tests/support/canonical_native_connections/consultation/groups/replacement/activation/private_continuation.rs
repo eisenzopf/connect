@@ -293,7 +293,18 @@ async fn exercise(case: Case) {
     let prepared = status(&f, &key.id, &command.operation_id).await;
     assert_eq!(prepared.state, OperationState::Preparing);
     assert_eq!(prepared.record_id, record);
-    let cutoff = decoded_readiness::original_cutoff(&prepared);
+    let media_deadline = f
+        .server
+        .service
+        .private_replacement_deadline_for_test(
+            &prepared.record_id,
+            &command.operation_id,
+            &old_core,
+            &partner_core,
+            &group.record,
+        )
+        .expect("the installed move must own this exact private pair");
+    let cutoff = decoded_readiness::original_cutoff(&prepared).min(media_deadline);
     let mut client = CanonicalClient::open(target.clone()).await.unwrap();
     let offer = json!({"substrate":"quic", "capabilities":capabilities(),
         "streams_offered":[{"id":"private-replacement-voice", "kind":"audio", "direction":"sendrecv", "codec_preferences":["g.711-mu"]}]});
@@ -388,22 +399,13 @@ async fn exercise(case: Case) {
         .await;
         return;
     }
-    let (established, moving) = peers.split_at_mut(3);
-    let speaker = &mut established[2];
-    let frozen = decoded_readiness::while_retained_audio(
-        &speaker.client,
-        speaker.handle,
-        &mut speaker.sequence,
-        speaker.clock,
-        cutoff,
-        decoded_readiness::confirm(
-            &mut moving[0],
-            decoder,
-            None,
-            &mut controller,
-            &command,
-            &prepared,
-        ),
+    let frozen = decoded_readiness::confirm_private_pair(
+        &mut peers,
+        &group,
+        decoder,
+        &mut controller,
+        &command,
+        &prepared,
     )
     .await;
     if let Some(pause) = pause {

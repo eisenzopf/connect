@@ -107,6 +107,23 @@ class Index:
                 self.links[x][label].append(y)
 
     def verify(self):
+        # Cross-cutting counterexamples can guard a finding even when the
+        # owning change review has a narrower scope. Audit both directions.
+        expected = read(DOC/'connect-runtime-active-batch.json')
+        reverse = defaultdict(set)
+        for code, item in expected.items():
+            checks = set(item['checks'])
+            require(len(checks) == len(item['checks']) and checks and
+                    set(self.links[code].get('Assigned regressions', ())) == checks,
+                    'Incomplete assigned regressions ' + code)
+            for key in checks:
+                require(key.startswith('RTEST-') and key in self.items, 'Unknown assigned check ' + key)
+                reverse[key].add(code)
+        for code, edges in self.links.items():
+            require(set(edges.get('Required by findings', ())) == reverse.get(code, set()),
+                    'Incorrect regression owners ' + code)
+            require(code in expected or 'Assigned regressions' not in edges,
+                    'Unexpected finding owner ' + code)
         for src, edges in self.links.items():
             for group in edges.values():
                 for dst in group:
@@ -838,6 +855,9 @@ def build(numbers):
                 add('proof', 'RTEST', key, case, 'Regression reference', source,
                     'Check execution and remaining scope in the service verification notes.', 'Reference')
             edge(code, names[key], 'Regression references', 'Change reviews')
+    for code, entry in read(DOC/'connect-runtime-active-batch.json').items():
+        for check in entry['checks']:
+            edge(code, check, 'Assigned regressions', 'Required by findings')
     for ref, (status, scope) in validate_receipts(manifest, numbers.data).items():
         graph.items[ref].update(status=status, note=scope + '. See service verification for the limits of this run.')
     for name, item in read(DOC/'connect-sdk-routes.json')['session.invite']['variants'].items():
@@ -947,7 +967,9 @@ def main():
     if args.self_test:
         self_test_ledger_and_yaml(index)
         for code,group in [('SDK-001','SDK implementation'),('VOIP-001','Noun'),('TX-001','Journal paths'),
-                           ('CO-R001','Test cases'),('CHANGE-09','Regression references')]:
+                           ('CO-R001','Test cases'),('CHANGE-09','Regression references'),
+                           ('ALIGN-004','Assigned regressions'),
+                           (index.links['ALIGN-004']['Assigned regressions'][0], 'Required by findings')]:
             removed = index.links[code].pop(group)
             try:
                 index.verify()

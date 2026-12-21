@@ -17,7 +17,9 @@ use rvoip_core::{
     staged_streams::StreamControlError,
     staged_streams::{
         audience::AudioAudienceHandle,
-        handoff::{AudioHandoffHandle, AudioHandoffRequest, OldHandoffDisposition},
+        handoff::{
+            AudioHandoffHandle, AudioHandoffRequest, HandoffAudioWait, OldHandoffDisposition,
+        },
     },
 };
 use std::{
@@ -166,7 +168,7 @@ async fn supervise_preflight<T, Run, Attempt, Probe, Observation>(
     mut still_accepted: Probe,
 ) -> Result<T>
 where
-    Run: FnMut() -> Attempt,
+    Run: FnMut(HandoffAudioWait) -> Attempt,
     Attempt: std::future::Future<Output = std::result::Result<T, (HandoffStage, Error)>>,
     Probe: FnMut() -> Observation,
     Observation: std::future::Future<Output = Result<bool>>,
@@ -180,6 +182,7 @@ where
             return Err(preflight_timeout());
         }
         events.arm()?;
+        let audio = HandoffAudioWait::default();
         let failure = if verify_prepare {
             match still_accepted().await {
                 Ok(true) => {
@@ -196,7 +199,7 @@ where
                 Err(error) => return Err(error),
             }
         } else {
-            match run().await {
+            match run(audio.clone()).await {
                 Ok(result) => return Ok(result),
                 Err((stage, error)) => {
                     tracing::debug!(target: "connect_service::canonical_handoff", record, ?stage,
@@ -222,6 +225,10 @@ where
         tokio::select! { biased;
             _ = stop.cancelled() => return Err(Error::new("cancelled", "Native handoff worker stopped")),
             _ = tokio::time::sleep_until(until) => return Err(preflight_timeout()),
+            // A final guarded delivery can complete the incoming duplex
+            // proof without a Store commit. Either event requires a fresh
+            // original read. No reservation or publication is retried here.
+            ready = audio.changed(), if stage == HandoffStage::ColdPlan && error.code == "not-ready" => ready.map_err(denied)?,
             _ = events.changed(error.code != "not-ready") => {}
         }
     }
@@ -274,9 +281,9 @@ impl Runtime {
         work.spawn(async move {
             let _job = job;
             let until = tokio::time::Instant::now() + Duration::from_secs(30);
-            let outcome = supervise_preflight(&record, until, &runtime.stop, MovementWait::new(&runtime.media.store), || async {
+            let outcome = supervise_preflight(&record, until, &runtime.stop, MovementWait::new(&runtime.media.store), |audio| async {
                 let mut stage = HandoffStage::Recovery;
-                runtime.apply_handoff(credential.clone(), command.clone(), record.clone(), until, &mut stage)
+                runtime.apply_handoff(credential.clone(), command.clone(), record.clone(), until, &mut stage, audio)
                     .await.map_err(|error| (stage, error))
             }, || {
                 let store = runtime.media.store.clone();
@@ -524,6 +531,7 @@ impl Runtime {
         record: String,
         until: tokio::time::Instant,
         stage: &mut HandoffStage,
+        audio: HandoffAudioWait,
     ) -> Result<()> {
         if let Some((capacity, attempt)) = self.control_owners.uncertain_handoff(&record) {
             return self.settle_uncertain_handoff(capacity, attempt).await;
@@ -620,6 +628,7 @@ impl Runtime {
             let runtime = self.clone();
             let wait = wait.clone();
             let pin = permit.worker_pin();
+            let audio = audio.clone();
             let origin = origin.clone();
             let command = command.clone();
             let operation = record.clone();
@@ -632,14 +641,16 @@ impl Runtime {
                     &role_projection,
                     handoff_store_call("plan_scene", move || {
                         let _pin = pin;
-                        runtime.read_handoff_plan(
-                            &origin,
-                            &command,
-                            &operation,
-                            previous,
-                            session_owner.as_ref(),
-                            &wait,
-                        )
+                        audio.observe(|| {
+                            runtime.read_handoff_plan(
+                                &origin,
+                                &command,
+                                &operation,
+                                previous,
+                                session_owner.as_ref(),
+                                &wait,
+                            )
+                        })
                     }),
                 )
                 .await,
@@ -1042,7 +1053,7 @@ mod tests {
             tokio::time::Instant::now() + Duration::from_secs(3),
             &tokio_util::sync::CancellationToken::new(),
             MovementWait::Inject(true),
-            || {
+            |_| {
                 let turn = calls.get();
                 calls.set(turn + 1);
                 ready(match turn {
@@ -1081,7 +1092,7 @@ mod tests {
                 tokio::time::Instant::now() + Duration::from_secs(2),
                 &tokio_util::sync::CancellationToken::new(),
                 MovementWait::Inject(true),
-                || {
+                |_| {
                     calls.set(calls.get() + 1);
                     ready(Err::<(), _>((stage, Error::storage())))
                 },
@@ -1117,7 +1128,7 @@ mod tests {
                 tokio::time::Instant::now() + Duration::from_millis(75),
                 &stop,
                 MovementWait::Inject(false),
-                || {
+                |_| {
                     calls.set(calls.get() + 1);
                     ready(Err::<(), _>((
                         HandoffStage::ColdPlan,
@@ -1136,6 +1147,40 @@ mod tests {
                 assert_eq!(calls.get(), 1);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn native_preflight_unrelated_not_ready_stays_parked_until_cancellation() {
+        use std::{cell::Cell, future::ready};
+        let stop = tokio_util::sync::CancellationToken::new();
+        let calls = Cell::new(0);
+        let pending = supervise_preflight(
+            "original",
+            tokio::time::Instant::now() + Duration::from_secs(3),
+            &stop,
+            MovementWait::Inject(false),
+            |audio| {
+                calls.set(calls.get() + 1);
+                // No duplex refusal was recorded for this exact attempt.
+                // An unrelated missing source must not make the worker spin.
+                ready(audio.observe(|| {
+                    Err::<(), _>((
+                        HandoffStage::ColdPlan,
+                        Error::new("not-ready", "missing source"),
+                    ))
+                }))
+            },
+            || async { panic!("no Prepare issued") },
+        );
+        tokio::pin!(pending);
+        tokio::select! { biased;
+            _ = &mut pending => panic!("missing source triggered a retry"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(calls.get(), 1);
+        stop.cancel();
+        assert_eq!(pending.await.unwrap_err().code, "cancelled");
+        assert_eq!(calls.get(), 1);
     }
 
     #[tokio::test(flavor = "current_thread")]

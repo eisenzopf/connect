@@ -15,8 +15,8 @@ async fn reordered_rtp_unknown_stream_burst_and_peer_drop_preserve_control() {
     let directory = temp.path().join("state");
     init::initialize(&directory, true, "127.0.0.1:0".parse().unwrap()).unwrap();
     let config = ServerConfig::load(&directory.join("server.toml")).unwrap();
-    let database = config.database.clone();
     let server = RunningServer::start(config).await.unwrap();
+    let mut bindings = server.store.session_socket_trace_for_test().unwrap();
     let mut app_config = ClientConfig::load(&directory.join("reviews.toml")).unwrap();
     let mut agent_config = ClientConfig::load(&directory.join("agent.toml")).unwrap();
     let app_identity = app_config.identity_id.clone();
@@ -110,25 +110,18 @@ async fn reordered_rtp_unknown_stream_burst_and_peer_drop_preserve_control() {
     wire.peer
         .connection
         .close(0u32.into(), b"fixture-peer-drop");
-    wait_binding_ended(&database, &session.id, &app_config.credential_id).await;
+    wait_binding_ended(&mut bindings, &session.id, &app_config.credential_id).await;
     // The other physical connection is still live. Retiring it must leave
-    // the durable Session reconnectable, without ending the Conversation.
+    // the Session reconnectable, without ending the Conversation.
     agent.close_native_audio(&audio).await.unwrap();
-    wait_binding_ended(&database, &session.id, &agent_config.credential_id).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let session = app
-                .session_get(&conversation.id, &session.id)
-                .await
-                .unwrap();
-            if session.state == "accepted" {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_binding_ended(&mut bindings, &session.id, &agent_config.credential_id).await;
+    assert_eq!(
+        app.session_get(&conversation.id, &session.id)
+            .await
+            .unwrap()
+            .state,
+        "accepted"
+    );
     assert_eq!(
         app.history(&conversation.id, None, 100)
             .await

@@ -18,8 +18,6 @@ pub(super) async fn finish_connection(
     }
     state.visible_bindings.remove(connection_id);
     state.credentials.remove(connection_id);
-    let durable_session = state.sessions.remove(connection_id);
-    let routed = state.routed_connections.remove(connection_id);
     let sip_leg = state.sip_legs.remove(connection_id);
     for waiting in state.waiting_by_session.values_mut() {
         waiting.retain(|candidate| candidate != connection_id);
@@ -37,14 +35,17 @@ pub(super) async fn finish_connection(
         }
     }
     state.vapi.end_connection(connection_id).await;
-    let persisted = if routed {
-        durable_session.as_deref().map_or(Ok(None), |session_id| {
-            store
-                .end_routed_inbound_session(session_id, "media-leg-ended")
-                .map(Some)
-        })
+    // Keep the route discoverable by shutdown until its End worker owns it.
+    let durable_session = state.sessions.remove(connection_id);
+    let persisted = if state.routed_connections.remove(connection_id) {
+        match durable_session {
+            Some(sid) => state.route_work.end(store, &sid, "media-leg-ended").await,
+            None => Ok(()),
+        }
     } else {
-        store.unbind_session_connection(connection_id.as_str())
+        store
+            .unbind_session_connection(connection_id.as_str())
+            .map(|_| ())
     };
     if let Err(error) = persisted {
         tracing::warn!(code = error.code, "could not persist media termination");
@@ -83,7 +84,7 @@ pub(super) async fn bind_or_end_routed_connection(
         tracing::warn!(%connection_id, reason, "media connection could not become ready");
         if routed {
             if let Some(session_id) = state.sessions.get(connection_id) {
-                if let Err(error) = store.end_routed_inbound_session(session_id, reason) {
+                if let Err(error) = state.route_work.end(store, session_id, reason).await {
                     tracing::error!(
                         code = error.code,
                         %session_id,

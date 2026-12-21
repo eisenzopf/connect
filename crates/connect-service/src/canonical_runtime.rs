@@ -1,5 +1,19 @@
 //! Disposable Core views use durable Session IDs and the dispatcher's real peer.
 mod audience_metadata;
+
+fn connection_limit(connector: bool) -> usize {
+    if connector {
+        crate::Service::CONNECTOR_CONNECTION_LIMIT
+    } else {
+        512
+    }
+}
+
+#[test]
+fn connector_ingress_limit_does_not_widen_native_media_capacity() {
+    assert_eq!(connection_limit(true), 1024);
+    assert_eq!(connection_limit(false), 512);
+}
 mod control_work;
 pub(crate) use control_work::Work as ControlWork;
 #[cfg(test)]
@@ -338,8 +352,30 @@ impl Runtime {
         model: crate::RuntimeModel,
         native_session_observe_owner: bool,
     ) -> Result<Arc<Self>> {
+        Self::with_transport(
+            store,
+            control_owners,
+            model,
+            native_session_observe_owner,
+            None,
+        )
+    }
+
+    /// A connector listener registers its own UCTP QUIC adapter. It must
+    /// share the journal host's Core and never compete with a second QUIC
+    /// adapter for the original transport.
+    pub(crate) fn with_transport(
+        store: Arc<connect_store::Store>,
+        control_owners: Arc<crate::orchestration_owner::ControlOwners>,
+        model: crate::RuntimeModel,
+        native_session_observe_owner: bool,
+        connector_profile: Option<rvoip_core::Config>,
+    ) -> Result<Arc<Self>> {
         let limits = store.limits();
-        if limits.participants > 256 || limits.connections > 512 {
+        // An installed connector supplies its own wire adapter. Its
+        // listener budget is independent of the native media peer cap.
+        let connector = connector_profile.is_some();
+        if limits.participants > 256 || limits.connections > connection_limit(connector) {
             return Err(Error::new(
                 "unsupported-media-profile",
                 "Canonical media capacity exceeds the supported engine profile",
@@ -356,7 +392,7 @@ impl Runtime {
                 vcon_store: Arc::new(crate::canonical_records::Records::new(store.clone())),
                 max_concurrent_setups: limits.connections,
                 max_direct_subscribers: limits.connections,
-                ..Default::default()
+                ..connector_profile.unwrap_or_default()
             },
             guarded_media.handle(),
         );
@@ -367,8 +403,10 @@ impl Runtime {
             native_egress.handle(),
         )
         .map_err(|_| Error::storage())?;
-        core.register(native.clone())
-            .map_err(|_| Error::storage())?;
+        if !connector {
+            core.register(native.clone())
+                .map_err(|_| Error::storage())?;
+        }
         let webtransport_native = CanonicalNativeAdapter::new_with_owned_egress(
             Transport::WebTransport,
             core.media_diagnostics(),

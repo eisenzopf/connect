@@ -684,7 +684,7 @@ pub(super) fn store_call<T: Send + 'static>(
         move || scope(caller, f)
     };
     async move {
-        crate::runtime_retention::spawn_blocking(crate::runtime_retention::Kind::ControlStore, f)
+        crate::Service::spawn_application_worker(crate::runtime_retention::Kind::ControlStore, f)
             .await
             .map_err(|_| Error::storage())?
     }

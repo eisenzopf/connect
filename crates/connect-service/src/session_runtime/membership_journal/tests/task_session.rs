@@ -446,3 +446,100 @@ async fn task_session(case: EndCase) {
         .is_empty());
     service.drain_canonical_runtime().await.unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn connector_workers_route_task_invite_and_peer_accept_on_current_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("connector.sqlite");
+    let (service, owner_key, peer_key, peer, cid) = tokio::task::spawn_blocking(move || {
+        let world = TestStore::create(&path);
+        let (service, _core) = Service::connector_host(
+            world.store.clone(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let room = world
+            .store
+            .runtime_session_directory(&world.conversation)
+            .unwrap();
+        let peer = room
+            .members
+            .iter()
+            .find(|member| member.member.identity_id != world.owner)
+            .unwrap()
+            .member
+            .identity_id
+            .clone();
+        let key = world
+            .store
+            .issue(
+                &peer,
+                Scope::operator(),
+                chrono::Utc::now().timestamp() + 3600,
+            )
+            .unwrap();
+        (service, world.key, key.id, peer, world.conversation)
+    })
+    .await
+    .unwrap();
+    service.activate_session_journal().await.unwrap();
+    let create = TaskRequest::new(TaskCommand::Create {
+        request_id: "connector-task".into(),
+        definition: TaskDefinition {
+            conversation_id: cid.clone(),
+            scope: TaskScope {
+                recipients: vec![peer.clone()],
+                operations: vec![TaskPermission::SessionInvite, TaskPermission::SessionGet],
+                sms_enrollments: vec![],
+            },
+            expires_at: chrono::Utc::now().timestamp() + 600,
+            initiating_event_id: None,
+        },
+    });
+    let TaskOutcome::Record(task) = service
+        .execute_task(owner_key.clone(), create)
+        .await
+        .unwrap()
+    else {
+        panic!("missing connector task")
+    };
+    let invite = invoke(
+        &task.id,
+        Operation::SessionInvite {
+            request_id: "invite".into(),
+            conversation_id: cid.clone(),
+            participant_id: peer,
+            media: vec!["audio".into()],
+        },
+    );
+    let TaskOutcome::Tool(TaskToolResult::Completed { outcome, .. }) =
+        service.execute_task(owner_key, invite).await.unwrap()
+    else {
+        panic!("missing completed task tool")
+    };
+    let Outcome::Session(offered) = *outcome else {
+        panic!("missing Session")
+    };
+    let Outcome::Session(accepted) = service
+        .execute(
+            peer_key,
+            Operation::SessionAccept {
+                request_id: "accept".into(),
+                conversation_id: cid,
+                session_id: offered.id.clone(),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("missing peer acceptance")
+    };
+    assert_eq!(accepted.id, offered.id);
+    assert!(matches!(
+        accepted.state.as_str(),
+        "accepted" | "ready" | "active"
+    ));
+    service.drain_canonical_runtime().await.unwrap();
+}

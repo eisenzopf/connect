@@ -36,6 +36,7 @@ pub(super) struct Prepared {
     cutoff: Instant,
     readiness: NativeReplacementReadiness,
     audio: audio::Decoder,
+    input_ssrc: u32,
 }
 pub(super) struct VideoSource<'a> {
     pub client: &'a CanonicalClient,
@@ -118,6 +119,7 @@ pub(super) async fn answer(
         cutoff,
         readiness,
         audio,
+        input_ssrc: audio_probe_ssrc(2),
     }
 }
 
@@ -130,6 +132,27 @@ pub(super) async fn while_retained_audio<T>(
     handle: u16,
     sequence: &mut u32,
     clock: Instant,
+    cutoff: Instant,
+    ready: impl std::future::Future<Output = T>,
+) -> T {
+    while_retained_audio_from(
+        source,
+        handle,
+        sequence,
+        clock,
+        audio_probe_ssrc(0),
+        cutoff,
+        ready,
+    )
+    .await
+}
+
+async fn while_retained_audio_from<T>(
+    source: &CanonicalClient,
+    handle: u16,
+    sequence: &mut u32,
+    clock: Instant,
+    ssrc: u32,
     cutoff: Instant,
     ready: impl std::future::Future<Output = T>,
 ) -> T {
@@ -154,7 +177,7 @@ pub(super) async fn while_retained_audio<T>(
                             payload_type: 0,
                             sequence_number: *sequence as u16,
                             timestamp: (clock.elapsed().as_micros() * 8 / 1000) as u32,
-                            ssrc: 0x4736_8000,
+                            ssrc,
                         },
                     }).unwrap();
                     source.send_native_media_datagram(&packet)
@@ -165,6 +188,47 @@ pub(super) async fn while_retained_audio<T>(
     })
     .await
     .expect("original replacement expired while its retained speaker remained live")
+}
+
+/// Keep the private partner's exact source across the pre-move probes and
+/// signed readiness. The held public remote cannot feed this decoder. The
+/// new device has its own physical source, even for the same participant.
+#[cfg(feature = "test-support")]
+pub(super) async fn confirm_private_pair(
+    peers: &mut [Peer],
+    group: &Group,
+    mut prepared: Prepared,
+    controller: &mut CanonicalHttpClient,
+    command: &TransitionCommand,
+    root: &OperationRecord,
+) -> NativeReplacementReady {
+    let (target, originals) = peers.split_last_mut().expect("replacement target");
+    let mut members = [group.primary, group.remote, group.candidate];
+    members.sort_unstable();
+    assert_eq!(members, [0, 1, 2]);
+    assert_eq!(originals.len(), members.len());
+    let old = &originals[group.primary];
+    assert_eq!(command.connection_id.as_deref(), Some(old.id.as_str()));
+    assert_eq!(target.participant, old.participant);
+    assert_ne!(target.id, old.id);
+    assert_eq!(prepared.readiness.connection_id(), Some(target.id.as_str()));
+    let public = &originals[group.remote];
+    assert_eq!(group.command.intent.retained(), public.id);
+    assert_ne!(public.id, command.intent.retained());
+    prepared.input_ssrc = audio_probe_ssrc(originals.len());
+    let speaker = &mut originals[group.candidate];
+    assert_eq!(speaker.id, command.intent.retained());
+    assert_ne!(speaker.participant, target.participant);
+    while_retained_audio_from(
+        &speaker.client,
+        speaker.handle,
+        &mut speaker.sequence,
+        speaker.clock,
+        audio_probe_ssrc(group.candidate),
+        prepared.cutoff,
+        confirm(target, prepared, None, controller, command, root),
+    )
+    .await
 }
 
 /// Retain this same physical client and frozen ready object across uncertainty.
@@ -238,7 +302,7 @@ pub(super) async fn confirm_with_video_tail(
                             payload_type: prepared.readiness.audio().payload_type,
                             sequence_number: peer.sequence as u16,
                             timestamp: (peer.clock.elapsed().as_micros() * u128::from(prepared.audio.rate()) / 1_000_000) as u32,
-                            ssrc: 0x4736_8002 },
+                            ssrc: prepared.input_ssrc },
                     }).map_err(|e| format!("native readiness input: {e:?}"))?;
                     peer.client.send_native_media_datagram(&packet).map_err(|e| e.to_string())?;
                     input_packets += 1;
@@ -286,7 +350,10 @@ pub(super) async fn confirm_with_video_tail(
         Ok::<(), String>(())
     }).await;
     observed
-        .expect("original replacement expired before actual private decoder input")
+        .unwrap_or_else(|_| panic!(
+            "original replacement expired before actual private decoder input: sent={input_packets} drained={drained} audio={audio_packets} video={video_packets} contiguous_samples={}",
+            prepared.audio.samples()
+        ))
         .unwrap();
     assert!(input_packets > 0 && audio_packets >= 3);
     let video_tail = publisher.as_ref().map(|source| {

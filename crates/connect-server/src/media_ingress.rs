@@ -1,5 +1,7 @@
 //! Explicit policy boundary for unauthenticated SIP and WebRTC callers.
-use connect_store::Store;
+use connect_protocol::{Error, Result};
+use connect_service::Service;
+use connect_store::{RoutedInboundSession, Store};
 use rvoip_core::{
     adapter::RejectReason,
     commands::InboundAction,
@@ -9,6 +11,7 @@ use rvoip_core::{
     Orchestrator,
 };
 use std::sync::Arc;
+use tokio::task::JoinHandle;
 
 #[derive(Clone, Default)]
 pub(crate) struct InboundMediaRoutes {
@@ -22,12 +25,99 @@ pub(crate) struct InboundBinding {
     pub owns_session: bool,
 }
 
+// The lifecycle worker handles one event at a time. Keep its exact blocking
+// job outside the cancellable event future. If shutdown wins during admission
+// or wire acceptance, retire the new route without replaying either command.
+#[derive(Default)]
+pub(crate) enum RoutedWork {
+    #[default]
+    Idle,
+    Admitting(JoinHandle<Result<RoutedInboundSession>>),
+    Accepted(String),
+    Ending(JoinHandle<Result<()>>),
+}
+
+impl RoutedWork {
+    async fn begin(
+        &mut self,
+        store: &Arc<Store>,
+        route: &crate::config::InboundMediaRoute,
+    ) -> Result<RoutedInboundSession> {
+        if !matches!(self, Self::Idle) {
+            return Err(Error::storage());
+        }
+        let store = store.clone();
+        let route = route.clone();
+        *self = Self::Admitting(Service::spawn_session_worker(move || {
+            store.admit_routed_inbound_session(
+                &route.credential_id,
+                &route.conversation_id,
+                &route.assistant_identity_id,
+            )
+        }));
+        let Self::Admitting(job) = self else {
+            unreachable!()
+        };
+        let result = job.await;
+        *self = Self::Idle;
+        let admitted = result.map_err(|_| Error::storage())??;
+        *self = Self::Accepted(admitted.session.id.clone());
+        Ok(admitted)
+    }
+
+    pub(crate) async fn end(
+        &mut self,
+        store: &Arc<Store>,
+        session_id: &str,
+        reason: &'static str,
+    ) -> Result<()> {
+        if !matches!(self, Self::Idle)
+            && !matches!(self, Self::Accepted(sid) if sid.as_str() == session_id)
+        {
+            return Err(Error::storage());
+        }
+        let store = store.clone();
+        let sid = session_id.to_owned();
+        *self = Self::Ending(Service::spawn_session_worker(move || {
+            store.end_routed_inbound_session(&sid, reason).map(|_| ())
+        }));
+        self.wait_for_end().await
+    }
+
+    async fn wait_for_end(&mut self) -> Result<()> {
+        let Self::Ending(job) = self else {
+            unreachable!()
+        };
+        let result = job.await;
+        *self = Self::Idle;
+        result.map_err(|_| Error::storage())?
+    }
+
+    pub(crate) async fn settle(&mut self, store: &Arc<Store>) -> Result<()> {
+        let sid = match self {
+            Self::Idle => return Ok(()),
+            Self::Ending(_) => return self.wait_for_end().await,
+            Self::Admitting(job) => {
+                let result = job.await;
+                *self = Self::Idle;
+                match result.map_err(|_| Error::storage())? {
+                    Ok(admitted) => admitted.session.id,
+                    Err(_) => return Ok(()),
+                }
+            }
+            Self::Accepted(sid) => sid.clone(),
+        };
+        self.end(store, &sid, "server-shutdown").await
+    }
+}
+
 /// Admit a transport connection only through its configured durable route.
 /// SIP headers, SDP, caller ID and WebRTC offer fields never select authority.
 pub(crate) async fn admit(
     orchestrator: &Arc<Orchestrator>,
     store: &Arc<Store>,
     routes: &InboundMediaRoutes,
+    work: &mut RoutedWork,
     connection_id: ConnectionId,
     namespace: &str,
 ) -> Option<InboundBinding> {
@@ -94,11 +184,7 @@ pub(crate) async fn admit(
                 &route.assistant_identity_id,
                 session_id,
             ),
-            None => store.admit_routed_inbound_session(
-                &route.credential_id,
-                &route.conversation_id,
-                &route.assistant_identity_id,
-            ),
+            None => work.begin(store, route).await,
         }
     };
     let admitted = match admitted {
@@ -112,6 +198,19 @@ pub(crate) async fn admit(
             return None;
         }
     };
+    // The route worker can outlive the principal checked before dispatch.
+    if owns_session
+        && transport == Transport::WebRtc
+        && !orchestrator
+            .connection_principal(&connection_id)
+            .is_ok_and(|principal| {
+                !principal.is_expired() && principal.subject == route.credential_id
+            })
+    {
+        end_admission(work, store, &admitted.session.id, "media-authority-ended").await;
+        reject(orchestrator, connection_id, RejectReason::Forbidden).await;
+        return None;
+    }
     let canonical_conversation = ConversationId::from_string(format!(
         "connect:{namespace}:{}",
         admitted.session.conversation_id
@@ -136,7 +235,7 @@ pub(crate) async fn admit(
         .is_err()
     {
         if owns_session {
-            end_admission(store, &admitted.session.id, "media-projection-failed");
+            end_admission(work, store, &admitted.session.id, "media-projection-failed").await;
         }
         reject(orchestrator, connection_id, RejectReason::NotAcceptable).await;
         return None;
@@ -153,11 +252,13 @@ pub(crate) async fn admit(
     {
         tracing::warn!(%connection_id, %error, "could not accept routed inbound media connection");
         if owns_session {
-            end_admission(store, &admitted.session.id, "media-admission-failed");
+            end_admission(work, store, &admitted.session.id, "media-admission-failed").await;
         }
         reject(orchestrator, connection_id, RejectReason::NotAcceptable).await;
         return None;
     }
+    // The caller takes the binding into its Session inventory on this turn.
+    *work = RoutedWork::Idle;
     Some(InboundBinding {
         credential_id: admitted.credential_id,
         session_id: admitted.session.id,
@@ -254,8 +355,13 @@ fn admit_video_participant(
     })
 }
 
-fn end_admission(store: &Store, session_id: &str, reason: &str) {
-    if let Err(error) = store.end_routed_inbound_session(session_id, reason) {
+async fn end_admission(
+    work: &mut RoutedWork,
+    store: &Arc<Store>,
+    session_id: &str,
+    reason: &'static str,
+) {
+    if let Err(error) = work.end(store, session_id, reason).await {
         tracing::error!(
             code = error.code,
             %session_id,
@@ -272,4 +378,27 @@ async fn reject(
     let _ = orchestrator
         .route_inbound_connection(connection_id, InboundAction::Reject { reason })
         .await;
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_route_wait_joins_the_original_end_and_preserves_its_failure() {
+    use futures_util::FutureExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(Store::initialize(&dir.path().join("route.sqlite"), Default::default()).unwrap());
+    let (release, original) = tokio::sync::oneshot::channel();
+    let mut work = RoutedWork::Ending(Service::spawn_session_worker(move || {
+        original.blocking_recv().unwrap();
+        Err(Error::forbidden())
+    }));
+    assert!(work.wait_for_end().now_or_never().is_none());
+    assert!(work.settle(&store).now_or_never().is_none());
+    assert!(work
+        .end(&store, "unrelated", "server-shutdown")
+        .await
+        .is_err());
+    release.send(()).unwrap();
+    assert_eq!(work.settle(&store).await.unwrap_err().code, "forbidden");
+    assert!(matches!(work, RoutedWork::Idle));
 }

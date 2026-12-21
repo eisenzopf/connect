@@ -4178,6 +4178,18 @@
       "path": "patches/rvoip/connect-sip-registration-wakes.patch",
       "sha256": "a00a569ef082d33134e139473fa8f5f843a2417c2992fc9f0ff4e0390386a39b",
       "source": "Observe committed SIP registration revisions on the original Session cell and recheck its accepted lease at expiry. An exact lifecycle watch invalidates a held or quarantined registration before removal."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-handoff-duplex-wake.patch",
+      "sha256": "0f7e669b0e38c9157e66de5a9eaea502276904a21eec30371020cccaaef02290",
+      "source": "Arm an event on the exact candidate duplex evidence for a pending handoff. A final delivery or decode wakes the original preflight without waiting for another packet or a Store commit."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-test-subscription-validation.patch",
+      "sha256": "b84a11d498ea9c90102ed8a662b2e7e1d56ab279f4215eb0e4e9e6ff9e3d00e2",
+      "source": "Specify the set type in the Core subscription membership assertion so the upstream test harness can compile with the pinned toolchain. Test code only."
     }
   ]
 }

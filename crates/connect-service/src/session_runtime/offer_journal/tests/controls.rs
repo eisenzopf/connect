@@ -223,10 +223,12 @@ fn restart_does_not_redeliver_end_and_reholds_the_same_unconfirmed_stream_origin
             .unwrap()
             .value;
     assert!(matches!(saved,Reservation::Replay(row) if row==first.closed[0]));
-    let world = f.rt.block_on(restored_reader(f.world, &db));
+    let (world, db) = f.rt.block_on(restored_reader(f.world, db, first.rehold));
     let events = world.operation_events(&start);
     assert_eq!(events.len(), 2);
     assert_eq!(events[1]["data"]["data"]["state"], "unknown");
+    world.release_view();
+    Arc::try_unwrap(db).ok().unwrap().close();
 }
 
 fn request(f: &readiness::Fixture) -> Admission {

@@ -1630,6 +1630,10 @@ async fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_befo
     // Core has moved the pair. Losing the actual old device before the
     // Session receipt cannot revoke either direction of the successor.
     call.old.client.close();
+    tokio::time::timeout(Duration::from_secs(5), pause.sip_detach_pending())
+        .await
+        .expect("the original native custodian never reached the SIP projection fence");
+    active();
     let isolated = || {
         let store = &host.server().store;
         let watcher = store.pause_media_authorization_watcher_for_test().unwrap();

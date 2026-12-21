@@ -217,7 +217,7 @@ impl ServerConfig {
             || l.request_timeout_ms == 0
             || l.request_timeout_ms > 60_000
             || l.connections == 0
-            || l.connections > 1024
+            || l.connections > connect_service::Service::CONNECTOR_CONNECTION_LIMIT
             || l.sessions == 0
             || l.artifact_file_bytes == 0
             || l.artifact_file_bytes > 64 * 1024 * 1024
@@ -319,5 +319,9 @@ mod tests {
         config.sip.as_mut().expect("SIP config").media_bind_ip =
             Some("192.168.1.104".parse().expect("media bind address"));
         config.validate().expect("explicit media bind is valid");
+        config.limits.connections = connect_service::Service::CONNECTOR_CONNECTION_LIMIT;
+        config.validate().expect("maximum connector ingress");
+        config.limits.connections += 1;
+        assert!(config.validate().is_err());
     }
 }

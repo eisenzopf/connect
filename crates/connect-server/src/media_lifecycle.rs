@@ -59,6 +59,7 @@ struct MediaState {
     credentials: HashMap<ConnectionId, String>,
     sessions: HashMap<ConnectionId, String>,
     routed_connections: HashSet<ConnectionId>,
+    route_work: crate::media_ingress::RoutedWork,
     sip_legs: HashMap<ConnectionId, String>,
     waiting_by_session: HashMap<String, Vec<ConnectionId>>,
     paired_connections: HashMap<ConnectionId, ConnectionId>,
@@ -198,6 +199,7 @@ impl MediaLifecycle {
                                 &orchestrator,
                                 &store,
                                 &inbound_routes,
+                                &mut state.route_work,
                                 connection_id.clone(),
                                 &namespace,
                             )
@@ -209,6 +211,9 @@ impl MediaLifecycle {
                                 state
                                     .sessions
                                     .insert(connection_id.clone(), binding.session_id);
+                                if binding.owns_session {
+                                    state.routed_connections.insert(connection_id.clone());
+                                }
                                 state
                                     .supervise(
                                         &orchestrator,
@@ -217,9 +222,6 @@ impl MediaLifecycle {
                                         &connection_id,
                                     )
                                     .await;
-                                if binding.owns_session {
-                                    state.routed_connections.insert(connection_id);
-                                }
                             }
                         }
                         Ok(Event::ConnectionPrincipalAuthenticated {
@@ -346,6 +348,7 @@ impl MediaLifecycle {
                     _ = handle_event => {}
                 }
             }
+            let admission = state.route_work.settle(&store).await;
             // Revisit cancellations and any releases missed during lag. Keep
             // the rest of the shutdown budget for Vapi, bridges and bindings.
             let _ = tokio::time::timeout(
@@ -353,6 +356,8 @@ impl MediaLifecycle {
                 state.drain_pending(&orchestrator, &store, &prefix, &mut events),
             )
             .await;
+            // A cutoff in drain_pending can interrupt an original routed End.
+            let retirement = state.route_work.settle(&store).await;
             let unresolved = state.cleanup.remaining();
             let vapi_shutdown = state.vapi.shutdown().await;
             for (_, bridge) in state.video_bridges.drain() {
@@ -360,9 +365,10 @@ impl MediaLifecycle {
             }
             for (connection_id, session_id) in state.sessions {
                 let result = if state.routed_connections.contains(&connection_id) {
-                    store
-                        .end_routed_inbound_session(&session_id, "server-shutdown")
-                        .map(|_| ())
+                    state
+                        .route_work
+                        .end(&store, &session_id, "server-shutdown")
+                        .await
                 } else {
                     store
                         .unbind_session_connection(connection_id.as_str())
@@ -376,6 +382,8 @@ impl MediaLifecycle {
                     );
                 }
             }
+            admission?;
+            retirement?;
             anyhow::ensure!(
                 unresolved == 0,
                 "{unresolved} media cleanup obligations remain unresolved"

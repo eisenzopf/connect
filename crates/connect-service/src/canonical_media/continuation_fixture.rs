@@ -3,6 +3,29 @@
 use super::*;
 use rvoip_core::{ids::ConversationId, staged_streams::MediaParticipantSource};
 use tokio_util::sync::CancellationToken;
+
+impl crate::Service {
+    /// Observe only the original private move's monotonic media deadline.
+    /// Neither the journal retention window nor a retry extends preparation.
+    pub fn private_replacement_deadline_for_test(
+        &self,
+        record: &str,
+        operation: &str,
+        source_runtime: &str,
+        retained_runtime: &str,
+        consultation: &str,
+    ) -> Option<tokio::time::Instant> {
+        let runtime = self.canonical_runtime.get()?;
+        let plan = runtime.replacer.get()?.native_plan(record)?;
+        (plan.operation == operation
+            && source_runtime != retained_runtime
+            && plan.source.origin.runtime_connection_id() == source_runtime
+            && plan.retained.origin.runtime_connection_id() == retained_runtime
+            && plan.private.as_ref()?.grant.consultation() == consultation)
+            .then_some(plan.deadline)
+    }
+}
+
 pub(crate) struct Pause {
     after_capture: bool,
     entered: CancellationToken,
@@ -20,6 +43,7 @@ pub(crate) struct SipReaders {
     pub(super) to_phone: Arc<dyn rvoip_core::staged_streams::PacketEpoch>,
     pub(super) to_native: Arc<dyn rvoip_core::staged_streams::PacketEpoch>,
     pub(super) dormant: bool,
+    pub(super) detaching: CancellationToken,
     pub(super) lost: CancellationToken,
     pub(super) recovered: CancellationToken,
 }
@@ -95,6 +119,10 @@ impl ReplacementProjectionPause {
             "a SIP direction admitted before the physical cut"
         );
         (retained == probe.retained).then(|| (probe.to_phone.current(), probe.to_native.current()))
+    }
+    pub async fn sip_detach_pending(&self) {
+        let probe = self.pause.sip.get().expect("no physical SIP cut");
+        probe.detaching.cancelled().await;
     }
     pub async fn sip_recovered(&self) {
         let probe = self.pause.sip.get().expect("no physical SIP cut");

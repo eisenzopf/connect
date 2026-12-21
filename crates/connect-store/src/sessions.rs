@@ -320,7 +320,13 @@ impl Store {
                 crate::audience::member(tx, &actor.identity_id, &current.conversation_id, true)?;
             crate::audience::session_runtime(tx)?
                 .memberships
-                .bind_socket(session_id, connection_id, &member)
+                .bind_socket(
+                    session_id,
+                    connection_id,
+                    &member,
+                    #[cfg(feature = "test-support")]
+                    credential_id,
+                )
         })
     }
 

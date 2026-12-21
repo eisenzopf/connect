@@ -11,6 +11,10 @@ const CA: usize = 2;
 const PB: usize = 3;
 const RB: usize = 4;
 const CB: usize = 5;
+fn audio_probe_ssrc(index: usize) -> u32 {
+    0x4736_8000 + u32::try_from(index).expect("fixture media source")
+}
+
 struct Peer {
     client: CanonicalClient,
     config: Option<CanonicalClientConfig>,
@@ -266,7 +270,7 @@ async fn with_live_media<F: std::future::Future>(
             _=tick.tick()=>{
                 for (index,peer) in peers.iter_mut().enumerate().filter(|(_,p)|p.live && p.handle!=0) {
                     peer.sequence+=1;
-                    let packet=pack_rtp_datagram(&RtpDatagram {flags:0,stream_local_id:peer.handle,seq:peer.sequence,rtp:RtpMediaPayload {payload:vec![0xff;160].into(),payload_type:0,sequence_number:peer.sequence as u16,timestamp:(peer.clock.elapsed().as_micros()*8/1000)as u32,ssrc:0x4736_8000+index as u32}}).unwrap();
+                    let packet=pack_rtp_datagram(&RtpDatagram {flags:0,stream_local_id:peer.handle,seq:peer.sequence,rtp:RtpMediaPayload {payload:vec![0xff;160].into(),payload_type:0,sequence_number:peer.sequence as u16,timestamp:(peer.clock.elapsed().as_micros()*8/1000)as u32,ssrc:audio_probe_ssrc(index)}}).unwrap();
                     if let Err(error)=peer.client.send_native_media_datagram(&packet) {
                         if may_retire==Some(index) {peer.live=false;}else{panic!("live media input failed before transition completion: {error:?}");}
                     }
@@ -563,7 +567,7 @@ async fn probe_sequences_with_video(
                             previous_timestamp = Some(timestamp);
                             timestamp
                         },
-                        ssrc: 0x4736_8000 + source as u32,
+                        ssrc: audio_probe_ssrc(source),
                     },
                 })
                 .unwrap();

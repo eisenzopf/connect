@@ -152,7 +152,7 @@ impl Drop for PrivateVapiBridge {
 async fn store_call<T: Send + 'static>(
     f: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tokio::task::spawn_blocking(f)
+    connect_service::Service::spawn_session_worker(f)
         .await
         .map_err(|_| Error::storage())?
 }
