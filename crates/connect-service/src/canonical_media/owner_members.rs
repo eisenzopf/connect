@@ -142,8 +142,16 @@ impl NativeMove {
             .ok_or(StreamControlError::Authority)?
             .read(self.slot, |s| {
                 if pair {
-                    self.edges.current(s, &from, &to, &track)
-                        && s.permits_replacement_receive(&self.original, &from, &to, &track)
+                    let selected = self.edges.current(s, &from, &to, &track);
+                    let permitted =
+                        s.permits_replacement_receive(&self.original, &from, &to, &track);
+                    if self.private.is_some() && !(selected && permitted) {
+                        tracing::debug!(target: "connect_service::session_runtime::replacement",
+                            selected, permitted, witness = self.edges.remote_current(),
+                            phase = ?s.phase(&self.original),
+                            "Private replacement direction refused");
+                    }
+                    selected && permitted
                 } else {
                     s.directed_witness(&from, &to, &track)
                         .is_some_and(|edge| edge.current())

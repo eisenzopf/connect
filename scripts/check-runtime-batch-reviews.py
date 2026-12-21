@@ -24,6 +24,7 @@ def render():
     with (DOC / 'connect-top-down-validation.csv').open(newline='') as source:
         index = {row['code']: row for row in csv.DictReader(source)}
     rounds = [
+        ('independent_runtime57', 'independent_sdk57'),
         ('independent_runtime54', 'independent_sdk54'),
         ('independent_runtime52', 'independent_sdk52'),
         ('independent_runtime44', 'independent_sdk44'),
@@ -67,7 +68,7 @@ h3{margin:0;font-size:1rem}strong{color:#865011}.blocked{color:#a73216}
 <a href="connect-top-down-validation.html">Validation index</a>
 <a href="connect-runtime-batch-reviews.json">Review data</a></nav>
 <h1>Independent reviews of the 28 migration items</h1>
-<p>December 20 · The two independent reviewers checked all 28 items against the master index.
+<p>December 21 · The two independent reviewers checked all 28 items against the master index.
 The latest reviews found blockers on """ + str(len(blocked)) + """ items. Both reviewers approved """ + str(len(approved)) + """ items.
 The remaining """ + str(len(batch)-len(blocked)-len(approved)) + """ need more evidence.
 Earlier rounds are retained for comparison. Reviewers from the first round later contributed code.

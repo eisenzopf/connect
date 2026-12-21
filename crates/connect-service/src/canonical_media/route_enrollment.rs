@@ -313,7 +313,10 @@ impl Runtime {
             return Err(error);
         }
         if let Some(project) = projection {
-            project.finish(|| clock.generation() == observed)?;
+            project.finish(
+                || clock.generation() == observed,
+                || self.media.in_private_audio(id),
+            )?;
         }
         if clock.generation() != observed {
             return Err(connect_protocol::Error::new(

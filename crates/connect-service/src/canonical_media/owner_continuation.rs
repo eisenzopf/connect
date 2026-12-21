@@ -310,7 +310,9 @@ impl Held {
         {
             return Err(StreamControlError::Authority);
         }
+        self.invocation.preroll_stage("source-member");
         root.hears(&runtime, source, &self.target, medium)?;
+        self.invocation.preroll_stage("source-selected");
         let mut target = self.invocation.owner(&self.target)?;
         target.may_route_source = true;
         Ok(Box::new(target))

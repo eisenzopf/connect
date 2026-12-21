@@ -329,6 +329,16 @@ async fn exercise(case: Case) {
     assert_eq!(roles(&old_core), (false, true));
     assert_eq!(roles(&partner_core), (false, true));
     assert_eq!(roles("unrelated-controller"), (false, false));
+    // The consultation owns the selected directions while the candidate
+    // is still muted. An ordinary enrollment wake cannot replace them.
+    let pair = f
+        .server
+        .service
+        .native_audio_pair_for_test(&peers[1].id, &peers[2].id);
+    assert!(
+        matches!(pair, Some((Some(_), Some(_)))),
+        "private directions at admission: {pair:?}"
+    );
     let media_deadline = f
         .server
         .service
@@ -379,6 +389,13 @@ async fn exercise(case: Case) {
         callback.original()
     );
     let decoder = decoded_readiness::answer(&mut client, &callback, &scope, cutoff).await;
+    assert_eq!(
+        f.server
+            .service
+            .native_audio_pair_for_test(&peers[1].id, &peers[2].id),
+        pair,
+        "a pending candidate must preserve the private direction generations"
+    );
     let candidate = scope.connection_id.clone().unwrap();
     if matches!(case, Case::RevokedRemoteBeforeReady) {
         // The only receiver here is the authorized, still muted candidate.
@@ -506,7 +523,7 @@ async fn exercise(case: Case) {
         let current = status(&f, &key.id, &command.operation_id).await;
         assert_eq!(current.state, OperationState::Committing);
         assert!(current.result.is_none());
-        movement(&f, &command, &group.record, false);
+        movement(&f, &command, &group.record, &prepared.record_id, false);
         assert!(f
             .server
             .store
@@ -586,7 +603,7 @@ async fn exercise(case: Case) {
         with_private_writer_and_sql_held(&f, &cid, verify).await;
         #[cfg(not(feature = "test-support"))]
         verify.await;
-        movement(&f, &command, &group.record, false);
+        movement(&f, &command, &group.record, &prepared.record_id, false);
         assert!(f
             .server
             .store
@@ -601,7 +618,7 @@ async fn exercise(case: Case) {
     assert_eq!(done.record_id, prepared.record_id);
     assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
     assert_eq!(done.result.as_ref().unwrap()["generation"], 2);
-    movement(&f, &command, &group.record, true);
+    movement(&f, &command, &group.record, &prepared.record_id, true);
     let active = f
         .server
         .store
@@ -650,7 +667,7 @@ async fn exercise(case: Case) {
     assert_eq!(replay.result, done.result);
     let replayed = status(&f, &key.id, &command.operation_id).await;
     assert_eq!(replayed.effects, done.effects);
-    movement(&f, &command, &group.record, true);
+    movement(&f, &command, &group.record, &prepared.record_id, true);
     let returning = TransitionCommand {
         operation_id: "private-successor-return-to-held-remote".into(),
         conversation_id: cid.clone(),

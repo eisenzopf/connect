@@ -130,7 +130,7 @@ pub(super) async fn finish(
             .unwrap();
         assert!(granted);
         assert!(pending.result.is_none());
-        movement(&f, &command, &group.record, false);
+        movement(&f, &command, &group.record, &prepared.record_id, false);
         actual_routes(&f, &old_core, &target_core, true);
         let plan = assert_private_ancestry(&f, &group.record, &peers[1].id, &peers[2].id);
         owners.extend(
@@ -214,7 +214,7 @@ pub(super) async fn finish(
             "both already-issued packet epochs must refuse before projection resumes"
         );
         alive(independent.as_mut().unwrap(), cutoff).await;
-        movement(&f, &command, &group.record, false);
+        movement(&f, &command, &group.record, &prepared.record_id, false);
         pause.release();
         tokio::time::timeout_at(cutoff, pause.left()).await.unwrap();
         let stopped = tokio::time::timeout_at(
@@ -482,7 +482,7 @@ fn exactly_one_capture(
     parent: &str,
 ) {
     assert_eq!(stopped.state, OperationState::Completed);
-    let mut captured = movement(f, command, parent, true);
+    let mut captured = movement(f, command, parent, &stopped.record_id, true);
     assert_eq!(
         captured["native_activation"]["operation_record_id"],
         stopped.record_id

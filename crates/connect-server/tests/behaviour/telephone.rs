@@ -1248,15 +1248,52 @@ async fn restart_while_ringing_does_not_redial_and_the_natives_rejoin() {
     host.finish().await;
 }
 
+// Startup runs on blocking workers. A task-local subscriber would miss
+// their refusals. This test binary needs only the two fixed-label errors
+// from this Tokio runtime, even when several phone tests run together.
+fn trace_transfer_recovery() {
+    use tokio::runtime::Handle;
+    use tracing_subscriber::{
+        filter::{dynamic_filter_fn, filter_fn, FilterExt},
+        layer::{Layer, SubscriberExt},
+    };
+
+    let runtime = Handle::current().id();
+    let recovery = filter_fn(|meta| {
+        *meta.level() == tracing::Level::ERROR
+            && meta.fields().field("code").is_some()
+            && match meta.target() {
+                "connect_store::ephemeral_journal" => meta.fields().field("check").is_some(),
+                "connect_service::canonical_runtime" => meta.fields().field("step").is_some(),
+                _ => false,
+            }
+    });
+    let this_test = dynamic_filter_fn(move |_, _| {
+        Handle::try_current().is_ok_and(|current| current.id() == runtime)
+    });
+    let errors = tracing_subscriber::fmt::layer()
+        .without_time()
+        .with_ansi(false)
+        .with_test_writer()
+        .with_filter(recovery.and(this_test));
+    if tracing::subscriber::set_global_default(tracing_subscriber::registry().with(errors)).is_err()
+    {
+        eprintln!("transfer restart diagnostic already has a global subscriber");
+    }
+}
+
 /// The server restarts after a completed transfer: the phone call cannot
 /// survive (live state ends), the transfer stays completed, nothing redials
 /// and the native parties rejoin and talk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restart_after_transfer_keeps_the_result_ends_the_phone_call_and_the_natives_rejoin() {
     let mut host = Host::start("EdDSA").await;
+    trace_transfer_recovery();
+    eprintln!("transfer restart phase=configure-phone");
     let route = configure_phone(&mut host, Phone::new(true).await).await;
     let call = establish_call(&host).await;
     let (transfer, phone) = transfer_to_phone(&host, &call, &route, "restart-transfer").await;
+    eprintln!("transfer restart phase=after-completed-transfer");
     host.restart().await;
     let mut controller = Controller::open(&host, REPLACE_OPS).await;
     let after = controller.status(&transfer.command).await.unwrap();
