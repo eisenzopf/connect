@@ -835,6 +835,38 @@ fn packet_sql_observers_are_read_only_and_release_after_saturation() {
     assert_eq!(acquire(&f.store, |c| f.derive(c)).unwrap().0, 1);
 }
 
+#[tokio::test]
+async fn compound_projection_waits_for_the_exact_observer_reservation_before_any_sql() {
+    let f = Fixture::new();
+    let pool = &f.store.packet_connections;
+    let observer = pool.observe().unwrap();
+    let mut held = pool
+        .iter()
+        .map(|_| pool.reserve(&observer).unwrap())
+        .collect::<Vec<_>>();
+    let mut reads = 0;
+    let (result, mut busy) = Store::contended_attempt(|| {
+        acquire(&f.store, |c| {
+            reads += 1;
+            f.derive(c)
+        })
+    });
+    assert_eq!(result.unwrap_err().code, "authority-busy");
+    assert_eq!(reads, 0);
+    assert!(busy.blocked());
+    drop(pool.connection_reserved(&observer, &held[0]).unwrap());
+    drop(pool.observe().unwrap());
+    tokio::select! { biased;
+        _ = busy.released() => panic!("no observer was released"),
+        _ = std::future::ready(()) => {},
+    }
+    drop(held.pop().unwrap());
+    tokio::time::timeout(Duration::from_secs(5), busy.released())
+        .await
+        .unwrap();
+    assert_eq!(acquire(&f.store, |c| f.derive(c)).unwrap().0, 1);
+}
+
 mod full_custody;
 
 mod slot_reservation;

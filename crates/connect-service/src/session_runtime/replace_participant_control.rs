@@ -212,6 +212,19 @@ fn kind(error: &ParticipantControlError) -> &'static str {
     }
 }
 
+fn preroll_kind(error: &ParticipantControlError) -> &'static str {
+    use ParticipantControlError::Media;
+    match error {
+        Media(StreamControlError::Authority) => "media-authority",
+        Media(StreamControlError::NotReady) => "media-not-ready",
+        Media(StreamControlError::MetadataBusy) => "media-busy",
+        Media(StreamControlError::Model(_)) => "media-model",
+        Media(StreamControlError::Cancelled) => "media-cancelled",
+        Media(StreamControlError::Deadline) => "media-deadline",
+        _ => kind(error),
+    }
+}
+
 fn busy(error: &ParticipantControlError) -> bool {
     matches!(
         error,
@@ -755,7 +768,7 @@ impl ParticipantControl for RvoipParticipantControl {
             match s
                 .core
                 .prepare_staged_device_replacement_audio_with_held(&s.handle, &*held)
-                .inspect_err(|e| s.trace("preroll", kind(e)))
+                .inspect_err(|e| s.trace("preroll", preroll_kind(e)))
             {
                 Ok(AudioReplacementPreparationAttempt::Prepared(prepared)) => Ok(Some(prepared)),
                 Ok(AudioReplacementPreparationAttempt::MetadataBusy { .. }) => Ok(None),

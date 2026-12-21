@@ -68,6 +68,10 @@ impl PrivateAudio {
             && !root.cancel.is_cancelled()
             && tokio::time::Instant::now() < root.deadline
             && root.controller.current()
+            // A held remote has no selected port. Its credential or physical
+            // loss can therefore precede any change to the directed edge.
+            // Veto queued private delivery before the watcher gets a turn.
+            && root.private.as_ref().is_none_or(|pair| pair.current())
             && !root.endpoint.withdrawn()
             && root.allocated.get().is_some_and(|grant| {
                 grant.session.current()

@@ -1133,7 +1133,15 @@ def self_test(data):
              f'running 1 test\nInitialized local installation: /tmp/test\nok\n\nsuccesses:\n    {name}\n')
     signed_child = split.replace("Initialized", f"test {name} ... Initialized").replace(
         "\nok\n", "\n2026-12-20 DEBUG consultation\ninterruption-before-kill {}\nok\n")
+    child_failed = (f'FAILED\n\nfailures:\n\nfailures:\n    {name}\n\n'
+                    'test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured\n\n')
+    both_failed = signed_child.replace('\nok\n', '\n' + child_failed + 'FAILED\n').replace(
+        'successes:', 'failures:')
     for log, expected in (
+        (both_failed, 'Failed'),
+        (both_failed.replace(child_failed, child_failed + child_failed), 'Unrun'),
+        (both_failed.replace(child_failed + 'FAILED', child_failed + 'ok'), 'Unrun'),
+        (both_failed.split(child_failed)[0] + child_failed + 'FAILED\n', 'Unrun'),
         (signed_child, 'Passed'),
         (signed_child.replace(f'test {name} ... Initialized', 'test other ... Initialized'), 'Unrun'),
         (signed_child.replace('\nok\n', '\n'), 'Unrun'),

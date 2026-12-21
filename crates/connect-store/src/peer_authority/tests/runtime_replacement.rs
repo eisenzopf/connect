@@ -231,6 +231,68 @@ fn signed_and_http_replacement_operations_hold_the_exact_original_until_reply() 
 }
 
 #[test]
+fn status_read_survives_its_cut_and_grace_but_never_an_epoch_change() {
+    let (f, original) = setup();
+    let mut request = f.request.clone();
+    request.command = PeerCommand::Operation(claim(&original, false));
+    let mut cut = roster(&f, &original, 2);
+    cut.reconnect_deadline = Some(crate::now() + 20);
+    let reconnected = roster(&f, &original, 2);
+    let mut replaced = roster(&f, &original, 3);
+    actor_member(&mut replaced, &original)
+        .member
+        .membership_epoch += 1;
+    let later = roster(&f, &original, 4);
+    let peer = f
+        .store
+        .admit_runtime_peer(&request, &wait(), &original)
+        .unwrap();
+    let bearer = f
+        .store
+        .admit_runtime_operation(
+            &f.user,
+            crate::now() + 60,
+            &claim(&original, false),
+            &original,
+            &wait(),
+        )
+        .unwrap();
+    for published in [cut, reconnected] {
+        f.store.publish_runtime_roster(published).unwrap();
+        assert!(peer.current() && bearer.current());
+    }
+    f.store.publish_runtime_roster(replaced).unwrap();
+    assert!(!peer.current() && !bearer.current());
+    f.store.publish_runtime_roster(later).unwrap();
+    assert!(!peer.current() && !bearer.current());
+}
+
+#[test]
+fn status_read_does_not_preserve_cancellation_or_cross_a_skipped_revision() {
+    let (f, original) = setup();
+    let cut = roster(&f, &original, 2);
+    let later = roster(&f, &original, 4);
+    let read = |cancel| {
+        f.store
+            .admit_runtime_operation(
+                &f.user,
+                crate::now() + 60,
+                &claim(&original, cancel),
+                &original,
+                &wait(),
+            )
+            .unwrap()
+    };
+    let cancel = read(true);
+    f.store.publish_runtime_roster(cut).unwrap();
+    assert!(!cancel.current());
+    drop(cancel);
+    let status = read(false);
+    f.store.publish_runtime_roster(later).unwrap();
+    assert!(!status.current());
+}
+
+#[test]
 fn held_operation_membership_proves_the_same_http_credential_without_sql() {
     let (f, original) = setup();
     let (foreign, _) = setup();

@@ -1334,7 +1334,7 @@
       {
         "layer": "store",
         "fn": "Store::publish_runtime_roster",
-        "ref": "crates/connect-store/src/runtime_membership/load.rs:126",
+        "ref": "crates/connect-store/src/runtime_membership/load.rs:127",
         "note": "Install the in-memory roster for media and access checks."
       },
       {
@@ -1917,7 +1917,7 @@
       {
         "layer": "store",
         "fn": "Store::publish_runtime_roster",
-        "ref": "crates/connect-store/src/runtime_membership/load.rs:126",
+        "ref": "crates/connect-store/src/runtime_membership/load.rs:127",
         "note": "Install the in-memory roster for media and access checks."
       },
       {
@@ -2443,7 +2443,7 @@
       {
         "layer": "store",
         "fn": "Store::publish_runtime_roster",
-        "ref": "crates/connect-store/src/runtime_membership/load.rs:126",
+        "ref": "crates/connect-store/src/runtime_membership/load.rs:127",
         "note": "Install the in-memory roster for media and access checks."
       },
       {
@@ -2945,7 +2945,7 @@
       {
         "layer": "store",
         "fn": "Store::publish_runtime_roster",
-        "ref": "crates/connect-store/src/runtime_membership/load.rs:126",
+        "ref": "crates/connect-store/src/runtime_membership/load.rs:127",
         "note": "Install the in-memory roster for media and access checks."
       },
       {
@@ -3129,13 +3129,13 @@
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:460",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:464",
         "note": "Call Core start_private_consultation_with_held and capture the applied audience."
       },
       {
         "layer": "service",
         "fn": "Runtime::settle_consultation",
-        "ref": "crates/connect-service/src/canonical_consultation.rs:523",
+        "ref": "crates/connect-service/src/canonical_consultation.rs:527",
         "note": "Record the applied receipt and decoded evidence before completing the private lifetime."
       },
       {
@@ -4104,7 +4104,7 @@
       {
         "layer": "store",
         "fn": "Store::publish_runtime_roster",
-        "ref": "crates/connect-store/src/runtime_membership/load.rs:126",
+        "ref": "crates/connect-store/src/runtime_membership/load.rs:127",
         "note": "Install the in-memory roster for media and access checks."
       },
       {
@@ -4687,7 +4687,7 @@
       {
         "layer": "store",
         "fn": "Store::publish_runtime_roster",
-        "ref": "crates/connect-store/src/runtime_membership/load.rs:126",
+        "ref": "crates/connect-store/src/runtime_membership/load.rs:127",
         "note": "Install the in-memory roster for media and access checks."
       },
       {
@@ -5676,7 +5676,7 @@
       {
         "layer": "service",
         "fn": "Selection::perform",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:255",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:260",
         "note": "Plan the receiver programme. Resource changes take Selection::exchange for signed preparation and renewed authority.",
         "branch_refs": [
           "crates/connect-service/src/canonical_native_streams/selection/resources.rs:6"
@@ -5685,7 +5685,7 @@
       {
         "layer": "service",
         "fn": "Selection::committing",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:247",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:252",
         "note": "Install the correlated observation before dispatch. Preserve the existing stream selection on failure."
       },
       {
@@ -5703,7 +5703,7 @@
       {
         "layer": "service",
         "fn": "Selection::perform",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:286",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:300",
         "note": "Direct branch calls subscribe_native_media for the planned programme. Exchanged resources use activate_with_held."
       },
       {
@@ -5900,7 +5900,7 @@
       {
         "layer": "service",
         "fn": "Selection::perform",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:255",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:260",
         "note": "Plan the receiver programme. Resource changes take Selection::exchange for signed preparation and renewed authority.",
         "branch_refs": [
           "crates/connect-service/src/canonical_native_streams/selection/resources.rs:6"
@@ -5909,7 +5909,7 @@
       {
         "layer": "service",
         "fn": "Selection::committing",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:247",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:252",
         "note": "Install the correlated observation before dispatch. Preserve the existing stream selection on failure."
       },
       {
@@ -5927,7 +5927,7 @@
       {
         "layer": "service",
         "fn": "Selection::perform",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:286",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:300",
         "note": "Direct branch calls subscribe_native_media for the planned programme. Exchanged resources use activate_with_held."
       },
       {

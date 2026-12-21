@@ -374,6 +374,7 @@ impl Runtime {
         tracing::debug!(target: "connect_service::canonical_consultation",
             original = %record, phase = "classify-session-owner", eligible = session_owner.is_some(),
             "Classified the physical receivers for native Session ownership");
+        let preparing = std::time::Instant::now();
         let descriptor = descriptor(plan.audience())?;
         // Consumes/drops planning readers before its metadata writer. The
         // private primary content floor is installed in this transaction.
@@ -431,6 +432,9 @@ impl Runtime {
                 Err(error) => {
                     tracing::debug!(target: "connect_service::canonical_consultation",
                         original = %record, phase = "store-private-seal", reason = %error.code,
+                        elapsed_ms = preparing.elapsed().as_millis() as u64,
+                        current = read.current(),
+                        remaining_seconds = read.expires_at().saturating_sub(chrono::Utc::now().timestamp()),
                         "Started private consultation could not confirm its audience");
                     drop(read);
                     let store = self.media.store.clone();

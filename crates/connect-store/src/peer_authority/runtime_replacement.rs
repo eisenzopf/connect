@@ -61,6 +61,15 @@ impl RuntimeReplacement {
     /// Match the original operation members, including the submitting
     /// participant's exact epoch. A current history share is insufficient.
     fn original(&self, store: &Store, meta: &CredentialMetadata) -> Result<Option<Generation>> {
+        self.original_access(store, meta, false)
+    }
+
+    fn original_access(
+        &self,
+        store: &Store,
+        meta: &CredentialMetadata,
+        status: bool,
+    ) -> Result<Option<Generation>> {
         let actor = &meta.actor;
         if meta.durable_keys != Some(self.durable_keys)
             || meta.tenant_id != self.tenant
@@ -74,10 +83,12 @@ impl RuntimeReplacement {
         // a terminal Session. A missing roster grants nothing. Re-reading it
         // could bind a different generation after a concurrent publication.
         let installation = store.require_runtime_owner()?;
-        let membership = installation
-            .memberships
-            .permit(actor, self)?
-            .ok_or_else(Error::forbidden)?;
+        let membership = if status && self.target.is_none() {
+            installation.memberships.permit_status(actor, self)?
+        } else {
+            installation.memberships.permit(actor, self)?
+        }
+        .ok_or_else(Error::forbidden)?;
         Ok(Some(membership))
     }
 
@@ -142,7 +153,11 @@ impl RuntimeReplacement {
     ) -> Result<Option<Generation>> {
         meta.actor.require(self.operation(claim)?)?;
         meta.actor.require("connection.replace")?;
-        self.original(store, meta)
+        self.original_access(
+            store,
+            meta,
+            matches!(claim.action, OperationAction::Get { .. }),
+        )
     }
 
     pub(super) fn peer(

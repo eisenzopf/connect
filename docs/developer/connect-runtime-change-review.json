@@ -13030,6 +13030,9 @@
         "crates/connect-service/src/canonical_media/participants.rs",
         "crates/connect-service/src/canonical_media/published.rs",
         "crates/connect-service/src/canonical_media/registry_probe.rs",
+        "crates/connect-service/src/canonical_media/streams/session.rs",
+        "crates/connect-service/src/canonical_media/streams/session/capture.rs",
+        "crates/connect-service/src/canonical_media/streams/source_preflight.rs",
         "crates/connect-service/src/canonical_native/attempt.rs",
         "crates/connect-service/src/canonical_native/negotiation.rs",
         "crates/connect-service/src/canonical_native/worker.rs",
@@ -13054,6 +13057,7 @@
         "crates/connect-service/src/canonical_replacement/watch.rs",
         "crates/connect-service/src/canonical_replacement/webrtc.rs",
         "crates/connect-service/src/canonical_runtime.rs",
+        "crates/connect-service/src/canonical_session_lifecycle.rs",
         "crates/connect-service/src/canonical_webrtc/admission.rs",
         "crates/connect-service/src/canonical_webrtc/recovery.rs",
         "crates/connect-service/src/lib.rs",
@@ -13232,11 +13236,13 @@
         "crates/connect-store/src/events/movement_inbox.rs",
         "crates/connect-store/src/events/publications.rs",
         "crates/connect-store/src/events/publications/endpoint.rs",
+        "crates/connect-store/src/installation_ownership.rs",
         "crates/connect-store/src/installation_ownership/native_work.rs",
         "crates/connect-store/src/lib.rs",
         "crates/connect-store/src/messages/journal/native.rs",
         "crates/connect-store/src/messages/journal/tests.rs",
         "crates/connect-store/src/operations/application/history.rs",
+        "crates/connect-store/src/packet_observation.rs",
         "crates/connect-store/src/participant_routes/physical.rs",
         "crates/connect-store/src/peer_authority.rs",
         "crates/connect-store/src/peer_authority/admission.rs",
@@ -13255,6 +13261,7 @@
         "crates/connect-store/src/peer_authority/connection_media/session_offer.rs",
         "crates/connect-store/src/peer_authority/connection_media/session_offer/held.rs",
         "crates/connect-store/src/peer_authority/connection_media/session_offer/private_scope.rs",
+        "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs",
         "crates/connect-store/src/peer_authority/connection_media/session_offer/successor/publication.rs",
         "crates/connect-store/src/peer_authority/connection_media/snapshot.rs",
         "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs",
@@ -13262,13 +13269,19 @@
         "crates/connect-store/src/peer_authority/credential_witness.rs",
         "crates/connect-store/src/peer_authority/native_data.rs",
         "crates/connect-store/src/peer_authority/native_endpoint.rs",
+        "crates/connect-store/src/peer_authority/runtime_replacement.rs",
+        "crates/connect-store/src/peer_authority/runtime_replacement/offer.rs",
         "crates/connect-store/src/peer_authority/tests/read_receipts.rs",
         "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs",
         "crates/connect-store/src/protected_sdp/journal/repair.rs",
         "crates/connect-store/src/protected_sdp/tests.rs",
         "crates/connect-store/src/runtime_journal.rs",
         "crates/connect-store/src/runtime_journal/tests/holds/replace.rs",
+        "crates/connect-store/src/runtime_membership.rs",
         "crates/connect-store/src/runtime_membership/bindings.rs",
+        "crates/connect-store/src/runtime_membership/controls.rs",
+        "crates/connect-store/src/runtime_membership/load.rs",
+        "crates/connect-store/src/runtime_membership/offer.rs",
         "crates/connect-store/src/runtime_membership/routed.rs",
         "crates/connect-store/src/runtime_membership/snapshots.rs",
         "crates/connect-store/src/runtime_membership/topology.rs",
@@ -13771,6 +13784,58 @@
         [
           "crates/connect-service/src/canonical_media/owner_adoption.rs",
           "stopped_target_with_no_roster_observation_fails_at_the_original_deadline"
+        ],
+        [
+          "crates/connect-service/src/peer_authority/lifetime.rs",
+          "an_unreadable_check_waits_for_a_commit_and_never_for_time"
+        ],
+        [
+          "crates/connect-service/src/peer_authority/lifetime.rs",
+          "an_unreadable_check_is_repeated_once_at_the_known_expiry"
+        ],
+        [
+          "crates/connect-service/src/peer_authority/lifetime.rs",
+          "a_contended_check_keeps_a_release_that_precedes_its_wait"
+        ],
+        [
+          "crates/connect-service/src/peer_authority/lifetime.rs",
+          "unavailable_metadata_can_recover_then_definite_revocation_is_terminal"
+        ],
+        [
+          "crates/connect-service/src/peer_authority/lifetime.rs",
+          "nonavailability_refusals_and_unknown_errors_retire"
+        ],
+        [
+          "crates/connect-service/src/canonical_media/streams/session/capture.rs",
+          "source_capture_cancelled_during_either_successful_read_never_enrolls"
+        ],
+        [
+          "crates/connect-service/src/canonical_media/streams/session/capture.rs",
+          "source_capture_waits_for_its_metadata_holder_and_preserves_the_next_refusal"
+        ],
+        [
+          "crates/connect-service/src/canonical_media/streams/session/capture.rs",
+          "source_capture_waits_for_store_and_never_retries_unmarked_busy"
+        ],
+        [
+          "crates/connect-service/src/canonical_media/streams/session/capture.rs",
+          "source_capture_respects_original_deadline_and_cancellation"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs",
+          "compound_projection_waits_for_the_exact_observer_reservation_before_any_sql"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs",
+          "status_read_survives_its_cut_and_grace_but_never_an_epoch_change"
+        ],
+        [
+          "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs",
+          "status_read_does_not_preserve_cancellation_or_cross_a_skipped_revision"
+        ],
+        [
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs",
+          "production_held_remote_revocation_fences_private_preroll_before_ready"
         ]
       ],
       "remaining": "Qualify decoded continuity, withheld acknowledgements and rollback across the approved device and transport profiles."
@@ -14109,7 +14174,7 @@
     "crates/connect-installation-conformance/Cargo.toml": "bdd586a5af072de5618d7882067e0aae04be01945a8d1550d5ae1e399ac49477",
     "crates/connect-installation-conformance/tests/orchestration_qualification.rs": "385903fc108449023e20e3de2294a2a9174bffcf8fdc2f0ff0fe6979bd6fbc14",
     "crates/connect-installation-conformance/tests/orchestration_qualification/audio.rs": "600442df01cfe316c8f88bc36df30d4c0393b97ff779233378f3b8297ac0231f",
-    "crates/connect-installation-conformance/tests/orchestration_qualification/planner.rs": "231cf12d66ee52999518bb76b500f93622864b636c6157d724f4782aa7ac6acc",
+    "crates/connect-installation-conformance/tests/orchestration_qualification/planner.rs": "62fea0c28c3680f2bde7041e409236421beb2bbd2e71978e05ab6846e816d66a",
     "crates/connect-installation-conformance/tests/orchestration_qualification/setup.rs": "72304a40bcb028289743ced0d9b9517fc572a579a8da6506e9501a0c1b8bec39",
     "crates/connect-installation-conformance/tests/orchestration_qualification/sibling_sessions.rs": "7ca981336a41cd1148a78a744a8d36bb153884dee6f562379c1c861ddd038419",
     "crates/connect-installation-conformance/tests/orchestration_qualification/successive.rs": "e8f30649914e32bbb8cdd181e34f55862f96ff10c533fa4b09dab0ea1a8c1c4c",
@@ -14235,11 +14300,11 @@
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_audio.rs": "0221c631305d113d0774459941ff4d0a45e58a91d7262d1ef8c72778dc8243ea",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/pilot_updates.rs": "e44c9f25d9c47e6dd62033370743aff1004b0e043635e970394564ce386b9df9",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement.rs": "ce432e8d78532e09e655961bc8d6da7dd282078101107d6e06c18db7fae010c2",
-    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs": "96bb77572b821b1dc1bd4af54269ce54103e2128bf852af4f59fc03ad1f4ace4",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs": "e5f03c78d223177cde390bf6d0182a4c4a8b3c34b555240ffa928fd12ed56453",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/evidence.rs": "7a25c922bff419901560220ad70e0ac4f0d0f20cb791e427b9e4ec9b8210ab71",
-    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs": "fdfcb708c39dd87983ca733f891051915c255f11de5df5ec92ae51517f5df240",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs": "ccf29c5eae7dfc179a7e373d97a491bb9092c1e91a0cb5e439221625d5cf32c8",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/route_enrollment.rs": "90bb60534aca4ac00fa628cba589bd858d7b676e0a9212f97748d45d89ab847b",
-    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness.rs": "b9e5bc721a790b3cbf3b7f6fcb48bdb1a34fbba4e406c0184671bd572c593363",
+    "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness.rs": "3292580eab741ae650b95c0ddbc97fd7337f7b81290bb1c0d09835a31417f890",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone.rs": "284d46787a912e74a5c79fd198e943b05545baefe72e2c365bd791c962af6d6f",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/dtmf.rs": "30ec2e00b70b542fdea8be611bec47044ce4a36e50d7d3fc5131a493d68ead0c",
     "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/initial.rs": "2351058a5753941da1f18c31a9427e39eaa6c72457bc6b90b7a550ae2a3e088b",
@@ -14325,7 +14390,7 @@
     "crates/connect-service/src/canonical/offer_replay.rs": "7dee54141951d1b36e34d7adb1cd2d9923451c3637b548abb76450f08e791f96",
     "crates/connect-service/src/canonical_assurance.rs": "182ee72c8f4258b010e693da61b75c6efd92988fbc419b2e558bf4a8d94347d3",
     "crates/connect-service/src/canonical_capability_delivery.rs": "b6ed130d0bddc1fb7a03d91ba9ba19af1a14cea5da87ae73137cfd7b48ffd7bf",
-    "crates/connect-service/src/canonical_consultation.rs": "d363477f33b19fa2060e93fb747be63cb802c987f217b1b58fa99b577afde2fa",
+    "crates/connect-service/src/canonical_consultation.rs": "095cbf70aa6a92783cb67e3845ae8180020724dbad4bd175865898d5c4cb118c",
     "crates/connect-service/src/canonical_consultation/movement_wait_tests.rs": "5586712471eaf69ca8349b21e0fb6965d1e13f03316f434287616ad319118ba1",
     "crates/connect-service/src/canonical_consultation/session_owner.rs": "d167c87fb91f3f01a03a1cb841f0aa5851590a3618b3adf44b49b72486332d92",
     "crates/connect-service/src/canonical_consultation_return.rs": "99b5c0f5d4938f7733442ebca4d83fef7497f87f2a9f7592ec729dba2151e5ac",
@@ -14339,7 +14404,7 @@
     "crates/connect-service/src/canonical_invitations/delivery/queue.rs": "379b2f728b9dd62079302ee4b43ca76ac62f884d60b458e25a2fec93b9a356f7",
     "crates/connect-service/src/canonical_media.rs": "309c80cf8741ce219e9288e1d3000da8e3b1b670c52fa5cf340e736177d515ce",
     "crates/connect-service/src/canonical_media/consultation.rs": "576e66845bce450807f4ed2ce829b8a3359280a6f78985bb9388ba52398b0f53",
-    "crates/connect-service/src/canonical_media/continuation_fixture.rs": "304b2bcffbc8375341eb474b1d99118343a7710f8401b643f0ce3e2c869da494",
+    "crates/connect-service/src/canonical_media/continuation_fixture.rs": "3e3f150110ca374eb39b6808e881a2a7d777caed30dbc1aa810c89af8312eb1c",
     "crates/connect-service/src/canonical_media/credential_refresh.rs": "ce4b2034e965e63d6a2bb1b8e1b6439a8ae2ab4447972df6aa55caaad73b5810",
     "crates/connect-service/src/canonical_media/established_native.rs": "68c571082a8448bde43fc76c57c31c43ef420a6a3cf06201f9338890d51b407d",
     "crates/connect-service/src/canonical_media/established_native/credential_rtp.rs": "0d9e3cd8cb6cd7f49d596f1437d13951ca5b88f20eb1320d6acf5e226dfa4c12",
@@ -14358,14 +14423,14 @@
     "crates/connect-service/src/canonical_media/owner_allocation.rs": "e1153165d2d0d5d02fc2b57e4907f7827bfbeb122ed9c58a0b95f8a9c7a71b7e",
     "crates/connect-service/src/canonical_media/owner_audio.rs": "d86ab3adef74bab8ed96b6356a6709dc2c013a4b2ebff8a49e3e18aa3ee2967c",
     "crates/connect-service/src/canonical_media/owner_candidate.rs": "083a2bb49924d7377f7c50ca26fa8811da3151c22909d74befe09a01ab7a0d73",
-    "crates/connect-service/src/canonical_media/owner_continuation.rs": "bf68ccb32657fad6c93fe0881d9ed6230ae0fea8959c253f568df56f49953c89",
+    "crates/connect-service/src/canonical_media/owner_continuation.rs": "086d031d5c33c0a157869e8eb050ab8a732503fb79bc5e58f31a7cf50eaf97a1",
     "crates/connect-service/src/canonical_media/owner_cut.rs": "8e54d15b53e55067dcc6966f4d7e4b615146fec68c4ac824e269057cbc432e39",
     "crates/connect-service/src/canonical_media/owner_execution.rs": "6222fa51970cd5aefe78ff6c9beb8973bfb5946b09db5ec471c73b148902022b",
     "crates/connect-service/src/canonical_media/owner_final_current.rs": "bbc6893d5c4beae3761e0ebfb9cb0d4cc2b91e060e418bd2f4159b9ff1e4668e",
     "crates/connect-service/src/canonical_media/owner_members.rs": "56523f97f4f935e6ad164d12dc83925304918f070ff30769a628317a89a8bb17",
     "crates/connect-service/src/canonical_media/owner_move.rs": "f0fd70e83f5ada4b940a7019966c365838a5dcc82cc3d6e861b787f521c2c665",
     "crates/connect-service/src/canonical_media/owner_observation.rs": "5301ead551ac93e1412c7eee534a022fe9cb69f7ff4569805fc6028e3cd5a24e",
-    "crates/connect-service/src/canonical_media/owner_packets.rs": "12d06d998b4374804a2c1cd9a2e24b84151750e0a5425f11cc26fca442daf82c",
+    "crates/connect-service/src/canonical_media/owner_packets.rs": "4b25bb80213dfd5269e74c60f3560a20abb028f39d7ce421524fb6e55f8aaba6",
     "crates/connect-service/src/canonical_media/owner_program.rs": "e3aa5226e05c9e037998c8849a1ef8ca4ba2fbd5d858ea3ee38e3deee9b9a315",
     "crates/connect-service/src/canonical_media/owner_program/pair.rs": "9c15fb7e0a29f1c1dac51e9da26383bf351c345535e37f1a32a73a86f721a372",
     "crates/connect-service/src/canonical_media/owner_program/renewal.rs": "edd8d57fa4a50470a2b7ab977e6eaed35db3af7d24451046c307081b7f1fbc7b",
@@ -14404,8 +14469,9 @@
     "crates/connect-service/src/canonical_media/sip_installed/credential_refresh.rs": "e8b99b5f76d8b90f965cdf9a93598fdba85230153610ced592225327e100d301",
     "crates/connect-service/src/canonical_media/sources.rs": "edc8308c998813d8683e54feeb843640963a9fa7a0c5007ab761fb2b5303e53f",
     "crates/connect-service/src/canonical_media/streams.rs": "3c2b3f109da06c2cb3035e561e9a2fc5b6bda6cec89273aa9183b84d2428998c",
-    "crates/connect-service/src/canonical_media/streams/session.rs": "bf6d076c73faed1d91358c4672263e1a88f730971211924c807445e9b5215bcf",
-    "crates/connect-service/src/canonical_media/streams/source_preflight.rs": "16d92aff07abce39dfc8927e33b0473625d6535f02a61d7dad3074ef78b22a7e",
+    "crates/connect-service/src/canonical_media/streams/session.rs": "a0cce1cf8e4065f0f9206f6640cc7eb3b9a8829a895b489663d91c87cd39afe5",
+    "crates/connect-service/src/canonical_media/streams/session/capture.rs": "f83499598d9cd164cfe5341b0c29b68519dc354811ac1e50f1b087d5c159126d",
+    "crates/connect-service/src/canonical_media/streams/source_preflight.rs": "5918b66627c7dfddfbf828982c90a96020c459d8e7f1cf6a2b617be839089445",
     "crates/connect-service/src/canonical_media/test_owner.rs": "5ee22806b4e58c98f92197ecec9c3cd78313a084aec7732fd63493c61997866d",
     "crates/connect-service/src/canonical_media/tests/mixer_writer.rs": "639b583c8e90f94fdaa837301089defb94038908127a4b97dcc121705a897d6a",
     "crates/connect-service/src/canonical_native.rs": "ed16cd1ee4c276fbdb5794275e29a3c9bbaec00b431aa1b5bd23f8633d083f87",
@@ -14430,9 +14496,9 @@
     "crates/connect-service/src/canonical_native_streams/ledger/apply.rs": "7206198a0675fddfa8afc9b2994bede8abe3c3aa14fdbe11070600ca0488c29f",
     "crates/connect-service/src/canonical_native_streams/projection.rs": "360c9cb616663ba777f5d25fd423713515ef217d3db0405417592c1ca7f68e65",
     "crates/connect-service/src/canonical_native_streams/recording.rs": "4fe3342913ad743583bb162aff2ea4a47c3c6b8b5156ab92a45023c3d7cf3281",
-    "crates/connect-service/src/canonical_native_streams/selection.rs": "cd284edbfecffcf60bb4460d48fe7c86ed4dd7017ce705153a1109285f895f45",
+    "crates/connect-service/src/canonical_native_streams/selection.rs": "ef9b73f0199746c637408fcce75dde3774c7df6c9ccc7bbd033ed11170d24861",
     "crates/connect-service/src/canonical_native_streams/selection/disclosure.rs": "c228d86f58da718db698ca8d2d0e47c6bf303e0b5db095be94d0bce2cef299b1",
-    "crates/connect-service/src/canonical_native_streams/selection/resources.rs": "464118d6d676c38bec66c63888a0c075b107e37046ccc31fcd0e5997848c32fe",
+    "crates/connect-service/src/canonical_native_streams/selection/resources.rs": "105c20bbb518258cce64946e77823d169c718177fd94158a19a616c4c376db5c",
     "crates/connect-service/src/canonical_native_streams/selection_probe.rs": "b33f441aa44b5f626c7876e0db092bd2846157c9a656b385a43cfc6aadac1925",
     "crates/connect-service/src/canonical_native_streams/subscription_observation.rs": "1574cb318f3cd6992eb498888c32cc33940b164fa584bfe5c146ecfc83a4844a",
     "crates/connect-service/src/canonical_native_streams/subscription_resources.rs": "86faf77770545f707dca121f6f1f8fb34038c3d099c85c4a195eff5ec2fef0a9",
@@ -14506,7 +14572,7 @@
     "crates/connect-service/src/canonical_session_codecs/runtime.rs": "45d362c86ce957e43cd7257115b315dd81842e300a7f20f54b14729542fb66e8",
     "crates/connect-service/src/canonical_session_codecs/worker.rs": "78cb9163bff9a276dfbc7073842b5b8676f3065f3e80fd7e11c6f0629c4829d4",
     "crates/connect-service/src/canonical_session_decisions.rs": "b697e6c6c02d42b6ca9e48821df8cf0b9b756c6f08b6979b1c75c1276c250f4d",
-    "crates/connect-service/src/canonical_session_lifecycle.rs": "0413aee5149978066b60bd328ed87ecd697e76b0b2324cbebfa20d2b5f037312",
+    "crates/connect-service/src/canonical_session_lifecycle.rs": "85568958d2152ad7a1e666489a61edd8146c778e1a81ca805b7f0d2431bc8886",
     "crates/connect-service/src/canonical_session_lifecycle/drain.rs": "366760cdab8cb24ed87e8bc635fbc0a1bd99af2ef1fa93bde2d2d3d31213fdf6",
     "crates/connect-service/src/canonical_session_lifecycle/interests.rs": "49d1ffa1f3c9425c2067c3464cb656497209c0b1709941d184d292821c400586",
     "crates/connect-service/src/canonical_session_lifecycle/reconnect.rs": "6fa0b75310dbfa17490f5e27b0c3f41df34362a120de43cb07db8b18d7e2a407",
@@ -14544,7 +14610,7 @@
     "crates/connect-service/src/peer_authority.rs": "a2a8e65942d5caa26fd21e9a24ae8f70893177e69f2a2f45e50cc8cef8bc8ad8",
     "crates/connect-service/src/peer_authority/credential_refresh.rs": "8fef9a824fa7e0022a1addebc5facd34a4bce115a71cd03100e3450e9c6fc9f7",
     "crates/connect-service/src/peer_authority/invitations.rs": "7b1115d2ae0d659d51c2812455043f3ad1835fe2d16ed7e55ab2fca2ee618c24",
-    "crates/connect-service/src/peer_authority/lifetime.rs": "5ca995faf68c8b572129f0657d91ccf1692fd7081e460c2ea9e542dfd9781810",
+    "crates/connect-service/src/peer_authority/lifetime.rs": "7381df4258a7e0ae7b939677380cd966a41f93987dc60b5211afc3b4421af2db",
     "crates/connect-service/src/peer_authority/operation_delivery.rs": "92d626391d00d0454621ef968c60ac2dc1a68292c478914da61ae536efc98e5c",
     "crates/connect-service/src/peer_authority/replacement.rs": "3227022032d591605579072c69fdf0c82a4e454826a381f3e5b9d6c4f826dc54",
     "crates/connect-service/src/provisioning.rs": "45f73f857c09165f93a2f3826a17952cbd48908040f061105716ae8eca6b9196",
@@ -14682,7 +14748,7 @@
     "crates/connect-service/src/session_runtime/replace_audio.rs": "700bf5be05dd73352c20db57245cee519e7367dfbbb7bb95c99b7f41503f8aa6",
     "crates/connect-service/src/session_runtime/replace_command_wire_tests.rs": "b8f92cb9575b501300dde21a36f7dbf5ebff30642934f89d2dd160c6d3efe421",
     "crates/connect-service/src/session_runtime/replace_index.rs": "54ae414a47aaaf1f2e27f2ca9c8cd2b68ef6b1c310dd3bc83a7b9d8ff3697e6a",
-    "crates/connect-service/src/session_runtime/replace_participant_control.rs": "b978ee3140e57220040875ba0f5a293102975fbfbbc7b25fa0d9d844afb5ac4d",
+    "crates/connect-service/src/session_runtime/replace_participant_control.rs": "11a1358b83dfaad826fe917b39523308e3ff9aa0936d7c784a7363d5bea39d5a",
     "crates/connect-service/src/session_runtime/replace_peer.rs": "940dcbe1f7d55435ead17cd3a7010a194bd962d0edc55494032a4bde7d6d4ea2",
     "crates/connect-service/src/session_runtime/replace_peer_tests.rs": "2b9fabda2a7c9e3e4babe6d798eb95232d6b1fd63ac3e9cfdb17304b61694d48",
     "crates/connect-service/src/session_runtime/replace_recovery.rs": "0dc5f9f4520f36591afe56fc63e78979a66afc551915f28c148347269103de22",
@@ -15068,7 +15134,7 @@
     "crates/connect-store/src/incoming_contacts/voice/tests.rs": "a235ee67a663b030a0c9d467e365fca326eccf51d8cb85847daca12921a583f4",
     "crates/connect-store/src/incoming_contacts/voice/validation.rs": "08fe0c93993d9b6c2439bad2ff2841d802327003df4ef306bc1a455b965e28eb",
     "crates/connect-store/src/initial_telephone_snapshot.rs": "9367d5f5e93c9e33d362aff1360017143b5953779168474ed6fe36f0fa45fb5c",
-    "crates/connect-store/src/installation_ownership.rs": "5d20446f8b7276695b8b2e68473a0d7ea00538bb472e62261b42f539eca7d529",
+    "crates/connect-store/src/installation_ownership.rs": "705d96fe1380561866c7d4f43f442b77fec7223993854d30206c75ba63f44e0e",
     "crates/connect-store/src/installation_ownership/native_work.rs": "a2dbcf88cb3418366ea9ca1f66138c29ea12bb9b11251a893c32761a5a4664cf",
     "crates/connect-store/src/installation_ownership/tests.rs": "113e3c51ae03eb96d7e13ff71c034d79d86041b688d5a3cf2fca3233b7fb3a35",
     "crates/connect-store/src/journal_append.rs": "8df5621593a39978833d98a1fc610ff8fbcabc2ea6b2ae888e226c7f631554fa",
@@ -15142,6 +15208,7 @@
     "crates/connect-store/src/operations/namespace/tests.rs": "763c660b959afa38355d19a7f1dc52756e1443554f3b61b9db734e3b3cbaa103",
     "crates/connect-store/src/operations/reads.rs": "b745ecd0cab0cc1a845a4068c5ea0ebf9e0393dd349d131525a01e3d0e1133f9",
     "crates/connect-store/src/operations/receipts.rs": "effb78121c53c0fdd316f15ae3161c1b812b76f9e4bc5b7246c702be330024af",
+    "crates/connect-store/src/packet_observation.rs": "c8eedadfae357c81c8afb646ad65883792e327f87deb9f6447ba032c2450b8e3",
     "crates/connect-store/src/packet_observation/tests.rs": "aa7ce5fd6692a0df766adeefa2ef467296eb96d82a28a096d04db42c25a31352",
     "crates/connect-store/src/participant_routes.rs": "a53b7016335be0b26f95eaa808978464d329eead7e1fb090d245af80e37acaf3",
     "crates/connect-store/src/participant_routes/bindings.rs": "259cf9e55d41ccefbf1a3904ff4fd8a428b2444004d5fabd2ff61fa68bf1da5b",
@@ -15215,14 +15282,14 @@
     "crates/connect-store/src/peer_authority/connection_media/session_offer/held.rs": "eaa33c38cecfc6ee29990da7257b72795aba261acb82b4eacf8060f1675e1f29",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/private_scope.rs": "a786f6a7e3ee2b9c891cddc4ece21cace2c0c66bad26a90eb77e6383ce281fcb",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/read.rs": "e622a117b4d5fcca13d990710323cc1f1ddc7eaf1d470b94e2bf5270a959ae3a",
-    "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs": "ec547766d7de4120ec8bd509070d1ab39670edd87ec83661f40c59f53a0766d6",
+    "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs": "2f0ef15a3715cdd85770483942a9942628499cb5c44fe3bf37c99ba992968cfc",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/selector.rs": "74cd0bf2f8884e0454868e61d82990662d9be7f4dafdf8555b360d11ad59bbaf",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/signed.rs": "29938d1ec131df3bed4242d7acdd3e0608409657489a5c8c59136ee2fdbcfa04",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/successor.rs": "429f357f3b1f937961facbb2059a089fd63b5456863f016558e81d5e9106d716",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/successor/publication.rs": "545d29a951095a6eda56f46f71e38d697df7c43be60509164e29492afda31ec8",
     "crates/connect-store/src/peer_authority/connection_media/session_offer/wake.rs": "f9b06bbc238c45d523b00bc3cddcb16bfa037c0b5c057eb18739ddd4015effc1",
-    "crates/connect-store/src/peer_authority/connection_media/snapshot.rs": "75ca4f75d601a69eb119ad1c19b23b2a81fb722ae97df4dff8fc7b5489414773",
-    "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs": "cefe8a6c309a08c1dd4cbf84f29d0a12308737745abee9983e25b8faca7c44f4",
+    "crates/connect-store/src/peer_authority/connection_media/snapshot.rs": "e33eb152141c8afc0cd3a3d0f643834c2eb0a9224f83dab1f2d97a2ebb64ee70",
+    "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs": "6d55a5b249ab577696fbf2e916fe8bbfe3551b4ff91d45a52f6fe9ab4f60a2b4",
     "crates/connect-store/src/peer_authority/connection_media/webrtc.rs": "00def704a1c8e23341bf047d86e4fe203c97aaaeaaf545cecefc83fe2198e972",
     "crates/connect-store/src/peer_authority/connection_projection.rs": "95db74d54fc8416785ca30947d4c7f4bab35a48587b0f47aac9b34f74eb3d6a1",
     "crates/connect-store/src/peer_authority/connection_projection/control.rs": "24eafd5f6b4d09359f278456a9457444ce9d4f2b9963c7e6ff8e7d388107c705",
@@ -15234,10 +15301,10 @@
     "crates/connect-store/src/peer_authority/native_data.rs": "d119b39d48fdf72f16011f19c49988b574c6bbb846e8a28d5e0bec59135e0c4f",
     "crates/connect-store/src/peer_authority/native_endpoint.rs": "ed043238244cc776ef5b114360b617c03cb4fe2c4a6d6b6c5c3cc30d251227f4",
     "crates/connect-store/src/peer_authority/native_streams.rs": "04df5c09542db1e406005036959b3485ab85f78dfea95c6a87edb340aa021d13",
-    "crates/connect-store/src/peer_authority/runtime_replacement.rs": "4f28e04f38cc715af00f24263674f404aa52194cff99fb720f166cb5163cadf9",
+    "crates/connect-store/src/peer_authority/runtime_replacement.rs": "252768e8e2b52a029088a429dfe0d5e555a8b1c4987db3c0d94b5e965a38b042",
     "crates/connect-store/src/peer_authority/runtime_replacement/controller.rs": "bc862fb2fe3108ee24f1a84b68aaedf9004b6829bbca2ba7da33d1f956bc9d97",
     "crates/connect-store/src/peer_authority/runtime_replacement/ending.rs": "ee1f24b920209a1b9df69524dcfdac7ddcf84f18a98c0f9adcaf720b8fe68fe6",
-    "crates/connect-store/src/peer_authority/runtime_replacement/offer.rs": "03f29ac204466cda7fc6a5ee52ba4e4533e7b7887febcc87706ede4739cf0b05",
+    "crates/connect-store/src/peer_authority/runtime_replacement/offer.rs": "d45c8d413f6b2e64d075024b4671cec5b6e9595593e1c870d5ffcff0b371df4a",
     "crates/connect-store/src/peer_authority/runtime_replacement/replay.rs": "52fc0fb67749e9b2c6796feff0ab23f113acf96ea311bd810607d54e3be6977d",
     "crates/connect-store/src/peer_authority/runtime_replacement/target.rs": "9676978321f2ab2f5394d8cb78cbb2bd64d21774bf07981ac11f4cc0d964f4a1",
     "crates/connect-store/src/peer_authority/session_admission.rs": "79a1dcf3b06379b719ccb1d307aeaa2001581df409aa3f338a4c88c86e878c0e",
@@ -15249,7 +15316,7 @@
     "crates/connect-store/src/peer_authority/tests/invitation_resolutions.rs": "dd8ce4bf10df532ea8ac2f26aaf67d61c8454c4a7cc0b0754af2501026a9ccdd",
     "crates/connect-store/src/peer_authority/tests/operation_delivery.rs": "da71b4cd5efae8d5ff9dd785f6c1ced6c02e2b6f588d3cc8b500986c92729589",
     "crates/connect-store/src/peer_authority/tests/read_receipts.rs": "2927e0291a71e024ae751109af8df900a9368105c7b736663da5f5ae78e51b71",
-    "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs": "6efbb65fe3e0ebe352bcc3044f9faaf8a12056e68325ea65520996cd0ca44152",
+    "crates/connect-store/src/peer_authority/tests/runtime_replacement.rs": "182f64fefcee943b4b2e52d2acc4b0d9cf3c7fbc6d9e5f11eb364559017dc3c1",
     "crates/connect-store/src/peer_authority/tests/runtime_replacement/membership.rs": "b853311248f313ac8966cd4c88b85728d822eeda8d68a76f82307bedb7f7fd32",
     "crates/connect-store/src/peer_authority/tests/runtime_replacement_target.rs": "1572befff77e8f20b8b0f41a560fc71a5282cba49d9a6849d02ddb3a4854764b",
     "crates/connect-store/src/peer_authority/tests/session_control.rs": "23f2a522d5910b14d5b851f35ab5b98727af685f8496a9f5ff9e5015c922d280",
@@ -15334,16 +15401,16 @@
     "crates/connect-store/src/runtime_journal/tests/holds/offers.rs": "41bef1a0b70341df8158c560c0b8cb04207c62f2e0050db7809d9deabf490964",
     "crates/connect-store/src/runtime_journal/tests/holds/replace.rs": "28c6afd0fc213375fdcac901404a292e38026e3439959185b97d9a83622637c0",
     "crates/connect-store/src/runtime_journal/tests/holds/unowned.rs": "20351d9cac6ca82c20147c5646884a47decb950f6f9fdb236aca494e33361fd2",
-    "crates/connect-store/src/runtime_membership.rs": "9639e19008eec2c733fb04e2a062257ff54e8372da306381f6a261ef75373c1a",
+    "crates/connect-store/src/runtime_membership.rs": "f3b6dd0ea02dedf733dfc34b03cbd23eda286da48f272b2e64f1f2f81346b65a",
     "crates/connect-store/src/runtime_membership/adapters.rs": "386424bc804b3c454020bd49c254ef70fc496778f9dae7d392f835f88fbc8ca7",
     "crates/connect-store/src/runtime_membership/assistant.rs": "3eb1c531adbc2c222937013645c76864f078c26dec9520e5238d439cd2b053b9",
     "crates/connect-store/src/runtime_membership/bindings.rs": "42500e247df104407cbbef5704e4aa0596e9c09ab922dce6675caf438d0e9f12",
     "crates/connect-store/src/runtime_membership/controller.rs": "73d259c30f8e331fce3fa3c9d7d5cc8bf44f6f7b78349a8c5f33c2e02633d46c",
-    "crates/connect-store/src/runtime_membership/controls.rs": "d8c5931119fab66bcc3d20c0e9b67b857b7542f70e2cd71fc8110f1bf691640a",
+    "crates/connect-store/src/runtime_membership/controls.rs": "e98f29099554429954d1d8bb78ae4f6af6c22ceb94c740c7f15ab6d4667311a0",
     "crates/connect-store/src/runtime_membership/generation.rs": "2e76c95266b869696d4fe59fbd37f725361dcaa39ef12bd805486054faf32dfd",
     "crates/connect-store/src/runtime_membership/invitation_source.rs": "4143841174a478c436e343abfc61eda7095ac6e7775cd5b46e1a392b1f832065",
-    "crates/connect-store/src/runtime_membership/load.rs": "45dc3aaf0e8204f1b783481c8aa16edfbe5b997cca866c13b23149cbf3627f3f",
-    "crates/connect-store/src/runtime_membership/offer.rs": "964477d89dde07f6f72a8f1ccead6ac2877e9781f0ae4d5d37255a0513247f55",
+    "crates/connect-store/src/runtime_membership/load.rs": "c9746126cef5cf7f1e5f4253ec8bdd3d3479a66c87c8df8cf3f0c5e4582881c0",
+    "crates/connect-store/src/runtime_membership/offer.rs": "f0c0a4cb33d7e24745e7cb5bb8a52b26afaeead702e0fbf44cadfacc174d70b7",
     "crates/connect-store/src/runtime_membership/presence.rs": "0b71291daff7bcb9b19878a9f5ae6ed640e16fbc326aa35b0f3e82bb6c51371e",
     "crates/connect-store/src/runtime_membership/releases.rs": "2ff3f1c44ac84775282a8e0b3a6cb56b1f7228e46d864b7ce4d74cabb2f6a003",
     "crates/connect-store/src/runtime_membership/routed.rs": "a338be843dc317aaea183572b621225337ebf1dfb7e8c27aa0ad31bb8680d105",
@@ -15889,7 +15956,7 @@
         "RTEST-296": "Unrun",
         "RTEST-332": "Unrun"
       },
-      "inputs_sha256": "e2e5da21eca4cebcb6241558a5f94770388989e68c8ea3d29113219a0f836c20"
+      "inputs_sha256": "7641c9ca597d22fc0f3369c955b17cab3c4d6f411830edfb426cd85c00483629"
     },
     "node": {
       "scope": "Mac arm64, December 21 integrated node selection on the recorded input hashes",
@@ -15906,7 +15973,7 @@
         "RTEST-087": "Passed"
       },
       "inputs_sha256": "1a0c6f254affdbd6a3e81ee61a91e3d6a28e931a93272430d2305ee29c28d7e8",
-      "log_sha256": "ee3381aded47945041063a30a6bff544264a05b13331a493f75eb57f4556b2ae"
+      "log_sha256": "40d21e1860d775040d854647d5857483096cc1e20cefffc63619d0a13e3ed760"
     },
     "python": {
       "scope": "Mac arm64, December 21 integrated unittest selection on the recorded input hashes",
@@ -15922,7 +15989,7 @@
         "RTEST-088": "Passed"
       },
       "inputs_sha256": "d666d4166072dd85152daf8e059439f76770e3342ac9f70fd13ae78c79fe9a8b",
-      "log_sha256": "f330b8fe286d258c03cb0089289a95f0596a0d97b7bfdc8aa991bca0584aa82e"
+      "log_sha256": "7e0046cd61c767f6e67d2314e3d7b496c47eff35d5ee9ef1fb80f536b50a6392"
     },
     "journal": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -15943,7 +16010,7 @@
         "RTEST-155": "Unrun",
         "RTEST-177": "Unrun"
       },
-      "inputs_sha256": "71c534ceed3a785f1481f0ddb664a39e5749568d6b0e6c52b38f8762459d47d7"
+      "inputs_sha256": "5648ea7f2b1656f56620df4b8e2feaf82d7f2c42ee4321745db6aaa232614c38"
     },
     "service": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16234,7 +16301,7 @@
         "RTEST-467": "Unrun",
         "RTEST-468": "Unrun"
       },
-      "inputs_sha256": "270dbd6e58b07f7cdc898886c1e2eeb03d46413508a504327b3fd335e2bd2c0a"
+      "inputs_sha256": "80e1a783e35ea6361e4c9125f5e20e99ea76c106b712eabf7116ea7da68f6903"
     },
     "store": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16529,7 +16596,7 @@
         "RTEST-420": "Unrun",
         "RTEST-421": "Unrun"
       },
-      "inputs_sha256": "0f9f3ad18a24b6e384b542deceeee4a285c20813956ef7676c6bc6dc7f879b38"
+      "inputs_sha256": "33194879253d81eafec673e615e6fc7cd0e875e5d514db2d426ee4256f66c739"
     },
     "server": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16545,7 +16612,7 @@
         "RTEST-287": "Unrun",
         "RTEST-288": "Unrun"
       },
-      "inputs_sha256": "524cad4ab625a95d59fe1178514099a051cbc69e499dffb868bd60ff6700139c"
+      "inputs_sha256": "0e6ee396a525fda3b7d3f4c351a027fa6dc84b989714c8b3868cbb525e057c35"
     },
     "durable": {
       "scope": "Mac arm64, December 21 integrated cargo selection on the recorded input hashes",
@@ -16666,8 +16733,8 @@
         "RTEST-939": "Passed",
         "RTEST-940": "Passed"
       },
-      "inputs_sha256": "e3d5a3f7eabbbd2c7100f807a85f299f3555689118df8957e8f2655208083056",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "8e175254e87fd95783c679789d4b8ba763d833af2ad8e34d09ec3f5368172965",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "retained": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16682,7 +16749,7 @@
         "RTEST-075": "Unrun",
         "RTEST-270": "Unrun"
       },
-      "inputs_sha256": "609e4ff39ba1ef4e244ffd6d84b010014b62969c44c9f25ec64d9fd797d05cc8"
+      "inputs_sha256": "681661282e5aa5c5ed485488a9eed8c6675e52e8c71b91a6cb540e1abc5cc427"
     },
     "runtime": {
       "scope": "Mac arm64, December 21 integrated cargo selection on the recorded input hashes",
@@ -16703,8 +16770,8 @@
         "RTEST-348": "Passed",
         "RTEST-464": "Passed"
       },
-      "inputs_sha256": "f2ed4e202f60d841089c44e30fe3886aa7f8d7376d401d82024de7a00f8191c2",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "eaeb9887f8f842495c6ba444c55763431a760147b7013f063a08d00c30dd91e9",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "replacement": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16748,7 +16815,7 @@
         "RTEST-1272": "Unrun"
       },
       "integration_target": "behaviour_connection_replace",
-      "inputs_sha256": "c8450b547b49c769870c615209f2468421eea15e983831ee76af7e22e8b25d65"
+      "inputs_sha256": "df44a42578baae6dc21e89e6873fffa0d7ad13852cb24829da66202194bfae50"
     },
     "device": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16766,7 +16833,7 @@
         "RTEST-178": "Unrun"
       },
       "integration_target": "behaviour_replace_mac",
-      "inputs_sha256": "b870b807f276b4ae56c8ae1d183e8cd767f19fca54904409ed424b41f45ee5d1"
+      "inputs_sha256": "67a591be793b7d48b33df74082099cb30b75e4979e9fc688f36b0bd6a34670fc"
     },
     "presence": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16794,7 +16861,7 @@
         "RTEST-372": "Unrun"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "20baa2276b7d6d3efe02e2d12e54bfad3aec1e85ee35895bf77bd8d607ddefd8"
+      "inputs_sha256": "82a6944df536957ab6b2d20dd6183cc1991460fef80b8d9790b66d5ece13d4e6"
     },
     "client_readers": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16805,7 +16872,7 @@
       "cases": {
         "RTEST-103": "Unrun"
       },
-      "inputs_sha256": "deec8592d07363657b6764556af26766882152f1a694a037bf9cd540813be3b1"
+      "inputs_sha256": "0ee48086662c0252c0522d3caf9eb173f2667868de736cefbb3de5107acdc4c3"
     },
     "node_readers": {
       "scope": "Mac arm64, December 21 integrated node selection on the recorded input hashes",
@@ -16820,8 +16887,8 @@
         "RTEST-340": "Passed",
         "RTEST-347": "Passed"
       },
-      "inputs_sha256": "5443d944f7ce5be8ca0345e84758d83aa7188327aad8bd26aee7b402cffb7a7d",
-      "log_sha256": "ee3381aded47945041063a30a6bff544264a05b13331a493f75eb57f4556b2ae"
+      "inputs_sha256": "e5c87049ed3aafc815aa4f97f477c48b020adfdf6fef08585f5787fda43e0e23",
+      "log_sha256": "40d21e1860d775040d854647d5857483096cc1e20cefffc63619d0a13e3ed760"
     },
     "python_readers": {
       "scope": "Mac arm64, December 21 integrated unittest selection on the recorded input hashes",
@@ -16844,8 +16911,8 @@
         "RTEST-345": "Passed",
         "RTEST-346": "Passed"
       },
-      "inputs_sha256": "5443d944f7ce5be8ca0345e84758d83aa7188327aad8bd26aee7b402cffb7a7d",
-      "log_sha256": "f330b8fe286d258c03cb0089289a95f0596a0d97b7bfdc8aa991bca0584aa82e"
+      "inputs_sha256": "e5c87049ed3aafc815aa4f97f477c48b020adfdf6fef08585f5787fda43e0e23",
+      "log_sha256": "7e0046cd61c767f6e67d2314e3d7b496c47eff35d5ee9ef1fb80f536b50a6392"
     },
     "controls": {
       "scope": "Mac arm64, December 21 integrated cargo selection on the recorded input hashes",
@@ -16856,8 +16923,8 @@
       "cases": {
         "RTEST-107": "Passed"
       },
-      "inputs_sha256": "bf4dcd0121acd700252fa6ce65ada5484e1be578178379d6017e83813d929f65",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "3194b655e41ca877902de56cedde7310dec84c67758d1ecbd026809dabebe374",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "projection": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16868,7 +16935,7 @@
       "cases": {
         "RTEST-147": "Unrun"
       },
-      "inputs_sha256": "bf4dcd0121acd700252fa6ce65ada5484e1be578178379d6017e83813d929f65"
+      "inputs_sha256": "3194b655e41ca877902de56cedde7310dec84c67758d1ecbd026809dabebe374"
     },
     "runtime_offer_cost": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16880,7 +16947,7 @@
         "RTEST-148": "Unrun"
       },
       "integration_target": "runtime_offer_cost",
-      "inputs_sha256": "be7cbea73e3b4ad05500b6f0f5f9c2fa98d6d94be1de069aba835a6d68aa9baf"
+      "inputs_sha256": "2f4d20a7fbf8fa91abc1dae5a9d61c5815476bfeec8eb38b78a9218e63295cbb"
     },
     "runtime_replace_cost": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16906,7 +16973,7 @@
         "RTEST-151": "Passed"
       },
       "inputs_sha256": "b2cbf0f7b0a6dc6d585651035d7d2fba89b3fa6dad7ab82ede7278d0ece64079",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "codec_node": {
       "scope": "Mac arm64, December 21 integrated node selection on the recorded input hashes",
@@ -16930,8 +16997,8 @@
         "RTEST-286": "Passed",
         "RTEST-295": "Passed"
       },
-      "inputs_sha256": "43644b3765e32c686ebdaaac66db34cecbbb0acfaeacc71993b064e8b5ac3c78",
-      "log_sha256": "ee3381aded47945041063a30a6bff544264a05b13331a493f75eb57f4556b2ae"
+      "inputs_sha256": "7a4e60287f5c45b87d9df8145ade7f2c86abdda1cb74a5d3efbcc171fca97ac8",
+      "log_sha256": "40d21e1860d775040d854647d5857483096cc1e20cefffc63619d0a13e3ed760"
     },
     "codec_python": {
       "scope": "Mac arm64, December 21 integrated unittest selection on the recorded input hashes",
@@ -16950,8 +17017,8 @@
         "RTEST-276": "Passed",
         "RTEST-277": "Passed"
       },
-      "inputs_sha256": "84e98ac508093e6687e99ebf5e4523c6435e4c63e18f0629e8d5bbfa2adef9e8",
-      "log_sha256": "f330b8fe286d258c03cb0089289a95f0596a0d97b7bfdc8aa991bca0584aa82e"
+      "inputs_sha256": "01810d03db7e75fe8575e6c0fefe2d659fcf1313b970f5d553bc09150c686669",
+      "log_sha256": "7e0046cd61c767f6e67d2314e3d7b496c47eff35d5ee9ef1fb80f536b50a6392"
     },
     "expire_offer": {
       "scope": "Mac arm64, December 21 integrated cargo selection on the recorded input hashes",
@@ -16963,8 +17030,8 @@
         "RTEST-272": "Passed"
       },
       "integration_target": "offer_source",
-      "inputs_sha256": "ea9e27c933ffc41e5e5fb4f700c7bcf37a63937a5f182940dfa6e95d6f7540cf",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "513d0963d2b9057e50afd13f04360a30ed17bb7e83a64cb38369c763746142ab",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "expire_stream": {
       "scope": "Mac arm64, December 21 integrated cargo selection on the recorded input hashes",
@@ -16976,8 +17043,8 @@
         "RTEST-273": "Passed"
       },
       "integration_target": "stream_reconcile",
-      "inputs_sha256": "ea9e27c933ffc41e5e5fb4f700c7bcf37a63937a5f182940dfa6e95d6f7540cf",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "513d0963d2b9057e50afd13f04360a30ed17bb7e83a64cb38369c763746142ab",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "codec_repeat": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16991,7 +17058,7 @@
         "RTEST-294": "Unrun"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "f8a457ab24baf2b9216938dbdf22bbcbd57034bfe3aeeb87e6ba01db7e25027d"
+      "inputs_sha256": "c2bfbf6ff369d70d2ee77242a727bf922f694272b9b6bf622fda83fe9f1c906d"
     },
     "native_wait": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -17006,7 +17073,7 @@
         "RTEST-299": "Unrun",
         "RTEST-300": "Unrun"
       },
-      "inputs_sha256": "f504d8ad70aa279bc97463faa70dbd821b8fdaa3585f73879b0276001cb33a88"
+      "inputs_sha256": "2eea84be12c50a3d6470c3a11d7ecf724b5af03001e3b6b71d147416c734cfad"
     },
     "sdk_contract": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -17034,7 +17101,7 @@
         "RTEST-334": "Unrun",
         "RTEST-352": "Unrun"
       },
-      "inputs_sha256": "7137d3e6dd45f58c2c30063e1e217d36934ff90a65889eb1bf256a65702b2d44"
+      "inputs_sha256": "d7bd59030f653e4f370dc90ba1ac61450d3c9f581e8cbc994701a706204cd0a9"
     },
     "helper_server": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -17046,7 +17113,7 @@
         "RTEST-335": "Unrun"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "48b699123d3b801fd18e3879b4f4de4cdf10e5deb843ba0180235a06df2dccbb"
+      "inputs_sha256": "0cd12ed0056d8b7b623b1455703c788b9fa5a78ebc382362ca3a1d879f4739f8"
     },
     "assistant_server": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -17066,7 +17133,7 @@
         "RTEST-463": "Unrun"
       },
       "integration_target": "behaviour_assistant",
-      "inputs_sha256": "b49fce3553a726af80b970172a7c1418609b52fad22d15f9177a9c71c8614632"
+      "inputs_sha256": "f3b12d4e8b86b3b7bbd36d1c5c4cf6691615977373b5308f4cacadeb795be29c"
     },
     "migration_batch": {
       "runner": "cargo",
@@ -17679,8 +17746,8 @@
         "RTEST-990": "",
         "RTEST-993": ""
       },
-      "inputs_sha256": "2e6198a58165411e720ff0ea2c969e6df87ebbf05b37c4ee9fbf936ec9fd465b",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "987892b9ebcd8ea8c6f1be175c7f5a4f9a340fce093055024e9ce451107f7da5",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "migration_server": {
       "runner": "cargo",
@@ -17722,7 +17789,7 @@
         "RTEST-976": "public_contracts"
       },
       "integration_target": "behaviour_session_end",
-      "inputs_sha256": "3a1bc3bb7724f3a94627bc92b567163735090065e9aad3030272d050394310e4"
+      "inputs_sha256": "d78bb581b18e4b1639953f00ad592091831305150471b582ee4ba79ea1e96c71"
     },
     "field_node": {
       "runner": "node",
@@ -17731,8 +17798,8 @@
         "RTEST-628": "Passed",
         "RTEST-629": "Passed"
       },
-      "inputs_sha256": "e6c58f294c74778cc0ee36c1b6ebcca2bdee86b92a47c85f4ad46b162ec0f47e",
-      "log_sha256": "ee3381aded47945041063a30a6bff544264a05b13331a493f75eb57f4556b2ae"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec",
+      "log_sha256": "40d21e1860d775040d854647d5857483096cc1e20cefffc63619d0a13e3ed760"
     },
     "field_unittest": {
       "runner": "unittest",
@@ -17743,8 +17810,8 @@
       "modules": {
         "RTEST-630": "test_python_sessions.TypedPythonSessions"
       },
-      "inputs_sha256": "e6c58f294c74778cc0ee36c1b6ebcca2bdee86b92a47c85f4ad46b162ec0f47e",
-      "log_sha256": "f330b8fe286d258c03cb0089289a95f0596a0d97b7bfdc8aa991bca0584aa82e"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec",
+      "log_sha256": "7e0046cd61c767f6e67d2314e3d7b496c47eff35d5ee9ef1fb80f536b50a6392"
     },
     "integration_review": {
       "runner": "cargo",
@@ -18100,7 +18167,19 @@
         "RTEST-1289": "Unrun",
         "RTEST-1290": "Passed",
         "RTEST-1292": "Unrun",
-        "RTEST-1293": "Unrun"
+        "RTEST-1293": "Unrun",
+        "RTEST-1294": "Unrun",
+        "RTEST-1295": "Unrun",
+        "RTEST-1296": "Unrun",
+        "RTEST-1297": "Unrun",
+        "RTEST-1298": "Unrun",
+        "RTEST-1299": "Unrun",
+        "RTEST-1300": "Unrun",
+        "RTEST-1301": "Unrun",
+        "RTEST-1302": "Unrun",
+        "RTEST-1303": "Unrun",
+        "RTEST-1304": "Unrun",
+        "RTEST-1305": "Unrun"
       },
       "modules": {
         "RTEST-776": "session_runtime::membership_journal::tests::conversation_close::align004",
@@ -18453,10 +18532,22 @@
         "RTEST-1289": "session_runtime::membership_journal::replacement::tests",
         "RTEST-1290": "movement_ledger::device::lifetimes",
         "RTEST-1292": "session_runtime::publications::history::tests",
-        "RTEST-1293": "session_runtime::publications::tests"
+        "RTEST-1293": "session_runtime::publications::tests",
+        "RTEST-1294": "peer_authority::lifetime::tests",
+        "RTEST-1295": "peer_authority::lifetime::tests",
+        "RTEST-1296": "peer_authority::lifetime::tests",
+        "RTEST-1297": "peer_authority::lifetime::tests",
+        "RTEST-1298": "peer_authority::lifetime::tests",
+        "RTEST-1299": "canonical_media::streams::session::capture::tests",
+        "RTEST-1300": "canonical_media::streams::session::capture::tests",
+        "RTEST-1301": "canonical_media::streams::session::capture::tests",
+        "RTEST-1302": "canonical_media::streams::session::capture::tests",
+        "RTEST-1303": "peer_authority::connection_media::snapshot::tests",
+        "RTEST-1304": "peer_authority::tests::runtime_replacement",
+        "RTEST-1305": "peer_authority::tests::runtime_replacement"
       },
-      "inputs_sha256": "a606193610d5bb2cde4fe3d9378bcd0876736cb66fd6b1b1af570cedc744ca5e",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "3d6e0c7366c60e323e5d5d7d84d5b026de56cbaf0ba7ced7ed136d9ab148bfb0",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "fixture_node": {
       "runner": "node",
@@ -18487,8 +18578,8 @@
         "RTEST-979": "Passed",
         "RTEST-980": "Passed"
       },
-      "inputs_sha256": "6d32bdb3e33d210a40e7f7a52721226f19de519bd687c4c6017d437c92db9966",
-      "log_sha256": "ee3381aded47945041063a30a6bff544264a05b13331a493f75eb57f4556b2ae"
+      "inputs_sha256": "59d93d294f75ab9193ba12855afdb0e405d00e84b402e54a295095f9029239f7",
+      "log_sha256": "40d21e1860d775040d854647d5857483096cc1e20cefffc63619d0a13e3ed760"
     },
     "subscription_recovery": {
       "runner": "cargo",
@@ -18502,7 +18593,7 @@
         "RTEST-899": "resource_reply",
         "RTEST-900": "resource_reply"
       },
-      "inputs_sha256": "7e68c615c79625803cd7344c8cf8ddddc0d84480f66f39bd446f000a0943ceb7"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
     },
     "wait_python": {
       "runner": "unittest",
@@ -18517,8 +18608,8 @@
         "RTEST-909": "test_python_sdk.RecordedWaitErrors",
         "RTEST-910": "test_python_sdk.RecordedWaitErrors"
       },
-      "inputs_sha256": "f177ad972efc86276e7ed8a55d91522a235c6f389d97436df3345a74858acc03",
-      "log_sha256": "f330b8fe286d258c03cb0089289a95f0596a0d97b7bfdc8aa991bca0584aa82e"
+      "inputs_sha256": "a305865b119c09c9738327d6ca17ebed54929558caa275405c28d4bdc0147380",
+      "log_sha256": "7e0046cd61c767f6e67d2314e3d7b496c47eff35d5ee9ef1fb80f536b50a6392"
     },
     "live_peer_operations": {
       "runner": "cargo",
@@ -18532,7 +18623,7 @@
         "RTEST-954": "peer_operations",
         "RTEST-955": "peer_operations"
       },
-      "inputs_sha256": "7e68c615c79625803cd7344c8cf8ddddc0d84480f66f39bd446f000a0943ceb7"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
     },
     "private_continuation": {
       "runner": "cargo",
@@ -18554,7 +18645,7 @@
         "RTEST-1251": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement",
         "RTEST-1252": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement"
       },
-      "inputs_sha256": "7e68c615c79625803cd7344c8cf8ddddc0d84480f66f39bd446f000a0943ceb7"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
     },
     "private_move": {
       "runner": "cargo",
@@ -18566,8 +18657,8 @@
       "modules": {
         "RTEST-987": ""
       },
-      "inputs_sha256": "1ed817ec98afbc1fa67fd79dd9285f319bae8f1703f88db808f30e71904d7f9e",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "eda0e0de7d92e150dc0e6c6f81de867fecd6c48fe43b1bd9d4fc8652d4d4fb03",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "invitation_controls": {
       "runner": "cargo",
@@ -18580,7 +18671,7 @@
         "RTEST-994": "controls"
       },
       "inputs_sha256": "85ce64cf23ca40840d728c73b117b1730e40efda9b321e5d3c1bf574282e1696",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "invitation_epochs": {
       "runner": "cargo",
@@ -18593,7 +18684,7 @@
         "RTEST-995": "epochs"
       },
       "inputs_sha256": "85ce64cf23ca40840d728c73b117b1730e40efda9b321e5d3c1bf574282e1696",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "provider_http": {
       "runner": "cargo",
@@ -18621,7 +18712,7 @@
         "RTEST-1002": "",
         "RTEST-1003": ""
       },
-      "inputs_sha256": "5bc7dc5113dfd2d74f4932933f8676861f7ff6eaf41521bbb2e4346148759374"
+      "inputs_sha256": "2669cbdb94dda43b7c188e7ea29927d647b587f3e2e009e8947e87b7106f4aeb"
     },
     "mixed_http": {
       "runner": "cargo",
@@ -18633,7 +18724,7 @@
       "modules": {
         "RTEST-1004": ""
       },
-      "inputs_sha256": "1ed817ec98afbc1fa67fd79dd9285f319bae8f1703f88db808f30e71904d7f9e"
+      "inputs_sha256": "eda0e0de7d92e150dc0e6c6f81de867fecd6c48fe43b1bd9d4fc8652d4d4fb03"
     },
     "interruption": {
       "runner": "cargo",
@@ -18657,7 +18748,7 @@
         "RTEST-1014": "successive_interruption",
         "RTEST-1015": "successive_interruption::checkpoint"
       },
-      "inputs_sha256": "7e68c615c79625803cd7344c8cf8ddddc0d84480f66f39bd446f000a0943ceb7"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
     },
     "handoff_models": {
       "runner": "cargo",
@@ -18672,7 +18763,7 @@
         "RTEST-1018": ""
       },
       "inputs_sha256": "85ce64cf23ca40840d728c73b117b1730e40efda9b321e5d3c1bf574282e1696",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "sdk_epoch": {
       "runner": "node",
@@ -18680,8 +18771,8 @@
       "cases": {
         "RTEST-1020": "Passed"
       },
-      "inputs_sha256": "e6c58f294c74778cc0ee36c1b6ebcca2bdee86b92a47c85f4ad46b162ec0f47e",
-      "log_sha256": "ee3381aded47945041063a30a6bff544264a05b13331a493f75eb57f4556b2ae"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec",
+      "log_sha256": "40d21e1860d775040d854647d5857483096cc1e20cefffc63619d0a13e3ed760"
     },
     "fixture_owners": {
       "runner": "cargo",
@@ -18774,8 +18865,8 @@
         "RTEST-1078": "membership::lifecycle::tests",
         "RTEST-1079": "tasks::tests::media_custody"
       },
-      "inputs_sha256": "f81f74f9f83aa3ee4f5f62e3660607856b144853370503b9640a6486d7d8ab3e",
-      "log_sha256": "1323b3f6f111d00e68133fb77fb175b9fb372054d4decb7b8f5e89d3a12a8a51"
+      "inputs_sha256": "2569d597ba0977bc47f1e3ff76044ad031deed2fa40131f802b191e226554f37",
+      "log_sha256": "03b679485b363b89f6df5cf0fbe58ed99ecae9286b220b2666ffe23fc882abf9"
     },
     "sdk_profiles": {
       "runner": "cargo",
@@ -18815,7 +18906,7 @@
         "RTEST-1157": "sdk_handles::raw"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "29864a120f873ea3c832b0f9cd02b9a7a1d3dc3196e6ce7aa20bba27318a9310"
+      "inputs_sha256": "148a43fb7ebba34e32ee344d2a32c07d0ce27fb02b1b833e0e70e584caa779c3"
     },
     "wire_profiles": {
       "runner": "cargo",
@@ -18838,7 +18929,7 @@
         "RTEST-1087": "canonical::tests::sdk_consultations",
         "RTEST-1093": "canonical_native::target::tests"
       },
-      "inputs_sha256": "e6c58f294c74778cc0ee36c1b6ebcca2bdee86b92a47c85f4ad46b162ec0f47e"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec"
     },
     "browser_profiles": {
       "runner": "node",
@@ -18860,8 +18951,8 @@
         "RTEST-1261": "Passed",
         "RTEST-1262": "Passed"
       },
-      "inputs_sha256": "e6c58f294c74778cc0ee36c1b6ebcca2bdee86b92a47c85f4ad46b162ec0f47e",
-      "log_sha256": "ee3381aded47945041063a30a6bff544264a05b13331a493f75eb57f4556b2ae"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec",
+      "log_sha256": "40d21e1860d775040d854647d5857483096cc1e20cefffc63619d0a13e3ed760"
     },
     "decision_concurrency": {
       "runner": "cargo",
@@ -18873,7 +18964,7 @@
       "modules": {
         "RTEST-1110": "public_contracts"
       },
-      "inputs_sha256": "e6c58f294c74778cc0ee36c1b6ebcca2bdee86b92a47c85f4ad46b162ec0f47e"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec"
     },
     "activation_ownership": {
       "runner": "cargo",
@@ -18912,7 +19003,7 @@
         "RTEST-1291": "telephone"
       },
       "scope": "December 21 integrated sources awaiting verification",
-      "inputs_sha256": "e6c58f294c74778cc0ee36c1b6ebcca2bdee86b92a47c85f4ad46b162ec0f47e"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec"
     },
     "operator_resync": {
       "runner": "cargo",
@@ -18930,7 +19021,19 @@
         "RTEST-1244": "canonical_provider_voice",
         "RTEST-1245": "canonical_provider_voice"
       },
-      "inputs_sha256": "2eb6b8bd0845b294edfb4f17e1348a504c8df6023204aea2038a13619e7b1379"
+      "inputs_sha256": "405915eddf7397dcb65f3ada506862488fa5ffb6ae8921e8df5f79d3f3259591"
+    },
+    "private_preroll": {
+      "runner": "cargo",
+      "scope": "December 21 integrated sources awaiting verification",
+      "cases": {
+        "RTEST-1306": "Unrun"
+      },
+      "integration_target": "gate6_canonical_runtime",
+      "modules": {
+        "RTEST-1306": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation"
+      },
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
     }
   },
   "unchanged_inputs": {

@@ -95,8 +95,9 @@ pub(super) fn observe() -> &'static Planners {
         if std::env::var("CONNECT_COS05_TRACE_HANDOFF").as_deref() == Ok("1") {
             // Scope the additional output to control operations. Their stage,
             // original and error distinguish preflight retries from physical custody.
-            targets =
-                targets.with_target("connect_service::canonical_handoff", tracing::Level::DEBUG);
+            targets = targets
+                .with_target("connect_service::operation_delivery", tracing::Level::DEBUG)
+                .with_target("connect_service::canonical_handoff", tracing::Level::DEBUG);
         }
         let diagnostics = tracing_subscriber::fmt::layer()
             .with_ansi(false)

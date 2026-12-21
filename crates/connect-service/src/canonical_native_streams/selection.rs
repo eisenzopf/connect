@@ -226,7 +226,7 @@ impl Selection<'_> {
         Ok(reply)
     }
 
-    fn committing(&mut self, invocation: &StreamInvocation) -> Result<()> {
+    fn check_lifetime(&self) -> Result<()> {
         if Instant::now() >= self.deadline
             || self.physical.lifetime.is_cancelled()
             || self.runtime.stop.is_cancelled()
@@ -234,6 +234,11 @@ impl Selection<'_> {
         {
             return Err(Error::forbidden());
         }
+        Ok(())
+    }
+
+    fn committing(&mut self, invocation: &StreamInvocation) -> Result<()> {
+        self.check_lifetime()?;
         // Without an observer the commit could not be described later.
         let controller = self
             .native
@@ -261,14 +266,23 @@ impl Selection<'_> {
             .native
             .plan_native_subscriptions(&self.runtime.core, &self.id, a)
             .map_err(refused)?;
-        let invocation = self.runtime.media.selection_invocation(
-            &self.runtime.core,
-            a.clone(),
-            plan.clone(),
-            &self.armed.prepared,
-            self.deadline,
-            None,
-        )?;
+        let invocation = self
+            .runtime
+            .media
+            .selection_invocation(
+                &self.runtime.core,
+                a.clone(),
+                plan.clone(),
+                &self.armed.prepared,
+                self.deadline,
+                None,
+                [
+                    &self.runtime.stop,
+                    &self.physical.lifetime,
+                    &self.armed.stop,
+                ],
+            )
+            .await?;
         crate::peer_authority::bind_native_stream_plan(
             a,
             plan.media(),

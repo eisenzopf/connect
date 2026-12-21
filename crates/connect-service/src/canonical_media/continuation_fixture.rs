@@ -5,6 +5,27 @@ use rvoip_core::{ids::ConversationId, staged_streams::MediaParticipantSource};
 use tokio_util::sync::CancellationToken;
 
 impl crate::Service {
+    /// Check the already issued private packet epoch, without admitting new
+    /// media or keeping the replacement or either connection alive.
+    pub fn private_preroll_epoch_for_test(
+        &self,
+        record: &str,
+        parent: &str,
+        held: &str,
+    ) -> Option<Box<dyn Fn() -> bool + Send + Sync>> {
+        use rvoip_core::staged_streams::PacketEpoch;
+        let runtime = self.canonical_runtime.get()?;
+        let plan = runtime.replacer.get()?.native_plan(record)?;
+        if plan.private_consultation()? != parent || plan.prepared.get()?.is_committed() {
+            return None;
+        }
+        plan.private
+            .as_ref()?
+            .held_controller(&ConnectionId::from_string(held))?;
+        let epoch = plan.started.get()?.start.private.get()?.clone();
+        Some(Box::new(move || epoch.current()))
+    }
+
     /// Borrow the four owners of the paused, already committed Core move.
     /// A later request for the same participant cannot satisfy this probe.
     pub fn private_replacement_owners_for_test(

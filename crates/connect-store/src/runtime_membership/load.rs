@@ -114,6 +114,7 @@ impl RuntimeRoster {
                 authority,
             }),
             generation: Generation::default(),
+            status_reads: OnceLock::new(),
             controls: OnceLock::new(),
             connection_ends: OnceLock::new(),
             enrollment: OnceLock::new(),
@@ -292,6 +293,9 @@ impl Index {
             return Err(Error::forbidden());
         }
         accepted.remove("video");
+        if let Some(status) = session.status_reads.take() {
+            retire.invalidate(&status);
+        }
         retire.invalidate(&session.generation);
         session.generation = Generation::default();
         if let Some(presence) = m.presence.get() {

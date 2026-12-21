@@ -6262,7 +6262,7 @@
   }
  },
  "crates/connect-service/src/canonical_consultation.rs": {
-  "sha256": "d363477f33b19fa2060e93fb747be63cb802c987f217b1b58fa99b577afde2fa",
+  "sha256": "095cbf70aa6a92783cb67e3845ae8180020724dbad4bd175865898d5c4cb118c",
   "sites": {
    "119": [
     [
@@ -6275,25 +6275,25 @@
    "292": [
     [
      292,
-     522,
+     526,
      "Runtime::apply_consultation"
     ],
     []
    ],
-   "460": [
+   "464": [
     [
      292,
-     522,
+     526,
      "Runtime::apply_consultation"
     ],
     [
      "start_private_consultation_with_held"
     ]
    ],
-   "523": [
+   "527": [
     [
-     523,
-     650,
+     527,
+     654,
      "Runtime::settle_consultation"
     ],
     []
@@ -6993,20 +6993,20 @@
   }
  },
  "crates/connect-service/src/canonical_media/streams/session.rs": {
-  "sha256": "bf6d076c73faed1d91358c4672263e1a88f730971211924c807445e9b5215bcf",
+  "sha256": "a0cce1cf8e4065f0f9206f6640cc7eb3b9a8829a895b489663d91c87cd39afe5",
   "sites": {
-   "9": [
+   "11": [
     [
-     9,
-     35,
+     11,
+     37,
      "StreamInvocation::selection_current"
     ],
     []
    ],
-   "113": [
+   "130": [
     [
-     113,
-     218,
+     130,
+     235,
      "Policy::prepared_invocation"
     ],
     []
@@ -7528,7 +7528,7 @@
   }
  },
  "crates/connect-service/src/canonical_native_streams/selection.rs": {
-  "sha256": "cd284edbfecffcf60bb4460d48fe7c86ed4dd7017ce705153a1109285f895f45",
+  "sha256": "ef9b73f0199746c637408fcce75dde3774c7df6c9ccc7bbd033ed11170d24861",
   "sites": {
    "126": [
     [
@@ -7594,18 +7594,18 @@
      "self.authorize_reply"
     ]
    ],
-   "229": [
+   "240": [
     [
-     229,
-     253,
+     240,
+     258,
      "Selection<'_>::committing"
     ],
     []
    ],
-   "244": [
+   "249": [
     [
-     229,
-     253,
+     240,
+     258,
      "Selection<'_>::committing"
     ],
     [
@@ -7613,28 +7613,28 @@
      "begin_subscription_observation"
     ]
    ],
-   "247": [
+   "252": [
     [
-     229,
-     253,
+     240,
+     258,
      "Selection<'_>::committing"
     ],
     [
      "self.armed.committing"
     ]
    ],
-   "255": [
+   "260": [
     [
-     255,
-     297,
+     260,
+     311,
      "Selection<'_>::perform"
     ],
     []
    ],
-   "262": [
+   "267": [
     [
-     255,
-     297,
+     260,
+     311,
      "Selection<'_>::perform"
     ],
     [
@@ -7642,30 +7642,30 @@
      "plan_native_subscriptions"
     ]
    ],
-   "277": [
+   "291": [
     [
-     255,
-     297,
+     260,
+     311,
      "Selection<'_>::perform"
     ],
     [
      "plan.changes_resources"
     ]
    ],
-   "278": [
+   "292": [
     [
-     255,
-     297,
+     260,
+     311,
      "Selection<'_>::perform"
     ],
     [
      "self.exchange"
     ]
    ],
-   "286": [
+   "300": [
     [
-     255,
-     297,
+     260,
+     311,
      "Selection<'_>::perform"
     ],
     [
@@ -7697,12 +7697,12 @@
   }
  },
  "crates/connect-service/src/canonical_native_streams/selection/resources.rs": {
-  "sha256": "464118d6d676c38bec66c63888a0c075b107e37046ccc31fcd0e5997848c32fe",
+  "sha256": "105c20bbb518258cce64946e77823d169c718177fd94158a19a616c4c376db5c",
   "sites": {
    "6": [
     [
      6,
-     84,
+     97,
      "Selection<'_>::exchange"
     ],
     []
@@ -8337,7 +8337,7 @@
   }
  },
  "crates/connect-service/src/canonical_session_lifecycle.rs": {
-  "sha256": "0413aee5149978066b60bd328ed87ecd697e76b0b2324cbebfa20d2b5f037312",
+  "sha256": "85568958d2152ad7a1e666489a61edd8146c778e1a81ca805b7f0d2431bc8886",
   "sites": {
    "19": [
     [
@@ -8398,7 +8398,7 @@
    "132": [
     [
      132,
-     179,
+     183,
      "push_operation_state"
     ],
     []
@@ -14260,12 +14260,12 @@
   }
  },
  "crates/connect-store/src/installation_ownership.rs": {
-  "sha256": "5d20446f8b7276695b8b2e68473a0d7ea00538bb472e62261b42f539eca7d529",
+  "sha256": "705d96fe1380561866c7d4f43f442b77fec7223993854d30206c75ba63f44e0e",
   "sites": {
-   "1086": [
+   "1090": [
     [
-     1086,
-     1124,
+     1090,
+     1128,
      "Store::announce_runtime_operation"
     ],
     []
@@ -15851,12 +15851,12 @@
   }
  },
  "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs": {
-  "sha256": "ec547766d7de4120ec8bd509070d1ab39670edd87ec83661f40c59f53a0766d6",
+  "sha256": "2f0ef15a3715cdd85770483942a9942628499cb5c44fe3bf37c99ba992968cfc",
   "sites": {
-   "241": [
+   "244": [
     [
-     241,
-     297,
+     244,
+     300,
      "Store::selected_session_sources"
     ],
     []
@@ -15966,36 +15966,36 @@
   }
  },
  "crates/connect-store/src/peer_authority/runtime_replacement.rs": {
-  "sha256": "4f28e04f38cc715af00f24263674f404aa52194cff99fb720f166cb5163cadf9",
+  "sha256": "252768e8e2b52a029088a429dfe0d5e555a8b1c4987db3c0d94b5e965a38b042",
   "sites": {
-   "84": [
+   "95": [
     [
-     84,
-     114,
+     95,
+     125,
      "RuntimeReplacement::operation"
     ],
     []
    ],
-   "225": [
+   "240": [
     [
-     225,
      240,
+     255,
      "RuntimeOperationGuard::commit_guard"
     ],
     []
    ],
-   "285": [
+   "300": [
     [
-     284,
-     301,
+     299,
+     316,
      "Store::admit_runtime_operation"
     ],
     []
    ],
-   "326": [
+   "341": [
     [
-     325,
-     371,
+     340,
+     386,
      "Store::authorize_operation_scope"
     ],
     []
@@ -16704,12 +16704,12 @@
   }
  },
  "crates/connect-store/src/runtime_membership.rs": {
-  "sha256": "9639e19008eec2c733fb04e2a062257ff54e8372da306381f6a261ef75373c1a",
+  "sha256": "f3b6dd0ea02dedf733dfc34b03cbd23eda286da48f272b2e64f1f2f81346b65a",
   "sites": {
-   "232": [
+   "244": [
     [
-     232,
-     266,
+     244,
+     278,
      "Index::inspect_for"
     ],
     []
@@ -16845,12 +16845,12 @@
   }
  },
  "crates/connect-store/src/runtime_membership/load.rs": {
-  "sha256": "45dc3aaf0e8204f1b783481c8aa16edfbe5b997cca866c13b23149cbf3627f3f",
+  "sha256": "c9746126cef5cf7f1e5f4253ec8bdd3d3479a66c87c8df8cf3f0c5e4582881c0",
   "sites": {
-   "126": [
+   "127": [
     [
-     126,
-     228,
+     127,
+     229,
      "Store::publish_runtime_roster"
     ],
     []

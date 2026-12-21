@@ -53,9 +53,12 @@ struct State {
 // Store cannot make its Drop close a SQLite handle under a caller's guard.
 struct Ownership {
     id: u64,
-    /// Notified after a scope, observation, slot or phase change, for
+    /// Notified after a scope, observation or phase change, for
     /// admissions waiting on `retain_packet_observers_until`.
     changed: Arc<crate::wake::Signal>,
+    /// A reserved slot remains busy across both SQL intervals. Waiters for
+    /// usable slots cannot be woken by a partial unlock or an observer exit.
+    claim_released: Arc<crate::wake::Signal>,
     // The service only needs the final release, never a per-packet wake.
     retirement: event_listener::Event,
     state: Mutex<State>,
@@ -246,6 +249,8 @@ impl Drop for SlotClaim {
         {
             self.ownership.failed.store(true, Ordering::Release);
         }
+        // Both ordinary and compound guards release SQL before this claim.
+        self.ownership.claim_released.notify();
         // Release the exact original claim FIRST, before observational teardown.
         if let Some(timing) = &self.timing {
             self.ownership.claim_diagnostics.claims[timing.phase.load(Ordering::Relaxed)].exit(
@@ -287,8 +292,6 @@ impl Reservation<'_> {
 }
 pub(crate) struct Guard<'a> {
     slot: MutexGuard<'a, Slot>,
-    // Declared after the slot: reports its unlock to waiting admissions.
-    _released: crate::wake::Released,
     id: ObserverId,
     _observation: &'a Observation,
     _reservation: Option<&'a Reservation<'a>>,
@@ -347,6 +350,7 @@ impl Observers {
                 failed: AtomicBool::new(false),
                 claims: std::array::from_fn(|_| AtomicU64::new(0)),
                 changed: crate::wake::Signal::new(),
+                claim_released: crate::wake::Signal::new(),
                 retirement: event_listener::Event::new(),
                 claim_clock: std::time::Instant::now(),
                 claim_diagnostics: ClaimDiagnostics::default(),
@@ -458,6 +462,9 @@ impl Observers {
         let signal = &self.0.ownership.changed;
         (signal, signal.seen())
     }
+    pub(crate) fn claim_released(&self) -> &Arc<crate::wake::Signal> {
+        &self.0.ownership.claim_released
+    }
     pub(crate) fn observe(&self) -> Result<Observation> {
         let mut s = self.0.ownership.try_state()?;
         match &mut s.phase {
@@ -511,7 +518,6 @@ impl Observers {
             }
             return Ok(Guard {
                 slot: g,
-                _released: crate::wake::Released(self.0.ownership.changed.clone()),
                 id: ObserverId {
                     pool: self.0.ownership.id,
                     generation: observation.generation,
@@ -632,7 +638,6 @@ impl Observers {
         }
         Ok(Guard {
             slot: sql,
-            _released: crate::wake::Released(self.0.ownership.changed.clone()),
             id: reservation.id,
             _observation: observation,
             _reservation: Some(reservation),

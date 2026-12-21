@@ -147,7 +147,7 @@ pub(super) async fn while_retained_audio<T>(
     .await
 }
 
-async fn while_retained_audio_from<T>(
+pub(super) async fn while_retained_audio_from<T>(
     source: &CanonicalClient,
     handle: u16,
     sequence: &mut u32,

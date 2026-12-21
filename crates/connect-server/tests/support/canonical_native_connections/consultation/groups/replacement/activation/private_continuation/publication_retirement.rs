@@ -201,7 +201,13 @@ pub(super) async fn finish(
         let key = enrolled.signing_key_id.clone();
         assert_ne!(key, f.client.signing_key_id);
         assert_ne!(key, peers[3].config.as_ref().unwrap().signing_key_id);
-        revoke_original_key(&f, key, cutoff).await;
+        revoke_original_key(
+            &f,
+            key,
+            cutoff,
+            "private-key-revoked-after-actual-core-move",
+        )
+        .await;
         assert_eq!(
             pause.private_directions(&prepared.record_id, &partner_core),
             Some((false, false)),
@@ -374,7 +380,12 @@ async fn alive(client: &mut CanonicalClient, cutoff: tokio::time::Instant) {
     .expect("independent original signed control peer stopped responding");
 }
 
-async fn revoke_original_key(f: &Fixture, key: String, cutoff: tokio::time::Instant) {
+pub(super) async fn revoke_original_key(
+    f: &Fixture,
+    key: String,
+    cutoff: tokio::time::Instant,
+    operation: &'static str,
+) {
     let revision = f
         .server
         .store
@@ -390,7 +401,7 @@ async fn revoke_original_key(f: &Fixture, key: String, cutoff: tokio::time::Inst
         store.execute_provisioning(
             &admin.credential_id,
             connect_protocol::provisioning::ProvisioningCommand::RevokeSigningKey {
-                operation_id: "private-key-revoked-after-actual-core-move".into(),
+                operation_id: operation.into(),
                 key_id: key,
                 expected_revision: revision,
             },

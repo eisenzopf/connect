@@ -18,7 +18,8 @@ use std::{
 mod native_work;
 pub(crate) use native_work::{
     changed as native_work_changed, expired as native_work_expired,
-    membership as native_work_membership, recheck_lock as native_work_recheck_lock,
+    membership as native_work_membership, recheck as native_work_recheck,
+    recheck_lock as native_work_recheck_lock,
 };
 pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
 
@@ -829,8 +830,11 @@ impl Store {
         let owner = self.runtime_ownership.permit(&self.path)?;
         let connect = || self.packet_connections.connection(observation, original);
         // A recording attempt keeps the release of these exact observer slots.
-        let connection =
-            native_work::recheck(connect(), self.packet_connections.changed().0, &connect)?;
+        let connection = native_work::recheck(
+            connect(),
+            self.packet_connections.claim_released(),
+            &connect,
+        )?;
         if let Some(owner) = &owner {
             owner.check(&self.path)?;
         }

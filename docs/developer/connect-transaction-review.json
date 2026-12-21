@@ -343,9 +343,9 @@
       "guard": "Compare identical selectors, changed grants and an actual reoffer. Never skip active revocation or promote an unconfirmed route.",
       "refs": [
         "crates/connect-service/src/canonical_native_streams/control.rs:446",
-        "crates/connect-service/src/canonical_native_streams/selection.rs:262",
-        "crates/connect-service/src/canonical_native_streams/selection.rs:277",
-        "crates/connect-service/src/canonical_native_streams/selection.rs:251",
+        "crates/connect-service/src/canonical_native_streams/selection.rs:267",
+        "crates/connect-service/src/canonical_native_streams/selection.rs:291",
+        "crates/connect-service/src/canonical_native_streams/selection.rs:256",
         "crates/connect-service/src/session_runtime/offer_journal.rs:211",
         "crates/connect-service/src/session_runtime/offer_journal.rs:260",
         "crates/connect-durable/src/operations.rs:292",
@@ -2354,7 +2354,7 @@
           ]
         }
       ],
-      "route_sha256": "6f6786c810620c85544b6ec340f70346ca5a43dcc0fd1fa4029651629b186c03"
+      "route_sha256": "2e7436277713e4cbe01bab0dea985b38a565d80afb47282745c4f54f138705eb"
     },
     "session.accept": {
       "stages": [
@@ -2676,7 +2676,7 @@
           ]
         }
       ],
-      "route_sha256": "cb8cdd7043118860c99a32752cfe128156cb85809bef8df9f1966328d7f6f45e"
+      "route_sha256": "23fc5e31954eb7ecbd83a8c14da8698d402f2130a8114ac8994d245390961af2"
     },
     "session.reject": {
       "stages": [
@@ -3008,7 +3008,7 @@
           ]
         }
       ],
-      "route_sha256": "50d7858e3cc5694d19dc119125902362db2ea88febc0c7e8b8342d3994b7b776"
+      "route_sha256": "52efa4614a8c7643c5f64dfc1eea890e6931d05fe87f2f27c44c8fc07b9337b7"
     },
     "session.cancel": {
       "stages": [
@@ -3318,7 +3318,7 @@
           ]
         }
       ],
-      "route_sha256": "683064391b49f19b180eaf8912b9387177cf4cfceef79b5dfc75fef0789f91e4"
+      "route_sha256": "4cbe5df523e19f88056ef18fbd6670f88f3e5a093865d7adc5af636958e6c616"
     },
     "session.consult": {
       "stages": [
@@ -3402,8 +3402,8 @@
             "crates/connect-service/src/canonical_consultation.rs:317",
             "crates/connect-store/src/transitions/native_consultations.rs:577",
             "crates/connect-store/src/transitions/native_consultations.rs:736",
-            "crates/connect-service/src/canonical_consultation.rs:460",
-            "crates/connect-service/src/canonical_consultation.rs:523"
+            "crates/connect-service/src/canonical_consultation.rs:464",
+            "crates/connect-service/src/canonical_consultation.rs:527"
           ]
         },
         {
@@ -3451,7 +3451,7 @@
           ]
         }
       ],
-      "route_sha256": "fe5538b894e91de9bca35a2bde97a70308eac4631e8d9f6bb16588c0abb4677f"
+      "route_sha256": "de1d2266c8e1d91c1826f01e41c0a56d0fda5dadf6fca7d576e3af9de681e2ec"
     },
     "session.consult.return": {
       "stages": [
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "d4666f7bc4956d7d758424aab5a7ddd0a2b5a5ae3235a4c9c4e01caed9c0afb0"
+      "route_sha256": "e78f3876bb929506bdf8a179e020e980b0e609bdf5c224a47a84080328d74d40"
     },
     "session.end": {
       "stages": [
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "8d77191ed3877dcaff90e0a931a237eff894e1adb2bf0d4f427357aef2661de3"
+      "route_sha256": "d9690d4836098b689a12c23e6528dab3fde5a0b8f030290053cf05c298e556de"
     },
     "connection.offer": {
       "stages": [
@@ -5071,10 +5071,10 @@
           "why": "An unchanged receiver allocation takes the direct call. A resource change uses signed exchange and activation instead. Both require the same ReplaceProgram decision.",
           "guard": "Never run both paths. Revoke authority mid-exchange and verify that no new receiver programme activates.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/selection.rs:277",
-            "crates/connect-service/src/canonical_native_streams/selection.rs:247",
-            "crates/connect-service/src/canonical_native_streams/selection.rs:251",
-            "crates/connect-service/src/canonical_native_streams/selection/resources.rs:77"
+            "crates/connect-service/src/canonical_native_streams/selection.rs:291",
+            "crates/connect-service/src/canonical_native_streams/selection.rs:252",
+            "crates/connect-service/src/canonical_native_streams/selection.rs:256",
+            "crates/connect-service/src/canonical_native_streams/selection/resources.rs:90"
           ]
         },
         {
@@ -5146,7 +5146,7 @@
           ]
         }
       ],
-      "route_sha256": "7650269d97277f29fde0c91a6dcee57b13bbd1fdc420f51f031731ea30786ee7"
+      "route_sha256": "912f0ca2a775ec144a3ce253cb14e8c2d361ac36ad3362bee17dd80143041a93"
     },
     "stream.unsubscribe": {
       "stages": [
@@ -5244,10 +5244,10 @@
           "why": "An unchanged receiver allocation takes the direct call. A resource change uses signed exchange and activation instead. Both require the same ReplaceProgram decision.",
           "guard": "Never run both paths. Revoke authority mid-exchange and verify that no new receiver programme activates.",
           "refs": [
-            "crates/connect-service/src/canonical_native_streams/selection.rs:277",
-            "crates/connect-service/src/canonical_native_streams/selection.rs:247",
-            "crates/connect-service/src/canonical_native_streams/selection.rs:251",
-            "crates/connect-service/src/canonical_native_streams/selection/resources.rs:77"
+            "crates/connect-service/src/canonical_native_streams/selection.rs:291",
+            "crates/connect-service/src/canonical_native_streams/selection.rs:252",
+            "crates/connect-service/src/canonical_native_streams/selection.rs:256",
+            "crates/connect-service/src/canonical_native_streams/selection/resources.rs:90"
           ]
         },
         {
@@ -5319,7 +5319,7 @@
           ]
         }
       ],
-      "route_sha256": "0d088fdb0e3783acf66e71d9cea553c462cfb2d905f266c7f0368e5a32fbf98d"
+      "route_sha256": "597c3a1758a8fb6db12d60525c23409d4ebd5545d759b95f868ba61eaeccbd83"
     },
     "operation.status": {
       "stages": [

@@ -164,11 +164,15 @@ async fn push_operation_state(
                 return;
             };
             let Some(_flight) = delivery.flight(listener, &handle, &frame, &change).await else {
+                tracing::debug!(target: "connect_service::operation_delivery", phase="flight",
+                    revision=change.revision, "Operation hint lost its authorized delivery");
                 target.lost();
                 return;
             };
             let until = tokio::time::Instant::now() + Duration::from_millis(500);
             if handle.submit(frame, until).await.is_err() {
+                tracing::debug!(target: "connect_service::operation_delivery", phase="submit",
+                    revision=change.revision, "Operation hint could not be delivered");
                 target.lost();
             } else {
                 target.delivered(&change);

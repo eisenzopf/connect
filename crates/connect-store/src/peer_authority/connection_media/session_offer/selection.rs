@@ -146,6 +146,9 @@ impl control::PreparedControl {
 }
 
 fn changed() -> Error {
+    // A captured roster or paired read already lost its generation. There
+    // need not be a second event before the original can take a fresh read.
+    crate::installation_ownership::native_work_changed();
     Error::new(
         "authority-busy",
         "Session selection changed during admission",

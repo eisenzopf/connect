@@ -38,6 +38,14 @@ pub(super) struct Invocation {
 }
 
 impl Invocation {
+    fn preroll_stage(&self, stage: &'static str) {
+        if matches!(self.phase, HeldPhase::AudioPreroll { .. }) && self.root.private.is_some() {
+            if let Some(handle) = self.root.prepared.get() {
+                tracing::debug!(target: "connect_service::session_runtime::replacement",
+                    record = %handle.intent().operation_id, stage, "Closed-pair audio preparation");
+            }
+        }
+    }
     pub(super) fn started(&self) -> ControlResult<&Started> {
         let root = &self.root;
         let deny = || StreamControlError::Authority;
@@ -155,6 +163,7 @@ impl Invocation {
         scope: &MediaScope<'_>,
         intent: &MediaControlIntent<'_>,
     ) -> ControlResult<MediaControl> {
+        self.preroll_stage("candidate-control");
         let active = self.started()?;
         let candidate = scope.connection == &self.root.candidate;
         let valid = match (&self.phase, intent) {
@@ -208,6 +217,7 @@ impl Invocation {
         };
         let owner = self.owner(scope.connection)?;
         owner_members::require_scope(scope, &owner, principal)?;
+        self.preroll_stage("candidate-authorized");
         MediaControl::new(
             Box::new(Held {
                 invocation: self.clone(),
@@ -316,6 +326,7 @@ impl MediaAuthorityLease for Held {
     }
     fn control_receive(&self, source: &MediaSource) -> ControlResult<Box<MediaOwner>> {
         let i = &self.invocation;
+        i.preroll_stage("source-descriptor");
         let medium = if source.connection == i.root.candidate {
             let owner = i.owner(&source.connection)?;
             let start = &i.started()?.start;
@@ -344,7 +355,10 @@ impl MediaAuthorityLease for Held {
             let entry = i.entry(&source.connection)?;
             owner_members::published_medium(source, entry, &i.owner(&source.connection)?)?
         };
-        self.receive(&source.connection, medium)
+        i.preroll_stage("source-authorized");
+        let result = self.receive(&source.connection, medium)?;
+        i.preroll_stage("edge-authorized");
+        Ok(result)
     }
 
     fn control_participant_receive(

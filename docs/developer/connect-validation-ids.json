@@ -15282,7 +15282,20 @@
     "Regression/crates/connect-durable/src/movement_ledger/device/lifetimes.rs#skipped_ready_page_keeps_the_older_addressed_release_and_its_cut",
     "Regression/crates/connect-server/tests/behaviour/telephone.rs#restart_after_transfer_keeps_the_result_ends_the_phone_call_and_the_natives_rejoin",
     "Regression/crates/connect-service/src/session_runtime/publications/history_tests.rs#evicted_current_boot_replacement_replays_before_role_on_same_writer",
-    "Regression/crates/connect-service/src/session_runtime/publications/tests.rs#an_evicted_publication_stays_fenced_until_the_exact_finish"
+    "Regression/crates/connect-service/src/session_runtime/publications/tests.rs#an_evicted_publication_stays_fenced_until_the_exact_finish",
+    "Regression/crates/connect-service/src/peer_authority/lifetime.rs#an_unreadable_check_waits_for_a_commit_and_never_for_time",
+    "Regression/crates/connect-service/src/peer_authority/lifetime.rs#an_unreadable_check_is_repeated_once_at_the_known_expiry",
+    "Regression/crates/connect-service/src/peer_authority/lifetime.rs#a_contended_check_keeps_a_release_that_precedes_its_wait",
+    "Regression/crates/connect-service/src/peer_authority/lifetime.rs#unavailable_metadata_can_recover_then_definite_revocation_is_terminal",
+    "Regression/crates/connect-service/src/peer_authority/lifetime.rs#nonavailability_refusals_and_unknown_errors_retire",
+    "Regression/crates/connect-service/src/canonical_media/streams/session/capture.rs#source_capture_cancelled_during_either_successful_read_never_enrolls",
+    "Regression/crates/connect-service/src/canonical_media/streams/session/capture.rs#source_capture_waits_for_its_metadata_holder_and_preserves_the_next_refusal",
+    "Regression/crates/connect-service/src/canonical_media/streams/session/capture.rs#source_capture_waits_for_store_and_never_retries_unmarked_busy",
+    "Regression/crates/connect-service/src/canonical_media/streams/session/capture.rs#source_capture_respects_original_deadline_and_cancellation",
+    "Regression/crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs#compound_projection_waits_for_the_exact_observer_reservation_before_any_sql",
+    "Regression/crates/connect-store/src/peer_authority/tests/runtime_replacement.rs#status_read_survives_its_cut_and_grace_but_never_an_epoch_change",
+    "Regression/crates/connect-store/src/peer_authority/tests/runtime_replacement.rs#status_read_does_not_preserve_cancellation_or_cross_a_skipped_revision",
+    "Regression/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs#production_held_remote_revocation_fences_private_preroll_before_ready"
   ],
   "PCHECK": [
     "PreparationCheck/crates/connect-client/src/canonical/private_audio.rs#fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait(",

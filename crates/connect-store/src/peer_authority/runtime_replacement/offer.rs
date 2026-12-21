@@ -128,7 +128,13 @@ impl RuntimeOffer {
         claim: &PeerOperationClaim,
     ) -> Result<Option<Generation>> {
         meta.actor.require(self.operation(claim)?)?;
-        self.current(store, c, meta, None)
+        self.access(
+            store,
+            c,
+            meta,
+            None,
+            matches!(claim.action, OperationAction::Get { .. }),
+        )
     }
 
     fn current(
@@ -137,6 +143,17 @@ impl RuntimeOffer {
         c: AudienceRead<'_>,
         meta: &CredentialMetadata,
         wire: Option<&connect_protocol::native_streams::Intent>,
+    ) -> Result<Option<Generation>> {
+        self.access(store, c, meta, wire, false)
+    }
+
+    fn access(
+        &self,
+        store: &Store,
+        c: AudienceRead<'_>,
+        meta: &CredentialMetadata,
+        wire: Option<&connect_protocol::native_streams::Intent>,
+        status: bool,
     ) -> Result<Option<Generation>> {
         let actor = &meta.actor;
         if actor.identity_id != self.owner
@@ -153,9 +170,10 @@ impl RuntimeOffer {
             if !audience.installed(&installation, self) {
                 return Err(Error::forbidden());
             }
-            let generation = installation
-                .memberships
-                .offer(actor, self, audience.recipients())?;
+            let generation =
+                installation
+                    .memberships
+                    .offer(actor, self, audience.recipients(), status)?;
             if let Some(wire) = wire {
                 self.require_control(wire)?;
             }

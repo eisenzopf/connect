@@ -77,6 +77,8 @@ struct Session {
     original: HashMap<String, Member>,
     identities: HashSet<String>,
     generation: Generation,
+    // Only for operation.get. A status reader cannot authorize a new move.
+    status_reads: OnceLock<Generation>,
     controls: OnceLock<Generation>,
     connection_ends: OnceLock<Generation>,
     enrollment: OnceLock<Generation>,
@@ -172,6 +174,16 @@ pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 
 impl Index {
     /// None means no installed projection. Absence never proves closure.
+    pub(crate) fn permit_status(
+        &self,
+        actor: &Actor,
+        original: &RuntimeReplacement,
+    ) -> Result<Option<Generation>> {
+        self.status_read(&original.session, |session| {
+            session.permits(actor, original)
+        })
+    }
+
     pub(crate) fn permit(
         &self,
         actor: &Actor,

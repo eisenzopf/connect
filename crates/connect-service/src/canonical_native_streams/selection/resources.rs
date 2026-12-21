@@ -11,6 +11,9 @@ impl Selection<'_> {
         let Disclosure::Original(a) = &self.disclosure else {
             return Err(Error::forbidden());
         };
+        // The adapter sees the envelope token. A registered child can
+        // already be cancelled while that parent remains live.
+        self.check_lifetime()?;
         let staged = self
             .native
             .stage_native_subscription_resources(
@@ -23,6 +26,7 @@ impl Selection<'_> {
             )
             .await
             .map_err(refused)?;
+        self.check_lifetime()?;
         self.armed.check(self.runtime, a, &self.physical)?;
         drop(initial);
         let Disclosure::Original(a) =
@@ -64,14 +68,23 @@ impl Selection<'_> {
         {
             return Err(Error::forbidden());
         }
-        let current = self.runtime.media.selection_invocation(
-            &self.runtime.core,
-            resource,
-            plan,
-            &self.armed.prepared,
-            self.deadline,
-            Some((grant.clone(), receipt)),
-        )?;
+        let current = self
+            .runtime
+            .media
+            .selection_invocation(
+                &self.runtime.core,
+                resource,
+                plan,
+                &self.armed.prepared,
+                self.deadline,
+                Some((grant.clone(), receipt)),
+                [
+                    &self.runtime.stop,
+                    &self.physical.lifetime,
+                    &self.armed.stop,
+                ],
+            )
+            .await?;
         self.armed.check_resumed(self.runtime, authority)?;
         current.selection_current()?;
         self.committing(&current)?;

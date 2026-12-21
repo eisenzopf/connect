@@ -18,11 +18,12 @@ impl Index {
         actor: &Actor,
         offer: &crate::RuntimeOffer,
         subjects: &[String],
+        status: bool,
     ) -> Result<Generation> {
         if actor.identity_id != offer.owner {
             return Err(Error::forbidden());
         }
-        self.connection(
+        self.connection_access(
             actor,
             ConnectionScope {
                 tenant: &offer.tenant,
@@ -49,6 +50,8 @@ impl Index {
                     None
                 },
             },
+            false,
+            status,
         )
     }
 
@@ -65,6 +68,16 @@ impl Index {
         actor: &Actor,
         scope: ConnectionScope<'_>,
         ending: bool,
+    ) -> Result<Generation> {
+        self.connection_access(actor, scope, ending, false)
+    }
+
+    fn connection_access(
+        &self,
+        actor: &Actor,
+        scope: ConnectionScope<'_>,
+        ending: bool,
+        status: bool,
     ) -> Result<Generation> {
         let permits = |session: &Session| {
             session.view.is_open()
@@ -115,6 +128,9 @@ impl Index {
             .ok_or_else(Error::forbidden)
         } else if scope.epochs.is_some() {
             self.control_access(scope.session, permits)
+        } else if status {
+            self.status_read(scope.session, permits)?
+                .ok_or_else(Error::forbidden)
         } else {
             self.resolve(scope.session, permits)?
                 .ok_or_else(Error::forbidden)

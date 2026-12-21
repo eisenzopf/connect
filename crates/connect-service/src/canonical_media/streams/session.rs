@@ -1,6 +1,8 @@
 //! One signed Session selection. Resolve only the exact issued origins
 //! attached to this Session. Never scan the process-wide media directory.
 use super::*;
+use tokio_util::sync::CancellationToken;
+mod capture;
 use connect_protocol::{Error, Result};
 use connect_store::{PreparedControl, RuntimeOffer};
 use rvoip_uctp::v2::auth_dispatch::ResourceActivationAuthority;
@@ -76,7 +78,7 @@ impl Policy {
         Ok(invocation)
     }
 
-    pub(crate) fn selection_invocation(
+    pub(crate) async fn selection_invocation(
         self: &Arc<Self>,
         core: &rvoip_core::Orchestrator,
         authorized: Arc<AuthorizedEnvelope>,
@@ -84,16 +86,31 @@ impl Policy {
         control: &PreparedControl,
         deadline: tokio::time::Instant,
         resumed: Option<(Arc<ResourceActivationAuthority>, &RuntimeOffer)>,
+        stops: [&CancellationToken; 3],
     ) -> Result<Arc<StreamInvocation>> {
-        let invocation = self.prepared_invocation(
-            authorized,
-            Plan::Subscriptions(plan),
-            control,
-            deadline,
-            resumed,
-        )?;
         let id = ConnectionId::from_string(control.origin().runtime_connection_id());
-        self.validate_session_selection(core, &id, &invocation)?;
+        let (invocation, sources) = capture::sources(deadline, stops, || {
+            let invocation = self.prepared_invocation(
+                authorized.clone(),
+                Plan::Subscriptions(plan.clone()),
+                control,
+                deadline,
+                resumed.clone(),
+            )?;
+            let sources = self.validate_session_selection(core, &id, &invocation)?;
+            Ok((invocation, sources))
+        })
+        .await?;
+        self.enroll_subscription_sources(
+            core,
+            &id,
+            &invocation.connection,
+            &invocation.sources,
+            sources,
+            || capture::current(deadline, stops),
+        )?;
+        capture::current(deadline, stops)?;
+        invocation.current().map_err(|_| Error::forbidden())?;
         Ok(invocation)
     }
 

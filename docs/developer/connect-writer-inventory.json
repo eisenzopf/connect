@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "f4cc5fc9737e4f0d197c1dd09542be4ddd540576d927e1a7921246bdd1db64ac"
   },
-  "modules": 1209,
+  "modules": 1210,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -547,11 +547,11 @@
           "symbol": "PendingMovement::commit"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/load.rs:126",
+          "source": "crates/connect-store/src/runtime_membership/load.rs:127",
           "symbol": "Store::publish_runtime_roster"
         },
         {
-          "source": "crates/connect-store/src/runtime_membership/load.rs:230",
+          "source": "crates/connect-store/src/runtime_membership/load.rs:231",
           "symbol": "Store::withdraw_runtime_roster"
         },
         {

@@ -254,6 +254,15 @@ def log_result(run, key, ref, log):
                    line.startswith('Initialized local installation:') for line in lines[:-1]):
                 return 'Unrun'
             status = lines[-1]
+            # A failed installation child can print its own libtest summary
+            # before the parent reports FAILED. Discard only the qualified
+            # child's duplicate list. Require both failure lines and retain
+            # the independent parent list check below. Never promote a pass.
+            if status == 'FAILED':
+                child_failure = re.compile(
+                    r'^FAILED\n\nfailures:\n\nfailures:\n    ' + re.escape(name) +
+                    r'\n\ntest result: FAILED\. 0 passed; 1 failed; [^\n]*\n\n(?=FAILED\n)', re.M)
+                block = child_failure.sub('', block, count=1)
             # Require libtest --show-output to corroborate the *same* named
             # case in exactly one matching parent list. Reject ambiguity.
             lists = re.findall(r'^(successes|failures):\n((?:    [^\n]+\n)+)', block, re.M)

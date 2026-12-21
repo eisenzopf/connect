@@ -13,6 +13,7 @@ enum Case {
     OriginalPrivate,
     OrdinaryReplacement,
     PausedReplacement,
+    RevokedRemoteBeforeReady,
     RevokedPartnerAfterCommit,
     RevokedRemoteAfterCommit,
     RevokedPartnerAfterInstall,
@@ -49,6 +50,11 @@ async fn production_completed_private_replacement_retains_partner_and_excludes_p
 #[tokio::test]
 async fn production_paused_private_replacement_refusal_never_falls_back_to_public_media() {
     exercise(Case::PausedReplacement).await;
+}
+
+#[tokio::test]
+async fn production_held_remote_revocation_fences_private_preroll_before_ready() {
+    exercise(Case::RevokedRemoteBeforeReady).await;
 }
 
 async fn exercise(case: Case) {
@@ -374,6 +380,53 @@ async fn exercise(case: Case) {
     );
     let decoder = decoded_readiness::answer(&mut client, &callback, &scope, cutoff).await;
     let candidate = scope.connection_id.clone().unwrap();
+    if matches!(case, Case::RevokedRemoteBeforeReady) {
+        // The only receiver here is the authorized, still muted candidate.
+        // Retain the exact packet epoch across key withdrawal without signing Ready.
+        let speaker = &mut peers[group.candidate];
+        use rvoip_uctp::substrate::{observe_native_media_datagram, ObservedNativeMediaDatagram};
+        decoded_readiness::while_retained_audio_from(
+            &speaker.client,
+            speaker.handle,
+            &mut speaker.sequence,
+            speaker.clock,
+            audio_probe_ssrc(group.candidate),
+            cutoff,
+            async {
+                loop {
+                    let bytes = client.receive_native_media_datagram().await.unwrap();
+                    if let ObservedNativeMediaDatagram::Rtp(packet) =
+                        observe_native_media_datagram(&bytes).unwrap()
+                    {
+                        assert_eq!(packet.stream_local_id, target_handle);
+                        break;
+                    }
+                }
+            },
+        )
+        .await;
+        let current = f
+            .server
+            .service
+            .private_preroll_epoch_for_test(record, &group.record, &public_core)
+            .expect("current closed-pair preparation");
+        assert!(current());
+        let held = peers[group.remote].config.as_ref().unwrap();
+        publication_retirement::revoke_original_key(
+            &f,
+            held.signing_key_id.clone(),
+            cutoff,
+            "private-key-revoked-before-ready",
+        )
+        .await;
+        assert!(!current(), "a queued preroll outlived the held remote");
+        finished.before(cutoff, record).await;
+        let final_state = status(&f, &key.id, &command.operation_id).await;
+        assert_eq!(final_state.record_id, record);
+        assert_eq!(final_state.state, OperationState::Failed);
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     assert_eq!(
         client
             .native_replacement_readiness()

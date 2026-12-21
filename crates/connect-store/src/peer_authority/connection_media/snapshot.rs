@@ -271,7 +271,15 @@ fn acquire_with_facts_at<T>(
     // This local resource-free reservation ends before any current read,
     // authority interval or projected facts are returned. SQL still ends before
     // file admission, but another observation cannot steal this exact slot.
-    let reservation = store.packet_connections.reserve(observation)?;
+    // A recording caller must observe exhaustion of the reservation pool as
+    // well as contention for an individual observer. Recheck the claim only,
+    // before any SQL, file admission or projection work.
+    let reserve = || store.packet_connections.reserve(observation);
+    let reservation = crate::installation_ownership::native_work_recheck(
+        reserve(),
+        store.packet_connections.claim_released(),
+        reserve,
+    )?;
     let result = (|| {
         let (before, facts, scopes) = {
             let c = store.try_packet_connection_reserved(observation, &reservation)?;

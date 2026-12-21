@@ -267,18 +267,18 @@ mod tests {
             "authority-busy",
             "authority-unavailable",
         ] {
-            observe(
+            assert!(observe(
                 &signal,
                 Err(Error::new(code, "synthetic unavailable metadata")),
                 &budget,
-            );
+            ));
             assert!(!signal.is_cancelled());
         }
-        observe(&signal, Ok(()), &budget);
+        assert!(!observe(&signal, Ok(()), &budget));
         assert!(!signal.is_cancelled());
-        observe(&signal, Err(Error::forbidden()), &budget);
+        assert!(!observe(&signal, Err(Error::forbidden()), &budget));
         assert!(signal.is_cancelled());
-        observe(&signal, Ok(()), &budget);
+        assert!(!observe(&signal, Ok(()), &budget));
         assert!(signal.is_cancelled());
     }
 
@@ -292,11 +292,11 @@ mod tests {
             "unexpected",
         ] {
             let signal = CancellationToken::new();
-            observe(
+            assert!(!observe(
                 &signal,
                 Err(Error::new(code, "synthetic refusal")),
                 &AtomicUsize::new(0),
-            );
+            ));
             assert!(signal.is_cancelled(), "{code}");
         }
     }
