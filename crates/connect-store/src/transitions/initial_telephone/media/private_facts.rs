@@ -316,8 +316,8 @@ pub(super) fn facts_for(
     origin: &InitialTelephoneMediaOrigin,
     purpose: crate::connection_control::private_consultation::Purpose,
 ) -> Result<(Vec<AuthorityScope>, Value, i64)> {
-    historical_lifetime(store, c, &origin.signal)?;
     let original = origin.signal.origin();
+    original.lifetime(store)?;
     let s = origin.source();
     let InitialTelephoneParent::Consultation {
         record_id,
@@ -328,6 +328,16 @@ pub(super) fn facts_for(
     };
     if connection_id != origin.connection_id() {
         return Err(Error::forbidden());
+    }
+    let mounted = crate::transitions::private_execution::sip::private_call(
+        c,
+        origin,
+        &original.policy,
+        &origin.observation,
+        store.runtime_epoch(),
+    )?;
+    if !mounted {
+        historical_lifetime(store, c, &origin.signal)?;
     }
     let endpoint = actor_from_connection(c, &original.policy.endpoint_credential_id)?;
     let route = actor_from_connection(c, &original.policy.route_credential_id)?;
@@ -353,7 +363,10 @@ pub(super) fn facts_for(
     }) {
         return Err(Error::forbidden());
     }
-    let valid: bool = c.query_row(
+    let valid = if mounted {
+        issued.is_some() && endpoint.credential_id == original.policy.endpoint_credential_id
+    } else {
+        c.query_row(
         "SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n
          JOIN private_execution_operations child ON child.record_id=n.operation_record_id AND child.state='completed' AND child.cancel_requested=0
          JOIN private_execution_operations root ON root.record_id=n.parent_record_id AND root.command_type='session.consult'
@@ -398,7 +411,8 @@ pub(super) fn facts_for(
             endpoint.credential_id, s.target.participant_id, s.target.membership_epoch, origin.codec,
             serde_json::to_string(&s.audience).map_err(|_| Error::storage())?, origin.observation,issued.is_some(),s.target.identity_id],
         |r| r.get(0),
-    ).map_err(|_| Error::storage())?;
+    ).map_err(|_| Error::storage())?
+    };
     if !valid {
         return Err(Error::forbidden());
     }

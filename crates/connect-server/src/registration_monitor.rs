@@ -2,7 +2,8 @@
 use connect_protocol::ReadinessState;
 use connect_service::readiness::OperationalReadiness;
 use rvoip_sip::{RegistrationHandle, RegistrationInfo, RegistrationStatus, UnifiedCoordinator};
-use std::{sync::Arc, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct Monitor {
@@ -27,20 +28,61 @@ impl Monitor {
             "sip-registration-monitor",
             stop.clone(),
             async move {
+                // Subscribe first. A refresh that races the initial read is
+                // retained, including when it commits before the first await.
+                let Some(mut events) = RegistrationEvents::subscribe(&coordinator, &handle) else {
+                    readiness.set(
+                        "sip-registration",
+                        ReadinessState::Unavailable,
+                        "registration-not-active",
+                    );
+                    return Ok(());
+                };
+                let mut deadline = None;
                 loop {
-                    let observed = tokio::select! {
+                    let event = tokio::select! {
+                        biased;
                         _ = cancelled.cancelled() => break,
-                        result = tokio::time::timeout(Duration::from_secs(1), coordinator.registration_info(&handle)) => result,
+                        event = events.next(deadline, || coordinator.registration_info(&handle)) => event,
                     };
-                    let (state, reason) = match observed {
-                        Ok(Ok(info)) => classify(&info),
-                        _ => (
-                            ReadinessState::Uncertain,
-                            "registration-observation-unavailable",
-                        ),
-                    };
-                    readiness.set("sip-registration", state, reason);
-                    tokio::select! { _ = cancelled.cancelled() => break, _ = tokio::time::sleep(Duration::from_millis(100)) => {} }
+                    match event {
+                        RegistrationEvent::Observed(Ok(info)) => {
+                            let (state, reason) = classify(&info);
+                            // Keep even a just-crossed deadline if we classified
+                            // this sample as current. Never strand a Ready state.
+                            deadline = match state {
+                                ReadinessState::Ready | ReadinessState::Degraded => {
+                                    lease_deadline(&info)
+                                }
+                                _ => None,
+                            };
+                            readiness.set("sip-registration", state, reason);
+                        }
+                        RegistrationEvent::Observed(Err(_)) => {
+                            readiness.set(
+                                "sip-registration",
+                                ReadinessState::Uncertain,
+                                "registration-observation-unavailable",
+                            );
+                            deadline = None;
+                        }
+                        RegistrationEvent::Expired => {
+                            readiness.set(
+                                "sip-registration",
+                                ReadinessState::Unavailable,
+                                "registration-lease-expired-or-unknown",
+                            );
+                            deadline = None;
+                        }
+                        RegistrationEvent::Retired => {
+                            readiness.set(
+                                "sip-registration",
+                                ReadinessState::Unavailable,
+                                "registration-not-active",
+                            );
+                            return Ok(());
+                        }
+                    }
                 }
                 readiness.set("sip-registration", ReadinessState::Unavailable, "stopped");
                 Ok(())
@@ -69,12 +111,98 @@ impl Drop for Monitor {
     }
 }
 
+pub(crate) fn lease_deadline(info: &RegistrationInfo) -> Option<std::time::Instant> {
+    info.registered_at?
+        .checked_add(Duration::from_secs(info.accepted_expires_secs?.into()))
+}
+
+pub(crate) enum RegistrationEvent<T> {
+    Observed(T),
+    Expired,
+    Retired,
+}
+
+/// One original registration. Committed changes are hints to read the
+/// authoritative snapshot. Cancellation belongs to its exact SIP lifetime.
+pub(crate) struct RegistrationEvents {
+    changes: watch::Receiver<()>,
+    retired: watch::Receiver<bool>,
+    read_due: bool,
+}
+
+impl RegistrationEvents {
+    pub(crate) fn subscribe(
+        coordinator: &UnifiedCoordinator,
+        handle: &RegistrationHandle,
+    ) -> Option<Self> {
+        let (changes, retired) = coordinator.registration_changes(handle)?;
+        Some(Self {
+            changes,
+            retired,
+            read_due: true,
+        })
+    }
+
+    fn ended(&self) -> bool {
+        *self.retired.borrow() || !matches!(self.retired.has_changed(), Ok(false))
+    }
+
+    /// Keep the accepted lease's original deadline armed during dialog
+    /// queries as well as idle waits. No refresh is triggered by elapsed
+    /// time alone. A superseding commit discards an in-flight snapshot.
+    pub(crate) async fn next<T, F, Fut>(
+        &mut self,
+        deadline: Option<std::time::Instant>,
+        mut read: F,
+    ) -> RegistrationEvent<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = T>,
+    {
+        loop {
+            if self.ended() {
+                return RegistrationEvent::Retired;
+            }
+            let observed = tokio::select! {
+                biased;
+                _ = self.retired.changed() => return RegistrationEvent::Retired,
+                _ = async {
+                    match deadline {
+                        Some(at) => tokio::time::sleep_until(at.into()).await,
+                        None => std::future::pending().await,
+                    }
+                } => return RegistrationEvent::Expired,
+                change = self.changes.changed() => {
+                    if change.is_err() {
+                        return RegistrationEvent::Retired;
+                    }
+                    self.read_due = true;
+                    continue;
+                }
+                value = async { read().await }, if self.read_due => value,
+            };
+            // A transition can commit in the very poll that resolves read().
+            if self.ended() {
+                return RegistrationEvent::Retired;
+            }
+            if deadline.is_some_and(|at| at <= std::time::Instant::now()) {
+                return RegistrationEvent::Expired;
+            }
+            match self.changes.has_changed() {
+                Ok(true) => continue,
+                Err(_) => return RegistrationEvent::Retired,
+                Ok(false) => {
+                    self.read_due = false;
+                    return RegistrationEvent::Observed(observed);
+                }
+            }
+        }
+    }
+}
+
 /// Even a stale upstream Registered flag must not outlive its accepted lease.
 fn classify(info: &RegistrationInfo) -> (ReadinessState, &'static str) {
-    let fresh = info
-        .registered_at
-        .zip(info.accepted_expires_secs)
-        .is_some_and(|(at, seconds)| at.elapsed() < Duration::from_secs(u64::from(seconds)));
+    let fresh = lease_deadline(info).is_some_and(|at| at > std::time::Instant::now());
     match info.status {
         RegistrationStatus::Registered if fresh => {
             (ReadinessState::Ready, "registration-lease-current")

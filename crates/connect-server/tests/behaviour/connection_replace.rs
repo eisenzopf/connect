@@ -1224,3 +1224,6 @@ async fn strict_replace_cancel_replies_only_requested_and_finishes_cancelled() {
 
 #[path = "replacement_candidate.rs"]
 mod replacement_candidate;
+
+#[path = "replacement_stop.rs"]
+mod replacement_stop;

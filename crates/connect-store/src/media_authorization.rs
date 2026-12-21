@@ -356,13 +356,24 @@ struct RefreshAttempt {
     sequence: Option<u64>,
     transient: bool,
     definitive: bool,
-    retry_at: Instant,
+    owner_epoch: u64,
     release: Option<Watch>,
-    backoff: Duration,
 }
 impl RefreshAttempt {
-    fn next_retry(&self) -> Option<Instant> {
-        (self.transient && self.release.as_ref().is_none_or(Watch::fired)).then_some(self.retry_at)
+    // Only actual control activity can re-arm a refusal without a
+    // release source. In particular, worker wakes and elapsed time do not.
+    fn ready(&self, state: &Control, requested: bool) -> bool {
+        if (self.definitive || (self.transient && self.release.is_none()))
+            && (!state.writers.is_empty() || state.external_busy())
+        {
+            return false;
+        }
+        self.sequence != Some(state.sequence)
+            || (self.transient
+                && match &self.release {
+                    Some(watch) => watch.fired(),
+                    None => requested || self.owner_epoch != state.owner_epoch,
+                })
     }
 }
 
@@ -482,7 +493,10 @@ trait ErasedSlot: Send + Sync {
     fn published_scopes(&self) -> Option<Arc<Vec<AuthorityScope>>>;
     fn arm_lifetimes(&self, changed: &Arc<Event>) -> Option<Instant>;
     fn still_registered(&self) -> bool;
-    fn refresh_if_missing(&self, registry: &Registry);
+    fn refresh_if_missing(&self, registry: &Registry) {
+        self.refresh_for(registry, false);
+    }
+    fn refresh_for(&self, registry: &Registry, requested: bool);
     // Off-media scheduling metadata only. The caller owns registry.control;
     // this never admits media, acquires SQL/files or retains a positive grant.
     fn publication_until(&self) -> Option<Instant>;
@@ -609,21 +623,10 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         {
             return None;
         }
-        // Same control -> attempt ordering and eligibility as the factory
-        // path below. Keep an absolute retry deadline for a transient miss.
-        let Ok(attempt) = self.attempt.lock() else {
-            return None;
-        };
-        if attempt.definitive && (!state.writers.is_empty() || state.external_busy()) {
-            return None;
-        }
-        if attempt.sequence != Some(state.sequence) {
-            Some(now)
-        } else {
-            attempt.next_retry()
-        }
+        // Same control -> attempt order and predicate as the factory.
+        self.attempt.lock().ok()?.ready(state, false).then_some(now)
     }
-    fn refresh_if_missing(&self, registry: &Registry) {
+    fn refresh_for(&self, registry: &Registry, requested: bool) {
         if !self.refresh_enabled.load(Ordering::Acquire)
             || self
                 .activation
@@ -638,7 +641,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         if !registry.availability.current() {
             return;
         }
-        let sequence = {
+        let (sequence, owner_epoch) = {
             let Ok(state) = registry.control.lock() else {
                 return;
             };
@@ -655,32 +658,32 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             let Ok(mut attempt) = self.attempt.lock() else {
                 return;
             };
-            // A previous definitive error proved no complete footprint. Wait
-            // for ALL announced mutations to settle before redoing that failed
-            // projection. A genuinely new route can still prove exact success.
-            if attempt.definitive && (!state.writers.is_empty() || state.external_busy()) {
+            if !attempt.ready(&state, requested) {
                 return;
             }
-            let sequence = state.sequence;
-            if attempt.sequence == Some(sequence)
-                && attempt.next_retry().is_none_or(|at| Instant::now() < at)
-            {
-                return;
-            }
-            if attempt.sequence != Some(sequence) {
-                attempt.backoff = Duration::from_millis(1);
-            }
-            attempt.sequence = Some(sequence);
+            attempt.sequence = Some(state.sequence);
+            attempt.owner_epoch = state.owner_epoch;
             attempt.transient = false;
             attempt.release = None;
-            sequence
+            (state.sequence, state.owner_epoch)
         };
         // This closure must capture Weak<Store>, use the existing slow guarded
         // projection, and be bounded. Never capture its OwnedWatcher/runtime.
+        // A worker can also lose a local Store lock or a membership
+        // settlement. Arm that exact release while the attempt runs. An
+        // explicit control caller retains its own recording scope.
+        let refresh = || {
+            if requested {
+                ((self.refresh)(), crate::NativeRecoveryWait::default())
+            } else {
+                crate::Store::contended_attempt(|| (self.refresh)())
+            }
+        };
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let (result, reason) = crate::authority_fences::media_unlock::observe(|| (self.refresh)());
+        let ((result, mut blocked), reason) =
+            crate::authority_fences::media_unlock::observe(refresh);
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        let result = (self.refresh)();
+        let (result, mut blocked) = refresh();
         let prepared = match result {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -707,23 +710,24 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
                 };
                 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let release: Option<Watch> = None;
+                let release = release.or_else(|| {
+                    if !transient || !blocked.blocked() {
+                        return None;
+                    }
+                    let mut watch = Watch::new(&registry.changed);
+                    watch.listen(async move { blocked.released().await });
+                    Some(watch)
+                });
                 if let Ok(mut attempt) = self.attempt.lock() {
-                    if registry.stopped() {
+                    if registry.stopped()
+                        || attempt.sequence != Some(sequence)
+                        || attempt.owner_epoch != owner_epoch
+                    {
                         return;
                     }
                     attempt.definitive = !transient;
-                    if transient {
-                        attempt.transient = true;
-                        attempt.release = release;
-                        if attempt.release.is_some() {
-                            attempt.retry_at = Instant::now();
-                        } else {
-                            // Unattributed factory failures have no release
-                            // source. Keep only their bounded retry deadline.
-                            attempt.retry_at = Instant::now() + attempt.backoff;
-                            attempt.backoff = (attempt.backoff * 2).min(Duration::from_millis(250));
-                        }
-                    }
+                    attempt.transient = transient;
+                    attempt.release = release;
                 }
                 if !transient {
                     if let Ok(state) = registry.control.lock() {
@@ -866,6 +870,7 @@ struct Control {
     writers: Vec<Pending>,
     next_writer: u64,
     sequence: u64,
+    owner_epoch: u64,
     refresh_cursor: usize,
     external_scopes: Vec<AuthorityScope>,
     external_failed: bool,
@@ -945,6 +950,7 @@ impl Registry {
                 writers: Vec::new(),
                 next_writer: 0,
                 sequence: 0,
+                owner_epoch: 0,
                 refresh_cursor: 0,
                 external_scopes: Vec::new(),
                 external_failed: false,
@@ -1104,9 +1110,8 @@ impl Registry {
                 sequence: None,
                 transient: false,
                 definitive: false,
-                retry_at: Instant::now(),
+                owner_epoch: 0,
                 release: None,
-                backoff: Duration::from_millis(1),
             }),
             availability: self.availability.clone(),
             activation: dormant.then(|| AtomicBool::new(false)),
@@ -1151,8 +1156,10 @@ impl Registry {
         if handle.admit().is_ok() {
             return Ok(());
         }
-        handle.slot.refresh_if_missing(self);
-        // An off-worker attempt can install a new scope or transient retry
+        // A new control request may try an unattributed transient once.
+        // Packet admission and stale original stamps never take this path.
+        handle.slot.refresh_for(self, true);
+        // An off-worker attempt can install a new scope or release latch
         // while the watcher is parked without any probe deadline.
         self.changed.notify(usize::MAX);
         drop(handle.observe()?);
@@ -1226,6 +1233,13 @@ impl Registry {
     /// Promotion from a standalone owner changes the eligibility predicate
     /// for already published standalone replacement preparations.
     pub(crate) fn owner_changed(&self) {
+        // Record a promotion even if it raced an in-flight factory. Healthy
+        // publications and attributed blockers retain their exact lifetimes.
+        if let Ok(mut state) = self.control.lock() {
+            state.owner_epoch = state.owner_epoch.saturating_add(1);
+        } else {
+            self.availability.disable();
+        }
         self.changed.notify(usize::MAX);
     }
     pub(crate) fn invalidate_all(&self) {
@@ -1260,7 +1274,8 @@ impl Registry {
                     if let Some(reason) = reason {
                         _pending.arm_refusal(self, reason)?;
                     } else {
-                        self.owner_changed();
+                        // A newer Reader shard warrants a probe turn only.
+                        self.changed.notify(usize::MAX);
                     }
                 }
                 ProbeObservation::Blocked if scopes.len() == 1 => {

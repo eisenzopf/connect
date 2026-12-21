@@ -3,6 +3,7 @@
 //! the same attempt may attach the observed Core result after that point.
 pub(crate) mod control;
 pub(crate) mod media;
+pub(crate) mod occupancy;
 pub(crate) mod receivers;
 use super::*;
 use crate::transitions::native_command;
@@ -42,24 +43,24 @@ struct Ledger {
 #[derive(Default)]
 struct Attempts {
     by_record: HashMap<String, Arc<Attempt>>,
-    sessions: HashMap<String, std::collections::HashSet<String>>,
+    sessions: HashMap<String, HashMap<String, occupancy::Session>>,
 }
 
 impl Attempts {
-    fn publish(&mut self, record: String, attempt: Arc<Attempt>) {
-        if !self.by_record.contains_key(&record) {
-            self.sessions
-                .entry(attempt.binding.runtime.clone())
-                .or_default()
-                .insert(attempt.progress.session.clone());
-        }
+    fn publish(&mut self, record: String, attempt: Arc<Attempt>, change: occupancy::Publication) {
+        self.sessions
+            .entry(attempt.binding.runtime.clone())
+            .or_default()
+            .entry(attempt.progress.session.clone())
+            .or_default()
+            .publish(&record, change);
         self.by_record.insert(record, attempt);
     }
 
     fn contains(&self, runtime: &str, session: &str) -> bool {
         self.sessions
             .get(runtime)
-            .is_some_and(|sessions| sessions.contains(session))
+            .is_some_and(|sessions| sessions.contains_key(session))
     }
 }
 
@@ -434,12 +435,12 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                 for projection in media::fold(c, &media, &next.binding, &env.data.step)? {
                     media.insert(projection.connection.clone(), projection);
                 }
-                if let Some(change) =
-                    receivers::Publication::from_attempt(&next, controls.parent(&p.record))?
-                {
+                let parent = controls.parent(&p.record);
+                let change = occupancy::Publication::prepare(&next, parent.as_ref())?;
+                if let Some(change) = receivers::Publication::from_attempt(&next, parent)? {
                     receivers.publish(change);
                 }
-                records.publish(p.record.clone(), Arc::new(next));
+                records.publish(p.record.clone(), Arc::new(next), change);
             }
         }
         if !joining.is_empty() {
@@ -850,14 +851,13 @@ impl Pending {
         issue()?;
         writer.append_application(&tx, &self.fact).map_err(err)?;
         let ledger = ledger(&self.owner)?;
-        let publication = receivers::Publication::from_attempt(
-            &self.next,
-            ledger
-                .controls
-                .read()
-                .map_err(err)?
-                .parent(&self.next.progress.record),
-        )?;
+        let parent = ledger
+            .controls
+            .read()
+            .map_err(err)?
+            .parent(&self.next.progress.record);
+        let change = occupancy::Publication::prepare(&self.next, parent.as_ref())?;
+        let publication = receivers::Publication::from_attempt(&self.next, parent)?;
         let mut records = ledger.records.write().map_err(err)?;
         let record = self.next.progress.record.clone();
         let expected = match (records.by_record.get(&record), self.before.as_ref()) {
@@ -894,7 +894,7 @@ impl Pending {
             }
         }
         let session = self.next.progress.session.clone();
-        records.publish(record, self.next);
+        records.publish(record, self.next, change);
         if let Some((mut index, change)) = receivers {
             index.publish(change);
         }
@@ -966,7 +966,11 @@ mod tests {
         // The same publication is used for replay and for a live commit.
         let mut index = Attempts::default();
         assert!(!index.contains("boot-a", "session"));
-        index.publish("record".into(), Arc::new(value.advance(None).unwrap()));
+        index.publish(
+            "record".into(),
+            Arc::new(value.advance(None).unwrap()),
+            occupancy::Publication::prepare(&reserved, None).unwrap(),
+        );
         assert!(index.contains("boot-a", "session"));
         assert!(!index.contains("boot-b", "session"));
         assert!(!index.contains("boot-a", "unrelated"));

@@ -77,6 +77,9 @@ struct Envelope {
 struct State {
     connections: BTreeMap<String, Arc<Preparation>>,
     by_session: BTreeMap<String, BTreeMap<String, Arc<Preparation>>>,
+    // A private reservation alone is not yet a native Connection. Only
+    // admitted offers enter this set and retirement preserves their history.
+    private_sessions: BTreeSet<String>,
     originals: BTreeMap<(String, String), Arc<Preparation>>,
     events: BTreeMap<i64, Arc<Preparation>>,
 }
@@ -94,6 +97,9 @@ impl State {
             return Err(Error::storage());
         }
         if d.problem.is_none() {
+            if d.offer.get("private_consultation").is_some() {
+                self.private_sessions.insert(d.value.session_id.clone());
+            }
             self.connections
                 .insert(d.value.connection_id.clone(), d.clone());
             self.by_session
@@ -143,6 +149,15 @@ impl State {
     }
 }
 impl Index {
+    pub(crate) fn private_session(&self, session: &str) -> Result<bool> {
+        Ok(self
+            .0
+            .read()
+            .map_err(io)?
+            .private_sessions
+            .contains(session))
+    }
+
     pub(crate) fn restore_originals(
         &self,
         vault: &Arc<Vault>,

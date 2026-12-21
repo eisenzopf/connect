@@ -83,6 +83,12 @@ impl Directory {
         }
         self.0.set(p).map_err(err)
     }
+    pub(crate) fn private_session(&self, session: &str) -> Result<bool> {
+        let p = self.get()?;
+        Ok(p.sessions
+            .get(session)
+            .is_some_and(|slots| slots.keys().any(|id| p.audiences.contains_key(id))))
+    }
     pub(crate) fn prior_candidate(&self, id: &str) -> Result<bool> {
         Ok(self.get()?.audiences.contains_key(id))
     }

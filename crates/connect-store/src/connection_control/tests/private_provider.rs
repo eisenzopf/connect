@@ -1601,6 +1601,47 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
         .is_err());
 }
 
+// Exercise an imported credential before installing the runtime writer.
+// The same update must never be used to mutate a journal-only credential.
+#[test]
+fn standalone_credential_recipient_change_uses_foreign_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::initialize(&dir.path().join("state.sqlite3"), crate::Limits::default()).unwrap();
+    let identity = store.create_identity("history-owner").unwrap().id;
+    let sender = store.create_identity("history-author").unwrap().id;
+    let key = store
+        .issue(
+            &identity,
+            Scope::collaboration(vec!["*".into()]),
+            crate::now() + 600,
+        )
+        .unwrap()
+        .id;
+    assert!(store.revalidate(&key).unwrap().permits_recipient(&sender));
+    let other = Store::open_administration(store.path(), store.limits.clone()).unwrap();
+    {
+        let held = other
+            .try_acquire_authority(&[crate::AuthorityScope::identity(
+                &identity,
+                crate::AuthorityMode::Write,
+            )
+            .unwrap()])
+            .unwrap();
+        other
+            .connection_with_authority(&held)
+            .unwrap()
+            .execute(
+                "UPDATE credentials SET recipients='[]' WHERE id=?1 AND identity_id=?2",
+                params![key, identity],
+            )
+            .changed();
+    }
+    let reader = store.revalidate(&key).unwrap();
+    assert!(reader.permits_recipient(&identity));
+    assert!(!reader.permits_recipient(&sender));
+}
+
 #[test]
 fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry() {
     let (f, sources, candidate, origin, _, endpoint) = fixture();
@@ -1618,9 +1659,18 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
         .unwrap();
     let owner = f.store.revalidate(&f.keys[0]).unwrap();
     let ai = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
+    let clock = crate::test_clock::Clock::at(crate::now());
+    let expires = crate::now() + 4;
     let key = f
         .store
-        .issue(&owner.identity_id, owner.scope, crate::now() + 600)
+        .issue(&owner.identity_id, owner.scope.clone(), expires)
+        .unwrap()
+        .id;
+    let mut pair_scope = owner.scope.clone();
+    pair_scope.recipients = vec![owner.identity_id.clone(), ai.clone()];
+    let pair_key = f
+        .store
+        .issue(&owner.identity_id, pair_scope, crate::now() + 600)
         .unwrap()
         .id;
     let context = f
@@ -1641,13 +1691,22 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
             static LOOKUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
         }
         fn trace(sql: &str) {
-            if sql.starts_with("SELECT p.connection_id,p.selection_json,p.audience_json,") {
+            if sql.contains("issued_private_provider_contexts")
+                || sql.contains("issued_private_context_deliveries")
+            {
                 LOOKUPS.set(LOOKUPS.get() + 1);
             }
         }
         let _clock = crate::test_clock::Clock::at(crate::now());
         let mut c = f.store.connection().unwrap();
-        let (selection,audience):(String,String)=c.query_row("SELECT selection_json,audience_json FROM native_private_lifetimes WHERE operation_record_id=?1",[origin.record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        let pair = crate::transitions::private_execution::links::applied_lifetime(
+            &c,
+            origin.record_id(),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        let (selection, audience) = (pair.selection, pair.audience);
         let mut different: Value = serde_json::from_str(&selection).unwrap();
         different["private"][0]["generation"] = json!(9999);
         let different = different.to_string();
@@ -1682,65 +1741,113 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
             tx.commit().unwrap();
         }
         c.trace(None);
-        assert_eq!(LOOKUPS.get(), 8);
+        assert_eq!(
+            LOOKUPS.get(),
+            0,
+            "journaled delivery must use the provider owner"
+        );
     }
-    // Raw SQLite cannot bypass the actual writer protocol, even from another
-    // connection. A separate administration Store performs the real change.
+    // A second credential for the same principal permits the entire private
+    // pair, but cannot authorize the remote author's already exported history.
+    {
+        let actor = f.store.revalidate(&key).unwrap();
+        let restricted = f.store.revalidate(&pair_key).unwrap();
+        let c = f.store.connection().unwrap();
+        let delivery = crate::transitions::private_execution::provider::delivered(
+            &c,
+            origin.record_id(),
+            f.store.runtime_epoch(),
+        )
+        .unwrap()
+        .unwrap();
+        let (receipt, cid) = delivery.receipt();
+        let delegate = crate::identity::actor_from_connection(&c, &receipt.delegate).unwrap();
+        let view: connect_protocol::ContextView = serde_json::from_str(&receipt.view).unwrap();
+        let sequences: Vec<_> = view.items.iter().map(|item| item.sequence).collect();
+        assert!(!sequences.is_empty());
+        let authorize = |reader| {
+            crate::context::authorize_private_export_events(
+                &c,
+                reader,
+                &ai,
+                Some(&delegate),
+                cid,
+                &sequences,
+                Some(origin.record_id()),
+            )
+        };
+        assert!(restricted.permits("context_view") && restricted.permits_recipient(&ai));
+        authorize(&actor).unwrap();
+        assert!(matches!(authorize(&restricted), Err(e) if e.code == "forbidden"));
+    }
+    // Neither a foreign SQL connection nor an ownerless administrative handle
+    // can change a mounted credential. The second authorized Store shares
+    // the installation's grant journal and publishes the scope change.
     let raw = rusqlite::Connection::open(&f.store.path).unwrap();
     assert!(raw
         .execute("UPDATE credentials SET recipients='[]' WHERE id=?1", [&key])
         .is_err());
     drop(raw);
-    let other = Store::open_administration(f.store.path(), crate::Limits::default()).unwrap();
-    let scope =
-        crate::AuthorityScope::identity(&owner.identity_id, crate::AuthorityMode::Write).unwrap();
+    let offline = Store::open_administration(f.store.path(), f.store.limits.clone()).unwrap();
+    assert!(offline.revalidate(&key).is_err());
+    let installation = f.store.require_runtime_owner().unwrap();
+    let other =
+        Store::open_with_ownership(f.store.path(), f.store.limits.clone(), &installation).unwrap();
+    let admin = other.revalidate(&f.admin).unwrap();
+    let mut withdrawn = owner.scope.operations.clone();
+    withdrawn.retain(|op| op != "context_view" && op != "*");
+    assert!(other
+        .set_credential_operations_for_test(&admin, &ai, &key, &withdrawn)
+        .is_err());
     let version_connection = f.store.connection().unwrap();
-    let version_before: i64 = version_connection
-        .query_row("PRAGMA data_version", [], |r| r.get(0))
-        .unwrap();
-    {
-        let held = other.try_acquire_authority(&[scope.clone()]).unwrap();
-        other
-            .connection_with_authority(&held)
-            .unwrap()
-            .execute(
-                "UPDATE credentials SET recipients=?2 WHERE id=?1",
+    let changes = || {
+        version_connection
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE subject_kind=?1
+          AND json_extract(CAST(body AS TEXT),'$.change.Scope.credential')=?2",
                 params![
-                    key,
-                    serde_json::to_string(&vec![owner.identity_id, ai]).unwrap()
+                    connect_durable::session_journal::SUBJECT_CREDENTIAL_GRANT,
+                    key
                 ],
+                |r| r.get::<_, i64>(0),
             )
-            .changed();
-    }
-    let version_after: i64 = version_connection
-        .query_row("PRAGMA data_version", [], |r| r.get(0))
+            .unwrap()
+    };
+    let before = changes();
+    other
+        .set_credential_operations_for_test(&admin, &owner.identity_id, &key, &withdrawn)
         .unwrap();
+    assert_eq!(changes(), before + 1);
     drop(version_connection);
-    assert_ne!(version_before, version_after);
+    assert!(!f.store.revalidate(&key).unwrap().permits("context_view"));
     assert!(f.store.try_native_media_read(&candidate, None).is_err());
     assert!(f.store.try_native_media_read(&sources[0], None).is_ok());
-    let expires = crate::now() + 2;
-    {
-        let held = other.try_acquire_authority(&[scope]).unwrap();
-        other
-            .connection_with_authority(&held)
-            .unwrap()
-            .execute(
-                "UPDATE credentials SET recipients=?3,expires_at=?2 WHERE id=?1",
-                params![key, expires, serde_json::to_string(&vec!["*"]).unwrap()],
-            )
-            .changed();
-    }
+    other
+        .set_credential_operations_for_test(
+            &admin,
+            &owner.identity_id,
+            &key,
+            &owner.scope.operations,
+        )
+        .unwrap();
+    assert!(f.store.revalidate(&key).unwrap().permits("context_view"));
     let current = f.store.try_native_media_read(&candidate, None).unwrap();
     assert!(current.current());
     assert!(current.expires_at() <= expires);
     drop(current);
-    while crate::now() < expires {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    clock.set(expires);
     assert!(f.store.try_native_media_read(&candidate, None).is_err());
     assert!(f.store.try_native_media_read(&sources[0], None).is_ok());
-    assert!(!f.store.connection().unwrap().query_row("SELECT closed_at IS NOT NULL FROM private_provider_contexts WHERE operation_record_id=?1",[origin.record_id()],|r|r.get::<_,bool>(0)).unwrap(),"Policy refusal is not provider termination evidence");
+    assert!(
+        crate::transitions::private_execution::provider::delivered(
+            &f.store.connection().unwrap(),
+            origin.record_id(),
+            f.store.runtime_epoch(),
+        )
+        .unwrap()
+        .is_some(),
+        "Policy refusal must preserve the delivered, unclosed provider receipt"
+    );
 }
 
 #[test]

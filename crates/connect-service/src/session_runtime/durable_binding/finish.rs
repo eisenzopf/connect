@@ -41,6 +41,15 @@ impl DurableBinding {
         let confirmation = open.confirmation(outcome);
         let handoff = confirmation.clone();
         let unit = self.journal.unit()?;
+        #[cfg(feature = "test-support")]
+        let probe = self
+            .stop_probe
+            .lock()
+            .unwrap()
+            .upgrade()
+            .filter(|p| p.covers(&record_id));
+        #[cfg(feature = "test-support")]
+        let check = probe.clone().filter(|p| p.inject_refusal());
         let written = self.write(move |tx| {
             let finished = finish_in(tx, &handle, !effects.is_empty(), written)?;
             for effect in effects {
@@ -61,6 +70,11 @@ impl DurableBinding {
             let entries = entries_of(&finished, &view, &conversation, &notes)?;
             // The entries commit with the finish, or neither does.
             writer.append_in(tx, &entries)?;
+            #[cfg(feature = "test-support")]
+            if let Some(probe) = check {
+                assert_eq!(view.state, DurableState::Failed);
+                probe.writer_check()?;
+            }
             // The writer checks the exact effect and the unmodified terminal
             // result. Telephone and synthetic no-submit fixtures have no
             // eligible native physical origin.
@@ -84,6 +98,14 @@ impl DurableBinding {
             Ok(view)
         });
         drop(unit);
+        #[cfg(feature = "test-support")]
+        if let Some(probe) = &probe {
+            match &written {
+                Ok(_) => probe.finish_committed(),
+                Err(durable::Error::Busy) => probe.rolled_back(),
+                _ => {}
+            }
+        }
         // Lose only the reply, after the real atomic commit. The original
         // handle and its confirmation remain available to the ordered retry.
         #[cfg(feature = "test-support")]

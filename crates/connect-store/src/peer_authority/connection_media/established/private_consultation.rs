@@ -1,6 +1,7 @@
 //! Separate installed authority for the two sides of the original private cut.
 use super::*;
 use crate::connection_control::private_consultation::active;
+use crate::transitions::private_execution::links::media::registration;
 use std::sync::Weak;
 mod credential_refresh;
 
@@ -84,7 +85,10 @@ impl NativePrivateConsultationSeal {
         execution_expires_at: i64,
         read: &crate::NativeConsultationRead,
     ) -> Result<PreparedPrivateAudio> {
-        let audience = c
+        let audience = if let Some(bound) = registration(c, record, store.runtime_epoch())? {
+            bound.candidate.audience
+        } else {
+            c
             .query_row(
                 "SELECT audience_json FROM consultation_candidate_bindings WHERE operation_record_id=?1 AND runtime_epoch=?2",
                 params![record, store.runtime_epoch()],
@@ -92,7 +96,8 @@ impl NativePrivateConsultationSeal {
             )
             .optional()
             .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?;
+            .ok_or_else(Error::forbidden)?
+        };
         let selected: serde_json::Value =
             serde_json::from_str(selection).map_err(|_| Error::storage())?;
         let members = selected["private"]
@@ -216,6 +221,17 @@ impl NativePrivateConsultationSeal {
             || !owner.current()
         {
             return Err(Error::forbidden());
+        }
+        if let Some(bound) = registration(c, &self.record, store.runtime_epoch())? {
+            return bound.require_route(
+                c,
+                &self.record,
+                &self.attempt,
+                &self.effect,
+                &self.digest,
+                &self.selection,
+                &self.audience,
+            );
         }
         let live: bool = c.query_row(
             "SELECT EXISTS(

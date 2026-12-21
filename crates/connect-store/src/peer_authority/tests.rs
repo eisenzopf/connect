@@ -160,10 +160,21 @@ fn installed_key_uses_one_signed_binding_and_invalidates_the_exact_principal() {
         expires_at: crate::now() + 200,
         expected_revision: None,
     };
+    thread_local! {
+        static BOOTSTRAP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    BOOTSTRAP_READS.set(0);
+    f.store.connection().unwrap().trace(Some(|sql| {
+        if sql.contains("FROM credentials c JOIN identities i") {
+            BOOTSTRAP_READS.set(BOOTSTRAP_READS.get() + 1);
+        }
+    }));
     f.store
         .execute_provisioning(&f.admin, assign.clone())
         .unwrap();
     f.store.execute_provisioning(&f.admin, assign).unwrap();
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(BOOTSTRAP_READS.get(), 0);
     let tenant = f.store.credential_metadata(&f.user).unwrap().tenant_id;
     let resolve = |key: &str| {
         f.store

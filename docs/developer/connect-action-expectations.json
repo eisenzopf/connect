@@ -885,7 +885,7 @@
     "contracts/connectors/profile-v1.md": "b59e58b6d2450b60412c6c1f1b57e61e8cb74174394929e02a79bac8ef352962",
     "contracts/connectors/profile-v2.md": "c9a1b320489953a0aefef7d52f32321d7e07b52fa66f50161052503d047c5057",
     "contracts/contact-pairing-v1.md": "9b24dc03575b6d992a673b9d6c2a6565e77a3ef750b6d3522389a091b7ed1be4",
-    "contracts/device-replacement.md": "de0fe7fbe1965a67ef74e74a3e27cd4ec3a1f6ca450b547f42745b887b2b9c8a",
+    "contracts/device-replacement.md": "aa4f9f1d75d2491f4f11087081fa92cf20edee4b9e4f90d987d5cdd188175a1a",
     "contracts/fixtures/problem-status-kinds.json": "d1564c6164cdda0aacf6eb1ae46dec699a485fad28c40daee7bc91b9ae665ae4",
     "contracts/fixtures/artifact_append.json": "689a4ba0edd37f0b943e8b97d79b574958fa7dfd0960a536cb0d8703ca7c9a6d",
     "contracts/fixtures/artifact_begin.json": "02633b3e41e461875a3691aff18c2bf90369dc7e5d08de43452838fbf8366e5e",
@@ -1035,7 +1035,7 @@
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "batch_checks_sha256": "7434107bbd6fbb4bd8630b698ccdf79fb4ae2b4f4abe0f03d2fbd2b93aa9b0c5",
+  "batch_checks_sha256": "db225da4205e36348bc2d3c363c1881d4adadfaedd076a79e6fc698e96d877fe",
   "journal_sha256": "e95089f6c5cd46f07c81bfd5e5ea9d35df925a57b655ac67847199f9b3fb5f86",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {

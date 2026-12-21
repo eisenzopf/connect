@@ -20,6 +20,8 @@ mod operations;
 mod retention;
 mod settlement;
 mod snapshot;
+#[cfg(feature = "test-support")]
+pub(crate) mod stop_probe;
 mod telephone;
 pub(crate) use telephone::{RecordedCut, RecordedDial};
 

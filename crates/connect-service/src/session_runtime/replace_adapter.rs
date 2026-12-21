@@ -254,6 +254,10 @@ impl ServiceMedia {
 
 impl ReplaceMedia for ServiceMedia {
     fn media(&self, slot: SlotRef, effect: Effect, live: &ReplaceLive) -> Vec<MediaEffect> {
+        #[cfg(feature = "test-support")]
+        if let Some(owner) = self.replacer() {
+            owner.observe_stop_media(live, &effect);
+        }
         match effect {
             Effect::Prepare {
                 original,

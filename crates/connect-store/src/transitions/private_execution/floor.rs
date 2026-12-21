@@ -6,7 +6,7 @@ use crate::connection_control::private_consultation::replacement_lineage::Floor;
 use crate::runtime_membership::topology::attempts::control as native_control;
 
 impl State {
-    fn attempt(&self, id: &str) -> Option<&Arc<Attempt>> {
+    pub(super) fn attempt(&self, id: &str) -> Option<&Arc<Attempt>> {
         self.staged
             .as_ref()
             .filter(|(thread, a)| *thread == std::thread::current().id() && a.origin.id == id)
@@ -178,6 +178,40 @@ fn claims(c: &Connection, id: &str) -> Result<Vec<Claim>> {
         return Err(Error::forbidden());
     }
     Ok(open)
+}
+
+/// A directed handoff must account for every restriction on the slot.
+/// The unscoped content reader below must continue to refuse ambiguity.
+pub(crate) fn restrictions(c: &Connection, id: &str) -> Result<Vec<Floor>> {
+    Ok(claims(c, id)?
+        .into_iter()
+        .map(|claim| claim.floor)
+        .collect())
+}
+
+pub(crate) fn selection(
+    c: &Connection,
+    record: &str,
+    runtime: &str,
+    applied: bool,
+) -> Result<Option<serde_json::Value>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let plan = {
+        let state = writer.private_executions.0.read().map_err(err)?;
+        if !owner.current() {
+            return Err(Error::forbidden());
+        }
+        let Some(a) = state.attempt(record) else {
+            return Ok(None);
+        };
+        if a.origin.restore || a.runtime != runtime || (applied && a.applied.is_none()) {
+            return Ok(None);
+        }
+        a.plan.clone()
+    };
+    plan.map(|p| json(&p.selection)).transpose()
 }
 
 pub(crate) fn content(c: &Connection, id: &str) -> Result<Option<Floor>> {

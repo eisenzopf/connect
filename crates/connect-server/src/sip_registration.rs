@@ -1,6 +1,7 @@
 //! Optional carrier registration using rvoip's owned refresh/shutdown lifecycle.
 
 use crate::config::SipOutboundConfig;
+use crate::registration_monitor::{lease_deadline, RegistrationEvent, RegistrationEvents};
 use anyhow::{bail, Context, Result};
 use rvoip_sip::{RegistrationStatus, UnifiedCoordinator};
 use std::{sync::Arc, time::Duration};
@@ -39,20 +40,29 @@ async fn register_with_password(
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("SIP registration request failed"))?;
+        // Subscribe before the first read. A registrar response may have
+        // committed before send returned, or during a dialog metadata read.
+        let mut events = RegistrationEvents::subscribe(coordinator, &handle)
+            .context("SIP registration state unavailable")?;
         loop {
-            let info = coordinator
-                .registration_info(&handle)
+            let RegistrationEvent::Observed(Ok(info)) = events
+                .next(None, || coordinator.registration_info(&handle))
                 .await
-                .map_err(|_| anyhow::anyhow!("SIP registration state unavailable"))?;
+            else {
+                bail!("SIP registration state unavailable");
+            };
             match info.status {
                 RegistrationStatus::Registered => {
+                    if !lease_deadline(&info).is_some_and(|at| at > std::time::Instant::now()) {
+                        bail!("SIP registration lease unavailable");
+                    }
                     tracing::info!("SIP trunk registration accepted");
                     return Ok(handle);
                 }
                 RegistrationStatus::Failed | RegistrationStatus::Unregistered => {
                     bail!("SIP trunk registration rejected");
                 }
-                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+                _ => continue,
             }
         }
     })

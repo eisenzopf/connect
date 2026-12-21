@@ -415,7 +415,10 @@ impl Writer {
         let events = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
         let directory = self.delivery.directory(sid).ok_or(Refusal::WrongScope)?;
         let _published = self.host.publication();
-        let _turn = directory.receipts.write().await;
+        let turn = directory.receipts.write();
+        #[cfg(feature = "test-support")]
+        let turn = super::stop_probe::observe_writer(turn, events, sid);
+        let _turn = turn.await;
         if directory.propagation_failed.load(MemoryOrder::Acquire)
             || directory.withdrawing.load(MemoryOrder::Acquire) != 0
         {

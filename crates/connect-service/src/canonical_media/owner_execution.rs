@@ -65,6 +65,14 @@ impl Completion {
             tracing::warn!(stage = "external-attempt", "Replacement cut refused");
             return;
         };
+        #[cfg(feature = "test-support")]
+        if self
+            .owner
+            .refuse_native_send_for_test(&accepted.record_id, root.deadline)
+            .await
+        {
+            return;
+        }
         self.possible = true;
         let outcome = prepared
             .commit(&self.plan, &successor.entry, &accepted.record_id, &external)

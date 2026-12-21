@@ -161,11 +161,24 @@ struct Child {
 /// Published private reservations and public offers have distinct originals.
 /// Both keep a direct Session -> Connection -> original lookup through retire.
 #[derive(Default)]
-pub(super) struct Slots(HashMap<String, HashMap<String, String>>);
+pub(super) struct Slots {
+    by_session: HashMap<String, HashMap<String, String>>,
+    // Unscoped authority lookups must neither scan sessions nor accidentally
+    // choose one of two sessions that claim the same physical name.
+    session_by_connection: HashMap<String, Option<String>>,
+}
 
 impl Slots {
+    pub(super) fn has_session(&self, session: &str) -> bool {
+        self.by_session.contains_key(session)
+    }
+
     pub(super) fn bind(&mut self, session: &str, connection: &str, parent: &str) {
-        self.0
+        self.session_by_connection
+            .entry(connection.into())
+            .and_modify(|value| *value = None)
+            .or_insert_with(|| Some(session.into()));
+        self.by_session
             .entry(session.into())
             .or_default()
             .insert(connection.into(), parent.into());
@@ -177,7 +190,7 @@ impl Slots {
         mut emit: impl FnMut(&str, &str, &str) -> Result<()>,
     ) -> Result<()> {
         if let Some((session, connection)) = scope {
-            if let Some(rows) = self.0.get(session) {
+            if let Some(rows) = self.by_session.get(session) {
                 if let Some(name) = connection {
                     if let Some(id) = rows.get(name) {
                         emit(session, name, id)?;
@@ -190,7 +203,7 @@ impl Slots {
             }
         } else {
             // Only the unscoped SQLite adapter requests every Session.
-            for (session, rows) in &self.0 {
+            for (session, rows) in &self.by_session {
                 for (name, id) in rows {
                     emit(session, name, id)?;
                 }
@@ -591,7 +604,7 @@ impl State {
                         && self
                             .sip
                             .public_slots
-                            .0
+                            .by_session
                             .get(&s.session_id)
                             .is_some_and(|rows| rows.contains_key(&leg.connection))
                     || s.caller.identity_id != p.issuer
@@ -947,6 +960,78 @@ impl State {
         Ok(())
     }
 }
+/// Resolve one issued private call by its original parent. Prepare and
+/// Ready validate the exact audience, connection, generation, endpoint,
+/// stream and private-audio tuple on both publication and replay. A matched
+/// parent must never fall through to a historical connection on failure.
+pub(crate) fn private_call(
+    c: &Connection,
+    phone: &crate::InitialTelephoneMediaOrigin,
+    policy: &Policy,
+    observation: &str,
+    runtime: &str,
+) -> Result<bool> {
+    let source = phone.source();
+    let parent = source.parent.record_id();
+    let Some(root) = native_control::parent(c, parent)? else {
+        return Ok(false);
+    };
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let index = owner
+        .private_executions
+        .get()
+        .ok_or_else(Error::forbidden)?;
+    let state = index.0.read().map_err(err)?;
+    crate::authority_facts::used_process_state();
+    let (origin, issued, leg) = state.links.binding(parent).ok_or_else(Error::forbidden)?;
+    let child = state
+        .sip
+        .children
+        .get(parent)
+        .ok_or_else(Error::forbidden)?;
+    let start = &child.start;
+    if !owner.current()
+        || root.progress.command != "session.consult"
+        || root.progress.conversation != source.conversation_id
+        || root.progress.session != source.session_id
+        || root.admission.connection.as_ref() != Some(&leg.primary)
+        || root.admission.runtime != runtime
+        || origin != &control::origin(&root)
+        || issued != runtime
+        || leg.sip_policy.is_none()
+        || leg.connection != phone.connection_id()
+        || leg.endpoint != source.endpoint_id
+        || leg.device != source.device_id
+        || leg.revision != source.endpoint_revision
+        || leg.participant != source.target.participant_id
+        || leg.epoch != source.target.membership_epoch
+        || state.sip.discarded.contains(parent)
+        || start.public.is_some()
+        || start.record != phone.record_id()
+        || &start.source != source
+        || &start.policy != policy
+        || child.name != leg.connection
+        || child.runtime != runtime
+        || child.state != OperationState::Completed
+        || child.cancelled
+        || child.attempt.is_none()
+        || child.core.as_deref() != Some(phone.runtime_connection_id())
+        || child.call.as_deref() != Some(phone.sip_call_id())
+        || child.effect.is_none()
+        || child.answered.is_none()
+        || !child.accepted
+        || child.acceptance.is_some()
+        || child.answer.as_deref() != Some(observation)
+        || child.codec.as_deref() != Some(phone.codec())
+        || child.ready.is_none()
+        || child.connected.is_none()
+        || child.retired.is_some()
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(true)
+}
+
 pub(crate) fn installed(c: &Connection, id: &str) -> Result<bool> {
     Ok(native_control::parent(c, id)?.is_some())
 }
@@ -1362,6 +1447,70 @@ impl State {
         }
         Ok(())
     }
+}
+
+/// Match an initial phone to the accepted answer and the same observed
+/// call. The Ready fold already checked endpoint, member and generation.
+pub(in crate::transitions) fn issued_connection(
+    c: &Connection,
+    connection: &str,
+    runtime: &str,
+) -> Result<Option<crate::transitions::authority::IssuedConnection>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let index = owner
+        .private_executions
+        .get()
+        .ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let (slot, identity, tenant, ready) = {
+        let state = index.0.read().map_err(err)?;
+        let session = match (
+            state.links.phones.session_by_connection.get(connection),
+            state.sip.public_slots.session_by_connection.get(connection),
+        ) {
+            (None, None) => return Ok(None),
+            (Some(Some(id)), None) | (None, Some(Some(id))) => id,
+            _ => return Err(Error::forbidden()),
+        };
+        let mut current = None;
+        state.visit_sip(
+            Some((session, Some(connection))),
+            |row, id, tenant, ready| {
+                current = Some((row, id, tenant, ready));
+            },
+        )?;
+        current.ok_or_else(Error::forbidden)?
+    };
+    let retained = if let Some(child) = &ready {
+        let answer = json(child.answer.as_deref().ok_or_else(Error::forbidden)?)?;
+        child.runtime == runtime
+            && child.state == OperationState::Completed
+            && !child.cancelled
+            && child.effect.is_some()
+            && child.answered.is_some()
+            && child.accepted
+            && child.connected.is_some()
+            && child.retired.is_none()
+            && child.core.is_some()
+            && child.call.is_some()
+            && answer["runtime_connection_id"].as_str() == child.core.as_deref()
+            && answer["call_id"].as_str() == child.call.as_deref()
+            && !crate::runtime_membership::topology::withdrawn(&owner, connection, slot.generation)?
+    } else {
+        false
+    };
+    Ok(Some(crate::transitions::authority::IssuedConnection {
+        session: slot.session_id,
+        participant: slot.participant_id,
+        identity,
+        tenant,
+        epoch: slot.membership_epoch,
+        generation: slot.generation,
+        endpoint: slot.endpoint_id,
+        state: slot.state,
+        runtime: ready.map(|child| child.runtime.clone()),
+        retained,
+    }))
 }
 
 pub(crate) fn snapshot_connections(

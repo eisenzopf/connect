@@ -252,6 +252,59 @@ impl Store {
         actor.require("session.consult")?;
         let row = rows::by_record(&c, record)?;
         authority::read(&c, &actor, &row)?;
+        if row.record.command_type != "session.consult" {
+            return Ok(false);
+        }
+        if let Some(admission) = native_control::admission(&c, record)? {
+            let runtime = self.runtime_epoch();
+            if admission.runtime != runtime {
+                return Ok(false);
+            }
+            let link = match private_execution::links::media::provider_binding(&c, record, runtime)
+            {
+                Ok(leg) => leg,
+                Err(error) if error.code == "not-ready" => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            // A link is immutable and names exactly one private Connection.
+            // Resolve only that transport. A public sibling cannot supply
+            // the private answer or lend an unrelated native lifetime.
+            let slot = if link.native {
+                let Some(prepared) =
+                    crate::connection_control::preparation::get(&c, &link.connection)?
+                else {
+                    return Ok(false);
+                };
+                native_command::issued_connection(&c, &prepared, runtime)?
+            } else {
+                // The SIP fold binds this reservation to one private child,
+                // acceptance and connected call. Its Ready step checked the
+                // root, private audio flag, runtime call ID and generation.
+                let Some(phone) =
+                    private_execution::sip::issued_connection(&c, &link.connection, runtime)?
+                else {
+                    return Ok(false);
+                };
+                phone
+            };
+            let owner = self.require_runtime_owner()?;
+            return Ok(owner.current()
+                && slot.retained
+                && slot.runtime.as_deref() == Some(runtime)
+                && matches!(slot.state.as_str(), "ready" | "active")
+                && (link.native || slot.generation == 1)
+                && slot.session == link.session
+                && slot.endpoint == link.endpoint
+                && slot.participant == link.participant
+                && slot.epoch == link.epoch
+                && slot.tenant == admission.tenant
+                && admission
+                    .members
+                    .get(&slot.participant)
+                    .is_some_and(|(identity, epoch)| {
+                        identity == &slot.identity && *epoch == slot.epoch
+                    }));
+        }
         c.query_row(
             "SELECT EXISTS(SELECT 1 FROM consultation_candidate_bindings b
              JOIN current_native_connections v ON v.id=b.connection_id

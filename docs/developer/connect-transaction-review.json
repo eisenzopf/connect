@@ -405,9 +405,9 @@
       "guard": "Interrupt after the cut and before the reply. Restore one successor, one physical cut and the old generation drain.",
       "refs": [
         "crates/connect-service/src/session_runtime/durable_binding/finish.rs:24",
-        "crates/connect-service/src/session_runtime/durable_binding/finish.rs:46",
-        "crates/connect-service/src/session_runtime/durable_binding/finish.rs:63",
-        "crates/connect-service/src/session_runtime/durable_binding/finish.rs:67",
+        "crates/connect-service/src/session_runtime/durable_binding/finish.rs:55",
+        "crates/connect-service/src/session_runtime/durable_binding/finish.rs:72",
+        "crates/connect-service/src/session_runtime/durable_binding/finish.rs:81",
         "crates/connect-service/src/session_runtime/durable_mapping.rs:186",
         "crates/connect-service/src/session_runtime/durable_journal.rs:97",
         "crates/connect-service/src/session_runtime/replace_finish.rs:103",
@@ -420,7 +420,7 @@
         "crates/connect-store/src/journal_append/bound.rs:53",
         "crates/connect-service/src/session_runtime/durable_admission.rs:70",
         "crates/connect-service/src/session_runtime/durable_begin.rs:207",
-        "crates/connect-service/src/session_runtime/durable_binding/finish.rs:49",
+        "crates/connect-service/src/session_runtime/durable_binding/finish.rs:58",
         "crates/connect-durable/src/operations.rs:292",
         "crates/connect-durable/src/external_effects.rs:172",
         "crates/connect-durable/src/operations.rs:795",
@@ -4754,8 +4754,8 @@
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:43",
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:48",
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:56",
-            "crates/connect-service/src/session_runtime/replace_adapter.rs:307",
-            "crates/connect-service/src/session_runtime/replace_adapter.rs:316",
+            "crates/connect-service/src/session_runtime/replace_adapter.rs:311",
+            "crates/connect-service/src/session_runtime/replace_adapter.rs:320",
             "crates/connect-service/src/session_runtime/replace_adapter.rs:10",
             "crates/connect-durable/src/external_effects.rs:114"
           ]
@@ -4766,9 +4766,9 @@
           "why": "The native completion job returns a sealed observation to the original owner. This is a callback after the cut, not a second dispatch.",
           "guard": "A stale observation cannot advance a newer attempt. Withhold success if publication is uncertain or successor installation fails.",
           "refs": [
-            "crates/connect-service/src/canonical_media/owner_execution.rs:148",
-            "crates/connect-service/src/canonical_media/owner_execution.rs:72",
-            "crates/connect-service/src/canonical_media/owner_execution.rs:86",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:156",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:80",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:94",
             "crates/connect-service/src/session_runtime/replace/operations.rs:368",
             "crates/connect-session-runtime/src/session/cut.rs:187"
           ]
@@ -4780,10 +4780,10 @@
           "guard": "A historical retry must not mint another proof. A lost effect remains unknown. Account for effect and result writes independently of the event append.",
           "refs": [
             "crates/connect-service/src/session_runtime/durable_binding/finish.rs:23",
-            "crates/connect-service/src/session_runtime/durable_binding/finish.rs:44",
-            "crates/connect-service/src/session_runtime/durable_binding/finish.rs:54",
+            "crates/connect-service/src/session_runtime/durable_binding/finish.rs:53",
             "crates/connect-service/src/session_runtime/durable_binding/finish.rs:63",
-            "crates/connect-service/src/session_runtime/durable_binding/finish.rs:67"
+            "crates/connect-service/src/session_runtime/durable_binding/finish.rs:72",
+            "crates/connect-service/src/session_runtime/durable_binding/finish.rs:81"
           ]
         },
         {
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "dd3c8078bd54646743a5aad4d0da68641fb9f8a510f88f550380c9d054a62323"
+      "route_sha256": "e261fdb9c5a7f2e281ea78bb89c4467d05e5237caab4ac52942b87f7831cb35b"
     },
     "connection.end": {
       "stages": [
@@ -5556,8 +5556,8 @@
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
             "crates/connect-store/src/transitions/actions.rs:634",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1123",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1200"
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1127",
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1204"
           ]
         },
         {
@@ -5611,7 +5611,7 @@
           ]
         }
       ],
-      "route_sha256": "5bb813893e8fb9c9493cac1c23a37dd36ba646fe6dae3a611a7c6acaa9de377c"
+      "route_sha256": "3f89ac323152471315b4a02b3c269a968c011d0adb73927a4d7eccfcbba80380"
     },
     "operation.reconcile": {
       "stages": [
@@ -5703,8 +5703,8 @@
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
             "crates/connect-store/src/transitions/actions.rs:624",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1123",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1200"
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1127",
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1204"
           ]
         },
         {
@@ -5714,8 +5714,8 @@
           "guard": "Preserve current authority, evidence scope, original ID, and the separate decision ID.",
           "refs": [
             "crates/connect-store/src/transitions/actions.rs:624",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1123",
-            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1200"
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1127",
+            "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1204"
           ]
         },
         {
@@ -5755,7 +5755,7 @@
           ]
         }
       ],
-      "route_sha256": "7ef1bfd5f8742d59989d3f66f14b7d304cc15646c7fd43f672c0928c15e708c1"
+      "route_sha256": "1121ba25164435cec22c01416ba05db20bc5adeec624eeb2ddfb81b3f9e29207"
     },
     "events": {
       "stages": [

@@ -47,17 +47,18 @@ impl Contention {
 }
 
 struct Fixture {
-    _temp: tempfile::TempDir,
+    service: Arc<connect_service::Service>,
     store: Arc<Store>,
     origin: Arc<NativeMediaOrigin>,
     admin: String,
     endpoint: String,
     attempt: Option<NativeOfferLease>,
     credential: String,
-    _packet_scope: connect_store::PacketObserverScope,
+    packet_scope: connect_store::PacketObserverScope,
+    _temp: tempfile::TempDir,
 }
 impl Fixture {
-    fn new(sdp: String) -> Self {
+    async fn new(sdp: String) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let store = Arc::new(
             Store::initialize(&temp.path().join("webrtc.sqlite3"), Limits::default()).unwrap(),
@@ -76,6 +77,12 @@ impl Fixture {
             )
             .unwrap()
             .id;
+        // The endpoint, Session roster and original native effect share
+        // one installation. Keep its host alive until physical close.
+        let service = connect_service::Service::new(store.clone());
+        service.install_canonical_runtime().unwrap();
+        service.activate_session_journal().await.unwrap();
+        assert!(store.has_session_journal());
         let ProvisioningOutcome::Endpoint { endpoint_id, .. } = store
             .execute_provisioning(
                 &admin,
@@ -139,10 +146,10 @@ impl Fixture {
         else {
             panic!()
         };
-        store
+        service
             .execute(
-                &key,
-                &Operation::SessionControl {
+                key.clone(),
+                Operation::SessionControl {
                     request: Request {
                         operation_id: "solo-session".into(),
                         conversation_id: room.id.clone(),
@@ -158,6 +165,7 @@ impl Fixture {
                     },
                 },
             )
+            .await
             .unwrap();
         let request = PeerAuthorityRequest {
             credentials: vec![key.clone()],
@@ -195,15 +203,21 @@ impl Fixture {
         // Physical observation custody is independent of the released authority proof.
         let packet_scope = store.retain_packet_observers().unwrap();
         Self {
-            _temp: temp,
+            service,
             store,
             origin,
             admin,
             endpoint: endpoint_id,
             attempt: Some(lease),
             credential: key,
-            _packet_scope: packet_scope,
+            packet_scope,
+            _temp: temp,
         }
+    }
+
+    async fn drain(self) {
+        drop(self.packet_scope);
+        self.service.drain_canonical_runtime().await.unwrap();
     }
 }
 async fn offerer() -> Arc<RvoipPeerConnection> {
@@ -238,7 +252,7 @@ async fn start(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn store_bound_peer_completes_actual_dtls_and_original_close_releases_capacity() {
     let caller = offerer().await;
-    let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap());
+    let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap()).await;
     let slots = Arc::new(tokio::sync::Semaphore::new(1));
     let physical = CancellationToken::new();
     let reserve = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -320,11 +334,12 @@ async fn store_bound_peer_completes_actual_dtls_and_original_close_releases_capa
     );
     assert_eq!(record.effects.len(), 1);
     assert!(record.result.is_none());
+    f.drain().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn current_endpoint_revocation_retires_idle_dtls_owner_without_retaining_a_reader() {
     let caller = offerer().await;
-    let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap());
+    let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap()).await;
     let slots = Arc::new(tokio::sync::Semaphore::new(1));
     let physical = CancellationToken::new();
     let peer = start(&mut f, &slots, &physical).await;
@@ -352,12 +367,13 @@ async fn current_endpoint_revocation_retires_idle_dtls_owner_without_retaining_a
         .is_err());
     peer.shutdown().await.unwrap();
     caller.close().await.unwrap();
+    f.drain().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_answer_wait_owner_drop_and_physical_loss_drain_original_workers() {
     for physical_loss in [false, true] {
         let caller = offerer().await;
-        let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap());
+        let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap()).await;
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let physical = CancellationToken::new();
         let peer = start(&mut f, &slots, &physical).await;
@@ -374,14 +390,15 @@ async fn cancelled_answer_wait_owner_drop_and_physical_loss_drain_original_worke
         }
         available(&slots).await;
         caller.close().await.unwrap();
+        f.drain().await;
     }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreign_installation_unoffered_media_and_deadline_refuse_with_original_custody() {
     let caller = offerer().await;
     let sdp = caller.create_offer_and_gather().await.unwrap();
-    let mut one = Fixture::new(sdp.clone());
-    let two = Fixture::new(sdp);
+    let mut one = Fixture::new(sdp.clone()).await;
+    let two = Fixture::new(sdp).await;
     let slots = Arc::new(tokio::sync::Semaphore::new(1));
     let physical = CancellationToken::new();
     let peer = Peer::start(
@@ -403,9 +420,11 @@ async fn foreign_installation_unoffered_media_and_deadline_refuse_with_original_
     peer.shutdown().await.unwrap();
     available(&slots).await;
     caller.close().await.unwrap();
+    one.drain().await;
+    two.drain().await;
     let av = offerer().await;
     av.add_local_video_track().await.unwrap();
-    let mut f = Fixture::new(av.create_offer_and_gather().await.unwrap());
+    let mut f = Fixture::new(av.create_offer_and_gather().await.unwrap()).await;
     let peer = start(&mut f, &slots, &physical).await;
     assert_eq!(
         peer.answer_sdp(Instant::now() + Duration::from_secs(5))
@@ -417,9 +436,10 @@ async fn foreign_installation_unoffered_media_and_deadline_refuse_with_original_
     peer.shutdown().await.unwrap();
     available(&slots).await;
     av.close().await.unwrap();
+    f.drain().await;
     for too_far in [false, true] {
         let caller = offerer().await;
-        let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap());
+        let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap()).await;
         let deadline = if too_far {
             Instant::now() + Duration::from_secs(31)
         } else {
@@ -445,6 +465,7 @@ async fn foreign_installation_unoffered_media_and_deadline_refuse_with_original_
         peer.shutdown().await.unwrap();
         available(&slots).await;
         caller.close().await.unwrap();
+        f.drain().await;
     }
 }
 
@@ -490,7 +511,7 @@ async fn original_metadata_wait_sleeps_until_release_and_never_retries_an_unowne
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn transient_metadata_contention_keeps_one_original_peer_and_attempt() {
     let caller = offerer().await;
-    let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap());
+    let mut f = Fixture::new(caller.create_offer_and_gather().await.unwrap()).await;
     let slots = Arc::new(tokio::sync::Semaphore::new(1));
     let physical = CancellationToken::new();
     let context = ReadContext::new(None);
@@ -545,13 +566,14 @@ async fn transient_metadata_contention_keeps_one_original_peer_and_attempt() {
     available(&slots).await;
     assert!(!physical.is_cancelled());
     caller.close().await.unwrap();
+    f.drain().await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unavailable_metadata_never_outlives_original_deadline_or_physical_source() {
     let caller = offerer().await;
     let sdp = caller.create_offer_and_gather().await.unwrap();
     for cancel in [false, true] {
-        let mut f = Fixture::new(sdp.clone());
+        let mut f = Fixture::new(sdp.clone()).await;
         let slots = Arc::new(tokio::sync::Semaphore::new(1));
         let physical = CancellationToken::new();
         let context = ReadContext::new(None);
@@ -582,6 +604,8 @@ async fn unavailable_metadata_never_outlives_original_deadline_or_physical_sourc
         assert_eq!(peer.original_attempt().operation_id(), "original-offer");
         assert!(!caller.is_connected());
         assert_eq!(physical.is_cancelled(), cancel);
+        drop(_held);
+        f.drain().await;
     }
     caller.close().await.unwrap();
 }

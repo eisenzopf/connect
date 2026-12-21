@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Signed native and HTTP snapshots, live cursor delivery and private
 //! observations over a confirmed native audio connection on loopback.
 #![allow(clippy::unwrap_used)]

@@ -286,6 +286,10 @@ def check_changes(index, changes, changed=None):
                  'patches/rvoip/connect-ice-transport-progress.patch'}
                 <= set(changes['reviews']['CHANGE-45']['files']),
                 'Media checks must bind their upstream transport and locks')
+        require({'Cargo.lock', 'dependencies/source-lock.json',
+                 'patches/rvoip/connect-sip-registration-wakes.patch'}
+                <= set(changes['reviews']['CHANGE-55']['files']),
+                'Registration checks must bind the committed SIP change source')
         require(set(REVIEW_SPEC_PATHS) <= set(changes['reviews']['CHANGE-51']['files']),
                 'SDK checks must bind fixture and preparation manifests')
     if 'CHANGE-03' in changes['reviews']:

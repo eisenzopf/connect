@@ -108,6 +108,42 @@ pub(crate) fn verified_endpoint(c: &Connection, id: &str, owner: &str) -> Result
     let row: Option<(u64, String)> = c.query_row("SELECT e.revision,e.device_id FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
     row.ok_or_else(Error::forbidden)
 }
+/// One committed physical appearance and the matching readiness proof.
+/// A recognised, unready original is authoritative even after retirement.
+/// Only unmounted or imported/replacement sources lack an issued entry.
+pub(crate) struct IssuedConnection {
+    pub session: String,
+    pub participant: String,
+    pub identity: String,
+    pub tenant: String,
+    pub epoch: u64,
+    pub generation: u64,
+    pub endpoint: String,
+    pub state: String,
+    pub runtime: Option<String>,
+    pub retained: bool,
+}
+pub(crate) fn issued_connection(
+    c: &Connection,
+    id: &str,
+    runtime: &str,
+) -> Result<Option<IssuedConnection>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    if owner.session_writer.get().is_none() {
+        return Ok(None);
+    }
+    let observation = match crate::connection_control::preparation::get(c, id)? {
+        Some(prepared) => Some(native_command::issued_connection(c, &prepared, runtime)?),
+        None => private_execution::sip::issued_connection(c, id, runtime)?,
+    };
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(observation)
+}
+
 /// A current native activation or captured telephone compound move records `ready`.
 /// A declared ready row alone is not a settled retained route. This recognizes
 /// the original still-live local observation, without granting media authority.
@@ -118,6 +154,10 @@ pub(crate) fn retained_ready(c: &Connection, id: &str, state: &str, store: &Stor
     if state != "ready" {
         return Ok(false);
     }
+    if let Some(slot) = issued_connection(c, id, store.runtime_epoch())? {
+        return Ok(slot.state == state && slot.retained);
+    }
+    // Imported telephony and replacement receipts can still be row-owned.
     crate::authority_facts::one(c, "SELECT /*completed replacements only*/ EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id JOIN current_native_sources o ON o.record_id=l.operation_record_id AND o.connection_id=v.id JOIN current_native_sources n ON n.operation_record_id=o.record_id AND n.generation=v.generation AND n.attempt_runtime=l.runtime_epoch JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE v.id=?1 AND v.state='ready' AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL AND l.retired=0 AND o.state='completed' AND n.effect_started=1 AND e.state='confirmed') OR EXISTS(SELECT 1 FROM current_native_connections v JOIN telephone_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.generation=v.generation JOIN current_native_offers o ON o.connection_id=v.id AND o.runtime_connection_id=n.candidate_runtime_id JOIN operations r ON r.record_id=t.operation_record_id AND r.state='completed' JOIN issued_consultation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE v.id=?1 AND v.state='ready' AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL) OR EXISTS(SELECT 1 FROM current_native_connections v JOIN private_execution_operations o ON o.connection_id=v.id JOIN issued_initial_telephone_operations n ON n.operation_record_id=o.record_id JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id JOIN issued_private_external_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE v.id=?1 AND v.state='ready' AND v.generation=1 AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL AND n.attempt_runtime=?2 AND n.signaling_started=1 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL AND n.runtime_connection_id=json_extract(a.observation_json,'$.runtime_connection_id') AND n.sip_call_id=json_extract(a.observation_json,'$.call_id') AND json_extract(a.connected_json,'$.connection_id')=v.id AND json_extract(a.connected_json,'$.generation')=1 AND json_extract(a.connected_json,'$.participant_id')=v.participant_id AND json_extract(a.connected_json,'$.membership_epoch')=v.membership_epoch AND json_extract(a.connected_json,'$.endpoint_id')=v.endpoint_id)", params![id,store.runtime_epoch()], |r|r.get(0))
 }
 fn add_connection(
@@ -129,9 +169,15 @@ fn add_connection(
     sources: &mut Sources,
     store: &Store,
 ) -> Result<String> {
-    // The Session owner holds ordinary public connections; only a connection
-    // that the Store issued itself has a row to read.
+    // The Session owner holds ordinary public connections. For journal
+    // slots resolve appearance and readiness together under one read guard.
     let held = crate::peer_authority::held_connection(c, &r.session_id, id)?;
+    let issued = if held.is_none() {
+        issued_connection(c, id, store.runtime_epoch())?
+    } else {
+        None
+    };
+    let retained = issued.as_ref().map(|slot| slot.retained);
     let (pid, owner, epoch, gen, endpoint, state, runtime): (
         String,
         String,
@@ -140,8 +186,8 @@ fn add_connection(
         String,
         String,
         Option<String>,
-    ) = match &held {
-        Some(live) => {
+    ) = match (&held, issued) {
+        (Some(live), _) => {
             let origin = live.origin();
             (
                 origin.participant_id().into(),
@@ -153,7 +199,13 @@ fn add_connection(
                 Some(store.runtime_epoch().into()),
             )
         }
-        None => crate::authority_facts::row(c, "SELECT participant_id,identity_id,membership_epoch,generation,endpoint_id,state,observed_runtime_id FROM current_native_connections WHERE id=?1 AND session_id=?2", params![id,r.session_id], |v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?)))?.ok_or_else(Error::forbidden)?,
+        (None, Some(slot)) => {
+            if slot.session != r.session_id {
+                return Err(Error::forbidden());
+            }
+            (slot.participant, slot.identity, slot.epoch, slot.generation, slot.endpoint, slot.state, slot.runtime)
+        }
+        (None, None) => crate::authority_facts::row(c, "SELECT participant_id,identity_id,membership_epoch,generation,endpoint_id,state,observed_runtime_id FROM current_native_connections WHERE id=?1 AND session_id=?2", params![id,r.session_id], |v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?)))?.ok_or_else(Error::forbidden)?,
     };
     let m = add_member(c, actor, &r.conversation_id, &pid, sources)?;
     let selected_candidate = held.is_none()
@@ -166,6 +218,8 @@ fn add_connection(
         || (runtime.as_deref() != Some(store.runtime_epoch()) && !pending && !claimed)
         || if candidate {
             !["preparing", "ready", "active"].contains(&state.as_str()) && !claimed
+        } else if let Some(ready) = retained {
+            !ready
         } else {
             !retained_ready(c, id, &state, store)?
         }

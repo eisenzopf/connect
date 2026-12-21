@@ -39,6 +39,9 @@ pub(super) fn predecessors(
     if let Some(slot) = held_slot(origin) {
         return Ok(slot.to_vec());
     }
+    if journal_connection(c, origin.connection_id())? {
+        return Ok(vec![origin.connection_id().into()]);
+    }
     // Only committed replacements are read, so the owner keeps each answer
     // until a row it read changes.
     let sql = format!(
@@ -84,6 +87,9 @@ pub(super) fn latest_slot(
             return Err(Error::forbidden());
         }
         return Ok(returns::describe(now));
+    }
+    if journal_connection(c, id)? {
+        return Ok(slot);
     }
     let sql = format!(
         "SELECT /*completed replacements only*/ child.id, child_offer.runtime_connection_id, n.generation, n.credential_id,
@@ -158,4 +164,11 @@ pub(super) fn latest_slot(
             "physical_expires_at": next.11,
         });
     }
+}
+
+// Published replacements are resolved by the Session owner above. The sealed
+// SQL namespace cannot contain a parent or child born after the mount.
+pub(super) fn journal_connection(c: &Connection, id: &str) -> Result<bool> {
+    Ok(crate::operations::application::history::installed(c)?
+        .is_some_and(|names| !names.prior_connection(id)))
 }

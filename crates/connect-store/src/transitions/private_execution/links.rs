@@ -3,6 +3,7 @@
 //! The issuing transaction may inspect its own pending reservation
 //! during COMMIT. Other threads see the previous generation until publication.
 use super::*;
+pub(crate) mod media;
 mod replay;
 use crate::runtime_membership::topology::attempts::control::{self as native_control, Parent};
 use rusqlite::{functions::FunctionFlags, Error as SqlError};

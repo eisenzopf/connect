@@ -48,6 +48,10 @@ TEST_RENAMES = {
 # Keep the original RTEST when an installed adapter takes ownership of a
 # Store fixture. Both the source resolver and the reverse graph use this map.
 TEST_MOVES = {
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs#allocation_only_stop_rolls_back_before_a_required_departure_writer':
+        'crates/connect-server/tests/behaviour/replacement_stop.rs',
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs#candidate_cleanup_still_records_an_actual_participant_departure':
+        'crates/connect-server/tests/behaviour/replacement_stop.rs',
     'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut':
         'crates/connect-server/tests/behaviour/telephone.rs',
 }

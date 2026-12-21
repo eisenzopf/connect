@@ -110,6 +110,13 @@ pub(in crate::transitions) fn confirms_handoff_leg(
     Ok(owner.current() && leg.confirms(cmd, media, binding, runtime, leaving))
 }
 
+pub(crate) struct VerifiedLeg {
+    pub identity: String,
+    pub credential: String,
+    pub offer: String,
+    pub expires: i64,
+}
+
 /// Resolve the captured incarnation before applying current authority.
 /// A superseded credential may identify the original but cannot grant access.
 pub(crate) fn consultation_leg(
@@ -125,7 +132,7 @@ pub(crate) fn consultation_leg(
     device: &str,
     key: &str,
     original: &str,
-) -> Result<(String, String)> {
+) -> Result<VerifiedLeg> {
     let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
     let prepared =
         crate::connection_control::preparation::get(c, connection)?.ok_or_else(Error::forbidden)?;
@@ -181,7 +188,12 @@ pub(crate) fn consultation_leg(
     if !owner.current() || !leg.confirms(command, media, binding, runtime, false) {
         return Err(Error::forbidden());
     }
-    Ok((a.issuer.clone(), credential.into()))
+    Ok(VerifiedLeg {
+        identity: a.issuer.clone(),
+        credential: credential.into(),
+        offer: media.parent.clone(),
+        expires: binding.map_or(a.source_expires, |current| current.source_expires_at),
+    })
 }
 
 impl Leg<'_> {

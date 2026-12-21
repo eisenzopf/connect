@@ -1,6 +1,7 @@
 //! Installed post-handoff routes, staged by the exact original Started attempt.
 //! Only the host's actual Core publication exposes these routes to packets.
 use super::*;
+use crate::runtime_membership::topology::{self, attempts};
 use std::sync::Weak;
 
 pub(crate) struct HandoffSeal {
@@ -16,6 +17,41 @@ pub(crate) struct HandoffSeal {
     selection: serde_json::Value,
 }
 
+struct Issued {
+    binding: Arc<attempts::Binding>,
+    parent: attempts::control::Parent,
+    observed: bool,
+    settled: bool,
+}
+
+fn issued(c: &Connection, runtime: &str, record: &str) -> Result<Option<Issued>> {
+    use connect_protocol::transitions::OperationState;
+    let Some(parent) = attempts::control::parent(c, record)? else {
+        return Ok(None);
+    };
+    let (binding, started, observed) =
+        attempts::physical(c, record)?.ok_or_else(Error::forbidden)?;
+    if !started
+        || binding.runtime != runtime
+        || parent.progress.command != "session.handoff"
+        || !matches!(
+            parent.progress.state,
+            OperationState::Accepted
+                | OperationState::Preparing
+                | OperationState::Unknown
+                | OperationState::Completed
+        )
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(Issued {
+        binding,
+        parent,
+        observed: observed.is_some(),
+        settled: topology::settled(c, record)?.is_some(),
+    }))
+}
+
 impl HandoffSeal {
     pub(super) fn settled(
         store: &Store,
@@ -26,7 +62,26 @@ impl HandoffSeal {
         let Some(current) = handoff_lifetime::current(store, c, origin)? else {
             return Ok(None);
         };
-        let saved: Option<(String, String, String, String, String, String, String)> = c
+        let saved: Option<(String, String, String, String, String, String, String)> = if let Some(
+            found,
+        ) =
+            issued(c, store.runtime_epoch(), &current.record)?
+        {
+            if !found.observed || !found.settled {
+                return Err(Error::forbidden());
+            }
+            let b = found.binding;
+            Some((
+                b.attempt.clone(),
+                b.effect.clone(),
+                b.hash.clone(),
+                b.plan.clone(),
+                b.selection.clone(),
+                found.parent.progress.operation,
+                found.parent.admission.intent.clone(),
+            ))
+        } else {
+            c
             .query_row(
                 "SELECT n.attempt_id,n.effect_id,n.plan_digest,n.plan_json,n.selection_json,
                         o.operation_id,o.intent_json
@@ -41,7 +96,8 @@ impl HandoffSeal {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
             )
             .optional()
-            .map_err(|_| Error::storage())?;
+            .map_err(|_| Error::storage())?
+        };
         let (attempt, effect, digest, plan_json, selection_json, operation, request) =
             saved.ok_or_else(Error::forbidden)?;
         let mut request: serde_json::Value =
@@ -153,6 +209,18 @@ impl HandoffSeal {
     }
 
     fn settled_for_original(&self, store: &Store, c: &Connection) -> Result<bool> {
+        if let Some(found) = issued(c, store.runtime_epoch(), &self.record)? {
+            let b = found.binding;
+            if b.attempt != self.attempt
+                || b.effect != self.effect
+                || b.hash != self.digest
+                || b.plan != self.plan_json
+                || b.selection != self.selection_json
+            {
+                return Err(Error::forbidden());
+            }
+            return Ok(found.settled);
+        }
         let settled: Option<bool> = c
             .query_row(
                 "SELECT connect_topology_at_v1(o.record_id) IS NOT NULL FROM issued_native_handoffs n

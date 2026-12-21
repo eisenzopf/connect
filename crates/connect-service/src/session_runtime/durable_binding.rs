@@ -165,6 +165,8 @@ pub(crate) struct DurableBinding {
     #[cfg(feature = "test-support")]
     pub(crate) sip_readers:
         Mutex<Option<Arc<crate::canonical_media::continuation_fixture::SipReaders>>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) stop_probe: Mutex<std::sync::Weak<super::replace::stop_probe::NativeStopProbe>>,
     spent: Mutex<durable::Cost>,
 }
 
@@ -182,6 +184,8 @@ impl DurableBinding {
             open: Mutex::new(HashMap::new()),
             #[cfg(feature = "test-support")]
             sip_readers: Default::default(),
+            #[cfg(feature = "test-support")]
+            stop_probe: Default::default(),
             spent: Mutex::new(durable::Cost::default()),
         }
     }

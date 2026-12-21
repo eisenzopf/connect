@@ -1,4 +1,6 @@
 use super::*;
+use crate::transitions::private_execution::links::media::provider_binding;
+use connect_protocol::provisioning::IdentityKind;
 pub(super) struct Facts {
     pub actor: Actor,
     pub delegate: Actor,
@@ -318,6 +320,23 @@ pub(crate) fn ready_until(
     selected: &str,
     audience: &str,
 ) -> Result<Option<i64>> {
+    if crate::runtime_membership::topology::attempts::control::admission(c, root)?.is_some() {
+        let Some(delivery) = evidence::delivered(c, root, store.runtime_epoch())? else {
+            return Ok(None);
+        };
+        let before = crate::now();
+        let result = resolve_ready_until(c, store, root, selected, audience, Some(&delivery))?;
+        if !delivery.current(c)? {
+            return Ok(None);
+        }
+        if before != crate::now() {
+            return Err(Error::new(
+                "authority-busy",
+                "Private provider policy clock advanced; retry current authority",
+            ));
+        }
+        return Ok(result.filter(|until| *until > before));
+    }
     // A transaction already owned by the caller supplies its snapshot.
     // Otherwise pin a read transaction for this lookup only. No result
     // survives to satisfy the next call, even for identical arguments.
@@ -325,11 +344,11 @@ pub(crate) fn ready_until(
         let before = crate::now();
         let result = if c.is_autocommit() {
             let tx = c.unchecked_transaction().map_err(|_| Error::storage())?;
-            let result = resolve_ready_until(&tx, store, root, selected, audience)?;
+            let result = resolve_ready_until(&tx, store, root, selected, audience, None)?;
             tx.commit().map_err(|_| Error::storage())?;
             result
         } else {
-            resolve_ready_until(c, store, root, selected, audience)?
+            resolve_ready_until(c, store, root, selected, audience, None)?
         };
         if before == crate::now() {
             return Ok(result.filter(|until| *until > before));
@@ -347,8 +366,24 @@ fn resolve_ready_until(
     root: &str,
     selected: &str,
     audience: &str,
+    delivery: Option<&evidence::Delivered>,
 ) -> Result<Option<i64>> {
-    let saved:Option<(String,String,String,String,String,String,String)>=c.query_row("SELECT p.connection_id,p.selection_json,p.audience_json,p.context_credential_id,p.delegate_credential_id,p.endpoint_id,p.endpoint_json FROM issued_private_provider_contexts p JOIN issued_private_context_deliveries d ON d.id=p.delivery_id AND d.state='delivered' AND d.provider='vapi' AND d.provider_ref=p.provider_ref WHERE p.operation_record_id=?1 AND p.runtime_epoch=?2 AND p.started=1 AND p.provider_ref IS NOT NULL AND p.delivered_at IS NOT NULL AND p.closed_at IS NULL",params![root,store.runtime_epoch()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_|Error::storage())?;
+    let saved: Option<(String, String, String, String, String, String, String)> = if let Some(d) =
+        delivery
+    {
+        let (receipt, _) = d.receipt();
+        Some((
+            receipt.candidate.clone(),
+            receipt.selection.clone(),
+            receipt.audience.clone(),
+            receipt.credential.clone(),
+            receipt.delegate.clone(),
+            receipt.endpoint.clone(),
+            receipt.description.clone(),
+        ))
+    } else {
+        c.query_row("SELECT p.connection_id,p.selection_json,p.audience_json,p.context_credential_id,p.delegate_credential_id,p.endpoint_id,p.endpoint_json FROM issued_private_provider_contexts p JOIN issued_private_context_deliveries d ON d.id=p.delivery_id AND d.state='delivered' AND d.provider='vapi' AND d.provider_ref=p.provider_ref WHERE p.operation_record_id=?1 AND p.runtime_epoch=?2 AND p.started=1 AND p.provider_ref IS NOT NULL AND p.delivered_at IS NOT NULL AND p.closed_at IS NULL",params![root,store.runtime_epoch()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).optional().map_err(|_|Error::storage())?
+    };
     let Some((
         candidate,
         original,
@@ -385,7 +420,7 @@ fn resolve_ready_until(
     let mut owner = false;
     let mut peer = false;
     for (identity, pid, epoch) in &audience {
-        let current:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM connect_current_participants_v161 WHERE participant_id=?1 AND identity_id=?2 AND membership_epoch=?3 AND active=1)",params![pid,identity,epoch],|r|r.get(0)).map_err(|_|Error::storage())?;
+        let current = crate::membership::journal::current_epoch(c, pid, identity, *epoch)?;
         if !current || !actor.permits_recipient(identity) || !delegate.permits_recipient(identity) {
             return Ok(None);
         }
@@ -400,21 +435,45 @@ fn resolve_ready_until(
         .transpose()?
         .flatten()
     {
-        e.verified() && e.transport.as_str()=="vapi-voice" && e.device.identity==delegate.identity_id
-            && endpoint_json["revision"]==e.revision && endpoint_json["device_id"]==e.device.spec.id
-            && endpoint_json["address"]==e.address && e.secret_ref.is_some() && endpoint_json["secret_ref"].as_str()==e.secret_ref.as_deref()
-            && endpoint_json["device_kind"]==e.device.spec.kind && endpoint_json["device_platform"]==e.device.spec.platform
-            && ["audio","private-consultation"].iter().all(|cap|e.capabilities.iter().any(|v|v==*cap))
-            && c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN identities i ON i.id=v.identity_id
+        e.verified()
+            && e.transport.as_str() == "vapi-voice"
+            && e.device.identity == delegate.identity_id
+            && endpoint_json["revision"] == e.revision
+            && endpoint_json["device_id"] == e.device.spec.id
+            && endpoint_json["address"] == e.address
+            && e.secret_ref.is_some()
+            && endpoint_json["secret_ref"].as_str() == e.secret_ref.as_deref()
+            && endpoint_json["device_kind"] == e.device.spec.kind
+            && endpoint_json["device_platform"] == e.device.spec.platform
+            && ["audio", "private-consultation"]
+                .iter()
+                .all(|cap| e.capabilities.iter().any(|v| v == *cap))
+            && if delivery.is_some() {
+                let link = provider_binding(c, root, store.runtime_epoch())?;
+                if link.connection != candidate || !link.native {
+                    return Ok(None);
+                }
+                let (identity, kind, person_kind) = provider_participant(c, &link)?;
+                identity == delegate.identity_id && kind == IdentityKind::Ai && person_kind == "ai"
+            } else {
+                c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN identities i ON i.id=v.identity_id
                  JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id AND p.identity_id=v.identity_id AND p.active=1 AND p.kind='ai'
                  WHERE v.id=?1 AND i.id=?2 AND i.kind='ai' AND i.revoked=0)",params![candidate,delegate.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?
+            }
+    } else if delivery.is_some() {
+        false
     } else {
         c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 JOIN identities i ON i.id=e.identity_id AND i.revoked=0 JOIN current_native_connections v ON v.identity_id=e.identity_id JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id AND p.identity_id=v.identity_id AND p.active=1 AND p.kind='ai' WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND e.transport='vapi-voice' AND e.revision=?3 AND e.device_id=?4 AND e.address=?5 AND e.secret_ref=?6 AND v.id=?7 AND d.kind=?8 AND d.platform=?9 AND i.kind='ai' AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='audio') AND EXISTS(SELECT 1 FROM json_each(e.capabilities_json) WHERE value='private-consultation'))",params![endpoint,delegate.identity_id,endpoint_json["revision"].as_u64().ok_or_else(Error::storage)?,endpoint_json["device_id"].as_str().ok_or_else(Error::storage)?,endpoint_json["address"].as_str().ok_or_else(Error::storage)?,endpoint_json["secret_ref"].as_str().ok_or_else(Error::storage)?,candidate,endpoint_json["device_kind"].as_str().ok_or_else(Error::storage)?,endpoint_json["device_platform"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?
     };
     if !exact {
         return Ok(None);
     }
-    let (encoded,cid):(String,String)=c.query_row("SELECT d.selection_json,d.conversation_id FROM issued_private_context_deliveries d JOIN issued_private_provider_contexts p ON p.delivery_id=d.id WHERE p.operation_record_id=?1",[root],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
+    let (encoded, cid): (String, String) = if let Some(d) = delivery {
+        let (receipt, cid) = d.receipt();
+        (receipt.view.clone(), cid.to_owned())
+    } else {
+        c.query_row("SELECT d.selection_json,d.conversation_id FROM issued_private_context_deliveries d JOIN issued_private_provider_contexts p ON p.delivery_id=d.id WHERE p.operation_record_id=?1",[root],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?
+    };
     let view: ContextView = serde_json::from_str(&encoded).map_err(|_| Error::storage())?;
     match crate::context::authorize_private_export_events(
         c,
@@ -462,14 +521,66 @@ pub(crate) fn ready(
     Ok(ready_until(c, store, root, selected, audience)?.is_some())
 }
 
+/// Check the issued appearance and current identity independently. Either
+/// AI label requires a provider, but a delivery needs both labels to agree.
+fn provider_participant(
+    c: &Connection,
+    link: &crate::transitions::private_execution::links::media::ProviderBinding,
+) -> Result<(String, IdentityKind, String)> {
+    let (identity, kind) = crate::runtime_membership::adapters::participant_kind(
+        c,
+        &link.session,
+        &link.participant,
+        link.epoch,
+    )?;
+    let person = crate::identity::directory::lookup(c, &identity)?;
+    if person.revoked {
+        return Err(Error::forbidden());
+    }
+    if link.native {
+        let bound = crate::connection_control::preparation::get(c, &link.connection)?
+            .ok_or_else(Error::forbidden)?;
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        if bound.owner != identity
+            || bound.value.session_id != link.session
+            || bound.value.participant_id != link.participant
+            || bound.value.membership_epoch != link.epoch
+            || bound.value.endpoint_id != link.endpoint
+            || crate::runtime_membership::topology::withdrawn(
+                &owner,
+                &link.connection,
+                bound.value.generation,
+            )?
+            || !owner.current()
+        {
+            return Err(Error::forbidden());
+        }
+    }
+    Ok((identity, kind, person.kind.clone()))
+}
+
 pub(crate) fn require_for_native(
     c: &Connection,
     store: &Store,
     root: &str,
     selected: &str,
 ) -> Result<()> {
-    let (candidate,audience):(String,String)=c.query_row("SELECT connection_id,audience_json FROM consultation_candidate_bindings WHERE operation_record_id=?1",[root],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?.ok_or_else(||Error::new("not-ready","A fresh private candidate must be registered"))?;
-    let ai:bool=c.query_row("SELECT p.kind='ai' OR i.kind='ai' FROM current_native_connections v JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id JOIN identities i ON i.id=v.identity_id WHERE v.id=?1",[candidate],|r|r.get(0)).map_err(|_|Error::storage())?;
+    let (ai, audience) = if crate::runtime_membership::topology::attempts::control::admission(
+        c, root,
+    )?
+    .is_some()
+    {
+        let link = provider_binding(c, root, store.runtime_epoch())?;
+        let (_, kind, person_kind) = provider_participant(c, &link)?;
+        (
+            kind == IdentityKind::Ai || person_kind == "ai",
+            link.audience,
+        )
+    } else {
+        let (candidate,audience):(String,String)=c.query_row("SELECT connection_id,audience_json FROM consultation_candidate_bindings WHERE operation_record_id=?1",[root],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?.ok_or_else(||Error::new("not-ready","A fresh private candidate must be registered"))?;
+        let ai:bool=c.query_row("SELECT p.kind='ai' OR i.kind='ai' FROM current_native_connections v JOIN connect_current_participants_v161 p ON p.participant_id=v.participant_id JOIN identities i ON i.id=v.identity_id WHERE v.id=?1",[candidate],|r|r.get(0)).map_err(|_|Error::storage())?;
+        (ai, audience)
+    };
     if ai && !ready(c, store, root, selected, &audience)? {
         return Err(Error::new(
             "not-ready",

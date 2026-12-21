@@ -30,6 +30,9 @@ mod journal;
 mod receipt;
 #[path = "lifecycle/reconcile.rs"]
 mod reconcile;
+#[cfg(feature = "test-support")]
+#[path = "lifecycle/stop_probe.rs"]
+mod stop_probe;
 #[path = "lifecycle/telephone.rs"]
 mod telephone;
 pub(in crate::session_runtime::membership_journal) use receipt::Replay;
@@ -297,6 +300,8 @@ impl DeliveryIndex {
         {
             session.flows.remove(connection.as_str());
             session.generation += 1;
+            #[cfg(feature = "test-support")]
+            session.receipt_changed.notify_waiters();
         }
         q.dirty(sid);
         events.wake.notify_one();

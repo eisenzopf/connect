@@ -736,6 +736,7 @@ pub(super) fn seed_prior_room(
 
 #[cfg(test)]
 mod tests {
+    mod mixed_history;
     use super::*;
     use crate::Store;
     use connect_protocol::{conversations::CreateRequest, Limits, Operation, Outcome};

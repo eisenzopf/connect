@@ -1150,6 +1150,108 @@ impl Store {
     }
 }
 
+/// Read the offer, physical generation and completed effect in one index
+/// snapshot. A prepared-only or retired slot cannot borrow a sibling proof.
+pub(super) fn issued_connection(
+    c: &Connection,
+    prepared: &crate::connection_control::preparation::Preparation,
+    runtime: &str,
+) -> Result<authority::IssuedConnection> {
+    let v = &prepared.value;
+    let id = &v.connection_id;
+    let (generation, state, observed, retained) = read(c, |index| {
+        let Some(media) = index.media.get(id) else {
+            return (v.generation, v.state.clone(), None, false);
+        };
+        let confirmed = media.generation == v.generation
+            && media.runtime.as_deref() == Some(runtime)
+            && matches!(media.state.as_str(), "ready" | "active" | "held")
+            && media.readiness.is_some()
+            && index.records.get(&media.parent).is_some_and(|cmd| {
+                let a = &cmd.base;
+                let (Some(dispatch), [effect]) = (&cmd.dispatch, cmd.record.effects.as_slice()) else {
+                    return false;
+                };
+                !cmd.retired
+                    && !cmd.record.cancel_requested
+                    && cmd.record.state == OperationState::Completed
+                    && cmd.record.record_id == media.parent
+                    && dispatch.runtime == runtime
+                    && dispatch.effect == effect.id
+                    && effect.state == EffectState::Confirmed
+                    && a.runtime == runtime
+                    && a.issuer == prepared.owner
+                    && a.tenant == prepared.tenant
+                    && a.session == v.session_id
+                    && a.conversation == v.conversation_id
+                    && a.connection == *id
+                    && a.participant == v.participant_id
+                    && a.epoch == v.membership_epoch
+                    && a.generation == v.generation
+                    && matches!(&a.source, Source::Offer {preparation, core, endpoint}
+                        if preparation == &prepared.record && core == &prepared.runtime_connection_id
+                            && endpoint == &v.endpoint_id)
+            });
+        (media.generation, media.state.clone(), media.runtime.clone(), confirmed)
+    })?.ok_or_else(Error::forbidden)?;
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let withdrawn = crate::runtime_membership::topology::withdrawn(&owner, id, generation)?;
+    Ok(authority::IssuedConnection {
+        session: v.session_id.clone(),
+        participant: v.participant_id.clone(),
+        identity: prepared.owner.clone(),
+        tenant: prepared.tenant.clone(),
+        epoch: v.membership_epoch,
+        generation,
+        endpoint: v.endpoint_id.clone(),
+        state,
+        runtime: observed,
+        retained: retained && !withdrawn,
+    })
+}
+
+/// Validate one issued consultation candidate against its original offer
+/// and the latest physical generation. This does not authorize media.
+pub(crate) fn require_candidate(
+    c: &Connection,
+    candidate: &crate::NativeMediaOrigin,
+    runtime: &str,
+) -> Result<()> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let id = candidate.connection_id();
+    let prepared =
+        crate::connection_control::preparation::get(c, id)?.ok_or_else(Error::forbidden)?;
+    let v = &prepared.value;
+    if prepared.runtime_connection_id != candidate.runtime_connection_id()
+        || v.session_id != candidate.session_id()
+        || v.conversation_id != candidate.conversation_id()
+        || v.participant_id != candidate.participant_id()
+        || v.membership_epoch != candidate.membership_epoch()
+        || v.generation != candidate.generation()
+        || crate::runtime_membership::topology::withdrawn(&owner, id, v.generation)?
+    {
+        return Err(Error::forbidden());
+    }
+    let current = read(c, |state| {
+        state.media.get(id).is_some_and(|media| {
+            media.parent == candidate.offer_record_id()
+                && media.generation == v.generation
+                && media.runtime.as_deref() == Some(runtime)
+                && matches!(media.state.as_str(), "ready" | "active" | "held")
+                && state.records.get(&media.parent).is_some_and(|cmd| {
+                    !cmd.retired && !cmd.record.cancel_requested
+                        && cmd.record.state == OperationState::Completed
+                        && matches!(&cmd.base.source, Source::Offer {preparation, core, ..}
+                            if preparation == &prepared.record && core == &prepared.runtime_connection_id)
+                })
+        })
+    })?;
+    if current != Some(true) || !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
 /// Project the same media generation and observed handoff revision as a live
 /// command. Take one immutable value under the directory read guard, then
 /// release it before consulting the receiver's topology.

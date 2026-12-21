@@ -1374,6 +1374,15 @@ fn installed_approval_and_completion_keep_originals_in_the_journal() {
     };
     let directory = f.store.endpoint_directory().unwrap();
     assert!(directory.verified(&offer.endpoint_id).is_none());
+    thread_local! {
+        static BOOTSTRAP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    BOOTSTRAP_READS.set(0);
+    f.store.connection().unwrap().trace(Some(|sql| {
+        if sql.contains("FROM credentials c JOIN identities i") {
+            BOOTSTRAP_READS.set(BOOTSTRAP_READS.get() + 1);
+        }
+    }));
     let old = pin();
     f.store
         .execute_provisioning(
@@ -1386,6 +1395,8 @@ fn installed_approval_and_completion_keep_originals_in_the_journal() {
             },
         )
         .unwrap();
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(BOOTSTRAP_READS.get(), 0);
     assert!(!old.current_in(&f.store));
     assert!(directory.verified(&offer.endpoint_id).is_some());
     let fresh = pin();
@@ -1700,4 +1711,64 @@ fn mounted_approval_misses_and_retired_key_names_stay_in_the_runtime() {
     );
     f.store.connection().unwrap().trace(None);
     assert_eq!(LEGACY.get(), 0);
+}
+
+#[test]
+fn endpoint_verification_never_rebinds_a_crossing_credential_withdrawal() {
+    use crate::identity::direct::Directory;
+    use crate::media_authorization::established::Key;
+    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Webtransport);
+    let _writer = crate::artifacts::bind_test_writer(
+        &f.store,
+        &[&f.admin.identity_id, &f.request.identity_id],
+    );
+    let offer = f.offer();
+    let child = f.complete(&offer);
+    let (meta, _) = f
+        .store
+        .admit_http_credential(&child.credential.credential)
+        .unwrap();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let old = crate::peer_authority::credential_witness::session_http(&owner, &meta).unwrap();
+    assert!(old.current_in(&f.store));
+    let staged = Directory::verifying_endpoint(
+        &f.store.connection().unwrap(),
+        &meta.actor.identity_id,
+        &offer.endpoint_id,
+    )
+    .unwrap();
+
+    // Invalidate the credential epoch while its directory entry is still
+    // present. The separate endpoint commit must never renew that epoch.
+    let changed = [Key::new("credential", &meta.actor.credential_id, None)]
+        .into_iter()
+        .collect();
+    owner
+        .credential_generations
+        .invalidate(&changed, &Default::default(), &Default::default())
+        .unwrap();
+    assert!(!old.current_in(&f.store));
+    f.store
+        .execute_provisioning(
+            &f.admin.credential_id,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: "verify-after-withdrawal".into(),
+                endpoint_id: offer.endpoint_id.clone(),
+                expected_revision: 0,
+                evidence_ref: "physical-ownership".into(),
+            },
+        )
+        .unwrap();
+    Directory::verified_endpoint(&f.store.connection().unwrap(), &offer.endpoint_id, staged)
+        .unwrap();
+    assert!(f
+        .store
+        .endpoint_directory()
+        .unwrap()
+        .verified(&offer.endpoint_id)
+        .is_some());
+    assert!(f
+        .store
+        .admit_http_credential(&child.credential.credential)
+        .is_err());
 }

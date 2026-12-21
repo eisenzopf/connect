@@ -414,3 +414,74 @@ fn private_sip_selection_refuses_public_native_substitution_missing_outside_and_
         )
         .is_err());
 }
+
+#[test]
+fn mounted_private_phone_match_requires_ready_call_and_live_route_without_sql_joins() {
+    thread_local! { static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    fn trace(sql: &str) {
+        if sql.contains("consultation_candidate_bindings")
+            || sql.contains("FROM issued_initial_telephone_operations n")
+            || sql.contains("issued_initial_telephone_private_acceptances")
+        {
+            READS.set(READS.get() + 1);
+        }
+    }
+    for connected in [false, true] {
+        let s = Scene::with_connection_state(None, false, connected);
+        let candidate = SipAudienceOrigin::Initial(s.phone.clone());
+        s.f.store.connection().unwrap().trace(Some(trace));
+        let found =
+            s.f.store
+                .sip_consultation_candidate_matches(&s.root, &candidate);
+        if connected {
+            assert!(found.unwrap());
+        } else {
+            assert_eq!(found.unwrap_err().code, "forbidden");
+        }
+        {
+            let mut c = s.f.store.connection().unwrap();
+            c.trace(Some(|_| READS.set(READS.get() + 1)));
+            assert_eq!(
+                crate::transitions::authority::retained_ready(
+                    &c,
+                    s.phone.connection_id(),
+                    "ready",
+                    &s.f.store,
+                )
+                .unwrap(),
+                connected
+            );
+            assert!(
+                !crate::transitions::authority::issued_connection(
+                    &c,
+                    s.phone.connection_id(),
+                    "another-runtime",
+                )
+                .unwrap()
+                .unwrap()
+                .retained
+            );
+            assert_eq!(
+                private::require_connection_context(&c, "session")
+                    .unwrap_err()
+                    .code,
+                "private-context-required"
+            );
+            private::require_connection_context(&c, "other").unwrap();
+            c.trace(None);
+        }
+        assert_eq!(READS.get(), 0);
+        let admin = s.f.store.revalidate(&s.f.admin).unwrap();
+        s.f.store
+            .revoke(&admin, &s.policy.route_credential_id)
+            .unwrap();
+        s.f.store.connection().unwrap().trace(Some(trace));
+        assert!(s
+            .f
+            .store
+            .sip_consultation_candidate_matches(&s.root, &candidate)
+            .is_err());
+        s.f.store.connection().unwrap().trace(None);
+        assert_eq!(READS.get(), 0);
+    }
+}

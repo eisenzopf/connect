@@ -5263,13 +5263,13 @@
       {
         "layer": "service",
         "fn": "ServiceMedia::cut",
-        "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:303",
+        "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:307",
         "note": "Check telephone delivery first. A prepared native move receives dispatch_cut."
       },
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:148",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:156",
         "note": "Run the native completion job for the issued plan."
       },
       {
@@ -5287,12 +5287,12 @@
       {
         "layer": "service",
         "fn": "owner_execution::Completion::run",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:70",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:78",
         "note": "Register the observation before the physical cut. Publish only a confirmed move, then retire the incumbent.",
         "branch_refs": [
-          "crates/connect-service/src/canonical_media/owner_execution.rs:86",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:116",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:134"
+          "crates/connect-service/src/canonical_media/owner_execution.rs:94",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:124",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:142"
         ]
       },
       {
@@ -5328,7 +5328,7 @@
       {
         "layer": "service",
         "fn": "DurableBinding::commit_finish",
-        "ref": "crates/connect-service/src/session_runtime/durable_binding/finish.rs:49",
+        "ref": "crates/connect-service/src/session_runtime/durable_binding/finish.rs:58",
         "note": "Settle only the correlated attempt. Require the exact committed job before handing the successor to the media owner."
       },
       {
@@ -6285,13 +6285,13 @@
         "branch_refs": [
           "crates/connect-store/src/transitions/actions.rs:513",
           "crates/connect-store/src/transitions/actions.rs:610",
-          "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1040"
+          "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1044"
         ]
       },
       {
         "layer": "store",
         "fn": "native_control::settle",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1123",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1127",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
           "crates/connect-store/src/transitions/actions.rs:643",
@@ -6301,7 +6301,7 @@
       {
         "layer": "store",
         "fn": "Pending::commit",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1200",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1204",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
           "crates/connect-durable/src/movement.rs:278",
@@ -6500,7 +6500,7 @@
       {
         "layer": "store",
         "fn": "native_control::settle",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1123",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1127",
         "note": "Stage the decision ID, target and exact disposition together. A finished application original uses its own typed receipt.",
         "branch_refs": [
           "crates/connect-store/src/transitions/actions.rs:643",
@@ -6510,7 +6510,7 @@
       {
         "layer": "store",
         "fn": "Pending::commit",
-        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1200",
+        "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1204",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
           "crates/connect-durable/src/movement.rs:278",

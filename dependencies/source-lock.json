@@ -4172,6 +4172,12 @@
       "path": "patches/rvoip/connect-webrtc-transport-wakes.patch",
       "sha256": "79dcb1a74698dca75d11ee4f7f2b2240b352fb766965aec1e4042455f94d81ee",
       "source": "Observe original WebRTC transport changes after state publication. Wake every waiter on connected, failure, cancellation or local close without exposing raw peer capabilities."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-registration-wakes.patch",
+      "sha256": "a00a569ef082d33134e139473fa8f5f843a2417c2992fc9f0ff4e0390386a39b",
+      "source": "Observe committed SIP registration revisions on the original Session cell and recheck its accepted lease at expiry. An exact lifecycle watch invalidates a held or quarantined registration before removal."
     }
   ]
 }

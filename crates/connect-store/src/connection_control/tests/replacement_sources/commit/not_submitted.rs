@@ -201,10 +201,7 @@ fn pre_core_refusal_retains_one_attempt_and_allows_only_exact_candidate_cleanup(
     assert_eq!(ready, 0);
 }
 
-#[test]
-fn candidate_cleanup_still_records_an_actual_participant_departure() {
-    crate::connection_control::tests::replacement_sources::owner_cleanup::stopped(true);
-}
+// RTEST-1049 now runs in connect-server/tests/behaviour/replacement_stop.rs.
 
 #[test]
 fn pre_core_cleanup_exception_never_settles_unknown_or_confirmed_movement() {

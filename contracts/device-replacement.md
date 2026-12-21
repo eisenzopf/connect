@@ -313,11 +313,11 @@ checkpoint, an immutable observation links the actual Core binding to the
 reservation and attempt. No public Connection or media authority is created.
 Original decoded audio and roles continue. Independent target key/endpoint loss,
 controller revocation, physical loss, public cancellation or the original bounded
-deadline cancels the owned candidate. Actual native absence must be observed
-before `record_native_replacement_allocation_stopped` can settle local cleanup;
-a prepare-only receipt cannot settle an allocated candidate, and an allocation
-receipt cannot settle a later started/committing phase. No unknown callback or
-possibly started target IO is inferred to have been undone.
+deadline cancels the owned candidate. On `ORCH-REPLACE/preparation-refused`, `ServiceMedia::media` dispatches `Effect::Discard` for the original candidate.
+The adapter must observe native absence before confirming cleanup. Cancellation or a failed operation receipt cannot prove absence.
+A prepare-only receipt cannot settle allocation. An allocation receipt cannot settle started or committing work.
+An unknown callback or possible target IO remains unresolved until definitive evidence arrives. A failed candidate alone never retires the incumbent.
+`ORCH-PRESENCE/last-connection` records an actual last-route departure exactly once, even if its writer waits across replacement settlement.
 
 ## Signed native resource start
 

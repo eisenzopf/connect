@@ -1204,8 +1204,7 @@ fn deferred_or_definitive_refusal_keeps_original_wait_instead_of_busy_spinning()
         let mut attempt = handle.slot.attempt.lock().unwrap();
         attempt.sequence = Some(sequence);
         attempt.transient = true;
-        // Deterministic scheduling state only, never a grant/packet deadline.
-        attempt.retry_at = Instant::now() + Duration::from_secs(1);
+        attempt.release = None;
     }
     let state = f.registry.control.lock().unwrap();
     assert!(!handle.slot.refresh_ready(&state));

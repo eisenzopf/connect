@@ -307,19 +307,27 @@ impl Store {
             _ => return Err(Error::storage()),
         };
         if installed.is_some() {
+            use crate::identity::direct::Directory;
+            let verifying = match (&command, &outcome) {
+                (
+                    ProvisioningCommand::VerifyEndpoint { endpoint_id, .. },
+                    ProvisioningOutcome::Endpoint { identity_id, .. },
+                ) => Directory::verifying_endpoint(&tx, identity_id, endpoint_id)?,
+                (ProvisioningCommand::VerifyEndpoint { .. }, _) => return Err(Error::storage()),
+                _ => Default::default(),
+            };
             journal::commit(
                 self, tx, &actor, &tenant, &command, &digest, &outcome, resource, person,
             )?;
             match &command {
-                ProvisioningCommand::VerifyEndpoint { .. } => {
-                    let ProvisioningOutcome::Endpoint { identity_id, .. } = &outcome else {
-                        return Err(Error::storage());
-                    };
-                    crate::identity::direct::Directory::refresh_subject(&connection, identity_id)?
+                ProvisioningCommand::VerifyEndpoint { endpoint_id, .. } => {
+                    Directory::verified_endpoint(&connection, endpoint_id, verifying)?
                 }
-                ProvisioningCommand::SigningKey { identity_id, .. } => {
-                    crate::identity::direct::Directory::refresh_subject(&connection, identity_id)?
-                }
+                ProvisioningCommand::SigningKey {
+                    identity_id,
+                    credential_id,
+                    ..
+                } => Directory::bound_signing_key(&connection, identity_id, credential_id)?,
                 ProvisioningCommand::RevokeCredential { credential_id, .. } => {
                     crate::identity::direct::Directory::retire(&connection, credential_id)?
                 }

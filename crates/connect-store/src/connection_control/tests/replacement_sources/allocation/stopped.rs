@@ -88,7 +88,4 @@ fn allocation_only_stop_preserves_the_original_sibling_media_generation() {
     assert!(io.current());
 }
 
-#[test]
-fn allocation_only_stop_rolls_back_before_a_required_departure_writer() {
-    crate::connection_control::tests::replacement_sources::owner_cleanup::stopped(false);
-}
+// RTEST-1050 now runs in connect-server/tests/behaviour/replacement_stop.rs.

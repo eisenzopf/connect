@@ -235,7 +235,7 @@ pub(crate) fn parent(c: &Connection, id: &str) -> Result<Option<Parent>> {
 /// The decided state of one original, for a reader with no SQL snapshot.
 pub(crate) fn state(owner: &InstallationOwnership, id: &str) -> Result<Option<OperationState>> {
     let state = ledger(owner)?.controls.read().map_err(err)?;
-    Ok(state.originals.get(id).map(|o| o.progress.state))
+    Ok(state.state(id))
 }
 
 impl Original {
@@ -699,6 +699,10 @@ impl State {
         self.publish(change);
         Ok(())
     }
+    pub(super) fn state(&self, id: &str) -> Option<OperationState> {
+        self.originals.get(id).map(|o| o.progress.state)
+    }
+
     pub(crate) fn parent(&self, id: &str) -> Option<Parent> {
         self.originals.get(id).map(|o| o.parent())
     }
@@ -1428,6 +1432,107 @@ mod tests {
             state.originals["opr_a"].progress.state,
             OperationState::Unknown
         );
+    }
+
+    #[test]
+    fn occupied_handoff_reads_stay_in_rust_and_pending_is_never_a_grant() {
+        use crate::runtime_membership::topology::attempts::occupancy::{self, Lookup};
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+                .unwrap();
+        let mut c = store.connection().unwrap();
+        let owner = crate::authority_facts::active_owner(&c).unwrap();
+        let index = ledger(&owner).unwrap();
+        let original = admission();
+        let parent = {
+            let mut controls = index.controls.write().unwrap();
+            let update = controls.prepare(&original, None).unwrap();
+            controls.publish(update);
+            controls.parent("opr_a").unwrap()
+        };
+        let runtime = store.runtime_epoch();
+        let mut attempt = Attempt {
+            binding: Arc::new(Binding {
+                worker: "worker".into(),
+                attempt: "a".into(),
+                effect: "e".into(),
+                runtime: runtime.into(),
+                until: 30,
+                credential: "k".into(),
+                plan: serde_json::json!({
+                    "handoff":{"incoming":"new","retained":"remote"},
+                    "private_connections":["new","remote"]
+                }).to_string(),
+                selection: serde_json::json!([
+                    {"connection_id":"incumbent","participant_id":"p","runtime_connection_id":"old"},
+                    {"connection_id":"second","participant_id":"p","runtime_connection_id":"old2"},
+                    {"connection_id":"candidate","participant_id":"q","runtime_connection_id":"new"},
+                    {"connection_id":"far","participant_id":"r","runtime_connection_id":"remote"},
+                    {"connection_id":"other","participant_id":"q","runtime_connection_id":"extra"}
+                ]).to_string(),
+                hash: "hash".into(),
+            }),
+            scope: (3, 5, 7),
+            started: false,
+            observed: None,
+            progress: original.progress,
+            at: 12,
+            events: vec!["reserve".into()],
+        };
+        let publish = |a: &Attempt| {
+            let change = occupancy::Publication::prepare(a, Some(&parent)).unwrap();
+            index
+                .records
+                .write()
+                .unwrap()
+                .publish("opr_a".into(), Arc::new(a.clone()), change);
+        };
+        thread_local! {static READS:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};}
+        c.trace(Some(|_| READS.set(READS.get() + 1)));
+        READS.set(0);
+        {
+            let find = |boot: &str, session: &str, id: &str, own: Option<&str>| {
+                let Lookup::Mounted(cut) =
+                    occupancy::current(&c, boot, session, &[id.into()], own).unwrap()
+                else {
+                    panic!("unexpected historical lookup")
+                };
+                cut
+            };
+            let members = |id: &str| {
+                let Lookup::Mounted(group) = occupancy::members(&c, runtime, "s", id).unwrap()
+                else {
+                    panic!("unexpected historical audience")
+                };
+                group
+            };
+            publish(&attempt);
+            assert!(find(runtime, "s", "incumbent", None).is_none());
+            attempt.started = true;
+            publish(&attempt);
+            for id in ["incumbent", "second", "candidate", "far"] {
+                assert!(find(runtime, "s", id, None).unwrap().observed.is_none());
+            }
+            assert!(find(runtime, "s", "other", None).is_none());
+            assert!(find(runtime, "s", "candidate", Some("opr_a")).is_none());
+            assert!(find("retired", "s", "candidate", None).is_none());
+            assert!(find(runtime, "different", "candidate", None).is_none());
+            assert!(members("new").is_empty());
+            attempt.observed = Some(serde_json::json!({"audience_revision":4}).to_string());
+            publish(&attempt);
+            assert!(find(runtime, "s", "candidate", None)
+                .unwrap()
+                .observed
+                .is_some());
+            assert_eq!(
+                members("new"),
+                BTreeSet::from(["new".into(), "remote".into()])
+            );
+            assert!(members("old").is_empty());
+        }
+        c.trace(None);
+        assert_eq!(READS.get(), 0);
     }
 
     #[test]

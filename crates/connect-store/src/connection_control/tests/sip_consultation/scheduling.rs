@@ -79,12 +79,7 @@ fn native_ready_hint_still_requires_the_original_registered_private_candidate() 
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())
         .unwrap());
-    f.change_fixture()
-        .execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [candidate.connection_id()],
-        )
-        .unwrap();
+    f.retire_offer(&candidate);
     assert!(!f
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())

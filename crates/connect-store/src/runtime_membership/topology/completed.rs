@@ -52,6 +52,21 @@ pub(crate) struct Decision {
 }
 
 impl Decision {
+    pub(crate) fn admitted_first(&self, session: &str, id: &str) -> bool {
+        self.progress.command == "session.handoff"
+            && self.progress.session == session
+            && self.progress.state == OperationState::Completed
+            && self
+                .progress
+                .result
+                .as_ref()
+                .is_some_and(|result| result["admitted_connection_ids"][0] == id)
+    }
+
+    pub(crate) fn has_result(&self) -> bool {
+        self.result.is_some()
+    }
+
     fn decode(body: &[u8], ms: i64) -> Result<Self> {
         let progress: Progress = serde_json::from_slice(body).map_err(|_| Error::storage())?;
         if let Some((cause, prior)) = &progress.cancelled_by {
@@ -534,6 +549,18 @@ mod tests {
 
     fn decode(p: &Progress) -> Result<Decision> {
         Decision::decode(&serde_jcs::to_vec(p).unwrap(), 5000)
+    }
+
+    #[test]
+    fn private_predecessor_requires_the_first_admitted_connection_in_this_session() {
+        let (mut progress, _) = snapshot(true);
+        assert!(!decode(&progress).unwrap().admitted_first("s", "incoming"));
+        progress.result.as_mut().unwrap()["admitted_connection_ids"] =
+            serde_json::json!(["incoming", "other"]);
+        let decision = decode(&progress).unwrap();
+        assert!(decision.admitted_first("s", "incoming"));
+        assert!(!decision.admitted_first("another", "incoming"));
+        assert!(!decision.admitted_first("s", "other"));
     }
 
     #[test]

@@ -167,6 +167,12 @@ fn validate_with_expiry(
         serde_json::from_str(audience).map_err(|_| Error::storage())?;
     let (session, link) =
         crate::transitions::private_execution::links::binding(c, record, store.runtime_epoch())?;
+    crate::transitions::private_execution::links::media::require_unconsumed(
+        c,
+        &session,
+        store.runtime_epoch(),
+        record,
+    )?;
     let kind = if link.sip_policy.is_some() {
         "sip"
     } else {
@@ -303,7 +309,7 @@ fn validate_with_expiry(
                 }
                 (live.identity()?.to_owned(), live.credential()?.to_owned())
             } else {
-                crate::transitions::native_command::consultation_leg(
+                let leg = crate::transitions::native_command::consultation_leg(
                     c,
                     store.runtime_epoch(),
                     &session,
@@ -316,7 +322,8 @@ fn validate_with_expiry(
                     &original.device_id,
                     &original.key_id,
                     &original.credential_id,
-                )?
+                )?;
+                (leg.identity, leg.credential)
             };
             let key = crate::peer_credentials::peer_signing_key(
                 c,

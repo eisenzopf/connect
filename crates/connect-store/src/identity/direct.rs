@@ -179,7 +179,117 @@ fn err<T>(_: T) -> Error {
     Error::storage()
 }
 
+/// Never expose a partially re-bound credential. The original admission
+/// expires on the endpoint change even if the endpoint stays verified.
+#[derive(Default)]
+pub(crate) struct VerifyingEndpoint(
+    Vec<(
+        Address,
+        String,
+        crate::peer_authority::credential_witness::EndpointContinuity,
+    )>,
+);
+
 impl Directory {
+    pub(crate) fn verifying_endpoint(
+        c: &Connection,
+        subject: &str,
+        endpoint: &str,
+    ) -> Result<VerifyingEndpoint> {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::storage)?;
+        let binding = owner.session_writer.get().ok_or_else(Error::storage)?;
+        let active = binding.direct.0.read().map_err(err)?;
+        let mut retained = Vec::new();
+        for address in active.subjects.get(subject).into_iter().flatten() {
+            let grant = active.grants.get(address).ok_or_else(Error::storage)?;
+            if grant
+                .enrollment
+                .as_ref()
+                .is_some_and(|e| e.endpoint_id == endpoint)
+            {
+                if let Some(guard) = grant
+                    .generation
+                    .during_endpoint_verification(&owner, endpoint)?
+                {
+                    retained.push((*address, grant.credential.clone(), guard));
+                }
+            }
+        }
+        Ok(VerifyingEndpoint(retained))
+    }
+
+    pub(crate) fn verified_endpoint(
+        c: &Connection,
+        endpoint: &str,
+        prepared: VerifyingEndpoint,
+    ) -> Result<()> {
+        if prepared.0.is_empty() {
+            return Ok(());
+        }
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::storage)?;
+        let binding = owner.session_writer.get().ok_or_else(Error::storage)?;
+        let current = binding
+            .originals
+            .resources
+            .endpoint(endpoint)?
+            .ok_or_else(Error::storage)?;
+        if !current.verified() {
+            return Err(Error::storage());
+        }
+        let mut active = binding.direct.0.write().map_err(err)?;
+        for (address, credential, guard) in prepared.0 {
+            let Some(grant) = active.grants.get_mut(&address) else {
+                continue;
+            };
+            let Some(enrolled) = &grant.enrollment else {
+                continue;
+            };
+            if grant.credential != credential
+                || enrolled.endpoint_id != endpoint
+                || current.device.identity != grant.subject
+                || current.device.tenant != grant.tenant
+                || current.device.spec.id != enrolled.device_id
+                || current.transport != enrolled.transport.endpoint_transport()
+                || !grant.keys.contains_key(&enrolled.key_id)
+            {
+                continue;
+            }
+            let next =
+                crate::peer_authority::credential_witness::session_http(&owner, &grant.metadata())?;
+            // Bridge all non-endpoint pins across the commit. A crossing
+            // revocation invalidates either this guard or the new grant.
+            if guard.current() {
+                grant.generation = next;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adding one signing binding cannot make a stale bearer current.
+    pub(crate) fn bound_signing_key(c: &Connection, subject: &str, credential: &str) -> Result<()> {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::storage)?;
+        let binding = owner.session_writer.get().ok_or_else(Error::storage)?;
+        let mut active = binding.direct.0.write().map_err(err)?;
+        let Some(address) = active.ids.get(credential).copied() else {
+            return Ok(());
+        };
+        let grant = active.grants.get_mut(&address).ok_or_else(Error::storage)?;
+        if grant.subject != subject || grant.credential != credential {
+            return Err(Error::storage());
+        }
+        if grant.generation.current() {
+            let mut keys = HashMap::new();
+            crate::peer_credentials::signing::attach_issued(
+                &mut keys,
+                &owner,
+                &grant.metadata(),
+                &binding.originals.resources,
+            )?;
+            grant.keys = keys;
+        }
+        Ok(())
+    }
+
     pub(crate) fn activate(
         c: &mut Connection,
         owner: &Arc<InstallationOwnership>,

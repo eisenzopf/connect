@@ -1,7 +1,9 @@
 //! Current audio authority after an attributed native handoff, never an old
 //! execution grant. Private provenance remains retained for every other use.
 mod lineage;
+mod private_floor;
 use super::*;
+use crate::runtime_membership::topology::attempts::occupancy::{self, Cut, Lookup};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,13 +27,12 @@ pub(super) fn previous_members(
     session: &str,
     source_runtime: &str,
 ) -> Result<BTreeSet<String>> {
-    if crate::runtime_membership::topology::attempts::excludes_handoff(
-        c,
-        store.runtime_epoch(),
-        session,
-    )? {
-        return Ok(BTreeSet::new());
+    if let Lookup::Mounted(members) =
+        occupancy::members(c, store.runtime_epoch(), session, source_runtime)?
+    {
+        return Ok(members);
     }
+    // A pre-mount physical handoff can still finish in its original store.
     let plan: Option<String> = c.query_row(
         "SELECT n.plan_json FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.runtime_epoch=?1 AND o.session_id=?2 AND n.applied_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(n.plan_json,'$.private_connections') g WHERE g.value=?3) ORDER BY json_extract(n.applied_json,'$.audience_revision') DESC,o.record_id DESC LIMIT 1",
         params![store.runtime_epoch(),session,source_runtime],|r|r.get(0)
@@ -68,12 +69,37 @@ pub(super) fn current_except(
     )? {
         return Ok(None);
     }
-    let ancestors = serde_json::to_string(&lineage::predecessors(store, c, origin)?)
-        .map_err(|_| Error::storage())?;
-    let saved:Option<(String,String,String,String,Option<String>,String,Option<String>)>=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ n.operation_record_id,o.intent_json,n.plan_json,n.selection_json,n.applied_json,o.operation_id,connect_topology_result_v1(o.record_id) FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state IN ('submitting','unknown','confirmed') WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1 AND n.operation_state IN ('preparing','unknown','completed') AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2)) AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant') OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained')))) ORDER BY o.created_at DESC,o.record_id DESC LIMIT 1", params![store.runtime_epoch(),ancestors,own_unpublished], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
-    let Some((record, request, plan, selected, observed, operation, result)) = saved else {
-        return Ok(None);
+    let ancestors = lineage::predecessors(store, c, origin)?;
+    let (saved, settled) = match occupancy::current(
+        c,
+        store.runtime_epoch(),
+        origin.session_id(),
+        &ancestors,
+        own_unpublished,
+    )? {
+        Lookup::Mounted(None) => return Ok(None),
+        Lookup::Mounted(Some(cut)) => {
+            let settled = crate::runtime_membership::topology::settled(c, &cut.record)?
+                .is_some_and(|decision| decision.has_result());
+            (cut, settled)
+        }
+        Lookup::Historical => {
+            let Some(saved) =
+                historical_cut(c, store.runtime_epoch(), &ancestors, own_unpublished)?
+            else {
+                return Ok(None);
+            };
+            saved
+        }
     };
+    let Cut {
+        record,
+        request,
+        plan,
+        selected,
+        observed,
+        operation,
+    } = saved;
     let Some(observed) = observed else {
         return Err(Error::new(
             "handoff-pending",
@@ -97,10 +123,44 @@ pub(super) fn current_except(
         &plan,
         &selected,
         &observed["participant_handoff"]["incoming_role"],
-        result.is_some(),
+        settled,
         purpose,
     )?;
     Ok(Some(current))
+}
+
+fn historical_cut(
+    c: &Connection,
+    runtime: &str,
+    ancestors: &[String],
+    own_unpublished: Option<&str>,
+) -> Result<Option<(Cut, bool)>> {
+    let ancestors = serde_json::to_string(ancestors).map_err(|_| Error::storage())?;
+    crate::authority_facts::row(
+        c,
+        "SELECT /*completed replacements only*/ n.operation_record_id,o.intent_json,n.plan_json,
+                n.selection_json,n.applied_json,o.operation_id,connect_topology_result_v1(o.record_id)
+           FROM issued_native_handoffs n
+           JOIN handoff_operations o ON o.record_id=n.operation_record_id
+           JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id
+            AND e.state IN ('submitting','unknown','confirmed')
+          WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1
+            AND n.operation_state IN ('preparing','unknown','completed')
+            AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s
+                WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2))
+                  AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant')
+                    OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained'))))
+          ORDER BY o.created_at DESC,o.record_id DESC LIMIT 1",
+        params![runtime, ancestors, own_unpublished],
+        |r| Ok((Cut {
+            record: r.get(0)?,
+            request: r.get(1)?,
+            plan: r.get(2)?,
+            selected: r.get(3)?,
+            observed: r.get(4)?,
+            operation: r.get(5)?,
+        }, r.get::<_, Option<String>>(6)?.is_some())),
+    )
 }
 
 /// Shared physical validation. Only the original Started cut's sealed installer
@@ -225,6 +285,27 @@ pub(super) fn validate_physical(
                 live.credential()?.to_owned(),
                 live.origin().expires_at,
             ))
+        } else if lineage::journal_connection(c, &id)? {
+            let leg = crate::transitions::native_command::consultation_leg(
+                c,
+                store.runtime_epoch(),
+                &request.session_id,
+                &request.conversation_id,
+                &id,
+                runtime,
+                (
+                    &pid,
+                    slot["membership_epoch"]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?,
+                ),
+                slot["generation"].as_u64().ok_or_else(Error::storage)?,
+                text(&slot, "endpoint_id")?,
+                text(&slot, "device_id")?,
+                text(&slot, "key_id")?,
+                key,
+            )?;
+            Some((leg.identity, leg.offer, leg.credential, leg.expires))
         } else {
             c.query_row(
             "SELECT v.identity_id,n.operation_record_id,n.credential_id,n.source_expires_at FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN current_native_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND (n.credential_id=?8 OR EXISTS(
@@ -298,7 +379,19 @@ pub(super) fn validate_physical(
         // A prepared successor's primary floor is a content boundary. Only the
         // exact current physical lifetime may cross it; every programme still
         // needs its own route grant and an unrelated floor still refuses.
-        let other_floor: bool = c.query_row(
+        let other_floor: bool = if crate::transitions::private_execution::floor::mounted(c, &id)? {
+            private_floor::blocks(
+                c,
+                store.runtime_epoch(),
+                origin,
+                request,
+                parent,
+                record,
+                plan,
+                purpose == Use::Presence && settled,
+            )?
+        } else {
+            c.query_row(
             "SELECT EXISTS(SELECT 1 FROM native_private_content_floors f
              WHERE f.connection_id=?1 AND f.operation_record_id IS NOT ?2 AND NOT EXISTS(
                  SELECT 1 FROM issued_native_consultations n
@@ -323,7 +416,8 @@ pub(super) fn validate_physical(
                 purpose == Use::Presence && settled && plan["handoff"]["incoming"].as_str() == Some(origin.runtime_connection_id()),
                 record, plan["handoff"]["retained"].as_str(), origin.runtime_connection_id(), origin.generation(),
                 origin.participant_id(), origin.membership_epoch()], |r| r.get(0),
-        ).map_err(|_| Error::storage())?;
+        ).map_err(|_| Error::storage())?
+        };
         if other_floor {
             return Err(Error::forbidden());
         }

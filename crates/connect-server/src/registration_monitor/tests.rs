@@ -153,3 +153,124 @@ async fn dropped_refresh_does_not_leave_an_expired_binding_ready() {
     .unwrap();
     task.abort();
 }
+
+fn observation() -> (watch::Sender<()>, watch::Sender<bool>, RegistrationEvents) {
+    let (commit, changes) = watch::channel(());
+    let (cancel, retired) = watch::channel(false);
+    (
+        commit,
+        cancel,
+        RegistrationEvents {
+            changes,
+            retired,
+            read_due: true,
+        },
+    )
+}
+
+#[tokio::test]
+async fn registration_change_before_park_expiry_and_retirement_do_not_need_ticks() {
+    let (send, _cancel, mut events) = observation();
+    let mut reads = 0;
+    let mut read = || {
+        reads += 1;
+        std::future::ready(reads)
+    };
+    assert!(matches!(
+        events.next(None, &mut read).await,
+        RegistrationEvent::Observed(1)
+    ));
+    send.send_replace(());
+    assert!(matches!(
+        events.next(None, &mut read).await,
+        RegistrationEvent::Observed(2)
+    ));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(160), events.next(None, &mut read))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        events
+            .next(Some(std::time::Instant::now()), &mut read)
+            .await,
+        RegistrationEvent::Expired
+    ));
+    drop(send);
+    assert!(matches!(
+        events.next(None, &mut read).await,
+        RegistrationEvent::Retired
+    ));
+    assert_eq!(reads, 2, "an idle wait or deadline queried the dialog");
+}
+
+#[tokio::test]
+async fn a_commit_in_the_last_dialog_poll_discards_the_old_ready_result() {
+    let (commit, _cancel, mut events) = observation();
+    let mut reads = 0;
+    let observed = events
+        .next(None, || {
+            reads += 1;
+            std::future::ready(if reads == 1 {
+                commit.send_replace(());
+                RegistrationStatus::Registered
+            } else {
+                RegistrationStatus::Failed
+            })
+        })
+        .await;
+    assert!(matches!(
+        observed,
+        RegistrationEvent::Observed(RegistrationStatus::Failed)
+    ));
+    assert_eq!(reads, 2);
+}
+
+#[tokio::test]
+async fn a_stalled_refresh_cannot_extend_the_previous_lease() {
+    let (commit, _cancel, mut events) = observation();
+    assert!(matches!(
+        events.next(None, || std::future::ready(())).await,
+        RegistrationEvent::Observed(())
+    ));
+    commit.send_replace(());
+    let mut reads = 0;
+    let expiry = std::time::Instant::now() + Duration::from_millis(50);
+    let event = tokio::time::timeout(
+        Duration::from_secs(1),
+        events.next(Some(expiry), || {
+            reads += 1;
+            std::future::pending::<()>()
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(event, RegistrationEvent::Expired));
+    assert_eq!(reads, 1);
+    // The interrupted refresh is still owed a fresh observation after
+    // readiness has been withdrawn. No further change is required.
+    assert!(matches!(
+        events.next(None, || std::future::ready(())).await,
+        RegistrationEvent::Observed(())
+    ));
+}
+
+#[tokio::test]
+async fn cancellation_during_a_dialog_read_retires_a_retained_cell() {
+    for stalled in [true, false] {
+        let (_commit, cancel, mut events) = observation();
+        let event = tokio::time::timeout(
+            Duration::from_secs(1),
+            events.next(None, || async {
+                cancel.send_replace(true);
+                if stalled {
+                    std::future::pending::<()>().await;
+                }
+                RegistrationStatus::Registered
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(event, RegistrationEvent::Retired));
+    }
+}

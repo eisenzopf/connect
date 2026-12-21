@@ -19,6 +19,15 @@ pub struct RuntimeCredentialWitness {
     until: i64,
 }
 
+/// Retains every non-endpoint dependency during one verification. This
+/// value can only veto publication, and cannot authorize an admission.
+pub(crate) struct EndpointContinuity(RuntimeCredentialWitness);
+impl EndpointContinuity {
+    pub(crate) fn current(&self) -> bool {
+        self.0.current()
+    }
+}
+
 impl RuntimeCredentialWitness {
     /// An installed, directly signed listener can outlive an operation-list
     /// change. Copy the exact identity, signing key, device and expiry pins.
@@ -50,6 +59,25 @@ impl RuntimeCredentialWitness {
 
     pub(super) fn same_admission(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.pins, &other.pins)
+    }
+
+    /// For the writer verifying this exact endpoint only. This is a
+    /// retirement guard for the other dependencies, never an admission.
+    pub(crate) fn during_endpoint_verification(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        endpoint: &str,
+    ) -> Result<Option<EndpointContinuity>> {
+        let mut keys: BTreeSet<_> = self.dependencies().cloned().collect();
+        if self.pins.owner.as_ptr() != Arc::as_ptr(owner)
+            || !keys.remove(&Key::new("endpoint", endpoint, None))
+        {
+            return Ok(None);
+        }
+        let kept = Sources(keys)
+            .pin(owner, self.until)?
+            .map(EndpointContinuity);
+        Ok(if self.current() { kept } else { None })
     }
 
     pub(super) fn limit_expiry(&mut self, expires_at: i64) {
