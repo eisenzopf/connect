@@ -1,13 +1,29 @@
 //! Queued SIP intent must not interrupt already admitted Session media.
 use super::*;
 
-fn accepted(p: &Parents) -> connect_protocol::Session {
+/// A SIP parent belongs to an accepted Session, which only an installed owner
+/// can hold. Bind it, then let the real command open the Session's room.
+fn accepted(p: &mut Parents) -> connect_protocol::Session {
     let credential =
         p.f.store
             .issue(&p.peer, Scope::operator(), crate::now() + 600)
             .unwrap();
     p.f.store.telephone_fixture().unwrap();
     let _host = p.f.store.task_media_host_for_test();
+    let Outcome::Conversation(room) =
+        p.f.store
+            .execute(
+                &p.f.credential,
+                &Operation::Create {
+                    request_id: "sip-parent-room".into(),
+                    request: CreateRequest::persistent(vec![p.peer.clone(), p.third.clone()]),
+                },
+            )
+            .unwrap()
+    else {
+        panic!()
+    };
+    p.cid = room.id;
     let session = invited(p, "sip-birth-session");
     let Outcome::Session(accepted) =
         p.f.store
@@ -25,6 +41,10 @@ fn accepted(p: &Parents) -> connect_protocol::Session {
     };
     accepted
 }
+/// No SQL row holds a Session, so the birth tests only name one. The row guards
+/// are their subject, so they run without an owner, which would keep the room
+/// and its people out of the tables.
+const SESSION: &str = "sip-birth-session";
 fn dial(p: &Parents, session: &str) -> connect_protocol::SipLeg {
     let Outcome::SipLeg(leg) =
         p.f.store
@@ -56,8 +76,8 @@ fn insert(
 
 #[test]
 fn public_pending_sip_intent_and_replay_preserve_existing_session_read() {
-    let p = fixture();
-    let session = accepted(&p);
+    let mut p = fixture();
+    let session = accepted(&mut p);
     let read =
         p.f.store
             .try_acquire_authority(&[
@@ -115,18 +135,9 @@ fn public_pending_sip_intent_and_replay_preserve_existing_session_read() {
 #[test]
 fn sip_birth_requires_exact_namespace_pending_shape_and_original_audience() {
     let p = fixture();
-    let session = accepted(&p);
     let c = p.f.store.connection().unwrap();
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert!(insert(
-        &c,
-        &p,
-        &session.id,
-        "missing-permit",
-        "pending",
-        &p.f.identity
-    )
-    .is_err());
+    assert!(insert(&c, &p, SESSION, "missing-permit", "pending", &p.f.identity).is_err());
     let birth =
         p.f.store
             .authority_writer_boundary
@@ -138,33 +149,15 @@ fn sip_birth_requires_exact_namespace_pending_shape_and_original_audience() {
     assert!(!matched(&c, "sip-leg", "fresh-sip", "wrong-room"));
     assert!(insert_call(&c, &p, "fresh-sip").is_err());
     assert!(insert_session(&c, &p, "fresh-sip", "invited").is_err());
-    assert!(insert(&c, &p, &session.id, "fresh-sip", "active", &p.f.identity).is_err());
-    assert!(insert(&c, &p, &session.id, "fresh-sip", "pending", &p.third).is_err());
-    assert!(c.execute("INSERT INTO sip_legs(id,conversation_id,session_id,credential_id,actor_id,destination,state_revision,created_at,updated_at) VALUES('fresh-sip',?1,?2,?3,?4,'sip:synthetic@127.0.0.1:5099',1,?5,?5)",rusqlite::params![p.cid,session.id,p.f.credential,p.f.identity,crate::now()]).is_err(), "fresh birth requires the original pending revision zero");
-    insert(&c, &p, &session.id, "fresh-sip", "pending", &p.f.identity).unwrap();
-    let audience = birth.sip_audience(&p.cid, &session.id).unwrap();
-    assert!(birth.sip_audience(&p.cid, &session.id).is_err());
-    let selected: Vec<(String, u64)> = serde_json::from_str(&audience).unwrap();
-    let (pid, epoch) = &selected[0];
-    let check = |sid: &str, epoch: u64| {
-        c.query_row(
-            &format!("SELECT {PARENT_BIRTH_FUNCTION}('fresh-sip',?1,?2,?3,?4)"),
-            rusqlite::params![p.cid, sid, pid, epoch],
-            |row| row.get::<_, bool>(0),
-        )
-        .unwrap()
-    };
-    assert!(check(&session.id, *epoch));
-    assert!(!check("other-session", *epoch));
-    assert!(!check(&session.id, epoch + 1));
-    assert!(c.execute(
-        "INSERT INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch) VALUES('sip_leg','fresh-sip',?1,?2,?3)",
-        rusqlite::params![p.cid, pid, epoch + 1],
-    ).is_err());
-    assert!(c.execute("INSERT INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch) SELECT 'sip_leg','fresh-sip',conversation_id,participant_id,membership_epoch FROM participants WHERE conversation_id=?1 AND identity_id=?2",rusqlite::params![p.cid,p.third]).is_err(),"a current unselected third member cannot be added");
-    assert!(c.execute("INSERT OR REPLACE INTO audience_resources(kind,id,conversation_id,owner_id) VALUES('sip_leg','fresh-sip',?1,?2)",rusqlite::params![p.cid,p.third]).is_err(),"a birth never covers an existing unique victim");
+    assert!(insert(&c, &p, SESSION, "fresh-sip", "active", &p.f.identity).is_err());
+    assert!(insert(&c, &p, SESSION, "fresh-sip", "pending", &p.third).is_err());
+    assert!(c.execute("INSERT INTO sip_legs(id,conversation_id,session_id,credential_id,actor_id,destination,state_revision,created_at,updated_at) VALUES('fresh-sip',?1,?2,?3,?4,'sip:synthetic@127.0.0.1:5099',1,?5,?5)",rusqlite::params![p.cid,SESSION,p.f.credential,p.f.identity,crate::now()]).is_err(), "fresh birth requires the original pending revision zero");
+    insert(&c, &p, SESSION, "fresh-sip", "pending", &p.f.identity).unwrap();
+    // Only an installed owner supplies original appearances, so this birth
+    // authorizes no audience row at all.
+    assert!(birth.sip_audience(&p.cid, SESSION).is_err());
+    assert!(c.execute("INSERT INTO resource_audiences(kind,id,conversation_id,participant_id,membership_epoch) SELECT 'sip_leg','fresh-sip',conversation_id,participant_id,membership_epoch FROM participants WHERE conversation_id=?1",[&p.cid]).is_err());
     drop(birth);
-    assert!(!check(&session.id, *epoch));
     c.execute_batch("COMMIT").unwrap();
     c.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert!(p
@@ -180,7 +173,6 @@ fn sip_birth_requires_exact_namespace_pending_shape_and_original_audience() {
 #[test]
 fn sip_birth_rejects_readonly_foreign_commit_and_stale_nonce() {
     let p = fixture();
-    let session = accepted(&p);
     let foreign = fixture();
     let c = p.f.store.connection().unwrap();
     let other = foreign.f.store.connection().unwrap();
@@ -214,7 +206,7 @@ fn sip_birth_rejects_readonly_foreign_commit_and_stale_nonce() {
             .authority_writer_boundary
             .new_sip_leg_birth(&c, "fresh-sip", "wrong-room")
             .unwrap();
-    assert!(insert(&c, &p, &session.id, "fresh-sip", "pending", &p.f.identity).is_err());
+    assert!(insert(&c, &p, SESSION, "fresh-sip", "pending", &p.f.identity).is_err());
     drop(wrong);
     c.execute_batch("ROLLBACK; BEGIN IMMEDIATE").unwrap();
     let old =
@@ -222,7 +214,7 @@ fn sip_birth_rejects_readonly_foreign_commit_and_stale_nonce() {
             .authority_writer_boundary
             .new_sip_leg_birth(&c, "fresh-sip", &p.cid)
             .unwrap();
-    insert(&c, &p, &session.id, "fresh-sip", "pending", &p.f.identity).unwrap();
+    insert(&c, &p, SESSION, "fresh-sip", "pending", &p.f.identity).unwrap();
     assert!(c.execute_batch("COMMIT").is_err());
     assert!(c.is_autocommit());
     assert!(!matched(&c, "sip-leg", "fresh-sip", &p.cid));
@@ -234,7 +226,7 @@ fn sip_birth_rejects_readonly_foreign_commit_and_stale_nonce() {
             .unwrap();
     drop(old);
     assert!(matched(&c, "sip-leg", "fresh-sip", &p.cid));
-    insert(&c, &p, &session.id, "fresh-sip", "pending", &p.f.identity).unwrap();
+    insert(&c, &p, SESSION, "fresh-sip", "pending", &p.f.identity).unwrap();
     drop(new);
     c.execute_batch("COMMIT").unwrap();
     assert!(!matched(&c, "sip-leg", "fresh-sip", &p.cid));
@@ -244,6 +236,7 @@ fn sip_birth_rejects_readonly_foreign_commit_and_stale_nonce() {
 fn sip_dial_and_end_bind_the_journal_issuer_and_original_appearances() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::initialize(&dir.path().join("sip.sqlite3"), Limits::default()).unwrap();
+    // The telephone writer is this installation's one Session owner.
     let _writer = store.telephone_fixture().unwrap();
     let until = crate::now() + 600;
     let identity = |alias: &str| {

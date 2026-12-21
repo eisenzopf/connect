@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{Route, SmsGrant, SmsGrantSnapshot, VoiceAction, VoiceRoute};
 use connect_connector_api::lifecycle::*;
 use connect_protocol::messages::{MessageAudience, MessageDraft};
@@ -24,14 +25,6 @@ fn wait_read<T: Send + 'static>(
     cid: &str,
     write: impl FnOnce(Store) -> connect_protocol::Result<T> + Send + 'static,
 ) -> T {
-    wait_read_at(f, cid, false, write)
-}
-fn wait_read_at<T: Send + 'static>(
-    f: &Fixture,
-    cid: &str,
-    conversation_probe: bool,
-    write: impl FnOnce(Store) -> connect_protocol::Result<T> + Send + 'static,
-) -> T {
     let read = f
         .store
         .read_authority(
@@ -52,11 +45,7 @@ fn wait_read_at<T: Send + 'static>(
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let peer = f.peer();
     let worker = std::thread::spawn(move || write(peer));
-    let probe = if conversation_probe {
-        AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap()
-    } else {
-        AuthorityScope::identity(&first, AuthorityMode::Write).unwrap()
-    };
+    let probe = AuthorityScope::identity(&first, AuthorityMode::Write).unwrap();
     waiting(&f.store, &probe);
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     drop(read);
@@ -95,13 +84,12 @@ fn provider() -> (Fixture, String, Route) {
     (f, cid, route)
 }
 fn job_state(f: &Fixture, id: &str) -> String {
-    f.store
-        .connection()
+    // The Session owner holds the job; provider_jobs has no row for it.
+    let c = f.store.connection().unwrap();
+    crate::messages::journal::providers::job(&c, id)
         .unwrap()
-        .query_row("SELECT state FROM provider_jobs WHERE id=?1", [id], |r| {
-            r.get(0)
-        })
         .unwrap()
+        .state
 }
 fn voice_route(f: &Fixture, cid: &str, id: &str) -> VoiceRoute {
     let route = VoiceRoute {
@@ -164,7 +152,7 @@ fn provider_claim_completion_receipt_recovery_and_route_disable_wait_for_deliver
         };
         let id = job.as_ref().map(|j| j.id.clone());
         let admin = f.admin.clone();
-        wait_read_at(&f, &cid, action == "recovery", move |peer| match action {
+        wait_read(&f, &cid, move |peer| match action {
             "claim" => peer.claim_provider_job().map(|j| {
                 assert!(j.is_some());
             }),
@@ -229,6 +217,7 @@ fn provider_claim_completion_receipt_recovery_and_route_disable_wait_for_deliver
 fn copied_provider_job_cannot_switch_the_persisted_route_at_completion() {
     let (f, _, route) = provider();
     let mut job = f.store.claim_provider_job().unwrap().unwrap();
+    let original = job.clone();
     let mut alternate = route;
     alternate.id = "other-route".into();
     alternate.target = uuid::Uuid::new_v4().to_string();
@@ -246,9 +235,15 @@ fn copied_provider_job_cannot_switch_the_persisted_route_at_completion() {
             .finish_provider_job(&job, "completed", Some("wrong-route-chat"), None)
             .unwrap_err()
             .code,
-        "forbidden"
+        "conflict"
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
+    // The refusal settled nothing: the original claim still completes.
+    assert_eq!(job_state(&f, &job.id), "sending");
+    f.store
+        .finish_provider_job(&original, "completed", Some("original-chat"), None)
+        .unwrap();
+    assert_eq!(job_state(&f, &job.id), "completed");
 }
 
 #[test]
@@ -345,7 +340,7 @@ fn a_different_time_eligible_voice_candidate_refuses_uncovered_transaction_then_
             "UPDATE voice_calls SET next_poll=?2 WHERE id=?1",
             rusqlite::params![bid, due],
         )
-        .unwrap();
+        .changed();
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let peer = f.peer();
     let (entered_tx, entered_rx) = mpsc::channel();
@@ -497,27 +492,36 @@ fn global_phone_stop_covers_other_sender_and_conversation_authority() {
 
 #[test]
 fn voice_route_admin_cannot_cross_tenant_even_with_wildcard_recipients() {
-    let f = Fixture::new();
-    let other = f.store.create_identity("other").unwrap().id;
+    // No command creates an identity in a second tenant. Such a person comes
+    // from rows an installation already had when its owner first imported them.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let other = store.create_identity("other").unwrap().id;
+    {
+        let scope = AuthorityScope::identity(&other, AuthorityMode::Write).unwrap();
+        let guard = store
+            .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(1)))
+            .unwrap();
+        let c = store.connection_with_authority(&guard).unwrap();
+        c.execute_batch("INSERT INTO tenants(id) VALUES('tnt_other')")
+            .unwrap();
+        let moved = c
+            .execute(
+                "UPDATE identities SET tenant_id='tnt_other' WHERE id=?1",
+                [&other],
+            )
+            .unwrap();
+        assert_eq!(moved, 1);
+    }
+    let f = Fixture::over(dir, store.owned_for_test().unwrap());
     let key = f
         .store
         .issue(&other, Scope::operator(), crate::now() + 300)
         .unwrap();
-    {
-        let scope = AuthorityScope::identity(&other, AuthorityMode::Write).unwrap();
-        let guard = f
-            .store
-            .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(1)))
-            .unwrap();
-        let c = f.store.connection_with_authority(&guard).unwrap();
-        c.execute_batch("INSERT INTO tenants(id) VALUES('tnt_other')")
-            .unwrap();
-        c.execute(
-            "UPDATE identities SET tenant_id='tnt_other' WHERE id=?1",
-            [&other],
-        )
-        .unwrap();
-    }
+    assert_eq!(
+        f.store.credential_metadata(&key.id).unwrap().tenant_id,
+        "tnt_other"
+    );
     let cid = conversation(&f, &key.id, "foreign", vec![]);
     let route = VoiceRoute {
         id: "foreign-route".into(),

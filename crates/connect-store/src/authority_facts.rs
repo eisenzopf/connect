@@ -195,6 +195,26 @@ pub(crate) fn active_owner(connection: &Connection) -> Option<Arc<InstallationOw
         .ok()?
 }
 
+/// A new decision needs the installation's own Session writer. Without one
+/// nothing can record it, so refuse; there is no second writer to fall back to.
+/// Retained receipts stay readable, so call this after the replay lookup.
+pub(crate) fn require_session_writer(connection: &Connection) -> Result<()> {
+    active_owner(connection)
+        .filter(|owner| {
+            owner
+                .session_writer
+                .get()
+                .is_some_and(|w| w.available() && w.durable.upgrade().is_some())
+        })
+        .map(|_| ())
+        .ok_or_else(|| {
+            Error::new(
+                "authority-unavailable",
+                "No Session owner is installed; nothing was recorded",
+            )
+        })
+}
+
 /// Read a group exactly once against a single SQLite snapshot.
 pub(crate) fn steady<T>(
     connection: &Connection,
@@ -258,5 +278,7 @@ pub(crate) fn participant_identity(
     )
 }
 
+#[cfg(test)]
+mod ownerless_tests;
 #[cfg(test)]
 mod tests;

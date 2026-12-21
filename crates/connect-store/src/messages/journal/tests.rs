@@ -14,6 +14,7 @@ pub(super) fn send() -> Change {
     Change {
         native_record: None,
         transcript: None,
+        observation: None,
         task: None,
         reply: None,
         jobs: vec![],
@@ -42,6 +43,7 @@ fn report(id: &str, at: i64, read: bool) -> Change {
     Change {
         native_record: None,
         transcript: None,
+        observation: None,
         task: None,
         reply: None,
         jobs: vec![],
@@ -113,6 +115,65 @@ fn private_voice_never_widens_on_replay_or_a_new_membership_epoch() {
     };
     message.to = MessageDraft::text_all("").to;
     assert!(state.check(&v).is_err());
+}
+#[test]
+fn a_session_report_keeps_its_audience_label_and_source_on_replay() {
+    let state = State::default();
+    let report = || {
+        let mut v = send();
+        v.recipients.pop();
+        v.message = Some("voice:session:abc".into());
+        let Operation::Send {
+            request_id,
+            message,
+            ..
+        } = &mut v.operation
+        else {
+            unreachable!()
+        };
+        *request_id = Observation::request("voice:session:abc");
+        message.msg_id = v.message.clone();
+        message.label = "voice_outcome".into();
+        message.to = MessageAudience::Participants(
+            v.recipients.iter().map(|r| r.participant.clone()).collect(),
+        );
+        v.observation = Some(Observation {
+            session: "session".into(),
+        });
+        v
+    };
+    state.check(&report()).unwrap();
+    let edit = |change: &dyn Fn(&mut Change)| {
+        let mut v = report();
+        change(&mut v);
+        assert!(state.check(&v).is_err());
+    };
+    edit(&|v| v.recipients.push(address(3)));
+    edit(&|v| {
+        v.observation = Some(Observation {
+            session: "other".into(),
+        })
+    });
+    edit(&|v| v.native_record = Some("opr_x".into()));
+    edit(&|v| v.actor = address(3));
+    edit(&|v| {
+        let Operation::Send { request_id, .. } = &mut v.operation else {
+            unreachable!()
+        };
+        *request_id = Observation::request("voice:session:other");
+    });
+    let draft = |change: fn(&mut MessageDraft)| {
+        let mut v = report();
+        let Operation::Send { message, .. } = &mut v.operation else {
+            unreachable!()
+        };
+        change(message);
+        assert!(state.check(&v).is_err());
+    };
+    draft(|m| m.label = "message".into());
+    draft(|m| m.label = "voice_outcome_correction".into());
+    draft(|m| m.to = MessageDraft::text_all("").to);
+    draft(|m| m.body.clear());
 }
 fn pref() -> Appearance {
     (address(2).participant, 1)

@@ -54,13 +54,8 @@ pub(super) fn current_except(
     own_unpublished: Option<&str>,
     purpose: Use,
 ) -> Result<Option<Current>> {
-    let ancestors = serde_json::to_string(&lineage::predecessors(
-        store,
-        c,
-        origin.connection_id(),
-        origin.generation(),
-    )?)
-    .map_err(|_| Error::storage())?;
+    let ancestors = serde_json::to_string(&lineage::predecessors(store, c, origin)?)
+        .map_err(|_| Error::storage())?;
     let saved:Option<(String,String,String,String,Option<String>,String,Option<String>)>=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ n.operation_record_id,o.intent_json,n.plan_json,n.selection_json,n.applied_json,o.operation_id,connect_topology_result_v1(o.record_id) FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state IN ('submitting','unknown','confirmed') WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1 AND n.operation_state IN ('preparing','unknown','completed') AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2)) AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant') OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained')))) ORDER BY o.created_at DESC,o.record_id DESC LIMIT 1", params![store.runtime_epoch(),ancestors,own_unpublished], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
     let Some((record, request, plan, selected, observed, operation, result)) = saved else {
         return Ok(None);
@@ -150,7 +145,7 @@ pub(super) fn validate_physical(
             .ok_or_else(Error::storage)?;
         if group.contains(runtime) {
             let current = if settled {
-                lineage::latest_slot(store, c, slot.clone())?
+                lineage::latest_slot(store, c, &request.session_id, slot.clone())?
             } else {
                 slot.clone()
             };
@@ -189,18 +184,75 @@ pub(super) fn validate_physical(
             .ok_or_else(Error::storage)?
             .to_owned();
         let key = slot["credential_id"].as_str().ok_or_else(Error::storage)?;
-        let physical:Option<(String,i64,Vec<u8>,String,String,i64)>=c.query_row(
-            "SELECT v.identity_id,k.expires_at,k.public_key,n.operation_record_id,n.credential_id,n.source_expires_at FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN current_native_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN endpoints ep ON ep.id=v.endpoint_id AND ep.verification_state='verified' AND ep.device_id=n.device_id JOIN devices d ON d.id=ep.device_id AND d.identity_id=v.identity_id AND d.revoked=0 JOIN credentials cr ON cr.id=n.credential_id AND cr.identity_id=v.identity_id AND cr.revoked=0 AND cr.expires_at>?9 JOIN peer_signing_keys k ON k.key_id=n.key_id AND k.identity_id=v.identity_id AND k.device_id=d.id AND k.revoked=0 AND k.not_before<=?9 AND k.expires_at>?9 JOIN issued_signing_bindings b ON b.credential_id=cr.id AND b.key_id=k.key_id JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND (n.credential_id=?8 OR EXISTS(
+        let held = held_connection(c, &request.session_id, &id)?;
+        let physical: Option<(String, String, String, i64)> = if let Some(live) = &held {
+            if !live.is_incarnation(
+                &request.conversation_id,
+                runtime,
+                (
+                    &pid,
+                    slot["membership_epoch"]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?,
+                ),
+                slot["generation"].as_u64().ok_or_else(Error::storage)?,
+                (
+                    text(&slot, "endpoint_id")?,
+                    text(&slot, "device_id")?,
+                    text(&slot, "key_id")?,
+                ),
+                key,
+            ) {
+                return Err(Error::forbidden());
+            }
+            Some((
+                live.identity()?.to_owned(),
+                live.origin().offer_record_id().to_owned(),
+                live.credential()?.to_owned(),
+                live.origin().expires_at,
+            ))
+        } else {
+            c.query_row(
+            "SELECT v.identity_id,n.operation_record_id,n.credential_id,n.source_expires_at FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN current_native_sources n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=n.operation_record_id AND o.state='completed' JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.state='confirmed' JOIN current_native_offers m ON m.connection_id=v.id JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=v.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND m.runtime_connection_id=?7 AND (n.credential_id=?8 OR EXISTS(
                 SELECT 1 FROM current_native_rotations applied
                 WHERE applied.parent_record_id=l.operation_record_id AND applied.runtime_epoch=l.runtime_epoch
                  AND applied.state='applied' AND applied.started=1 AND applied.core_credential_revision=applied.epoch+1
                  AND applied.credential_id=n.credential_id AND applied.key_id=n.key_id
                  AND applied.source_expires_at=n.source_expires_at
-            )) AND v.state IN ('ready','active') AND ep.id=?10 AND d.id=?11 AND d.kind=?12 AND d.platform=?13 AND k.key_id=?14 AND k.algorithm=?15",
-            params![&id,request.session_id,&pid,slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,slot["generation"].as_u64().ok_or_else(Error::storage)?,store.runtime_epoch(),runtime,key,crate::now(),slot["endpoint_id"].as_str().ok_or_else(Error::storage)?,slot["device_id"].as_str().ok_or_else(Error::storage)?,slot["device_kind"].as_str().ok_or_else(Error::storage)?,slot["device_platform"].as_str().ok_or_else(Error::storage)?,slot["key_id"].as_str().ok_or_else(Error::storage)?,slot["key_algorithm"].as_str().ok_or_else(Error::storage)?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)),
-        ).optional().map_err(|_|Error::storage())?;
-        let (identity, key_expiry, public_key, offer, credential, physical_expires_at) =
+            )) AND v.state IN ('ready','active') AND v.endpoint_id=?9 AND n.device_id=?10 AND n.key_id=?11",
+            params![&id,request.session_id,&pid,slot["membership_epoch"].as_u64().ok_or_else(Error::storage)?,slot["generation"].as_u64().ok_or_else(Error::storage)?,store.runtime_epoch(),runtime,key,text(&slot,"endpoint_id")?,text(&slot,"device_id")?,text(&slot,"key_id")?],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+        ).optional().map_err(|_|Error::storage())?
+        };
+        let (identity, offer, credential, physical_expires_at) =
             physical.ok_or_else(Error::forbidden)?;
+        // The mounted owner keeps devices, endpoints, credentials and keys.
+        // Their SQL tables have no row for anything it issued.
+        let (_, device) = crate::transitions::authority::verified_endpoint(
+            c,
+            text(&slot, "endpoint_id")?,
+            &identity,
+        )?;
+        if device != text(&slot, "device_id")? {
+            return Err(Error::forbidden());
+        }
+        let (signing_key, key_expiry) = {
+            let claim = crate::PeerDeviceClaim {
+                id: device,
+                kind: text(&slot, "device_kind")?.into(),
+                platform: text(&slot, "device_platform")?.into(),
+            };
+            let bound = crate::peer_credentials::signing::device_signing_key(
+                c,
+                &credential,
+                text(&slot, "key_id")?,
+                text(&slot, "key_algorithm")?,
+                &claim,
+            )?;
+            if bound.identity_id != identity {
+                return Err(Error::forbidden());
+            }
+            (bound.public_key, bound.expires_at)
+        };
         let member = crate::runtime_membership::adapters::require(
             c,
             &request.session_id,
@@ -223,7 +275,7 @@ pub(super) fn validate_physical(
         } else if credential != key {
             return Err(Error::forbidden());
         }
-        if slot["public_key_sha256"] != hex::encode(Sha256::digest(&public_key)) {
+        if slot["public_key_sha256"] != hex::encode(Sha256::digest(&signing_key)) {
             return Err(Error::forbidden());
         }
         // Historical candidate provenance stays private. A newly registered
@@ -327,4 +379,8 @@ pub(super) fn validate_physical(
         expires_at,
         role: role_override,
     })
+}
+
+fn text<'a>(slot: &'a serde_json::Value, field: &str) -> Result<&'a str> {
+    slot[field].as_str().ok_or_else(Error::storage)
 }

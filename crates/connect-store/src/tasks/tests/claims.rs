@@ -157,7 +157,7 @@ fn two_competing_connections_cannot_both_claim_a_fresh_step() {
     let task = f.task();
     let a = request(&task, "a", "step", "one", None);
     let b = request(&task, "b", "step", "two", None);
-    let other = crate::Store::open(f.store.path(), connect_protocol::Limits::default()).unwrap();
+    let other = crate::Store::open_owned_for_test(f.store.path(), connect_protocol::Limits::default()).unwrap();
     let key = f.key.id.clone();
     let now = f.now;
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -245,7 +245,7 @@ fn installed_lease_has_one_private_append_and_does_not_extend_on_cold_replay() {
         ..
     } = f;
     drop(store);
-    let store = crate::Store::open(
+    let store = crate::Store::open_owned_for_test(
         &_dir.path().join("state.sqlite3"),
         connect_protocol::Limits::default(),
     )
@@ -343,7 +343,7 @@ fn installed_renewal_and_release_replace_imported_slots_once_across_restart() {
         ..
     } = f;
     drop(store);
-    let store = crate::Store::open(
+    let store = crate::Store::open_owned_for_test(
         &_dir.path().join("state.sqlite3"),
         connect_protocol::Limits::default(),
     )

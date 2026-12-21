@@ -1,5 +1,6 @@
 //! Two disjoint physical pairs with the same Participant identities. No Core IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{HoldTreatment, TransitionCommand, TransitionIntent};
 
 struct Groups {
@@ -23,7 +24,7 @@ impl Groups {
                 "UPDATE credentials SET revoked=1 WHERE id=?1",
                 [&old.root.credential],
             )
-            .unwrap();
+            .changed();
         let remote = consultation_reads::ready(&old.f, 3);
         let identity = old.f.store.revalidate(&old.f.keys[2]).unwrap().identity_id;
         let key = old
@@ -342,7 +343,7 @@ fn another_root_cannot_lend_execution_or_route_to_a_private_sip_outsider() {
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.old.policy.route_credential_id],
         )
-        .unwrap();
+        .changed();
     assert!(s
         .old
         .f

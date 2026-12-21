@@ -1,5 +1,6 @@
 //! Physical metadata and source discrimination only, not private scene/audio qualification.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 #[test]
 fn private_sip_source_requires_committed_readiness_and_never_seeds_public_cache() {
@@ -248,7 +249,7 @@ fn private_sip_registry_is_runtime_local_and_required_for_snapshot_resolution() 
         .unwrap();
     let backup = f._dir.path().join("private-source.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let c = restored.connection().unwrap();
     assert!(restored
         .private_initial_telephone_origins
@@ -284,7 +285,7 @@ fn private_sip_captured_revision_and_cleanup_keep_original_kind_without_reauthor
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [policy.endpoint_credential_id],
         )
-        .unwrap();
+        .changed();
         assert!(Store::recorded_sip_live(&c, &binding, f.store.runtime_epoch()).unwrap());
         assert!(!Store::recorded_sip_departure(&c, &binding, f.store.runtime_epoch()).unwrap());
         binding

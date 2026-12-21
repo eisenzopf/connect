@@ -46,7 +46,7 @@ fn lifecycle_receipts_survive_restart_without_reopening_terminal_work() {
         .is_err());
     let backup = f._dir.path().join("backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(
         restored.execute_task(&f.key.id, &finish).unwrap(),
         TaskOutcome::Record(Box::new(completed))
@@ -73,7 +73,7 @@ fn cancelled_creation_replay_is_denied_but_owner_can_inspect_and_repeat_cancel()
     assert_eq!(f.run(&get).unwrap(), cancelled);
     let backup = f._dir.path().join("cancelled.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(restored.execute_task(&f.key.id, &get).unwrap(), cancelled);
     assert_eq!(
         restored.execute_task(&f.key.id, &cancel).unwrap(),
@@ -109,7 +109,7 @@ fn fake_clock_expiry_commits_at_boundary_and_remains_expired_after_restart() {
         .is_err());
     let backup = f._dir.path().join("expired.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(
         restored.execute_task(&f.key.id, &get).unwrap(),
         TaskOutcome::Record(Box::new(expired))
@@ -139,7 +139,7 @@ fn valid_origin_and_failed_terminal_state_are_retained() {
         .is_err());
     let backup = f._dir.path().join("failed.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(
         restored
             .execute_task(

@@ -217,10 +217,10 @@ pub(crate) fn event(
                 return Ok(None);
             }
             (
-                if v.transcript.is_some() {
-                    "voice_transcript"
-                } else {
-                    "message"
+                match &v.operation {
+                    _ if v.transcript.is_some() => "voice_transcript",
+                    Operation::Send { message, .. } if v.observation.is_some() => &message.label,
+                    _ => "message",
                 },
                 JournalData::Message(super::super::project(c, actor, cid, id, None, None)?),
                 1,
@@ -270,7 +270,11 @@ pub(crate) fn event(
         event_id,
         cursor: String::new(),
         conversation_id: cid.into(),
-        session_id: v.transcript.as_ref().map(|t| t.session.clone()),
+        session_id: v
+            .transcript
+            .as_ref()
+            .map(|t| t.session.clone())
+            .or_else(|| v.observation.as_ref().map(|o| o.session.clone())),
         connection_id: v.transcript.as_ref().map(|t| t.candidate.clone()),
         participant_id: Some(v.actor.participant.clone()),
         operation_id: if actor.identity_id == v.actor.identity
@@ -279,6 +283,7 @@ pub(crate) fn event(
             && v.settlement.is_none()
             && v.incoming.is_none()
             && v.transcript.is_none()
+            && v.observation.is_none()
             && v.native_record.is_none()
         {
             Some(v.id()?.to_owned())

@@ -65,8 +65,9 @@ fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String,
     // A provider destination requires a committed Ready for its exact
     // appearance. Updating the controlled Connection row alone is insufficient.
     let request = f.native_request_for(target_actor, 600, &format!("consult-{target_actor}"));
-    let (_, origin) =
+    let (lease, origin) =
         native_wire::offer_statements::complete_offer(&f, target_actor, &request, &mut |_| {});
+    f.offers.lock().unwrap().push(lease);
     (f, origin, endpoint_id, target_actor)
 }
 #[test]
@@ -214,58 +215,91 @@ fn reserve(
         .unwrap();
     f.store.prepare_native_assistant_provider(id, read).unwrap()
 }
+/// The committed provider lifecycle. The journal owns it; SQL has no row.
+fn lifecycle(
+    f: &Fixture,
+    context: &crate::AssistantProviderContext,
+) -> Arc<crate::assistant_lifecycle::Row> {
+    let c = f.store.connection().unwrap();
+    crate::assistant_lifecycle::get(&c, context.delivery_id())
+        .unwrap()
+        .expect("provider lifecycle")
+}
+/// Committed lifecycle facts for every provider request of this Store.
+fn lifecycle_facts(f: &Fixture) -> u64 {
+    f.store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts WHERE subject_kind=?1",
+            [connect_durable::session_journal::SUBJECT_ASSISTANT_LIFECYCLE],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
 #[test]
 fn assistant_provider_binds_the_destination_readiness_and_rejects_a_later_retirement() {
     let (f, target, endpoint, actor) = setup(true);
     let identity = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
-    let _context = reserve(&f, &target, &endpoint, "provider-ready");
-    {
-        let scope =
-            crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Write).unwrap();
-        let held = f.store.try_acquire_authority(&[scope]).unwrap();
-        let c = f.store.connection_with_authority(&held).unwrap();
-        // The context issuer, its native destination, and other recipients
-        // are distinct. Only the physical peer's original event is evidence.
-        let ready: i64 = c
-            .query_row(
-                "SELECT j.sequence FROM native_assistant_providers a
-                 JOIN journal j ON j.sequence=a.ready_sequence
-                 WHERE a.operation_id='provider-ready' AND a.owner_id!=j.recipient
-                   AND j.recipient=?1 AND j.recipient_participant_id=?2
-                   AND j.recipient_epoch=?3 AND j.kind='connection_ready'",
-                rusqlite::params![identity, target.participant_id(), target.membership_epoch()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert!(c
-            .execute(
-                "UPDATE native_assistant_providers SET ready_sequence=?1",
-                [ready + 1]
-            )
-            .is_err());
-        // Leave the controlled test origin current to isolate the committed
-        // journal evidence from ordinary physical lease cancellation.
-        let count = crate::journal_append::insert_as_append(
-            &c,
-            "INSERT INTO journal(id,recipient,conversation_id,kind,recipient_participant_id,
-                 recipient_epoch,observed_at,resource_revision,source_json,data_json)
-             SELECT 'assistant-test-retired',recipient,conversation_id,'connection_retired',
-                 recipient_participant_id,recipient_epoch,observed_at,resource_revision+1,source_json,
-                 json_set(data_json,'$.connection.state','retired','$.connection.generation',2,
-                           '$.connection.revision',resource_revision+1)
-             FROM journal WHERE sequence=?1",
-            [ready],
-        ).unwrap();
-        assert_eq!(count, 1);
-    }
+    let context = reserve(&f, &target, &endpoint, "provider-ready");
+    // The context issuer, its native destination, and other recipients are
+    // distinct. Only the physical peer's original Ready fact is evidence.
+    let bound = lifecycle(&f, &context).seed.target.clone();
+    assert_ne!(bound.owner, identity);
+    assert_eq!(bound.delegate, identity);
+    assert_eq!(bound.connection, target.connection_id());
+    assert_eq!(bound.generation, target.generation());
+    assert_eq!(bound.participant, target.participant_id());
+    assert_eq!(bound.epoch, target.membership_epoch());
+    // Only an activated device's own publication is named by its record. This
+    // slot's Ready is the signed media fact of its offer.
+    assert_eq!(bound.ready_record, None);
+    let published = crate::transitions::native_command::media_sequence(
+        &f.store.connection().unwrap(),
+        target.connection_id(),
+    )
+    .unwrap();
+    assert_eq!(published, Some(bound.ready_sequence));
+    let kind: i64 = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT subject_kind FROM durable_journal_facts WHERE seq=?1",
+            [bound.ready_sequence],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kind,
+        connect_durable::session_journal::SUBJECT_NATIVE_COMMAND
+    );
     let read = f
         .store
         .try_native_assistant_context_read(&target, &f.keys[0], &endpoint)
         .unwrap();
-    assert!(matches!(
-        f.store.prepare_native_assistant_provider("after-retirement", read),
-        Err(error) if error.code == "forbidden"
-    ));
+    drop(read);
+    f.retire_offer(&target);
+    // The committed retirement ends the Ready publication for the reserved
+    // request and for every new one. Nothing may prepare against it.
+    for id in ["provider-ready", "after-retirement"] {
+        let refused = f
+            .store
+            .try_native_assistant_context_read(&target, &f.keys[0], &endpoint)
+            .and_then(|read| f.store.prepare_native_assistant_provider(id, read));
+        assert!(refused.is_err());
+    }
+    assert!(f
+        .store
+        .try_native_assistant_provider_read(&context)
+        .is_err());
+    let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let c = f.store.connection().unwrap();
+    assert!(
+        crate::assistant_lifecycle::find(&c, &owner, "after-retirement")
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -390,24 +424,7 @@ fn assistant_provider_preserves_one_creation_original_selection_and_exact_ack() 
     f.store.record_native_assistant_closed(&closed).unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let original_generation = target.generation();
-    {
-        let writer = f
-            .store
-            .try_acquire_authority(&[crate::AuthorityScope::conversation(
-                &f.cid,
-                crate::AuthorityMode::Write,
-            )
-            .unwrap()])
-            .unwrap();
-        f.store
-            .connection_with_authority(&writer)
-            .unwrap()
-            .execute(
-                "UPDATE connections SET generation=generation+1,state='retired' WHERE id=?1",
-                [target.connection_id()],
-            )
-            .unwrap();
-    }
+    f.retire_offer(&target);
     let Outcome::ContextDeliveries(page) = f
         .store
         .execute(
@@ -498,6 +515,7 @@ fn assistant_provider_failure_observations_are_visible_and_cannot_be_overwritten
         drop(read);
         let ack = export.acknowledged(&json).unwrap();
         let rejected = export.rejected(problem);
+        let facts = lifecycle_facts(&f);
         f.store.record_native_assistant_rejected(&rejected).unwrap();
         let before = Store::inspect_snapshot(f.store.path()).unwrap();
         f.store.record_native_assistant_rejected(&rejected).unwrap();
@@ -507,11 +525,35 @@ fn assistant_provider_failure_observations_are_visible_and_cannot_be_overwritten
             .store
             .try_native_assistant_provider_read(&context)
             .is_err());
-        let c = f.store.connection().unwrap();
-        let (state,reason,events):(String,String,u64)=c.query_row("SELECT d.state,p.problem,(SELECT COUNT(*) FROM visible_journal j WHERE j.recipient=d.owner_id AND j.kind='context_delivery' AND j.source_id=d.id AND json_extract(j.data_json,'$.problem')=p.problem) FROM native_assistant_providers p JOIN context_deliveries d ON d.id=p.delivery_id WHERE p.delivery_id=?1",[context.delivery_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-        assert_eq!(state, "failed");
-        assert!(["rejected", "truncated", "incomplete"].contains(&reason.as_str()));
-        assert_eq!(events, 1);
+        assert_eq!(lifecycle_facts(&f), facts + 1);
+        let Outcome::ContextDeliveries(page) = f
+            .store
+            .execute(
+                &f.keys[0],
+                &Operation::ContextDeliveries {
+                    conversation_id: f.cid.clone(),
+                    before: None,
+                    limit: 100,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("receipts")
+        };
+        let receipt = page
+            .deliveries
+            .iter()
+            .find(|d| d.id == context.delivery_id())
+            .unwrap();
+        assert_eq!(receipt.state, "failed");
+        assert!(matches!(
+            receipt.problem,
+            Some(
+                connect_protocol::ContextDeliveryProblem::Rejected
+                    | connect_protocol::ContextDeliveryProblem::Truncated
+                    | connect_protocol::ContextDeliveryProblem::Incomplete
+            )
+        ));
     }
 }
 #[test]
@@ -530,11 +572,13 @@ fn assistant_provider_recovery_never_repeats_possible_effects_or_changes_logical
                 .unwrap();
             drop(read);
         }
-        f.store.connection().unwrap().execute("UPDATE native_assistant_providers SET creation_expires_at=CASE WHEN creation_started=1 THEN 1 ELSE NULL END WHERE delivery_id=?1",[context.delivery_id()]).unwrap();
-        if !started {
-            // Controlled clock boundary; original request identity remains immutable.
-            std::thread::sleep(std::time::Duration::from_secs(5));
-        }
+        // Controlled clock boundary; the committed deadline is immutable.
+        let row = lifecycle(&f, &context);
+        assert_eq!(row.creating.is_some(), started);
+        let expires = row.creating.unwrap_or(row.seed.expires);
+        assert_eq!(f.store.recover_native_assistant_providers(10).unwrap(), 0);
+        let remaining = u64::try_from(expires - crate::now()).unwrap_or(0);
+        std::thread::sleep(std::time::Duration::from_secs(remaining + 1));
         assert_eq!(f.store.recover_native_assistant_providers(10).unwrap(), 1);
         assert_eq!(f.store.recover_native_assistant_providers(10).unwrap(), 0);
         let read = f
@@ -566,17 +610,10 @@ fn assistant_provider_recovery_never_repeats_possible_effects_or_changes_logical
                 .code,
             "conflict"
         );
-        let state: String = f
-            .store
-            .connection()
-            .unwrap()
-            .query_row(
-                "SELECT state FROM context_deliveries WHERE id=?1",
-                [context.delivery_id()],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(state, if started { "uncertain" } else { "failed" });
+        assert_eq!(
+            lifecycle(&f, &context).state(),
+            if started { "uncertain" } else { "failed" }
+        );
     }
 }
 
@@ -816,17 +853,10 @@ fn routed_assistant_creation_rechecks_route_after_preparation_before_possible_pr
             .code,
         "endpoint-unavailable"
     );
-    let started: bool = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT creation_started FROM native_assistant_providers WHERE delivery_id=?1",
-            [context.delivery_id()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(!started, "a stale route cannot become a provider attempt");
+    assert!(
+        lifecycle(&f, &context).creating.is_none(),
+        "a stale route cannot become a provider attempt"
+    );
     route.enabled = true;
     f.store.configure_voice_route(&f.admin, &route).unwrap();
     let read = f
@@ -932,7 +962,7 @@ fn assistant_historical_receipts_defer_live_read_and_foreign_sql_then_reuse_same
     let delivered = Store::inspect_snapshot(f.store.path()).unwrap();
     f.store.record_native_assistant_delivered(&applied).unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), delivered);
-    assert_eq!(f.count("native_assistant_providers"), 1);
+    assert!(lifecycle(&f, &context).creating.is_some());
 }
 
 #[test]
@@ -1039,7 +1069,7 @@ fn assistant_rejection_and_cleanup_defer_live_read_then_preserve_original_captur
             .store
             .try_native_assistant_provider_read(&context)
             .is_err());
-        assert_eq!(f.count("native_assistant_providers"), 1);
+        assert!(lifecycle(&f, &context).creating.is_some());
     }
 }
 

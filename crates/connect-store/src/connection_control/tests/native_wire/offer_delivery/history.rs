@@ -28,7 +28,7 @@ async fn restart_after_commit_without_a_release_never_reconstitutes_a_live_offer
     drop(lease);
     Arc::try_unwrap(db).ok().unwrap().close();
     drop(f.store);
-    f.store = crate::Store::open(&path, crate::Limits::default()).unwrap();
+    f.store = crate::Store::open_owned_for_test(&path, crate::Limits::default()).unwrap();
     assert_ne!(f.store.runtime_epoch(), previous);
     let db = issuer::writer(&f);
     for key in &f.keys {

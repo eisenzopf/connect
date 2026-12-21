@@ -10,7 +10,7 @@ fn committed_start_admissions_survive_another_store_handle_and_restart() {
         .unwrap();
     let job = f.store.claim_voice_job().unwrap().unwrap();
     assert!(f.store.begin_voice_dispatch(&job).unwrap().is_some());
-    let reopened = Store::open(f.store.path(), Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     assert!(!reopened.begin_voice_dispatch(&job).unwrap().is_some());
     reopened.recover_voice_calls().unwrap();
     assert!(!reopened.begin_voice_dispatch(&job).unwrap().is_some());
@@ -22,7 +22,7 @@ fn committed_start_admissions_survive_another_store_handle_and_restart() {
         .unwrap();
     let job = f.store.claim_sip_leg_job().unwrap().unwrap();
     assert!(f.store.sip_dispatch_allowed(&job).unwrap());
-    let reopened = Store::open(f.store.path(), Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     assert!(!reopened.sip_dispatch_allowed(&job).unwrap());
     reopened.recover_sip_legs().unwrap();
     assert!(!reopened.sip_dispatch_allowed(&job).unwrap());
@@ -95,7 +95,7 @@ fn failed_end_admission_write_leaves_the_exact_generation_claimed() {
         (0, 0),
         || { f.store.sip_dispatch_allowed(&job).unwrap() }
     ));
-    let reopened = Store::open(f.store.path(), Limits::default()).unwrap();
+    let reopened = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     assert!(!reopened.sip_dispatch_allowed(&job).unwrap());
     reopened.recover_sip_legs().unwrap();
     assert!(reopened.claim_sip_leg_job().unwrap().is_none());
@@ -108,7 +108,7 @@ fn competing_store_handles_admit_only_one_physical_voice_start() {
         .execute(&f.key.id, &call_start(&f, "start"))
         .unwrap();
     let job = f.store.claim_voice_job().unwrap().unwrap();
-    let other = Store::open(f.store.path(), Limits::default()).unwrap();
+    let other = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     let barrier = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
         let first = scope.spawn(|| {

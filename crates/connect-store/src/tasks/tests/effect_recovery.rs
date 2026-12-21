@@ -28,7 +28,7 @@ fn competing_database_connections_commit_one_effect_and_one_message() {
     let start = std::sync::Arc::new(std::sync::Barrier::new(8));
     let workers: Vec<_> = (0..8)
         .map(|_| {
-            let store = Store::open(f.store.path(), Limits::default()).unwrap();
+            let store = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
             let start = start.clone();
             let key = f.key.id.clone();
             let request = request.clone();
@@ -158,7 +158,7 @@ fn installed_effect_has_one_private_original_and_retains_its_inbox_order_on_reop
     let database = f.store.path().to_owned();
     drop(writer);
     drop(f.store);
-    let store = Store::open(&database, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&database, Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     assert_eq!(store.execute_task(&f.key.id, &invoke).unwrap(), outcome);
     assert_eq!(store.execute_task(&f.key.id, &inbox).unwrap(), snapshot);
@@ -314,7 +314,7 @@ fn one_question_owns_both_running_and_waiting_around_its_effect() {
     let database = f.store.path().to_owned();
     drop(writer);
     drop(f.store);
-    let store = Store::open(&database, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&database, Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     assert_eq!(store.execute_task(&f.key.id, &request).unwrap(), result);
     assert_eq!(

@@ -17,7 +17,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol", "dave"] {
@@ -81,6 +82,21 @@ fn former_triggers() -> String {
             "journal_fact_metadata",
         ),
     ]
+    .map(|sql| {
+        // The former bodies read rooms and members from their tables. The
+        // installed owner holds both now; keep every derivation as it was.
+        let room = "(SELECT revision FROM conversations WHERE id=NEW.conversation_id)";
+        // The Session table is retired: no Session row exists to read.
+        let session = |id: &str| format!("(SELECT state_revision FROM sessions WHERE id={id})");
+        crate::membership::journal::parent_schema::bind_reads(
+            &sql.replace(room, "connect_room_column_v1(NEW.conversation_id,9)")
+                .replace(&session("json_extract(NEW.session_json,'$.id')"), "NULL")
+                .replace(
+                    &session("json_extract(NEW.data_json,'$.source_id')"),
+                    "NULL",
+                ),
+        )
+    })
     .join("\n")
 }
 
@@ -119,12 +135,13 @@ fn compare(f: &Fixture, setup: &str, row: JournalRow<'_>) -> (Option<Derived>, O
     c.execute_batch("ROLLBACK TO sp_now; RELEASE sp_now")
         .unwrap();
     c.execute_batch(&format!(
-        "SAVEPOINT sp_before; DROP TRIGGER journal_append_derived; {}\n{setup}",
+        "SAVEPOINT sp_before; DROP TRIGGER journal_append_derived; DROP TRIGGER journal_fact_immutable; {}\n{setup}",
         former_triggers()
     ))
     .unwrap();
     let before = c
         .execute(RAW_SQL, [&envelope])
+        .map_err(|error| eprintln!("former triggers refused: {error}"))
         .ok()
         .map(|_| derived(&c, &row.id));
     c.execute_batch("ROLLBACK TO sp_before; RELEASE sp_before")
@@ -298,7 +315,12 @@ fn a_raw_insert_without_the_derived_values_is_refused() {
     let member = Some((participant.as_str(), epoch));
     let refused = |result: rusqlite::Result<usize>| {
         let error = result.unwrap_err().to_string();
-        assert!(error.contains("journal append requires"), "{error}");
+        // Either insert check may run first; both refuse a wrong binding.
+        assert!(
+            error.contains("journal append requires")
+                || error.contains("participant parent mismatch"),
+            "{error}"
+        );
     };
     as_append(|| {
         refused(c.execute(
@@ -426,7 +448,10 @@ fn one_append_runs_one_statement() {
         let lines = TRACED.with(|t| t.borrow().clone());
         let statements = lines
             .iter()
-            .filter(|l| !l.starts_with("-- TRIGGER"))
+            // The resident budget's own callback reads no table.
+            .filter(|l| {
+                !l.starts_with("-- TRIGGER") && !l.starts_with("-- SELECT connect_occupancy_v1(")
+            })
             .count();
         println!(
             "{kind}: {statements} statements, {} traced entries",

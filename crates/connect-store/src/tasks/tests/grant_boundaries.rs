@@ -2,6 +2,7 @@ use super::{
     fixture::Fixture,
     grants::{binding, definition, get, grant},
 };
+use crate::changed_rows::Changed as _;
 use crate::{Scope, Store};
 use connect_protocol::{tasks::*, Limits};
 
@@ -123,7 +124,7 @@ fn lost_membership_and_removed_issuer_operations_deny_previous_authority() {
                 "UPDATE participants SET active=0 WHERE conversation_id=?1 AND identity_id=?2",
                 rusqlite::params![f.cid, f.owner],
             )
-            .unwrap();
+            .changed();
         } else {
             c.execute(
                 "UPDATE credentials SET operations=?1 WHERE id=?2",
@@ -132,7 +133,7 @@ fn lost_membership_and_removed_issuer_operations_deny_previous_authority() {
                     f.key.id
                 ],
             )
-            .unwrap();
+            .changed();
         }
         drop(c);
         assert_eq!(

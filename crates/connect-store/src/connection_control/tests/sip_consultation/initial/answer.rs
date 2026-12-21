@@ -339,7 +339,7 @@ fn private_answer_backup_preserves_consent_detects_its_tampering_and_fences_old_
         expected.digest,
         "snapshot digest must include the populated own-consent row"
     );
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_ne!(restored.runtime_epoch(), f.store.runtime_epoch());
     let c = restored.connection().unwrap();
     let row:(String,String,String,u64,String,String)=c.query_row("SELECT consultation_record_id,endpoint_credential_id,endpoint_id,membership_epoch,codec,audience_json FROM initial_telephone_private_acceptances WHERE operation_record_id=?1",[initial.record_id()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();

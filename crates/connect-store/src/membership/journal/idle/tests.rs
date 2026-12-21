@@ -9,7 +9,7 @@ use connect_protocol::conversations::{
 fn setup() -> (tempfile::TempDir, Store, Arc<Durable>, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("expiry.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let writer = bind_test_writer(&store, &[]);
     crate::identity::test_installation(&path);
     let owner = store.create_identity("owner").unwrap();
@@ -85,7 +85,7 @@ fn idle_close_is_one_addressed_append_and_survives_restart() {
     let path = store.path().to_owned();
     drop(store);
     drop(writer);
-    let store = Store::open(&path, Default::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
     let _writer = bind_test_writer(&store, &[]);
     let mut query = ListQuery::default();
     query.filter.state = ConversationState::Closed;

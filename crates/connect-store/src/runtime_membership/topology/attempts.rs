@@ -836,13 +836,18 @@ impl Pending {
         tx.commit().map_err(err)?;
         debit.committed();
         if let Some(mut index) = streams {
-            for stream in self.streams {
-                index.insert(stream.connection.clone(), stream);
+            for stream in &self.streams {
+                index.insert(stream.connection.clone(), stream.clone());
             }
         }
+        let session = self.next.progress.session.clone();
         records.insert(record, self.next);
         if let Some((mut index, change)) = receivers {
             index.publish(change);
+        }
+        drop(records);
+        for stream in &self.streams {
+            stream.publish(&self.owner, &session);
         }
         Ok(approved)
     }

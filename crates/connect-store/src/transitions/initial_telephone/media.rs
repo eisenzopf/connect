@@ -58,6 +58,7 @@ struct InitialTelephoneProjection {
     member: MemberView,
     session: session_control::SessionView,
     role: String,
+    grant: crate::runtime_membership::RoleGrant,
     accepted: Value,
     conversation_revision: u64,
     expires: i64,
@@ -280,6 +281,7 @@ impl Store {
         }
         Ok(PhoneFacts {
             role: p.role,
+            grant: p.grant,
             member: p.member,
             expires_at: p.expires,
             may_receive: p.endpoint_actor.permits("stream.subscribe"),
@@ -788,7 +790,7 @@ impl Store {
         if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
             return Err(Error::forbidden());
         }
-        let appearance = crate::runtime_membership::adapters::require(
+        let (appearance, grant) = crate::runtime_membership::adapters::granted(
             c,
             &s.session_id,
             &s.target.participant_id,
@@ -848,6 +850,7 @@ impl Store {
             member,
             session,
             role,
+            grant,
             accepted,
             conversation_revision,
             expires,

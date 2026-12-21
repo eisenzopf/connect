@@ -1,10 +1,53 @@
 use super::*;
 
+impl SessionMembership {
+    /// Integration-test fixtures only (feature `test-support`, never on in
+    /// production): take one decision directly, without a journal proposal.
+    #[cfg(feature = "test-support")]
+    pub fn decide_for_test(
+        &mut self,
+        session: &mut Session,
+        request: &MembershipRequest,
+    ) -> Result<Answer, Refusal> {
+        let reserved = request.in_window(session)?.is_some();
+        request.decide(self, session, reserved)
+    }
+}
+
 impl MembershipRequest {
+    /// The published handoff cut whose reservation this exact confirmation
+    /// commits: same move, same attempt, base `expected`.
+    pub(super) fn reserved(&self, session: &Session) -> Option<crate::CutAttempt> {
+        match (&self.action, self.expected) {
+            (
+                MembershipAction::ConfirmTopology {
+                    handoff: Some(_),
+                    reservation: Some(attempt),
+                },
+                Some(base),
+            ) if session.reserved_for(attempt, base) => Some(attempt.clone()),
+            _ => None,
+        }
+    }
+
+    /// While a published handoff holds the next revision, only its own
+    /// confirmation may be staged. Nothing else may build on that revision.
+    pub(super) fn in_window(
+        &self,
+        session: &Session,
+    ) -> Result<Option<crate::CutAttempt>, Refusal> {
+        let reserved = self.reserved(session);
+        if session.handoff_reservation.is_some() && reserved.is_none() {
+            return Err(Refusal::StaleRevision);
+        }
+        Ok(reserved)
+    }
+
     pub(super) fn decide(
         &self,
         roster: &mut SessionMembership,
         session: &mut Session,
+        reserved: bool,
     ) -> Result<Answer, Refusal> {
         let original = &self.original;
         let actor = &self.actor;
@@ -31,8 +74,14 @@ impl MembershipRequest {
                     EndDispatch::Join { ticket, .. } => roster.project_end(session, &ticket),
                 }
             }
-            MembershipAction::ConfirmTopology { handoff } => {
+            MembershipAction::ConfirmTopology { handoff, .. } => {
                 let command = Command::new(original, actor, Verb::ConfirmTopology);
+                // A reserved handoff already holds `expected + 1`.
+                let expected = if reserved {
+                    expected.and_then(|base| base.checked_add(1))
+                } else {
+                    expected
+                };
                 if let Some(revision) = roster.begin(command, expected, false)? {
                     return Ok(Answer::Replay { revision });
                 }
@@ -71,16 +120,21 @@ impl MembershipRequest {
                         departed = Some(outgoing.clone());
                     }
                 }
-                Ok(roster.commit(
-                    session,
-                    command,
-                    departed.as_ref(),
-                    Fact::TopologyConfirmed {
-                        departed: departed.clone(),
-                    },
-                    effects,
-                    releases,
-                ))
+                let fact = Fact::TopologyConfirmed {
+                    departed: departed.clone(),
+                };
+                Ok(if reserved {
+                    roster.commit_reserved(
+                        session,
+                        command,
+                        departed.as_ref(),
+                        fact,
+                        effects,
+                        releases,
+                    )
+                } else {
+                    roster.commit(session, command, departed.as_ref(), fact, effects, releases)
+                })
             }
             MembershipAction::Parameters { codec } => {
                 let command = Command::new(original, actor, Verb::Parameters);
@@ -273,7 +327,12 @@ impl Proposal {
             if !session.can_claim_membership(intent.conversation.as_str(), intent.base_revision) {
                 return Err(Refusal::WrongScope);
             }
-        } else if session.topology_revision() != intent.base_revision {
+        } else if session.topology_revision() != intent.base_revision
+            && !self
+                .reserved
+                .as_ref()
+                .is_some_and(|attempt| session.reserved_for(attempt, intent.base_revision))
+        {
             return Err(Refusal::StaleRevision);
         }
         Ok(())
@@ -345,6 +404,10 @@ impl Proposal {
             if candidate.live == 0 || (had_public && session.public_participants() == 0) {
                 candidate.lost_last(session);
             }
+        }
+        if self.reserved.is_some() {
+            // The handoff's revision is now the journal's.
+            session.handoff_reservation = None;
         }
         effects.extend(session.install_topology_revision(intent.revision));
         *current = self.roster;

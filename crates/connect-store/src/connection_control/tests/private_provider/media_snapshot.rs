@@ -97,7 +97,7 @@ fn ready_shared_record(f: &Fixture) -> (String, crate::records::RecordScope) {
 
 #[test]
 fn private_provider_keeps_exact_record_custody_through_export_and_memory_io() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let (uuid, record_scope) = ready_shared_record(&f);
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _created = created(&f, &context, "private-record-memory");
@@ -165,9 +165,10 @@ fn private_provider_keeps_exact_record_custody_through_export_and_memory_io() {
 
 #[test]
 fn provider_snapshot_idle_publication_releases_for_actual_writer_and_never_revives_queued_epoch() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = Arc::new(delivered(&f, &context));
+    let _native = established(&f, &sources, &candidate, &origin);
     let scope = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
     // Counterfactual actual old idle reader excludes the same writer.
     let old = f
@@ -216,9 +217,10 @@ fn provider_snapshot_idle_publication_releases_for_actual_writer_and_never_reviv
 }
 #[test]
 fn provider_snapshot_actual_io_drains_before_writer_and_current_revocation_is_definitive() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = Arc::new(delivered(&f, &context));
+    let _native = established(&f, &sources, &candidate, &origin);
     let admin = f.store.revalidate(&f.admin).unwrap();
     let key = f.keys[0].clone();
     let scope = AuthorityScope::conversation(&f.cid, AuthorityMode::Write).unwrap();
@@ -261,9 +263,10 @@ fn provider_snapshot_actual_io_drains_before_writer_and_current_revocation_is_de
 }
 #[test]
 fn provider_snapshot_steady_admission_needs_no_sql_and_original_expiry_remains_binding() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = Arc::new(delivered(&f, &context));
+    let _native = established(&f, &sources, &candidate, &origin);
     let store = Arc::new(f.store);
     let mut watcher = store.start_media_authorization_watcher().unwrap();
     let snapshot = store

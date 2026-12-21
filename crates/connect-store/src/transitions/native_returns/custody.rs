@@ -934,7 +934,25 @@ impl Store {
                 }
                 continue;
             }
-            let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_offers m ON m.connection_id=v.id JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.observed_runtime_id=?5 AND m.runtime_connection_id=?6 AND v.state IN ('ready','active'))",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
+            let held = crate::peer_authority::held_port_live(
+                &tx,
+                &request.session_id,
+                id,
+                port["runtime_connection_id"]
+                    .as_str()
+                    .ok_or_else(Error::storage)?,
+                port["generation"].as_u64().ok_or_else(Error::storage)?,
+                (
+                    port["participant_id"].as_str().ok_or_else(Error::storage)?,
+                    port["membership_epoch"]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?,
+                ),
+            )?;
+            let live: bool = match held {
+                Some(live) => live,
+                None => tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_offers m ON m.connection_id=v.id JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.observed_runtime_id=?5 AND m.runtime_connection_id=?6 AND v.state IN ('ready','active'))",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?,
+            };
             if live {
                 let credential = port["credential_id"].as_str().ok_or_else(Error::storage)?;
                 let actor = crate::identity::actor_from_connection(&tx, credential);

@@ -30,13 +30,7 @@ pub(super) async fn run(
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("stream.subscribe".into());
     let target = party_with_scope(f, &f.client.identity_id, 391, vec!["audio".into()], scope);
-    let endpoint: String = db
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&target.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(f, &target.device_id);
     let source = first_done.result.as_ref().unwrap()["connection_id"]
         .as_str()
         .unwrap();
@@ -158,7 +152,14 @@ pub(super) async fn run(
         &mut retained.sequence,
         retained.clock,
         original_cutoff,
-        decoded_readiness::confirm(private, decoded_preparation, None, controller, &command, &prepared),
+        decoded_readiness::confirm(
+            private,
+            decoded_preparation,
+            None,
+            controller,
+            &command,
+            &prepared,
+        ),
     )
     .await;
     let end = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -270,7 +271,12 @@ fn marker_amplitude(samples: &[i32], period: usize) -> i64 {
                 .iter()
                 .enumerate()
                 .map(|(i, sample)| {
-                    i64::from(*sample) * if (i + phase) % period < period / 2 { 1 } else { -1 }
+                    i64::from(*sample)
+                        * if (i + phase) % period < period / 2 {
+                            1
+                        } else {
+                            -1
+                        }
                 })
                 .sum::<i64>()
                 .abs()
@@ -297,10 +303,20 @@ fn private_return_markers_separate_selection_and_unpublished_sources() {
                 .into_iter()
                 .enumerate()
                 .filter(|(index, _)| mask & (1 << index) != 0)
-                .map(|(index, period)| if (i + index * 3) % period < period / 2 { 1 } else { -1 })
+                .map(|(index, period)| {
+                    if (i + index * 3) % period < period / 2 {
+                        1
+                    } else {
+                        -1
+                    }
+                })
                 .sum();
             let code = [0xff, 0xa0, 0x90, 0x88][level.unsigned_abs() as usize];
-            if level < 0 { code & 0x7f } else { code }
+            if level < 0 {
+                code & 0x7f
+            } else {
+                code
+            }
         });
         for (index, amplitude) in return_markers(&payload).into_iter().enumerate() {
             if mask & (1 << index) != 0 {
@@ -371,19 +387,33 @@ async fn old_duplex(phone: &PeerSip, native: &mut Peer, candidate: &mut Peer, ob
                 assert_eq!(packet.stream_local_id, native.handle);
                 assert_eq!(packet.rtp.payload_type, 0);
                 let [retained, phone, private] = return_markers(&packet.rtp.payload);
-                assert!(retained < 1000, "retained native heard its own marker: {retained}");
-                assert!(private < 1000, "retained native heard the private candidate: {private}");
+                assert!(
+                    retained < 1000,
+                    "retained native heard its own marker: {retained}"
+                );
+                assert!(
+                    private < 1000,
+                    "retained native heard the private candidate: {private}"
+                );
                 if observer {
-                    assert!(phone < 1000, "Observer telephone published its marker: {phone}");
+                    assert!(
+                        phone < 1000,
+                        "Observer telephone published its marker: {phone}"
+                    );
                 } else if phone > 4000 {
                     phone_at_native.insert(packet.rtp.sequence_number);
                 }
             }
             Event::Phone(packet) => {
-                let Some(payload) = sip_rtp_payload(&packet, 0) else { continue };
+                let Some(payload) = sip_rtp_payload(&packet, 0) else {
+                    continue;
+                };
                 let [retained, phone, private] = return_markers(payload);
                 assert!(phone < 1000, "phone heard its own marker: {phone}");
-                assert!(private < 1000, "phone heard the private candidate: {private}");
+                assert!(
+                    private < 1000,
+                    "phone heard the private candidate: {private}"
+                );
                 if retained > 4000 {
                     retained_at_phone.insert(u16::from_be_bytes([packet[2], packet[3]]));
                 }
@@ -393,8 +423,14 @@ async fn old_duplex(phone: &PeerSip, native: &mut Peer, candidate: &mut Peer, ob
                 assert_eq!(packet.stream_local_id, candidate.handle);
                 assert_eq!(packet.rtp.payload_type, 0);
                 let [retained, phone, private] = return_markers(&packet.rtp.payload);
-                assert!(phone < 1000, "private candidate heard the old phone: {phone}");
-                assert!(private < 1000, "private candidate heard its own marker: {private}");
+                assert!(
+                    phone < 1000,
+                    "private candidate heard the old phone: {phone}"
+                );
+                assert!(
+                    private < 1000,
+                    "private candidate heard its own marker: {private}"
+                );
                 assert!(
                     retained > 1000 || packet.rtp.payload.iter().all(|b| matches!(*b, 0xff | 0x7f)),
                     "unidentified audio in private candidate: retained={retained}, phone={phone}, private={private}"

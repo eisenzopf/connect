@@ -469,7 +469,7 @@ fn candidate_adoption_successor_recovery_never_reconstructs_old_offer_from_new_m
     let fresh_runtime = established.runtime_connection_id().to_owned();
     let path = m.f.store.path().to_owned();
     drop(m.f.store);
-    let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
     struct Recovery(std::sync::Mutex<Vec<String>>);
     impl crate::NativeOfferRecoveryObservation for Recovery {
         fn observe_retired(

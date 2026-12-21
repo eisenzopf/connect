@@ -28,8 +28,8 @@ fn receipt_failure_rolls_back_task_and_journal_and_same_intent_can_retry() {
 fn concurrent_process_handles_serialize_revision_updates() {
     let f = Fixture::new();
     let task = f.task();
-    let first = Store::open(f.store.path(), Limits::default()).unwrap();
-    let second = Store::open(f.store.path(), Limits::default()).unwrap();
+    let first = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
+    let second = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
     let a = Fixture::transition(&task, "worker-a", TaskState::Running);
     let b = Fixture::transition(&task, "worker-b", TaskState::Running);
     let key = f.key.id.clone();
@@ -64,7 +64,7 @@ fn task_events_and_receipts_share_existing_installation_capacity() {
         operation_receipts: 3,
         ..Limits::default()
     };
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), limits).unwrap();
     let owner = store.create_identity("owner").unwrap();
     let now = crate::now();
     let key = store

@@ -32,6 +32,7 @@ pub(crate) fn declarations(source: &'static str) -> String {
       .replace(" id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES identities(id),\n peer TEXT NOT NULL REFERENCES identities(id), credential TEXT NOT NULL REFERENCES credentials(id),"," id TEXT PRIMARY KEY, owner TEXT NOT NULL,\n peer TEXT NOT NULL, credential TEXT NOT NULL,")
       .replace(" peer_credential TEXT REFERENCES credentials(id)\n"," peer_credential TEXT\n")
       .replace("actor TEXT NOT NULL REFERENCES identities(id),operation_id TEXT NOT NULL);","actor TEXT NOT NULL,operation_id TEXT NOT NULL);")
+      .replace(" delivery_id TEXT NOT NULL REFERENCES context_deliveries(id),\n memory_kind"," delivery_id TEXT NOT NULL,\n memory_kind")
       .replace(",\n FOREIGN KEY(participant_id,conversation_id) REFERENCES participants(participant_id,conversation_id)","")
       .replace(",\n FOREIGN KEY(participant_id,identity_id,tenant_id) REFERENCES participants(participant_id,identity_id,tenant_id)","")
       .replace(" REFERENCES participants(participant_id)","")
@@ -642,6 +643,7 @@ pub(crate) fn validate(c: &Connection) -> Result<()> {
         (t.name='journal_context' AND fk.\"from\"='actor') OR
         (t.name='contact_pairings' AND fk.\"from\" IN('owner','peer','credential','peer_credential')) OR
         (t.name='sip_legs' AND fk.\"from\" IN('actor_id','credential_id')) OR
+        (t.name='agent_observation_contracts' AND fk.\"from\"='delivery_id') OR
         (t.name='media_end_intents' AND fk.\"from\"='credential_id') OR
         (t.name IN('audience_resources','operations') AND fk.\"from\"='owner_id') OR
         (t.name IN('incoming_contact_deliveries','incoming_contact_audit','incoming_contact_rejections')
@@ -704,14 +706,14 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
-        drop(Store::initialize(&path, Limits::default()).unwrap());
+        drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
         let c = Connection::open(&path).unwrap();
         validate(&c).unwrap();
         c.execute_batch("DROP TRIGGER connect_parent_v161_connections_insert")
             .unwrap();
         assert!(validate(&c).is_err());
         drop(c);
-        assert!(Store::open(&path, Limits::default()).is_err());
+        assert!(Store::open_owned_for_test(&path, Limits::default()).is_err());
         let c = Connection::open(&path).unwrap();
         c.execute_batch(&programs()["connect_parent_v161_connections_insert"])
             .unwrap();
@@ -724,7 +726,8 @@ mod tests {
     fn stored_programs_resolve_exact_journal_appearances_without_participant_writes() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let alice = store.create_identity("alice").unwrap().id;
         let bob = store.create_identity("bob").unwrap().id;
         let key = store

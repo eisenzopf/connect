@@ -1,5 +1,6 @@
 //! Store-only authorization controls using the actual signed origin ledger.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::NativeEstablishedMedia;
 use rusqlite::TransactionBehavior;
 
@@ -29,35 +30,26 @@ fn established_route_keeps_its_epoch_under_sql_and_matching_metadata_writer() {
     let tx = c
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    tx.execute(
-        "UPDATE conversations SET metadata_json='{}' WHERE id=?1",
-        [&f.cid],
-    )
-    .unwrap();
-    tx.execute(
-        "UPDATE participants SET active=active WHERE participant_id=?1",
-        [&f.pids[0]],
-    )
-    .unwrap();
     for _ in 0..128 {
         assert!(packet.current());
         assert_eq!(route.admit().unwrap(), origin.connection_id());
     }
     tx.commit().unwrap();
-    assert!(
-        packet.current(),
-        "same-rights commit never suspends the installed epoch"
-    );
     drop(c);
     drop(held);
     assert!(packet.current());
-    let c = f.change_fixture();
-    c.execute("UPDATE credentials SET operations=json_insert(operations,'$[#]','unrelated.read') WHERE id=?1", [&f.keys[0]]).unwrap();
+    let mut operations = f.store.revalidate(&f.keys[0]).unwrap().scope.operations;
+    f.set_operations(&f.keys[0], &operations);
+    assert!(
+        packet.current(),
+        "a committed change to the same rights never suspends the installed epoch"
+    );
+    operations.push("session_history".into());
+    f.set_operations(&f.keys[0], &operations);
     assert!(
         packet.current(),
         "credential scope expansion does not suspend an existing route"
     );
-    drop(c);
     route.retire();
     assert!(
         !packet.current(),
@@ -72,73 +64,63 @@ fn established_route_rollback_preserves_current_rights_and_committed_revoke_fenc
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
     let route = installed(&f.store, &origin, None);
     let packet = route.packet_epoch();
-    {
-        let mut c = f.change_fixture();
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        tx.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-            .unwrap();
-        assert!(
-            packet.current(),
-            "provisional SQL has not changed current authority"
-        );
-        tx.rollback().unwrap();
-        assert!(packet.current());
-    }
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    // A revocation whose facts cannot commit changes no current authority.
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fixture_revoke_outage BEFORE INSERT ON durable_journal_facts
+             BEGIN SELECT RAISE(ABORT,'controlled outage'); END;",
+        )
+        .unwrap();
+    assert!(f.store.revoke(&admin, &f.keys[0]).is_err());
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fixture_revoke_outage")
+        .unwrap();
+    assert!(
+        packet.current(),
+        "a rolled back revocation has not changed current authority"
+    );
     assert!(route.admit().is_ok());
-    {
-        let mut c = f.change_fixture();
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap();
-        tx.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-            .unwrap();
-        tx.commit().unwrap();
-        assert!(
-            !packet.current(),
-            "affected epoch must stop before SQL proof is released"
-        );
-        assert!(
-            !route.is_terminal(),
-            "reconcile the committed rights before permanent cleanup"
-        );
-    }
+    f.store.revoke(&admin, &f.keys[0]).unwrap();
+    assert!(
+        !packet.current(),
+        "affected epoch must stop before the revocation returns"
+    );
+    // A committed revocation is final, so the watcher may already have closed
+    // the route. Either way nothing is admitted and the route ends.
     assert!(route.admit().is_err());
     assert!(route.is_terminal());
 }
 
 #[test]
 fn established_route_authority_changes_retire_exact_installed_facts() {
-    for field in ["key", "participant", "connection", "runtime"] {
+    // The slot's runtime is this process's epoch in the signed attempt. Only a
+    // successor process can change it, and it holds no installed route.
+    for field in ["key", "participant", "connection"] {
         let (f, request, _, origin) = parent_permissions_origin(true, true, false, false, true);
         let _watcher = f.store.start_media_authorization_watcher().unwrap();
         let route = installed(&f.store, &origin, None);
         let packet = route.packet_epoch();
-        let (sql, key) = match field {
-            "key" => (
-                "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
-                request.key_id.as_str(),
-            ),
-            "participant" => (
-                "UPDATE participants SET active=0 WHERE participant_id=?1",
-                f.pids[0].as_str(),
-            ),
-            "connection" => (
-                "UPDATE connections SET state='retired' WHERE id=?1",
-                origin.connection_id(),
-            ),
-            "runtime" => (
-                "UPDATE connections SET observed_runtime_id='superseded' WHERE id=?1",
-                origin.connection_id(),
-            ),
-            _ => unreachable!(),
-        };
-        assert_eq!(
-            f.change_fixture().execute(sql, [key]).unwrap(),
-            1,
-            "{field}"
-        );
+        match field {
+            "key" => {
+                f.store
+                    .execute_provisioning(
+                        &f.admin,
+                        ProvisioningCommand::RevokeSigningKey {
+                            operation_id: "retire-route-key".into(),
+                            key_id: request.key_id.clone(),
+                            expected_revision: 0,
+                        },
+                    )
+                    .unwrap();
+            }
+            "participant" => drop(f.remove_member(0)),
+            _ => f.retire_offer(&origin),
+        }
         assert!(!packet.current(), "{field} left queued media current");
         assert!(route.admit().is_err(), "{field} left installed media open");
     }
@@ -183,33 +165,29 @@ fn established_pair_stops_when_its_source_scope_changes_but_disjoint_route_stays
     let _watcher = case.f.store.start_media_authorization_watcher().unwrap();
     let affected = installed(&case.f.store, &case.target, Some(&case.source));
     let unrelated = installed(&case.f.store, &case.target, None);
-    case.f
-        .change_fixture()
-        .execute(
-            "UPDATE credentials SET recipients='[]' WHERE id=?1",
-            [&case.f.keys[0]],
-        )
-        .unwrap();
+    // The source loses the right to send this data, not its connection.
+    case.f.drop_operation(&case.f.keys[0], "connection.offer");
     assert!(affected.admit().is_err());
     assert!(unrelated.admit().is_ok());
 }
 
 #[test]
 fn established_route_expires_with_the_captured_credential_while_sql_is_held() {
-    let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
+    let mut f = Fixture::new();
+    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    let expiry = crate::now() + 8;
+    f.keys[0] = f
+        .store
+        .issue(&identity, Scope::collaboration(vec!["*".into()]), expiry)
+        .unwrap()
+        .id;
+    let origin = f.retained_offer(0, &f.native_request(600));
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
-    let expiry = crate::now() + 3;
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET expires_at=?1 WHERE id=?2",
-            params![expiry, f.keys[0]],
-        )
-        .unwrap();
     let route = installed(&f.store, &origin, None);
     assert_eq!(route.expires_at(), expiry);
     let packet = route.packet_epoch();
     let held = f.store.connection().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    let deadline = std::time::Instant::now() + Duration::from_secs(9);
     while packet.current() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -222,7 +200,12 @@ fn established_route_same_process_admin_uses_the_original_installation_fence() {
     let (f, _, _, origin) = parent_permissions_origin(true, true, false, false, true);
     let _watcher = f.store.start_media_authorization_watcher().unwrap();
     let route = installed(&f.store, &origin, None);
-    let admin = Store::open_administration(f.store.path(), f.store.limits.clone()).unwrap();
+    // A handle without the installed owner cannot read or change its people.
+    let offline = Store::open_administration(f.store.path(), f.store.limits.clone()).unwrap();
+    assert!(offline.revalidate(&f.admin).is_err());
+    let installation = f.store.require_runtime_owner().unwrap();
+    let admin =
+        Store::open_with_ownership(f.store.path(), f.store.limits.clone(), &installation).unwrap();
     let actor = admin.revalidate(&f.admin).unwrap();
     admin.revoke(&actor, &f.keys[0]).unwrap();
     assert!(route.admit().is_err());
@@ -251,16 +234,14 @@ fn established_route_uses_exact_sealed_preflight_without_sql_or_a_new_read() {
         .unwrap();
     let unsealed = f.store.try_native_media_read(&target, None).unwrap();
     let sql = f.store.connection().unwrap();
-    assert!(
-        f.store
-            .try_install_native_established_media_with_read(&target, None, &unsealed, |_| Ok(()))
-            .is_err()
-    );
-    assert!(
-        f.store
-            .try_install_native_established_media_with_read(&other, None, &read, |_| Ok(()))
-            .is_err()
-    );
+    assert!(f
+        .store
+        .try_install_native_established_media_with_read(&target, None, &unsealed, |_| Ok(()))
+        .is_err());
+    assert!(f
+        .store
+        .try_install_native_established_media_with_read(&other, None, &read, |_| Ok(()))
+        .is_err());
     let route = f
         .store
         .try_install_native_established_media_with_read(&target, None, &read, |facts| {
@@ -288,11 +269,11 @@ fn established_route_preserves_additive_codec_changes_and_stops_on_effective_los
     c.execute(
         "UPDATE session_control SET capabilities_json=json_insert(capabilities_json,'$.audio[#]','g.711-mu') WHERE session_id=?1",
         [origin.session_id()],
-    ).unwrap();
+    ).changed();
     c.execute(
         "UPDATE session_presence_capabilities SET capabilities_json=json_insert(capabilities_json,'$.audio[#]','PCMU') WHERE session_id=?1 AND participant_id=?2",
         params![origin.session_id(), origin.participant_id()],
-    ).unwrap();
+    ).changed();
     assert!(
         epoch.current(),
         "pure format expansion must never suspend the incumbent"
@@ -346,16 +327,16 @@ fn established_audio_video_epoch_remains_current_through_data_only_reduction() {
             "UPDATE sessions SET media='[\"audio\",\"video\",\"data\"]' WHERE id='session'",
             [],
         )
-        .unwrap();
+        .changed();
         c.execute(
             "UPDATE session_control SET capabilities_json=?1 WHERE session_id='session'",
             [capabilities.to_string()],
         )
-        .unwrap();
+        .changed();
         c.execute(
             "UPDATE session_presence_capabilities SET capabilities_json=?1 WHERE session_id='session' AND participant_id=?2",
             params![capabilities.to_string(), f.pids[0]],
-        ).unwrap();
+        ).changed();
     }
     let mut request = f.native_request(600);
     let crate::PeerCommand::NativeConnectionOffer(intent) = &mut request.command else {
@@ -380,13 +361,11 @@ fn established_audio_video_epoch_remains_current_through_data_only_reduction() {
                 json!(["reliable-ordered"])
             );
             for medium in ["audio", "video", "data"] {
-                assert!(
-                    target.offer["streams_offered"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|stream| stream["kind"] == medium)
-                );
+                assert!(target.offer["streams_offered"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|stream| stream["kind"] == medium));
             }
             Ok(target.runtime_connection_id.clone())
         })
@@ -502,7 +481,7 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        tx.execute("UPDATE session_control SET capabilities_json='{\"audio\":[\"opus\",\"g.711-mu\"]}' WHERE session_id=?1", [session]).unwrap();
+        tx.execute("UPDATE session_control SET capabilities_json='{\"audio\":[\"opus\",\"g.711-mu\"]}' WHERE session_id=?1", [session]).changed();
         // The INSERT candidate would remove both installed codecs. SQLite
         // takes the UPDATE branch, whose actual replacement only drops PCMA.
         assert_eq!(
@@ -607,4 +586,80 @@ fn selected_rtp_ignores_unused_update_and_upsert_and_fences_only_transcoded_rece
         "actual REPLACE confirms the exact removed victim before returning"
     );
     assert!(unary.admit().is_ok());
+}
+
+/// Both offers belong to the Session owner, as every mounted public offer
+/// does, so each route carries the live role its media was granted under.
+#[test]
+fn a_demoted_session_publisher_loses_its_installed_routes() {
+    use connect_protocol::session_control::{Action, Request};
+    let (f, leases) = signal_fixture::commanded_pair();
+    let _watcher = f.store.start_media_authorization_watcher().unwrap();
+    let origins = [leases[0].origin(), leases[1].origin()];
+    let audio =
+        std::collections::BTreeSet::from([
+            crate::EstablishedRtpFormat::new("audio", "opus").unwrap()
+        ]);
+    let publish = crate::EstablishedRtpFootprint {
+        target: audio,
+        source: None,
+    };
+    let install = |of: usize| {
+        f.store
+            .try_install_native_selected_rtp(origins[of], None, &publish, |_| Ok(()))
+            .unwrap()
+    };
+    let (demoted, other) = (install(1), install(0));
+    assert!(demoted.admit().is_ok() && demoted.packet_epoch().current());
+    assert!(other.admit().is_ok() && other.packet_epoch().current());
+    let queued = demoted.packet_epoch();
+    let set = |id: &str, role: &str| {
+        let revision = f
+            .store
+            .session_view(&f.keys[0], &f.cid, "session")
+            .unwrap()
+            .topology_revision;
+        f.store
+            .run_routed_session_command(
+                &f.keys[0],
+                Request {
+                    operation_id: id.into(),
+                    conversation_id: f.cid.clone(),
+                    session_id: "session".into(),
+                    by_participant: None,
+                    expected_revision: Some(revision),
+                    action: Action::Role {
+                        participant_id: origins[1].participant_id().into(),
+                        role: role.into(),
+                    },
+                },
+            )
+            .unwrap();
+    };
+    set("demote", "observer");
+    assert!(
+        !queued.current(),
+        "queued media outlived the publisher role"
+    );
+    assert!(demoted.admit().is_err());
+    assert!(
+        other.admit().is_ok(),
+        "an unchanged publisher lost its route"
+    );
+    assert!(install(1).admit().is_err(), "an observer may not publish");
+    set("restore", "participant");
+    assert!(!queued.current(), "a restored role revived queued media");
+    assert!(demoted.admit().is_err());
+    assert!(install(1).admit().is_ok());
+    // The role changes after this installation read the old one.
+    let late = f
+        .store
+        .try_install_native_selected_rtp(origins[1], None, &publish, |_| {
+            set("demote-during-installation", "observer");
+            Ok(())
+        });
+    assert!(
+        late.map_or(true, |route| route.admit().is_err()),
+        "an installation outlived the role it read"
+    );
 }

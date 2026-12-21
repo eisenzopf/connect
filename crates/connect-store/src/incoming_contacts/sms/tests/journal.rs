@@ -267,7 +267,7 @@ fn stop_is_one_append_and_start_cannot_revive_a_pending_sms_after_two_restarts()
     std::fs::copy(&backup, &path).unwrap();
     Store::protected_sdp_snapshot(&backup, Some(f._writer.ids()), Some(&path)).unwrap();
     for _ in 0..2 {
-        let restored = Store::open(&path, Limits::default()).unwrap();
+        let restored = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let _writer = crate::artifacts::bind_test_writer(&restored, &[]);
         restored.load_runtime_memberships().unwrap();
         f.enroll_on(&restored, 1, true);

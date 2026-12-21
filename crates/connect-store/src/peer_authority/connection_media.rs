@@ -52,6 +52,13 @@ mod runtime_successor;
 mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
+use session_offer::{
+    attach_private_keys, held_occupant, held_slot, installed_roster, receiver_revision,
+    require_private_scope,
+};
+pub(crate) use session_offer::{
+    connection_participant, held_connection, held_port_ended, held_port_live,
+};
 pub use session_offer::{
     ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
 };
@@ -776,6 +783,7 @@ fn resolve_facts(
             ReadPurpose::Signal | ReadPurpose::Presence => returns::signal_facts(store, c, origin)?,
         };
         if let Some(role) = life.role {
+            view.session_lifetime = view.session_lifetime.given(&role);
             view.presence_role = role;
         }
         scopes.extend(life.scopes);
@@ -967,6 +975,8 @@ fn require_current_pair(
         {
             return Err(Error::forbidden());
         }
+        let owner = target.owner.upgrade().ok_or_else(Error::forbidden)?;
+        require_private_scope(&owner, target, source)?;
         return require_pair_recipient_ceilings(to.actor(), from.actor(), view, source_view);
     }
     require_current_pair_domain(store, c, target, source, view, source_view)?;
@@ -1016,6 +1026,10 @@ fn require_current_pair_domain(
     } else {
         if view.handoff_preparation || source_view.handoff_preparation {
             return Err(Error::forbidden());
+        }
+        if target.session_active().is_some() || source.session_active().is_some() {
+            let owner = target.owner.upgrade().ok_or_else(Error::forbidden)?;
+            require_private_scope(&owner, target, source)?;
         }
         for (private, other) in [(target, source), (source, target)] {
             if let Some(partner) = crate::connection_control::private_consultation::private_partner(

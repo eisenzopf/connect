@@ -1,5 +1,6 @@
 //! Controlled Store facts only; these tests perform no Core IO or callback.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{OperationAction, TransitionCommand, TransitionIntent};
 
 // Explicitly adversarial file-owner access only. Ordinary fixture setup uses
@@ -136,14 +137,7 @@ fn endpoint(f: &Fixture, capabilities: Vec<String>, name: &str) -> String {
     else {
         panic!()
     };
-    let writer = f
-        .store
-        .acquire_authority(
-            &[crate::AuthorityScope::identity(&identity, crate::AuthorityMode::Write).unwrap()],
-            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-        )
-        .unwrap();
-    f.store.connection_with_authority(&writer).unwrap().execute("UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",params![endpoint_id,crate::now()]).unwrap();
+    verify_endpoint(&f.store, &f.admin, &endpoint_id);
     endpoint_id
 }
 fn fixture_with_sources() -> (
@@ -298,7 +292,7 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
                         [&target],
                     )
-                    .unwrap();
+                    .changed();
             }
             "device-revoked" => {
                 f.change_fixture()
@@ -306,7 +300,7 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE devices SET revoked=1 WHERE id='device-replacement'",
                         [],
                     )
-                    .unwrap();
+                    .changed();
             }
             "source-generation" => {
                 f.change_fixture()
@@ -314,7 +308,7 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [command.connection_id.as_ref().unwrap()],
                     )
-                    .unwrap();
+                    .changed();
             }
             "remote-retired" => {
                 f.change_fixture()
@@ -322,7 +316,7 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
                         [command.intent.retained()],
                     )
-                    .unwrap();
+                    .changed();
             }
             "membership" => {
                 f.change_fixture()
@@ -330,10 +324,10 @@ fn replacement_source_rechecks_endpoint_device_membership_generation_topology_ca
                         "UPDATE participants SET active=0 WHERE participant_id=?1",
                         [&f.pids[0]],
                     )
-                    .unwrap();
+                    .changed();
             }
             "topology" => {
-                f.change_fixture().execute("UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",[]).unwrap();
+                f.change_fixture().execute("UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",[]).changed();
             }
             "cancel" => {
                 f.store
@@ -388,7 +382,7 @@ fn replacement_source_has_no_idle_reader_and_cannot_cross_installation_or_restar
     let path = f.store.path().to_path_buf();
     let Fixture { _dir, store, .. } = f;
     drop(store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(successor.native_replacement_context(&origin).is_err());
     drop(successor);
     drop(_dir);
@@ -407,7 +401,7 @@ fn replacement_source_refuses_same_foreign_unverified_and_non_audio_endpoint_sel
                             "UPDATE endpoints SET verification_state='unverified' WHERE id=?1",
                             [&target],
                         )
-                        .unwrap();
+                        .changed();
                 }
                 "non-audio" => *endpoint_id = Some(endpoint(&f, vec!["video".into()], "non-audio")),
                 _ => unreachable!(),
@@ -435,7 +429,7 @@ fn replacement_candidate_metadata_is_pinned_to_its_original_endpoint_and_does_no
             "UPDATE connections SET observed_runtime_id=?2 WHERE id=?1",
             params![request.intent.connection_id, f.store.runtime_epoch()],
         )
-        .unwrap();
+        .changed();
     if let TransitionIntent::Replace {
         endpoint_id,
         candidate_connid,
@@ -495,7 +489,7 @@ fn replacement_metadata_preserves_an_observer_role_without_promoting_or_changing
             |r| r.get(0),
         )
         .unwrap();
-    f.change_fixture().execute("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1",[&f.pids[0]]).unwrap();
+    f.change_fixture().execute("UPDATE session_participants SET role='observer' WHERE session_id='session' AND participant_id=?1",[&f.pids[0]]).changed();
     f.store
         .admit_transition_command(&key, command.clone())
         .unwrap();

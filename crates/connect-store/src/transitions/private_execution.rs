@@ -20,6 +20,9 @@ use std::{
     thread::ThreadId,
 };
 mod control;
+#[cfg(test)]
+pub(crate) mod fixture;
+pub(crate) mod floor;
 pub(crate) mod links;
 pub(crate) mod provider;
 pub(crate) mod sip;
@@ -771,6 +774,13 @@ fn stage_inner(
             route,
         )?;
     }
+    if matches!(change, Change::Prepare { .. }) {
+        if let Some(primary) = floor::primary(c, id)? {
+            store
+                .authority_writer_boundary
+                .stage_private_context(&primary)?;
+        }
+    }
     // Use the same allocation prefix as the journal INSERT. The writer
     // holds this transaction through append, including gaps after pruning.
     let (progress, ordinary_anchor) = if matches!(change, Change::Return { .. }) {
@@ -958,7 +968,12 @@ pub(super) fn commit_if(
             streams.insert(stream.connection.clone(), stream.clone());
         }
     }
+    let session = a.origin.session.clone();
     index.publish(a);
+    drop(index);
+    for stream in &pending.streams {
+        stream.publish(&pending.owner, &session);
+    }
     Ok(())
 }
 
@@ -1004,7 +1019,8 @@ mod tests {
     fn mounted_movement_never_finishes_a_missing_private_attempt_on_ordinary_rows() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+                .unwrap();
         {
             let c = store.connection().unwrap();
             require_standalone(&c).unwrap();
@@ -1224,5 +1240,62 @@ mod tests {
         assert!(state
             .next(&evidence(true, "first", 4, Change::Decoded))
             .is_err());
+    }
+
+    #[test]
+    fn a_consultation_holds_its_caller_until_the_return_is_applied() {
+        let mut state = State::default();
+        let prepare = Change::Prepare {
+            plan: plan("consult"),
+            credential: "cred".into(),
+            runtime: "rt".into(),
+            expires: 50,
+        };
+        assert_eq!(state.holding("consult"), None);
+        accept(&mut state, evidence(false, "consult", 1, prepare));
+        assert_eq!(state.holding("consult"), Some(false));
+        accept(&mut state, evidence(false, "consult", 2, Change::Begin));
+        accept(
+            &mut state,
+            evidence(false, "consult", 3, Change::Applied("{}".into())),
+        );
+        assert_eq!(state.holding("consult"), Some(true));
+        let back = [
+            Change::Return {
+                target: Target {
+                    source: "consult".into(),
+                    context: "{}".into(),
+                    audience: "[]".into(),
+                },
+                credential: "cred".into(),
+                runtime: "rt".into(),
+            },
+            Change::Restore(plan("return")),
+            Change::Begin,
+        ];
+        for (n, change) in (1..).zip(back) {
+            accept(&mut state, evidence(true, "return", n, change));
+            assert_eq!(state.holding("consult"), Some(true), "return step {n}");
+        }
+        accept(
+            &mut state,
+            evidence(true, "return", 4, Change::Applied("{}".into())),
+        );
+        assert_eq!(state.holding("consult"), None);
+    }
+
+    #[test]
+    fn only_a_decided_end_without_effect_releases_a_consultation() {
+        use OperationState::*;
+        for started in [false, true] {
+            for state in [Accepted, Preparing, Ready, Committing, Completed] {
+                assert!(!floor::over(state, started), "{state:?} {started}");
+            }
+            for state in [Cancelled, Failed] {
+                assert!(floor::over(state, started), "{state:?} {started}");
+            }
+        }
+        assert!(floor::over(Unknown, false));
+        assert!(!floor::over(Unknown, true));
     }
 }

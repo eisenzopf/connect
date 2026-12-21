@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::Limits;
 mod lifecycle;
 struct Fixture {
@@ -10,7 +11,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         {
             let c = crate::records::record_fixture_writer(&store, "conv_one", &["id_a", "id_b"]);
             c.execute_batch("INSERT INTO identities(id,alias,capabilities) VALUES('id_a','a','[]'),('id_b','b','[]');
@@ -25,7 +27,7 @@ impl Fixture {
         crate::records::record_fixture_writer(&self.store, "conv_one", &[])
     }
     fn end(&self, state: &str) {
-        self.writer().execute("UPDATE sessions SET state=?1,ended_reason='original-reason',updated_at=200 WHERE id='sess_one'",[state]).unwrap();
+        self.writer().execute("UPDATE sessions SET state=?1,ended_reason='original-reason',updated_at=200 WHERE id='sess_one'",[state]).changed();
     }
     fn pending(&self) -> RecordIntent {
         let id = self.store.pending_record_intents(1).unwrap().pop().unwrap();
@@ -45,7 +47,7 @@ fn terminal_intent_is_atomic_stable_and_frozen_for_every_terminal_state() {
             let mut c = f.writer();
             let tx = c.transaction().unwrap();
             tx.execute("UPDATE sessions SET state=?1 WHERE id='sess_one'", [state])
-                .unwrap();
+                .changed();
             assert_eq!(
                 tx.query_row("SELECT count(*) FROM session_record_intents", [], |r| r
                     .get::<_, usize>(
@@ -250,7 +252,7 @@ fn pending_discovery_and_atomic_ready_journal_survive_reopen_without_duplicate_f
         .unwrap());
     let path = f.store.path().to_owned();
     drop(f.store);
-    let store = Store::open(&path, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let page = store
         .conversation_events(
             &key.id,
@@ -295,7 +297,7 @@ fn readiness_journal_capacity_refusal_rolls_back_bytes_and_retries_original_inte
     drop(f.store);
     let mut limits = Limits::default();
     limits.journal_events = old.saturating_add(1);
-    let store = Store::open(&path, limits).unwrap();
+    let store = Store::open_owned_for_test(&path, limits).unwrap();
     assert_eq!(
         store
             .finalize_record_intent(&original.uuid, |i| Ok(encoded(i)))
@@ -312,7 +314,7 @@ fn readiness_journal_capacity_refusal_rolls_back_bytes_and_retries_original_inte
         vec![original.uuid.clone()]
     );
     drop(store);
-    let store = Store::open(&path, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(store
         .finalize_record_intent(&original.uuid, |i| Ok(encoded(i)))
         .unwrap());

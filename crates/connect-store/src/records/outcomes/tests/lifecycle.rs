@@ -8,7 +8,7 @@ use connect_protocol::{
 
 fn installed() -> (Fixture, std::sync::Arc<connect_durable::Durable>) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     {
         let c = crate::records::record_fixture_writer(&store, "conv_one", &["id_a", "id_b"]);
         c.execute_batch(
@@ -143,7 +143,7 @@ fn terminal_and_record_ready_cross_a_page_and_reopen_with_their_original_keys() 
     let path = f.store.path().to_owned();
     drop(writer);
     drop(f.store);
-    let store = Store::open(&path, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     let mut rows = store.record_ready_notices(after).unwrap();
     assert_eq!(rows, before);

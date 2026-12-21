@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{
     AuthorityMode, AuthorityScope, AuthorityWait, TelephoneMediaSnapshot,
     TelephoneMediaSnapshotLease,
@@ -273,7 +274,7 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
                     serde_json::to_string(&native_actor.scope.operations).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
         let observed =
             crate::connection_control::tests::replacement_sources::appearance::Appearance::new(
                 &f.store,
@@ -362,12 +363,12 @@ fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut
                 "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
                 [old],
             )
-            .unwrap();
+            .changed();
             tx.execute(
                 "UPDATE connections SET state='retired',generation=generation+1,revision=revision+1,
                  observed_at=NULL,observed_runtime_id=NULL,readiness_json=NULL WHERE id=?1",
                 [old],
-            ).unwrap();
+            ).changed();
             tx.commit().unwrap();
             drop(c);
             drop(metadata);

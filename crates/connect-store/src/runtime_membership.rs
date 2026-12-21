@@ -32,7 +32,7 @@ pub(crate) use offer::NativeMember;
 mod presence;
 pub use presence::RuntimeTelephoneRole;
 mod writer;
-pub(crate) use presence::Presence;
+pub(crate) use presence::{Presence, RoleGrant};
 use writer::Refresh;
 
 use crate::media_authorization::established::Key;

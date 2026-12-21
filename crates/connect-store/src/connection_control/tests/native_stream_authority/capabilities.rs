@@ -28,7 +28,7 @@ fn readiness(f: &Fixture) -> serde_json::Value {
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get(0),
         )
@@ -89,19 +89,11 @@ fn native_capability_original_replay_preserves_newer_exact_descriptor_and_media_
 fn native_capability_recording_is_atomic_and_delayed_receipt_cannot_revive_retired_media() {
     let (f, request) = fixture();
     let receipt = begin(&f, &request).advertisement_received().unwrap();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER controlled_capability_failure BEFORE INSERT ON journal WHEN json_extract(NEW.data_json,'$.operation_id')='native-capabilities' AND json_extract(NEW.data_json,'$.state')='completed' BEGIN SELECT RAISE(ABORT,'controlled capability recording failure'); END;").unwrap();
+    f.fail_native_facts();
     assert!(f.store.complete_native_stream(&receipt).is_err());
     assert!(readiness(&f).get("advertised_capabilities").is_none());
-    let c = f.change_fixture();
-    c.execute(
-        "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id='connection-native'",
-        [],
-    )
-    .unwrap();
-    c.execute("UPDATE connections SET state='retired',generation=generation+1,readiness_json=NULL WHERE id='connection-native'",[]).unwrap();
-    c.execute_batch("DROP TRIGGER controlled_capability_failure")
-        .unwrap();
-    drop(c);
+    f.restore_native_facts();
+    f.retire_connection("connection-native");
     assert_eq!(
         f.store.complete_native_stream(&receipt).unwrap().state,
         connect_protocol::transitions::OperationState::Completed
@@ -111,7 +103,7 @@ fn native_capability_recording_is_atomic_and_delayed_receipt_cannot_revive_retir
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get(0),
         )

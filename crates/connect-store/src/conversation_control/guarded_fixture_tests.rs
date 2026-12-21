@@ -1,4 +1,5 @@
 //! Public Conversation behavior with historical timestamps and ambiguous physical Session state.
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{conversations::*, Limits, Operation, Outcome};
 use rusqlite::params;
@@ -98,7 +99,7 @@ fn conversation_unknown_session_blocks_explicit_and_idle_close() {
             "UPDATE sessions SET state='unknown',updated_at=1 WHERE id=?1 AND conversation_id=?2",
             params![session.id, v.id],
         )
-        .unwrap();
+        .changed();
     assert_eq!(
         f.close("close", &v.id, Default::default())
             .unwrap_err()
@@ -111,7 +112,7 @@ fn conversation_unknown_session_blocks_explicit_and_idle_close() {
             "UPDATE sessions SET state='ended',updated_at=1 WHERE id=?1 AND conversation_id=?2",
             params![session.id, v.id],
         )
-        .unwrap();
+        .changed();
     assert_eq!(f.store.expire_idle_conversations(32).unwrap(), 1);
 }
 

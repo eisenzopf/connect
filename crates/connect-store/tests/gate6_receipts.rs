@@ -13,7 +13,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol"] {
@@ -188,7 +188,7 @@ fn two_receipt_hints_fit_together_or_leave_no_partial_acknowledgement() {
             .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
             .unwrap();
         drop(f.store);
-        f.store = Store::open(
+        f.store = Store::open_owned_for_test(
             &path,
             Limits {
                 journal_events: used + available,
@@ -575,7 +575,7 @@ fn provider_acceptance_delivery_and_local_uncertainty_stay_separate_from_native_
     assert!(p.receipts.iter().all(|r| r.state != DeliveryState::Read));
     let restored_path = f.dir.path().join("backup.sqlite3");
     f.store.backup(&restored_path).unwrap();
-    let restored = Store::open(&restored_path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&restored_path, Limits::default()).unwrap();
     let Outcome::MessageReceipts(after) = restored
         .execute(
             &f.keys[0],

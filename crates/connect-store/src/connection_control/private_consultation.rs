@@ -160,13 +160,8 @@ impl Store {
             tx.query_row("SELECT e.identity_id,e.revision,e.device_id FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.identity_id=e.identity_id AND d.revoked=0 WHERE e.id=?1 AND e.transport IN ('quic','webtransport') AND e.verification_state='verified'",[endpoint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
         };
         let target = crate::audience::member(&tx, &owner, &intent.conversation_id, true)?;
-        let primary_pid: String = tx
-            .query_row(
-                "SELECT participant_id FROM current_native_connections WHERE id=?1",
-                [primary],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
+        let primary_pid =
+            crate::peer_authority::connection_participant(&tx, &intent.session_id, primary)?;
         if target.participant_id == primary_pid
             || !private_participants.contains(&target.participant_id)
             || intent
@@ -225,7 +220,14 @@ impl Store {
                     |r| r.get(0),
                 )
                 .map_err(|_| Error::storage())?;
-            if exists {
+            if exists
+                || crate::peer_authority::held_connection(
+                    &tx,
+                    &intent.session_id,
+                    &intent.connection_id,
+                )?
+                .is_some()
+            {
                 return Err(conflict());
             }
             if crate::runtime_membership::topology::attempts::control::admission(

@@ -40,6 +40,29 @@ pub(in crate::transitions) fn confirms_handoff_leg(
     {
         return Ok(false);
     }
+    // The Session owner holds an ordinary public leg, which was never prepared.
+    // Leaving may end that leg before its role is recorded.
+    if let Some(live) = crate::peer_authority::held_port_live(
+        c,
+        &request.session_id,
+        leg.connection_id,
+        leg.runtime_connection_id,
+        leg.generation,
+        (leg.participant_id, leg.membership_epoch),
+    )? {
+        let member = basis
+            .members
+            .get(leg.participant_id)
+            .is_none_or(|(_, epoch)| *epoch == leg.membership_epoch);
+        let ended = leaving
+            && crate::peer_authority::held_port_ended(
+                c,
+                &request.session_id,
+                leg.connection_id,
+                leg.runtime_connection_id,
+            )?;
+        return Ok(owner.current() && member && (live || ended));
+    }
     let Some(prepared) = crate::connection_control::preparation::get(c, leg.connection_id)? else {
         return Ok(false);
     };

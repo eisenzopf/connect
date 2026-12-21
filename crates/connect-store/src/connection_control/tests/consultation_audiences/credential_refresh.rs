@@ -1,5 +1,6 @@
 //! Actual Store epochs; Core selection is proved separately by signed private media.
 use super::*;
+use crate::changed_rows::Changed as _;
 use base64::Engine;
 use std::{collections::BTreeMap, time::Duration};
 
@@ -15,7 +16,7 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
             source: Some(formats),
         };
         let ((f, sources, candidate, _, _, receipt), (private, _watcher)) =
-            capture_started_fixture(true, |f, _, _, attempt, read| {
+            capture_started_fixture(IdentityKind::Human, |f, _, _, attempt, read| {
                 (
                     f.store
                         .seal_native_private_consultation(attempt, read)
@@ -192,7 +193,7 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
         {
             let c = f.store.connection_with_authority(&revoke_writer).unwrap();
             c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[2]])
-                .unwrap();
+                .changed();
         }
         assert!(
             next.packet_epoch().current(),
@@ -201,7 +202,7 @@ fn private_credential_stage_preserves_original_scene_and_fences_exact_revoke_or_
         {
             let c = f.store.connection_with_authority(&revoke_writer).unwrap();
             c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&issued.id])
-                .unwrap();
+                .changed();
         }
         assert!(
             !next.packet_epoch().current(),

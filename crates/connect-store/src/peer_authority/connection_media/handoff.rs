@@ -297,7 +297,7 @@ impl NativeHandoffSelection {
             return Err(Error::forbidden());
         }
         for receiver in &self.sources {
-            let revision:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![receiver.connection_id(),receiver.generation()], |r|r.get(0))?;
+            let revision = receiver_revision(c, receiver)?;
             if revision >= 9_007_199_254_740_990
                 || revisions
                     .get(receiver.runtime_connection_id())
@@ -445,16 +445,7 @@ fn resolve_in(
     if actual.len() != selection.sources.len() {
         return Err(Error::forbidden());
     }
-    let mut statement = c
-        .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
-        .map_err(|_| Error::storage())?;
-    let expected = statement
-        .query_map(params![context.session_id, store.runtime_epoch()], |r| {
-            r.get::<_, String>(0)
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<BTreeSet<_>>>()
-        .map_err(|_| Error::storage())?;
+    let expected = installed_roster(store, c, &context.session_id)?;
     if actual != expected {
         return Err(Error::forbidden());
     }

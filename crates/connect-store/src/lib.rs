@@ -622,8 +622,8 @@ impl Store {
             "../migrations/063_native_assistant_context_phases.sql"
         ))
         .map_err(|_| Error::storage())?;
-        tx.execute_batch(include_str!(
-            "../migrations/064_agent_observation_contracts.sql"
+        tx.execute_batch(&membership::journal::parent_schema::declarations(
+            include_str!("../migrations/064_agent_observation_contracts.sql"),
         ))
         .map_err(|_| Error::storage())?;
         tx.execute_batch(include_str!("../migrations/065_initial_telephone.sql"))
@@ -1294,7 +1294,8 @@ mod tests {
     fn actual_sqlite_full_rolls_back_without_acceptance() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         assert_sqlite_full_rolls_back_without_acceptance(&store);
     }
 

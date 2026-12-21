@@ -6,6 +6,7 @@ use serde_json::Value;
 
 pub(super) struct Observation<'a> {
     runtime: &'a str,
+    session: &'a str,
     returning: bool,
     plan: Value,
     selected: Vec<Value>,
@@ -38,6 +39,7 @@ impl<'a> Observation<'a> {
         };
         Ok(Self {
             runtime: &attempt.runtime,
+            session: &attempt.origin.session,
             returning,
             plan,
             selected,
@@ -75,6 +77,7 @@ impl<'a> Observation<'a> {
             }
             if let Some(change) = media::capture(
                 c,
+                self.session,
                 binding,
                 self.runtime,
                 previous,

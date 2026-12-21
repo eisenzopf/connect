@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex};
 mod movement;
 mod native_finish;
 mod registration;
-pub(super) use registration::{native_pair, CodecPair};
+mod topology;
+pub(super) use registration::{commanded_pair, commanded_trio, native_pair, CodecPair};
 
 pub(super) struct Setup {
     pub f: Arc<Fixture>,
@@ -56,6 +57,7 @@ impl Store {
 enum RoomKind {
     Signal { telephone: bool },
     NativePair,
+    NativeTrio,
     CodecPair,
     Movement,
     Device,
@@ -96,6 +98,9 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
     if matches!(kind, RoomKind::Handoff) {
         scope.operations.push("session.handoff".into());
     }
+    if matches!(kind, RoomKind::NativeTrio) {
+        scope.operations.push("session.consult".into());
+    }
     if matches!(kind, RoomKind::CodecPair) {
         scope.operations.retain(|op| {
             !matches!(
@@ -131,6 +136,21 @@ fn open_room(kind: RoomKind, transport: EndpointTransport) -> Room {
             .id;
         // Enroll before the directory pins both signed principals.
         let _ = f.native_request_for(1, 600, "signal-recipient");
+    }
+    if matches!(kind, RoomKind::NativeTrio) {
+        for actor in 1..3 {
+            let person = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
+            let mut scope = Scope::collaboration(vec!["*".into()]);
+            scope
+                .operations
+                .extend(["dtmf.receive".into(), "stream.subscribe".into()]);
+            f.keys[actor] = f
+                .store
+                .issue(&person, scope, crate::now() + 600)
+                .unwrap()
+                .id;
+            let _ = f.native_request_for(actor, 600, "signal-recipient");
+        }
     }
     let mut request = f.native_request(600);
     let participants = if movement || device || pair {
@@ -614,7 +634,7 @@ impl Owner {
                     .map_err(|_| Error::forbidden())?;
                 None
             }
-            Action::Leave { participant_id } if self.phone.is_none() => {
+            Action::Leave { participant_id } => {
                 let target = ParticipantId::new(participant_id).map_err(|_| Error::forbidden())?;
                 let answer = self
                     .roster
@@ -627,12 +647,15 @@ impl Owner {
                     )
                     .map_err(|_| Error::forbidden())?;
                 unobserved(&answer)?;
+                // Nothing else observes the departed member's phone here.
+                self.phone
+                    .take_if(|flow| flow.connection.participant_id == *participant_id);
                 None
             }
             Action::Role {
                 participant_id,
                 role,
-            } if self.phone.is_none() => {
+            } => {
                 let target = ParticipantId::new(participant_id).map_err(|_| Error::forbidden())?;
                 let answer = self
                     .roster
@@ -747,6 +770,13 @@ impl Owner {
     }
 
     fn projection(&self, proof: &RuntimeSessionAdmission, now: i64) -> Result<RuntimeRoster> {
+        if !proof.current() {
+            return Err(Error::forbidden());
+        }
+        self.published(&proof.directory(), now)
+    }
+
+    fn published(&self, proof: &crate::RuntimeSessionDirectory, now: i64) -> Result<RuntimeRoster> {
         let invitation = self.invitation.as_ref().unwrap();
         let Action::Invite {
             medium,
@@ -1208,6 +1238,7 @@ impl Store {
             result.map(|_| ())
         })
         .unwrap();
+        topology::install(self, &reader, &owners);
         host
     }
 }

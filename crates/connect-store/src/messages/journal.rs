@@ -73,6 +73,50 @@ struct Transcript {
     delivery: String,
     audience: Vec<Address>,
 }
+/// A provider leg's report about one Session. The recipients are that
+/// Session's original audience and can never widen on replay. It is not a
+/// command, so it has no receipt and starts no provider job.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    session: String,
+}
+pub(crate) const OBSERVATION_LABELS: [&str; 3] =
+    ["voice_transcript", "voice_outcome", "voice_context_status"];
+impl Observation {
+    /// A correction names its Session in full, which is longer than a journal
+    /// request ID may be. The digest still binds the exact message.
+    fn request(id: &str) -> String {
+        format!("session_voice_{}", hex::encode(Sha256::digest(id)))
+    }
+    fn valid(&self, v: &Change, message: &MessageDraft) -> Result<bool> {
+        let Some(id) = v.message.as_deref() else {
+            return Ok(false);
+        };
+        let corrected = message.label.strip_suffix("_correction");
+        let prefix = if corrected.is_some() {
+            format!("voice-correction:{}:", self.session)
+        } else {
+            format!("voice:{}:", self.session)
+        };
+        Ok(!self.session.is_empty()
+            && OBSERVATION_LABELS.contains(&corrected.unwrap_or(&message.label))
+            && id.starts_with(&prefix)
+            && v.id()? == Self::request(id)
+            && matches!(&message.to, MessageAudience::Participants(_))
+            && message.msg_id.as_deref() == Some(id)
+            && !message.body.is_empty()
+            && message.attachments.is_empty()
+            && message.in_reply_to_msg.is_none()
+            && v.native_record.is_none()
+            && v.transcript.is_none()
+            && v.jobs.is_empty()
+            && v.task.is_none()
+            && v.reply.is_none()
+            && v.incoming.is_none()
+            && v.settlement.is_none())
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
@@ -80,6 +124,8 @@ struct Change {
     native_record: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transcript: Option<Transcript>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<Observation>,
     tenant: i64,
     tenant_name: String,
     conversation: i64,
@@ -319,6 +365,21 @@ impl Store {
         Ok(())
     }
 }
+#[cfg(test)]
+impl Index {
+    /// Stored originals, and every person an original was addressed to or from.
+    pub(crate) fn stored_for_test(&self) -> (u64, u64) {
+        let state = self.0.read().unwrap();
+        let people = state.messages.values().map(|(_, change)| {
+            std::iter::once(&change.actor)
+                .chain(&change.recipients)
+                .map(|a| (a.participant.clone(), a.epoch))
+                .collect::<std::collections::BTreeSet<_>>()
+                .len() as u64
+        });
+        (state.messages.len() as u64, people.sum())
+    }
+}
 impl Index {
     pub(crate) fn recover(
         c: &Connection,
@@ -547,6 +608,7 @@ impl State {
         }
         if !matches!(v.operation, Operation::Send { .. })
             && (v.transcript.is_some()
+                || v.observation.is_some()
                 || v.ordinary_anchor.is_some()
                 || v.task.is_some()
                 || v.reply.is_some()
@@ -558,6 +620,11 @@ impl State {
         }
         match &v.operation {
             Operation::Send { message, .. } => {
+                if let Some(o) = &v.observation {
+                    if !o.valid(v, message)? {
+                        return Err(Error::storage());
+                    }
+                }
                 if let Some(t) = &v.transcript {
                     if t.root.is_empty()
                         || t.session.is_empty()
@@ -723,6 +790,7 @@ impl State {
         }
         if v.native_record.is_none()
             && v.transcript.is_none()
+            && v.observation.is_none()
             && v.task.is_none()
             && v.reply.is_none()
             && v.settlement.is_none()
@@ -769,7 +837,7 @@ pub(crate) fn saved(c: &Connection, owner: &str, id: &str) -> Result<Option<Save
     let s = index.0.read().map_err(storage)?;
     s.originals
         .get(&(owner.into(), id.into()))
-        .filter(|v| v.transcript.is_none())
+        .filter(|v| v.transcript.is_none() && v.observation.is_none())
         .map(|v| v.saved())
         .transpose()
 }

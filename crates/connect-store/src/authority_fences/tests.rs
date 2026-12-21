@@ -18,9 +18,13 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
-        );
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
+        Self::over(dir, store)
+    }
+    fn over(dir: tempfile::TempDir, store: Store) -> Self {
+        let store = Arc::new(store);
         let identity = store.create_identity("owner").unwrap().id;
         let now = chrono::Utc::now().timestamp();
         let admin = store
@@ -512,6 +516,7 @@ impl Process {
             .env("CONNECT_AUTHORITY_TEST_ROLE", role)
             .env("CONNECT_AUTHORITY_TEST_ADMIN", &f.admin)
             .env("CONNECT_AUTHORITY_TEST_USER", &f.user)
+            .env("CONNECT_AUTHORITY_TEST_IDENTITY", &f.identity)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -704,10 +709,19 @@ fn process_worker() {
     .unwrap();
     let user = std::env::var("CONNECT_AUTHORITY_TEST_USER").unwrap();
     let role = std::env::var("CONNECT_AUTHORITY_TEST_ROLE").unwrap();
+    // Credentials live in the parent's Session owner, so this process cannot
+    // admit one. Its kernel fences are the subject and stay the real ones.
+    let fence = |mode, wait| {
+        let identity = std::env::var("CONNECT_AUTHORITY_TEST_IDENTITY").unwrap();
+        store
+            .acquire_authority(
+                &[AuthorityScope::identity(&identity, mode).unwrap()],
+                &AuthorityWait::new(Duration::from_secs(wait)),
+            )
+            .unwrap()
+    };
     if role == "reader" {
-        let _guard = store
-            .read_authority(&user, None, &AuthorityWait::new(Duration::from_secs(1)))
-            .unwrap();
+        let _guard = fence(AuthorityMode::Read, 1);
         println!("FENCE HELD");
         std::io::stdout().flush().unwrap();
         let mut line = String::new();
@@ -721,13 +735,7 @@ fn process_worker() {
         if role == "writer-fence" {
             // Use the real cross-process file writer without attempting a
             // mutation from an administration process which owns no runtime.
-            let identity = store.revalidate(&user).unwrap().identity_id;
-            let _writer = store
-                .acquire_authority(
-                    &[AuthorityScope::identity(&identity, AuthorityMode::Write).unwrap()],
-                    &AuthorityWait::new(Duration::from_secs(2)),
-                )
-                .unwrap();
+            let _writer = fence(AuthorityMode::Write, 2);
             println!("FENCE WRITER HELD");
             std::io::stdout().flush().unwrap();
         } else {

@@ -1,21 +1,16 @@
 //! Controlled durable join probes; actual signed/media evidence is separate.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::NativeConsultationOrigin;
 fn fixture() -> (Fixture, NativeConsultationOrigin) {
-    let (f, _, _, origin) = consultation_reads::fixture();
+    let (f, _, _, origin) = consultation_reads::fixture_with_consultant(IdentityKind::Ai, false);
     let c = f.change_fixture();
-    c.execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).unwrap();
-    c.execute(
-        "UPDATE participants SET kind='ai' WHERE participant_id=?1",
-        [&f.pids[2]],
-    )
-    .unwrap();
-    c.execute("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",[&f.pids[2]]).unwrap();
+    c.execute("UPDATE session_participants SET state='left' WHERE session_id='session' AND participant_id=?1",[&f.pids[2]]).changed();
     c.execute(
         "UPDATE session_control SET capabilities_json=?1 WHERE session_id='session'",
         [json!({"audio":["opus","g.711-mu"],"video":["vp8"]}).to_string()],
     )
-    .unwrap();
+    .changed();
     drop(c);
     (f, origin)
 }
@@ -63,7 +58,7 @@ fn configured_join_commits_two_current_receipts_once_and_absorbs_only_its_own_re
             "UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",
             [],
         )
-        .unwrap();
+        .changed();
     assert!(f.store.native_consultation_target(&origin).is_err());
     assert!(join(&f, &origin).is_err());
 }

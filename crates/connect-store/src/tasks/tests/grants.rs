@@ -50,7 +50,7 @@ fn issuance_retry_after_restart_regenerates_secret_without_extending_expiry_or_l
     assert!(!serialized.contains(issued.expose_secret()));
     let backup = f._dir.path().join("grant.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let retry = restored.issue_task_grant(&f.key.id, "issue", &def).unwrap();
     assert_eq!(retry.expose_secret(), issued.expose_secret());
     let inv = restored

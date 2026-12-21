@@ -488,14 +488,7 @@ async fn replacement_with_av_transfer_body(
             target_scope,
             target_expiry,
         );
-        let endpoint: String = rusqlite::Connection::open(&f.config.database)
-            .unwrap()
-            .query_row(
-                "SELECT id FROM endpoints WHERE device_id=?1",
-                [&target.device_id],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let endpoint = endpoint_of(&f, &target.device_id);
         let primary = clients.pop().unwrap();
         let other = clients.pop().unwrap();
         let make = |client, identity, participant, id: &str, handle| Peer {
@@ -908,7 +901,9 @@ async fn replacement_with_av_transfer_body(
                     // by an unrelated Session's preparation or projection.
                     let roles = tokio::time::timeout(
                         Duration::from_secs(1),
-                        f.server.service.hold_canonical_roles_for_test(&command.session_id),
+                        f.server
+                            .service
+                            .hold_canonical_roles_for_test(&command.session_id),
                     )
                     .await
                     .expect("pending native negotiation held the global role coordinator")
@@ -1089,7 +1084,12 @@ async fn replacement_with_av_transfer_body(
                 assert!(!deferred_projection && !candidate_target && !observer);
                 let record = status(&f, &key.id, &command.operation_id).await;
                 let service = &f.server.service;
-                let pause = if matches!(case, activation::continuation::Case::OrdinaryAlias | activation::continuation::Case::Writer | activation::continuation::Case::Revoke) {
+                let pause = if matches!(
+                    case,
+                    activation::continuation::Case::OrdinaryAlias
+                        | activation::continuation::Case::Writer
+                        | activation::continuation::Case::Revoke
+                ) {
                     service
                         .pause_canonical_replacement_ordinary_promotion_for_test(&record.record_id)
                 } else {
@@ -2000,14 +2000,7 @@ async fn subsequent_move(
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.push("stream.subscribe".into());
     let target = party_with_scope(f, &f.client.identity_id, 282, vec!["audio".into()], scope);
-    let endpoint: String = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&target.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(f, &target.device_id);
     let command = TransitionCommand {
         operation_id: "actual-managed-replacement-generation-three".into(),
         conversation_id: cid.into(),

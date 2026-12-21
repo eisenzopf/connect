@@ -1,5 +1,6 @@
 //! Exact ledger birth is not a media grant. Captured outcomes retain real Write.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::OperationState;
 
 #[test]
@@ -226,10 +227,10 @@ fn native_subscription_captured_outcome_after_revocation_never_revives_retired_g
             "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
             [&parent],
         )
-        .unwrap();
-        c.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE id='connection-native'",[]).unwrap();
+        .changed();
+        c.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE id='connection-native'",[]).changed();
         c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-            .unwrap();
+            .changed();
     }
     let complete = f.store.complete_native_stream(&receipt).unwrap();
     assert_eq!(complete.state, OperationState::Completed);

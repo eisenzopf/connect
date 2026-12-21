@@ -76,7 +76,7 @@ fn successor_settles_only_exact_captured_move_as_stopped_without_replay_or_ready
         assert_eq!(Store::inspect_snapshot(m.f.store.path()).unwrap(), before);
         let path = m.f.store.path().to_owned();
         drop(m.f.store);
-        let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         assert!(successor.try_native_media_read(&old_origin, None).is_err());
         // Match startup ordering: the successor also knows its old native
         // offers are absent. This can already retire the source/retained legs.
@@ -139,7 +139,7 @@ fn successor_does_not_infer_uncaptured_movement_from_resource_absence() {
     let record = capture.activation().origin().offer_record_id().to_owned();
     let path = m.f.store.path().to_owned();
     drop(m.f.store);
-    let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
     let before = Store::inspect_snapshot(&path).unwrap();
     let absent = Recovery {
         calls: AtomicUsize::new(0),

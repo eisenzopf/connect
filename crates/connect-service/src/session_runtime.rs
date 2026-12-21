@@ -217,6 +217,10 @@ pub(crate) struct SessionRuntime {
     owners: std::sync::Mutex<Projections>,
     joins: terminal::Joins,
     publications: publications::Publications,
+    /// Published roster handoff cuts by Store record, until their signed
+    /// commit or failure: the reservation that commit may record.
+    pub(crate) handoff_reservations:
+        std::sync::Mutex<std::collections::HashMap<String, (SlotRef, CutAttempt)>>,
 }
 
 /// One attachment as the registry projects it, native or phone: the
@@ -296,6 +300,7 @@ impl SessionRuntime {
             status: Default::default(),
             owners: Default::default(),
             publications: Default::default(),
+            handoff_reservations: Default::default(),
             workers: std::sync::Mutex::new(Vec::new()),
         });
         let mut handles = Vec::with_capacity(4 + this.runtime.shard_count());

@@ -11,11 +11,37 @@ pub(in crate::connection_control::tests::native_stream_authority) fn native_pair
     (Arc::try_unwrap(room.f).ok().unwrap(), request, leases)
 }
 
+/// The same pair with its room's command handler still installed.
+pub(in crate::connection_control::tests::native_stream_authority) fn commanded_pair(
+) -> (Arc<Fixture>, [SessionOfferLease; 2]) {
+    let room = open_room(RoomKind::NativePair, EndpointTransport::Quic);
+    let (_, leases) = registered(&room);
+    (room.f, leases)
+}
+
+/// Three people, each with one ordinary connection held by the Session owner.
+pub(in crate::connection_control::tests::native_stream_authority) fn commanded_trio(
+) -> (Arc<Fixture>, [SessionOfferLease; 3]) {
+    let room = open_room(RoomKind::NativeTrio, EndpointTransport::Quic);
+    let others = [1, 2].map(|of| room.f.enrolled_request(of, &format!("signal-{of}")));
+    let [second, third] = others;
+    let requests = [room.request.clone(), second, third];
+    let (_, leases) = registered_all(&room, requests);
+    (room.f, leases)
+}
+
 fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
+    let target = room.f.enrolled_request(1, "signal-recipient");
+    let ([request, _], leases) = registered_all(room, [room.request.clone(), target]);
+    (request, leases)
+}
+
+fn registered_all<const N: usize>(
+    room: &Room,
+    mut requests: [PeerAuthorityRequest; N],
+) -> ([PeerAuthorityRequest; N], [SessionOfferLease; N]) {
     let f = &room.f;
-    let mut request = room.request.clone();
-    let mut target = f.enrolled_request(1, "signal-recipient");
-    for request in [&mut request, &mut target] {
+    for request in &mut requests {
         let PeerCommand::NativeConnectionOffer(offer) = &mut request.command else {
             panic!("expected an offer")
         };
@@ -29,9 +55,9 @@ fn registered(room: &Room) -> (PeerAuthorityRequest, [SessionOfferLease; 2]) {
         .enable_all()
         .build()
         .unwrap();
-    let leases = [(0, &request), (1, &target)]
-        .map(|(actor, offer)| runtime.block_on(register(f, actor, offer)));
-    (request, leases)
+    let leases =
+        std::array::from_fn(|actor| runtime.block_on(register(f, actor, &requests[actor])));
+    (requests, leases)
 }
 
 fn event(member: &MemberView, revision: u64, data: &Value) -> RuntimeJournalEntry {

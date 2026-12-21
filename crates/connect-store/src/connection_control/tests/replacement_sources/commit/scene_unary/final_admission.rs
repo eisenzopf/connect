@@ -1,5 +1,6 @@
 //! Actual Store custody/SQL tests; no Core publication or media-readiness evidence.
 use super::*;
+use crate::changed_rows::Changed as _;
 fn wait() -> crate::AuthorityWait {
     crate::AuthorityWait::new(std::time::Duration::from_millis(100))
 }
@@ -262,7 +263,7 @@ fn native_commit_same_attempt_readmission_refuses_changed_ledger_identity_curren
                         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                         [&record],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "expiry" => {
                     let sql = "UPDATE operations SET expires_at=?2 WHERE record_id=?1";
@@ -280,14 +281,14 @@ fn native_commit_same_attempt_readmission_refuses_changed_ledger_identity_curren
                         "UPDATE credentials SET revoked=1 WHERE id=?1",
                         [&m.f.keys[2]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "third-generation" => {
                     c.execute(
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [m.sources[2].connection_id()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 _ => unreachable!(),
             }
@@ -349,21 +350,21 @@ fn native_commit_prepared_facts_do_not_survive_actual_permission_withdrawal_or_s
                         "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                         [&record],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "third-generation" => {
                     c.execute(
                         "UPDATE connections SET generation=generation+1 WHERE id=?1",
                         [m.sources[2].connection_id()],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 "third-revoked" => {
                     c.execute(
                         "UPDATE credentials SET revoked=1 WHERE id=?1",
                         [&m.f.keys[2]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 _ => unreachable!(),
             }
@@ -910,13 +911,13 @@ fn native_cold_commit_metadata_sql_fault_and_changed_or_expired_facts_stay_termi
                     "UPDATE operations SET cancel_requested=1 WHERE record_id=?1",
                     [&record],
                 )
-                .unwrap();
+                .changed();
             } else {
                 sql.execute(
                     "UPDATE credentials SET revoked=1 WHERE id=?1",
                     [&m.f.keys[2]],
                 )
-                .unwrap();
+                .changed();
             }
         }
         let before = Store::inspect_snapshot(m.f.store.path()).unwrap();

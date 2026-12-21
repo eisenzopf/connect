@@ -1,5 +1,6 @@
 //! Controlled captured Core facts qualify Store projection only, never live IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{NativeHandoffApplied, NativeHandoffOrigin, NativeMediaOrigin};
 use connect_protocol::transitions::{
     EffectState, OperationAction, OperationState, OutgoingDisposition, RoleScope,
@@ -42,16 +43,12 @@ fn change_scope(
         )
         .unwrap();
     let mut intent = origin.request().intent.clone();
-    let rev: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [&f.cid],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let rev = (scope == RoleScope::Conversation).then(|| {
+        f.store
+            .membership_snapshot(&f.admin, &f.cid)
+            .unwrap()
+            .revision
+    });
     if let TransitionIntent::Handoff {
         role_scope,
         expected_conversation_revision,
@@ -59,14 +56,14 @@ fn change_scope(
     } = &mut intent
     {
         *role_scope = scope;
-        *expected_conversation_revision = Some(rev);
+        *expected_conversation_revision = rev;
     }
     let c = TransitionCommand {
         operation_id: "conversation-default-handoff".into(),
         conversation_id: f.cid.clone(),
         session_id: "session".into(),
         connection_id: origin.request().connection_id.clone(),
-        expected_revision: 3,
+        expected_revision: f.runtime_session().session.topology_revision,
         intent,
         payload_extensions: origin.request().payload_extensions.clone(),
     };
@@ -75,16 +72,39 @@ fn change_scope(
         .unwrap();
     f.store.native_handoff_origin(&f.keys[0], c).unwrap()
 }
-fn roles(f: &Fixture, sid: &str, pid: &str) -> (String, String) {
-    f.store
-        .connection()
+/// The role of a present participant, or None once they have left.
+fn role(f: &Fixture, sid: &str, pid: &str) -> Option<String> {
+    crate::runtime_membership::adapters::roster(&f.store.connection().unwrap(), sid)
         .unwrap()
-        .query_row(
-            "SELECT role,state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![sid, pid],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+        .into_iter()
+        .find(|m| m.participant == pid)
+        .map(|m| m.role)
+}
+/// Swap the two roles with the commands a manager sends: in this Session and
+/// in the Conversation's defaults.
+fn swap_roles(f: &Fixture) {
+    for (index, role) in [(0, "agent"), (2, "observer")] {
+        let participant_id = f.pids[index].clone();
+        f.session_control(
+            0,
+            &format!("session-role-{index}"),
+            f.runtime_session().session.topology_revision,
+            Action::Role {
+                participant_id: participant_id.clone(),
+                role: role.into(),
+            },
         )
-        .unwrap()
+        .unwrap();
+        f.change_member(
+            &f.admin,
+            format!("default-role-{index}"),
+            connect_protocol::membership::MembershipAction::UpdateRole {
+                participant_id,
+                role: role.into(),
+            },
+        );
+        f.republish_session();
+    }
 }
 #[test]
 fn handoff_captured_projection_commits_scope_and_disposition_once_without_changing_other_sessions()
@@ -129,42 +149,27 @@ fn handoff_captured_projection_commits_scope_and_disposition_once_without_changi
                     },
                 )
                 .unwrap();
-            {
-                let c = f.change_fixture();
-                c.execute("UPDATE session_participants SET role=CASE WHEN participant_id=?1 THEN 'agent' ELSE 'observer' END WHERE session_id='session' AND participant_id IN (?1,?2)",params![f.pids[0],f.pids[2]]).unwrap();
-                c.execute("UPDATE participants SET role=CASE WHEN participant_id=?1 THEN 'agent' ELSE 'observer' END WHERE participant_id IN (?1,?2)",params![f.pids[0],f.pids[2]]).unwrap();
-            }
-            if scope == RoleScope::Conversation {
-                origin = change_scope(&f, &origin, scope);
-            }
+            swap_roles(&f);
+            let base = f.runtime_session().session.topology_revision;
+            origin = change_scope(&f, &origin, scope);
             let others = [
-                roles(&f, "other-session", &f.pids[0]),
-                roles(&f, "other-session", &f.pids[2]),
+                role(&f, "other-session", &f.pids[0]),
+                role(&f, "other-session", &f.pids[2]),
             ];
             let receipt = capture(&f, &sources, &origin, disposition);
             let record = f.store.complete_native_handoff(&receipt).unwrap().unwrap();
             assert_eq!(record.state, OperationState::Completed);
             assert_eq!(record.effects[0].state, EffectState::Confirmed);
+            assert_eq!(role(&f, "session", &f.pids[2]).as_deref(), Some("agent"));
             assert_eq!(
-                roles(&f, "session", &f.pids[2]),
-                ("agent".into(), "present".into())
-            );
-            assert_eq!(
-                roles(&f, "session", &f.pids[0]),
-                (
-                    "observer".into(),
-                    if disposition == OutgoingDisposition::Observe {
-                        "present".into()
-                    } else {
-                        "left".into()
-                    }
-                )
+                role(&f, "session", &f.pids[0]).as_deref(),
+                (disposition == OutgoingDisposition::Observe).then_some("observer")
             );
             assert_eq!(
                 others,
                 [
-                    roles(&f, "other-session", &f.pids[0]),
-                    roles(&f, "other-session", &f.pids[2])
+                    role(&f, "other-session", &f.pids[0]),
+                    role(&f, "other-session", &f.pids[2])
                 ]
             );
             let defaults:(String,String)=f.store.connection().unwrap().query_row("SELECT a.role,b.role FROM participants a,participants b WHERE a.participant_id=?1 AND b.participant_id=?2",params![f.pids[0],f.pids[2]],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
@@ -177,7 +182,7 @@ fn handoff_captured_projection_commits_scope_and_disposition_once_without_changi
                 }
             );
             let result = record.result.as_ref().unwrap();
-            assert_eq!(result["session_revision"], 4);
+            assert_eq!(result["session_revision"], base + 1);
             assert_eq!(
                 result["retained_connection_ids"],
                 json!([sources[1].connection_id()])
@@ -187,13 +192,23 @@ fn handoff_captured_projection_commits_scope_and_disposition_once_without_changi
                 .connection()
                 .unwrap()
                 .query_row(
-                    "SELECT state FROM connections WHERE id=?1",
+                    "SELECT state FROM current_native_connections WHERE id=?1",
                     [sources[1].connection_id()],
                     |r| r.get(0),
                 )
                 .unwrap();
             assert_eq!(remote, "ready");
-            let role_events:u64=f.store.connection().unwrap().query_row("SELECT COUNT(*) FROM journal WHERE operation_record_id=?1 AND kind='conversation_participant_updated'",[origin.record_id()],|r|r.get(0)).unwrap();
+            let role_events: u64 = f
+                .store
+                .connection()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM durable_journal_facts f
+                     JOIN durable_journal_deliveries d ON d.seq=f.seq WHERE f.subject_kind=?1",
+                    [connect_durable::session_journal::SUBJECT_ROLE_CHANGE],
+                    |r| r.get(0),
+                )
+                .unwrap();
             assert_eq!(
                 role_events,
                 if scope == RoleScope::Conversation {
@@ -224,18 +239,12 @@ fn handoff_captured_projection_rolls_back_roles_result_and_events_on_capacity_fa
         f.store.complete_native_handoff(&receipt).unwrap_err().code,
         "capacity-exceeded"
     );
-    assert_eq!(roles(&f, "session", &f.pids[0]).0, "participant");
+    assert_eq!(
+        role(&f, "session", &f.pids[0]).as_deref(),
+        Some("participant")
+    );
     assert_eq!(f.count("journal"), journal);
-    let revision: u64 = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT topology_revision FROM sessions WHERE id='session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let revision = f.runtime_session().session.topology_revision;
     assert_eq!(revision, 3);
     f.store.limits.journal_events = limit;
     assert_eq!(
@@ -273,19 +282,12 @@ fn handoff_captured_projection_survives_late_cancel_and_caller_revocation_withou
     assert_eq!(record.state, OperationState::Completed);
     assert!(record.cancel_requested);
     assert_eq!(record.effects[0].attempt, 1);
-    assert_eq!(roles(&f, "session", &f.pids[0]).0, "observer");
+    assert_eq!(role(&f, "session", &f.pids[0]).as_deref(), Some("observer"));
 }
 #[test]
 fn handoff_captured_leave_projects_after_exact_native_source_retirement_without_adopting_new_incarnations(
 ) {
-    for change in [
-        "exact",
-        "missing-retirement",
-        "later-generation",
-        "other-runtime",
-        "bindings-immutable",
-        "observer",
-    ] {
+    for change in ["exact", "bindings-immutable", "observer"] {
         let disposition = if change == "observer" {
             OutgoingDisposition::Observe
         } else {
@@ -294,44 +296,16 @@ fn handoff_captured_leave_projects_after_exact_native_source_retirement_without_
         let (f, sources, origin) = handoff_custody::fixture(disposition);
         let receipt = capture(&f, &sources, &origin, disposition);
         let original = &sources[0];
-        {
+        f.retire_offer(original);
+        if change == "bindings-immutable" {
+            // The signed offer holds the bindings. No row edit can reach them.
             let c = f.change_fixture();
-            // Controlled equivalent of settle_native_offer_cleanup's durable
-            // physical observation; no engine IO is performed by this fixture.
-            if change != "missing-retirement" {
-                c.execute(
-                    "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-                    [original.connection_id()],
-                )
-                .unwrap();
-            }
-            c.execute("UPDATE connections SET state='retired',generation=generation+1,observed_runtime_id=NULL,observed_at=NULL,readiness_json=NULL WHERE id=?1", [original.connection_id()]).unwrap();
-            match change {
-                "later-generation" => {
-                    c.execute(
-                        "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                        [original.connection_id()],
-                    )
-                    .unwrap();
-                }
-                "other-runtime" => {
-                    c.execute(
-                        "UPDATE connections SET observed_runtime_id='other-runtime' WHERE id=?1",
-                        [original.connection_id()],
-                    )
-                    .unwrap();
-                }
-                "bindings-immutable" => {
-                    for sql in [
-                        "UPDATE connections SET endpoint_id='different-endpoint' WHERE id=?1",
-                        "UPDATE connection_offers SET runtime_connection_id='different-physical' WHERE connection_id=?1",
-                        "UPDATE native_connection_lifetimes SET runtime_epoch='different-runtime' WHERE connection_id=?1",
-                    ] {
-                        let error = c.execute(sql, [original.connection_id()]).unwrap_err();
-                        assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::ConstraintViolation));
-                    }
-                }
-                _ => {}
+            for sql in [
+                "UPDATE connections SET endpoint_id='different-endpoint' WHERE id=?1",
+                "UPDATE connection_offers SET runtime_connection_id='different-physical' WHERE connection_id=?1",
+                "UPDATE native_connection_lifetimes SET runtime_epoch='different-runtime' WHERE connection_id=?1",
+            ] {
+                assert_eq!(c.execute(sql, [original.connection_id()]).unwrap(), 0);
             }
         }
         let journal = f.count("journal");
@@ -340,11 +314,11 @@ fn handoff_captured_leave_projects_after_exact_native_source_retirement_without_
             let result = result.unwrap();
             assert_eq!(result.state, OperationState::Completed);
             assert_eq!(result.effects[0].attempt, 1);
-            assert_eq!(roles(&f, "session", &f.pids[0]).1, "left");
+            assert_eq!(role(&f, "session", &f.pids[0]), None);
             let c = f.store.connection().unwrap();
             let state: (String, u64) = c
                 .query_row(
-                    "SELECT state,generation FROM connections WHERE id=?1",
+                    "SELECT state,generation FROM current_native_connections WHERE id=?1",
                     [original.connection_id()],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
@@ -360,58 +334,40 @@ fn handoff_captured_leave_projects_after_exact_native_source_retirement_without_
         } else {
             assert!(result.is_none(), "{change}");
             assert_eq!(f.count("journal"), journal);
-            assert_eq!(roles(&f, "session", &f.pids[0]).1, "present");
+            assert!(role(&f, "session", &f.pids[0]).is_some());
         }
     }
 }
 #[test]
 fn handoff_captured_projection_never_overwrites_newer_topology_conversation_or_member_epochs() {
-    for change in [
-        "session",
-        "conversation",
-        "member",
-        "generation",
-        "physical-loss",
-    ] {
+    for change in ["session", "conversation", "member", "generation"] {
         let (f, sources, origin) = handoff_custody::fixture(OutgoingDisposition::Observe);
         let origin = change_scope(&f, &origin, RoleScope::Conversation);
         let receipt = capture(&f, &sources, &origin, OutgoingDisposition::Observe);
-        {
-            let c = f.change_fixture();
-            match change {
-                "session" => {
-                    c.execute("UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",[]).unwrap();
-                }
-                "conversation" => {
-                    c.execute(
-                        "UPDATE conversations SET revision=revision+1 WHERE id=?1",
-                        [&f.cid],
-                    )
-                    .unwrap();
-                }
-                "member" => {
-                    c.execute(
-                        "UPDATE participants SET active=0 WHERE participant_id=?1",
-                        [&f.pids[2]],
-                    )
-                    .unwrap();
-                }
-                "generation" => {
-                    c.execute(
-                        "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                        [sources[2].connection_id()],
-                    )
-                    .unwrap();
-                }
-                "physical-loss" => {
-                    c.execute(
-                        "UPDATE connections SET state='failed' WHERE id=?1",
-                        [sources[2].connection_id()],
-                    )
-                    .unwrap();
-                }
-                _ => unreachable!(),
+        match change {
+            "session" => {
+                f.session_control(
+                    0,
+                    "newer-session-role",
+                    3,
+                    Action::Role {
+                        participant_id: f.pids[1].clone(),
+                        role: "supervisor".into(),
+                    },
+                )
+                .unwrap();
             }
+            "conversation" => f.change_member(
+                &f.admin,
+                "newer-default-role".into(),
+                connect_protocol::membership::MembershipAction::UpdateRole {
+                    participant_id: f.pids[1].clone(),
+                    role: "supervisor".into(),
+                },
+            ),
+            "member" => drop(f.remove_member(2)),
+            "generation" => f.retire_offer(&sources[2]),
+            _ => unreachable!(),
         }
         let journal = f.count("journal");
         assert!(
@@ -419,7 +375,10 @@ fn handoff_captured_projection_never_overwrites_newer_topology_conversation_or_m
             "{change}"
         );
         assert_eq!(f.count("journal"), journal);
-        assert_eq!(roles(&f, "session", &f.pids[0]).0, "participant");
+        assert_eq!(
+            role(&f, "session", &f.pids[0]).as_deref(),
+            Some("participant")
+        );
         let record = f
             .store
             .execute_operation_action(

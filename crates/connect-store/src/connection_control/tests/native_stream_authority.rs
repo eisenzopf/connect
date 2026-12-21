@@ -1,6 +1,7 @@
 //! Controlled ledger source states test authorization, never physical readiness.
 //! The production server suite owns real native resource/admission evidence.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityWait, PeerAuthorityRequest, PeerCommand};
 use connect_protocol::native_streams::{Command, Intent};
 use std::time::Duration;
@@ -9,6 +10,7 @@ mod established_route;
 mod flow_facts;
 mod media_clock;
 mod media_snapshot;
+mod private_scope;
 mod received_dtmf;
 pub(super) mod signal_fixture;
 pub(super) use signal_fixture::provision_keys;
@@ -164,47 +166,16 @@ fn parent_permissions_origin_filtered_media(
         }
     }
 
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[0],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[0], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[0], &proof, &lease)
-        .unwrap();
-    drop(proof);
+    // Controlled readiness through the real completion command. It constructs
+    // no engine observation and publishes no media.
+    let writer = f.offer_writer(&request);
+    let (lease, origin) = f.begin_offer(0, &writer);
     if completed {
-        // State fixture only. This does not construct an engine observation or
-        // exercise Store completion, publish media or claim a runtime result.
-        let writer = f.controlled_conversation_writer(0);
-        let mut c = f.store.connection_with_authority(&writer).unwrap();
-        let tx = c
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .unwrap();
-        tx.execute(
-            "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-            [lease.effect_id()],
-        )
-        .unwrap();
-        tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),crate::now(),json!({"streams":if audio_data {vec!["audio","application"]} else if data {vec!["application"]} else {vec!["audio"]},"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-        tx.execute(
-            "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-            [lease.record_id()],
-        )
-        .unwrap();
-        tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-        tx.commit().unwrap();
+        f.ready_offer(0, &writer, &lease, &origin);
     }
+    drop(writer);
     let record = lease.record_id().to_owned();
+    f.offers.lock().unwrap().push(lease);
     let PeerCommand::NativeConnectionOffer(offer) = &request.command else {
         panic!()
     };
@@ -240,6 +211,10 @@ fn signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
 }
 
 pub(super) fn open_signal_writer(store: &Store) -> std::sync::Arc<connect_durable::Durable> {
+    // The fixture's installation already has its one writer.
+    if let Some(writer) = store.test_writer() {
+        return writer;
+    }
     crate::identity::test_installation(store.path());
     std::sync::Arc::new(
         connect_durable::Durable::open(
@@ -291,15 +266,18 @@ fn current_native_stream_source_binds_parent_and_reads_without_effect_or_receipt
     // Expiring the historical full operation result must not erase the
     // immutable offer/source mapping for a still-current native lifetime.
     drop(proof);
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE operations SET intent_json=NULL,tombstoned=1 WHERE record_id=?1",
+    // The historical operation's own retention ends while its slot lives on.
+    let original: i64 = f
+        .store
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT expires_at FROM current_native_operations WHERE record_id=?1",
             [&record],
+            |r| r.get(0),
         )
         .unwrap();
-    }
+    let _late = crate::test_clock::Clock::at(original);
     let proof = admit(&f, &request).unwrap();
     assert_eq!(
         f.store
@@ -514,14 +492,28 @@ fn native_stream_identity_retains_extensions_and_only_one_attempt_and_open_contr
         started
     );
     assert_eq!(f.count("operation_effects"), 2); // original parent + exactly one control
-    let c = f.store.connection().unwrap();
+                                                 // No raw edit of the old rows reaches the signed command.
+    let current = || {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT json_array(generation,attempt_id,effect_id) FROM current_native_stream_ops",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+    };
+    let before = current();
     for sql in [
         "UPDATE native_stream_operations SET generation=generation+1",
         "UPDATE native_stream_operations SET effect_started=0",
         "DELETE FROM native_stream_operations",
     ] {
-        assert!(c.execute(sql, []).is_err());
+        let edited = f.store.connection().unwrap().execute(sql, []);
+        assert!(!matches!(edited, Ok(changed) if changed != 0));
     }
+    assert_eq!(current(), before);
 }
 #[test]
 fn native_stream_cancellation_distinguishes_no_attempt_and_uncertain_attempt() {
@@ -643,15 +635,7 @@ fn native_stream_status_survives_parent_retirement_but_live_execution_does_not()
         .accept_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap();
     drop(proof);
-    {
-        let c = f.change_fixture();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
-            [&parent],
-        )
-        .unwrap();
-        c.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE id='connection-native'",[]).unwrap();
-    }
+    f.retire_connection("connection-native");
     let proof = admit(&f, &request).unwrap();
     assert_eq!(
         f.store
@@ -679,12 +663,21 @@ fn native_stream_journal_and_receipt_reservations_protect_cancellation_at_capaci
     for started in [false, true] {
         let (mut f, request, _) = parent(true, true);
         let proof = admit(&f, &request).unwrap();
-        let operations = f.count("operations");
-        let journal = f.count("journal");
-        // Existing completed parent keeps its independent five-event cleanup
+        // The held count includes the completed parent's own five-event cleanup
         // reservation. This command reserves six facts, including acceptance.
-        f.store.limits.operation_receipts = operations + 2;
-        f.store.limits.journal_events = journal + 5 + 6;
+        let (held, journal) = {
+            let c = f.store.connection().unwrap();
+            (
+                (0..)
+                    .find(|n| crate::tasks::budget::receipts(&c, *n, 0).unwrap())
+                    .unwrap(),
+                (0..)
+                    .find(|n| crate::tasks::budget::journal(&c, *n, 0).unwrap())
+                    .unwrap(),
+            )
+        };
+        f.store.limits.operation_receipts = held + 2;
+        f.store.limits.journal_events = journal + 6;
         f.store
             .accept_native_stream_with_peer(&f.keys[0], &proof)
             .unwrap();
@@ -705,7 +698,13 @@ fn native_stream_journal_and_receipt_reservations_protect_cancellation_at_capaci
         );
         drop(proof);
         cancel(&f);
-        assert_eq!(f.count("operations"), operations + 2);
+        // One receipt for the command and one for its cancellation.
+        assert!(
+            crate::tasks::budget::receipts(&f.store.connection().unwrap(), held + 2, 0).unwrap()
+        );
+        assert!(
+            !crate::tasks::budget::receipts(&f.store.connection().unwrap(), held + 1, 0).unwrap()
+        );
         assert_eq!(
             operation(&f).state,
             if started {
@@ -731,14 +730,11 @@ fn native_stream_expired_attempt_becomes_unknown_and_keeps_its_effect_identity()
         .unwrap()
         .unwrap();
     drop(proof);
-    f.change_fixture()
-        .execute(
-            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
-            params![lease.record_id(), crate::now() - 1],
-        )
-        .unwrap();
+    // The attempt's signed deadline passes.
+    let late = crate::test_clock::Clock::at(started.expires_at.unwrap());
     assert_eq!(f.store.recover_native_streams(1).unwrap(), 1);
     assert_eq!(f.store.recover_native_streams(1).unwrap(), 0);
+    drop(late);
     let proof = admit(&f, &request).unwrap();
     let status = operation(&f);
     assert_eq!(status.state, OperationState::Unknown);
@@ -775,11 +771,13 @@ fn native_stream_successor_preserves_unknown_attempt_without_resubmission() {
     let path = f.store.path.clone();
     let credential = f.keys[0].clone();
     drop(proof);
+    // A lease keeps its acceptance witness, and so its installation.
+    drop(f.offers);
     drop(f.store);
     // The test Session host's reader also holds this installation. Its
     // Sessions survive the restart as a durable journal restore.
     let saved = f._session_host.unwrap().stop_for_restart();
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _host = successor.restored_session_host_for_test(saved, &credential);
     assert_ne!(successor.runtime_epoch(), epoch);
     assert_eq!(successor.recover_native_streams(256).unwrap(), 1);
@@ -833,15 +831,9 @@ fn native_stream_recovery_key_can_read_but_cannot_execute_or_refuse_another_orig
         .issue(&actor.identity_id, scope, crate::now() + 600)
         .unwrap()
         .id;
-    let (public, not_before, expires_at): (Vec<u8>, i64, i64) = f
+    let enrolled = f
         .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT public_key,not_before,expires_at FROM peer_signing_keys WHERE key_id=?1",
-            [&request.key_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+        .resolve_peer_signing_key(&f.keys[0], "tnt_default", &request.key_id, "EdDSA")
         .unwrap();
     f.store
         .execute_provisioning(
@@ -853,9 +845,9 @@ fn native_stream_recovery_key_can_read_but_cannot_execute_or_refuse_another_orig
                 device_id: request.device.id.clone(),
                 key_id: request.key_id.clone(),
                 algorithm: SigningAlgorithm::EdDSA,
-                public_key: URL_SAFE_NO_PAD.encode(public),
-                not_before,
-                expires_at,
+                public_key: URL_SAFE_NO_PAD.encode(&enrolled.public_key),
+                not_before: enrolled.not_before,
+                expires_at: enrolled.expires_at,
                 expected_revision: Some(0),
             },
         )
@@ -893,7 +885,7 @@ fn native_stream_racing_attempts_and_failed_journal_commit_do_not_duplicate_an_e
     f.store
         .accept_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap();
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_stream_attempt_fact BEFORE INSERT ON journal WHEN NEW.kind='operation_updated' BEGIN SELECT RAISE(ABORT,'isolated attempt fact failure'); END;").unwrap();
+    f.fail_native_facts();
     assert!(f
         .store
         .begin_native_stream_with_peer(&f.keys[0], &proof)
@@ -903,11 +895,7 @@ fn native_stream_racing_attempts_and_failed_journal_commit_do_not_duplicate_an_e
         operation(&f).state,
         connect_protocol::transitions::OperationState::Accepted
     );
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_stream_attempt_fact")
-        .unwrap();
+    f.restore_native_facts();
     let barrier = std::sync::Barrier::new(2);
     std::thread::scope(|s| {
         let one = s.spawn(|| {
@@ -950,32 +938,24 @@ fn captured_native_stream_outcome_records_once_after_cancel_and_never_revives_a_
         cancel(&f);
         assert_eq!(operation(&f).state, OperationState::Unknown);
         if retired {
-            let writer = f.controlled_conversation_writer(0);
-            let c = f.store.connection_with_authority(&writer).unwrap();
-            c.execute(
-                "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
-                [&parent],
-            )
-            .unwrap();
-            c.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE id='connection-native'",[]).unwrap();
+            f.retire_connection("connection-native");
         }
         let receipt = lease.committed(2, true, None).unwrap();
-        f.store.connection().unwrap().execute_batch("CREATE TRIGGER fail_stream_completion BEFORE INSERT ON journal WHEN NEW.kind='operation_updated' BEGIN SELECT RAISE(ABORT,'isolated completion rollback'); END;").unwrap();
+        f.fail_native_facts();
         assert!(f.store.complete_native_stream(&receipt).is_err());
         assert_eq!(operation(&f).state, OperationState::Unknown);
-        f.store
-            .connection()
-            .unwrap()
-            .execute_batch("DROP TRIGGER fail_stream_completion")
-            .unwrap();
+        f.restore_native_facts();
         let complete = f.store.complete_native_stream(&receipt).unwrap();
         assert_eq!(complete.state, OperationState::Completed);
         assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), complete);
         assert!(complete.cancel_requested);
         let c = f.store.connection().unwrap();
-        let (state,revision,stream):(String,u64,u64)=c.query_row("SELECT state,revision,json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id='connection-native'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-        assert_eq!(revision, 1); // Stream revision is distinct from SQL Connection revision.
-        assert_eq!(stream, if retired { 1 } else { 2 });
+        let (state,revision,stream):(String,u64,Option<u64>)=c.query_row("SELECT state,revision,json_extract(readiness_json,'$.stream_revision') FROM current_native_connections WHERE id='connection-native'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        // Stream revision is distinct from Connection revision, which only
+        // the retirement advances here.
+        assert_eq!(revision, if retired { 2 } else { 1 });
+        // A retired slot keeps no readiness for a late result to revive.
+        assert_eq!(stream, if retired { None } else { Some(2) });
         assert_eq!(state, if retired { "retired" } else { "ready" });
     }
 }
@@ -1011,7 +991,7 @@ fn owned_job_can_prove_it_stopped_before_entering_engine_without_retiring_the_pa
             .connection()
             .unwrap()
             .query_row(
-                "SELECT state FROM connections WHERE id='connection-native'",
+                "SELECT state FROM current_native_connections WHERE id='connection-native'",
                 [],
                 |r| r.get::<_, String>(0)
             )
@@ -1030,7 +1010,7 @@ fn owned_job_can_prove_it_stopped_before_entering_engine_without_retiring_the_pa
 fn additive_upgrade_requires_settled_current_native_slots_and_preserves_their_bindings() {
     for completed in [false, true] {
         let (f, _, parent) = parent(true, completed);
-        let before=f.store.connection().unwrap().query_row("SELECT generation,revision,state,readiness_json FROM connections WHERE id='connection-native'",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?))).unwrap();
+        let before=f.store.connection().unwrap().query_row("SELECT generation,revision,state,readiness_json FROM current_native_connections WHERE id='connection-native'",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?))).unwrap();
         let operation = Operation::SessionControl {
             request: Request {
                 operation_id: "native-live-upgrade".into(),
@@ -1045,7 +1025,7 @@ fn additive_upgrade_requires_settled_current_native_slots_and_preserves_their_bi
         };
         let result = f.store.execute(&f.keys[0], &operation);
         assert_eq!(result.is_ok(), completed);
-        let after=f.store.connection().unwrap().query_row("SELECT generation,revision,state,readiness_json FROM connections WHERE id='connection-native'",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?))).unwrap();
+        let after=f.store.connection().unwrap().query_row("SELECT generation,revision,state,readiness_json FROM current_native_connections WHERE id='connection-native'",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?))).unwrap();
         assert_eq!(before, after);
         assert_eq!(f.count("native_offer_operations"), 1);
         assert_eq!(f.count("operation_effects"), 1);
@@ -1055,7 +1035,7 @@ fn additive_upgrade_requires_settled_current_native_slots_and_preserves_their_bi
                 .connection()
                 .unwrap()
                 .query_row(
-                    "SELECT operation_record_id FROM native_offer_operations",
+                    "SELECT operation_record_id FROM current_native_admissions",
                     [],
                     |r| r.get::<_, String>(0)
                 )
@@ -1218,25 +1198,14 @@ fn captured_native_connection_end_records_after_storage_failure_and_cancel_witho
         operation(&f).state,
         connect_protocol::transitions::OperationState::Unknown
     );
-    let c = f.change_fixture();
-    c.execute(
-        "UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=?1",
-        [&parent],
-    )
-    .unwrap();
-    c.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE id='connection-native'",[]).unwrap();
-    c.execute_batch("CREATE TRIGGER fail_end_completion BEFORE INSERT ON journal WHEN NEW.kind='operation_updated' BEGIN SELECT RAISE(ABORT,'isolated end recording failure'); END;").unwrap();
-    drop(c);
+    f.retire_connection("connection-native");
+    f.fail_native_facts();
     assert!(f.store.complete_native_stream(&receipt).is_err());
     assert_eq!(
         operation(&f).state,
         connect_protocol::transitions::OperationState::Unknown
     );
-    f.store
-        .connection()
-        .unwrap()
-        .execute_batch("DROP TRIGGER fail_end_completion")
-        .unwrap();
+    f.restore_native_facts();
     let completed = f.store.complete_native_stream(&receipt).unwrap();
     assert_eq!(
         completed.state,
@@ -1262,8 +1231,8 @@ fn captured_native_connection_end_records_after_storage_failure_and_cancel_witho
         .unwrap()
         .is_none());
     let c = f.store.connection().unwrap();
-    let (state, stream):(String,u64)=c.query_row("SELECT state,json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id='connection-native'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-    assert_eq!((state.as_str(), stream), ("retired", 1));
+    let (state, stream):(String,Option<u64>)=c.query_row("SELECT state,json_extract(readiness_json,'$.stream_revision') FROM current_native_connections WHERE id='connection-native'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!((state.as_str(), stream), ("retired", None));
 }
 #[test]
 fn native_connection_end_cannot_use_subscription_success_or_another_generation_absence() {
@@ -1588,12 +1557,8 @@ fn empty_native_recovery_skips_external_writer_then_recovers_later_original_atte
         .unwrap()
         .unwrap();
     drop(proof);
-    f.change_fixture()
-        .execute(
-            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
-            params![lease.record_id(), crate::now() - 1],
-        )
-        .unwrap();
+    // The attempt's signed deadline passes.
+    let late = crate::test_clock::Clock::at(started.expires_at.unwrap());
     let effects = f.count("operation_effects");
     f.store
         .connection()
@@ -1621,6 +1586,7 @@ fn empty_native_recovery_skips_external_writer_then_recovers_later_original_atte
     );
     assert_eq!(f.store.recover_native_streams(1).unwrap(), 1);
     assert_eq!(f.store.recover_native_streams(1).unwrap(), 0);
+    drop(late);
     let recovered = operation(&f);
     assert_eq!(recovered.record_id, started.record_id);
     assert_eq!(recovered.operation_id, started.operation_id);
@@ -1653,18 +1619,14 @@ fn expired_native_stream_resumes_on_read_guard_release_without_another_commit() 
     f.store
         .accept_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap();
-    let (lease, _) = f
+    let (lease, started) = f
         .store
         .begin_native_stream_with_peer(&f.keys[0], &proof)
         .unwrap()
         .unwrap();
     drop(proof);
-    f.change_fixture()
-        .execute(
-            "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
-            params![lease.record_id(), crate::now() - 1],
-        )
-        .unwrap();
+    // The attempt's signed deadline passes.
+    let _late = crate::test_clock::Clock::at(started.expires_at.unwrap());
     let reader = f
         .store
         .try_acquire_authority(&[crate::AuthorityScope::conversation(

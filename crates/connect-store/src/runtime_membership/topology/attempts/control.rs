@@ -221,6 +221,12 @@ pub(crate) fn parent(c: &Connection, id: &str) -> Result<Option<Parent>> {
     read(c, |s| s.parent(id))
 }
 
+/// The decided state of one original, for a reader with no SQL snapshot.
+pub(crate) fn state(owner: &InstallationOwnership, id: &str) -> Result<Option<OperationState>> {
+    let state = ledger(owner)?.controls.read().map_err(err)?;
+    Ok(state.originals.get(id).map(|o| o.progress.state))
+}
+
 impl Original {
     fn parent(&self) -> Parent {
         Parent {

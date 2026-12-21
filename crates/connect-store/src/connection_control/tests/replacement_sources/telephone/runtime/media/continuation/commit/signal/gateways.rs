@@ -1,5 +1,6 @@
 //! Controlled committed-SIP custody only; actual delivery is tested separately.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{
     NativeDtmfBatch, NativeDtmfGatewayRecipient, PeerAuthorityRequest, PeerCommand, SipSignalOrigin,
 };
@@ -212,7 +213,7 @@ fn established_gateway_dtmf_current_rights_refuse_queued_work_but_captured_outco
     drop(read);
     fixture_change(&s.f, &[&s.route])
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&s.route])
-        .unwrap();
+        .changed();
     assert!(s.f.store.try_native_dtmf_gateway_read(target).is_err());
     s.f.store
         .try_record_native_dtmf_gateway_outcome(target, D::LocalSubmitted)
@@ -250,7 +251,8 @@ fn established_gateway_dtmf_recovery_preserves_original_reserved_uncertainty_and
         let key = s.f.keys[1].clone();
         drop(s.f.signal_writer);
         drop(s.f.store);
-        let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+        let successor =
+            Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         successor.recover_native_streams(256).unwrap();
         assert_eq!(successor.recover_native_dtmf(1).unwrap(), 1);
         assert_eq!(successor.recover_native_dtmf(1).unwrap(), 0);
@@ -362,7 +364,7 @@ fn established_gateway_dtmf_schema_refuses_wrong_call_generation_route_or_borrow
         "UPDATE native_dtmf_sources SET sealed=1 WHERE operation_record_id=?1",
         [s.lease.record_id()],
     )
-    .unwrap();
+    .changed();
     assert!(c.execute("INSERT INTO native_dtmf_established_gateways(operation_record_id,target_record_id,registration_id,target_json) VALUES(?1,?2,'late-registration',?3)",params![s.lease.record_id(),s.phone.record_id(),exact.to_string()]).is_err());
 }
 

@@ -83,6 +83,7 @@ impl Movement {
         session_k: i64,
         now: u64,
         at: i64,
+        reservation: Option<connect_session_runtime::CutAttempt>,
     ) -> Result<Option<(SlotRef, MembershipStamp, Fact)>, Refusal> {
         self.validate(at)?;
         let change = &self.effect;
@@ -130,7 +131,10 @@ impl Movement {
                 IdentityId::new(&actor.identity).map_err(|_| Refusal::WrongScope)?,
             ),
             expected: Some(change.base),
-            action: MembershipAction::ConfirmTopology { handoff },
+            action: MembershipAction::ConfirmTopology {
+                handoff,
+                reservation: reservation.filter(|_| change.handoff.is_some()),
+            },
             deadline: u64::MAX,
         };
         let MembershipStage::Write { stamp, intent } =
@@ -190,7 +194,7 @@ impl Movement {
             }
         }
         let (_, stamp, mut expected) = self
-            .stage(runtime, dir, k, now, entry.occurred_ms)?
+            .stage(runtime, dir, k, now, entry.occurred_ms, None)?
             .ok_or(Refusal::Conflict)?;
         expected.deliveries.sort_unstable_by_key(|d| d.recipient_k);
         if &expected != entry {
@@ -316,6 +320,14 @@ impl Writer {
         } else {
             Vec::new()
         };
+        let reservation = effect
+            .control
+            .as_ref()
+            .filter(|_| effect.handoff.is_some())
+            .and_then(|control| {
+                self.host
+                    .handoff_reservation(&effect.record, &control.operation)
+            });
         let movement = Movement {
             effect,
             issuer,
@@ -323,7 +335,7 @@ impl Writer {
             shared,
         };
         let (slot, stamp, mut fact) = movement
-            .stage(&self.runtime, &dir, k, tick(self.clock), at)
+            .stage(&self.runtime, &dir, k, tick(self.clock), at, reservation)
             .map_err(host::refused)?
             .ok_or_else(|| Error::new("conflict", "Movement already published"))?;
         fact.deliveries.sort_unstable_by_key(|d| d.recipient_k);

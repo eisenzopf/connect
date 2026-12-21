@@ -515,7 +515,7 @@ fn installed_http_get_includes_admission_and_rejects_a_revoked_witness_without_s
     thread_local! { static SQL: Cell<usize> = const { Cell::new(0) }; }
     let dir = tempfile::tempdir().unwrap();
     let store =
-        Store::initialize(&dir.path().join("authority.sqlite3"), Limits::default()).unwrap();
+        Store::initialize_owned_for_test(&dir.path().join("authority.sqlite3"), Limits::default()).unwrap();
     let owner = store.create_identity("owner").unwrap().id;
     let peer = store.create_identity("peer").unwrap().id;
     let issue = || {

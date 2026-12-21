@@ -32,6 +32,22 @@ pub(crate) struct Host {
 #[cfg(feature = "fault-injection")]
 pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
 
+impl Host {
+    /// The published cut of this exact handoff record, if the owner holds one.
+    pub(super) fn handoff_reservation(
+        &self,
+        record: &str,
+        operation: &str,
+    ) -> Option<connect_session_runtime::CutAttempt> {
+        let owner = self.owner.upgrade()?;
+        let held = owner.handoff_reservations.lock().ok()?;
+        held.get(record)
+            .map(|(_, attempt)| attempt)
+            .filter(|attempt| attempt.original.as_str() == operation)
+            .cloned()
+    }
+}
+
 pub(crate) fn refused(r: Refusal) -> Error {
     Error::new(r.code(), "Session membership command refused")
 }

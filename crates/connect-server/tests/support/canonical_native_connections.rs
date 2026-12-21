@@ -691,7 +691,9 @@ fn party_with_capabilities(
     }
     party_with_scope(f, identity, index, capabilities, scope)
 }
-pub(super) use identities::party_with_scope;
+pub(super) use identities::{
+    connection_stream_revision, endpoint_of, party_with_scope, session_now,
+};
 async fn wait_slots(f: &Fixture, expected: usize) {
     let end = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {

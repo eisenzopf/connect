@@ -4,6 +4,9 @@ use super::*;
 use connect_durable as d;
 
 fn open(store: &Store) -> Arc<d::Durable> {
+    if let Some(writer) = store.test_writer() {
+        return writer;
+    }
     let writer = Arc::new(
         d::Durable::open(
             store.path(),

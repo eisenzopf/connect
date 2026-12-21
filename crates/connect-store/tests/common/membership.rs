@@ -15,7 +15,7 @@ impl Fixture {
     pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
         );
         let mut ids = vec![];
         let mut keys = vec![];

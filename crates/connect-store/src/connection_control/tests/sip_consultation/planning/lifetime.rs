@@ -1,5 +1,6 @@
 //! Controlled captured application/decoded boundaries, never physical media proof.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::connection_control::private_consultation::active;
 use connect_protocol::transitions::OperationState;
 
@@ -344,7 +345,7 @@ fn private_sip_lifetime_backup_preserves_capture_and_refuses_new_runtime_authori
     let recorded = s.f.store.backup(&backup).unwrap();
     assert_eq!(recorded.schema, crate::SCHEMA_VERSION);
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), recorded);
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert!(active::current(
         &restored,
         &restored.connection().unwrap(),
@@ -399,21 +400,21 @@ fn private_sip_lifetime_sql_checks_typed_binding_even_when_attempt_and_lifetime_
             "UPDATE operations SET state='preparing' WHERE record_id=?1",
             [s.root.record_id()],
         )
-        .unwrap();
+        .changed();
         c.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES('typed-sql-effect',?1,'native-consultation',?1,'none','prepared')", [s.root.record_id()]).unwrap();
         c.execute("INSERT INTO native_consultation_attempts(operation_record_id,attempt_id,runtime_epoch,credential_id,effect_id,source_expires_at,selection_json,plan_json,plan_digest) VALUES(?1,'typed-sql-attempt',?2,?3,'typed-sql-effect',?4,?5,?6,?7)",
             params![s.root.record_id(),s.f.store.runtime_epoch(),s.root.credential,s.root.request().expires_at,selected.to_string(),s.plan().to_string(),"0".repeat(64)]).unwrap();
-        c.execute("UPDATE native_consultation_attempts SET started=1,applied_json='{}',decoded_audio_observed=?2 WHERE operation_record_id=?1", params![s.root.record_id(),fault!=6]).unwrap();
+        c.execute("UPDATE native_consultation_attempts SET started=1,applied_json='{}',decoded_audio_observed=?2 WHERE operation_record_id=?1", params![s.root.record_id(),fault!=6]).changed();
         c.execute(
             "UPDATE operation_effects SET state='confirmed' WHERE id='typed-sql-effect'",
             [],
         )
-        .unwrap();
+        .changed();
         c.execute(
             "UPDATE operations SET state='committing' WHERE record_id=?1",
             [s.root.record_id()],
         )
-        .unwrap();
+        .changed();
         let audience: String=c.query_row("SELECT audience_json FROM sip_consultation_reservations WHERE operation_record_id=?1", [s.root.record_id()], |r|r.get(0)).unwrap();
         let inserted=c.execute("INSERT INTO native_private_lifetimes(operation_record_id,runtime_epoch,selection_json,audience_json,established_at) VALUES(?1,?2,?3,?4,?5)", params![s.root.record_id(),s.f.store.runtime_epoch(),selected.to_string(),audience,crate::now()]);
         assert_eq!(inserted.is_ok(), fault == 7, "fault {fault}: {inserted:?}");
@@ -494,7 +495,7 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.root.credential],
         )
-        .unwrap();
+        .changed();
     assert!(
         packet.current(),
         "original control credential still gated confirmed private media"
@@ -505,7 +506,7 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
         "UPDATE credentials SET revoked=1 WHERE id=?1",
         [&s.policy.endpoint_credential_id],
     )
-    .unwrap();
+    .changed();
     assert!(
         packet.current(),
         "an uncommitted withdrawal changed the selected route"
@@ -521,7 +522,7 @@ fn installed_private_sip_epochs_keep_independent_live_rights_after_decoded_confi
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.policy.endpoint_credential_id],
         )
-        .unwrap();
+        .changed();
     assert!(
         !packet.current(),
         "committed original phone revocation left packet authority"

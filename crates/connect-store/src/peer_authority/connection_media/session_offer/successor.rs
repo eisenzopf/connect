@@ -88,8 +88,21 @@ impl SignedRole {
             handoff_preparation: false,
             publication_suspended: false,
         };
+        let mut slot = vec![
+            view.connection.connection_id.clone(),
+            self.original.old.clone(),
+        ];
+        if let Some(previous) = owner
+            .session_offers
+            .lookup(&intent.session_id, &self.original.old)?
+            .as_ref()
+            .and_then(|origin| origin.session_active())
+        {
+            slot.extend(previous.slot.iter().skip(1).cloned());
+        }
         let active = Arc::new(Active {
             record: record.into(),
+            slot: slot.into(),
             ready_sequence: Default::default(),
             ready_streams: Default::default(),
             actor: self.actor.clone(),

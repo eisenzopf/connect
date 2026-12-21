@@ -1,6 +1,7 @@
 //! Store custody and current authorization controls using controlled engine
 //! observations. Actual decoded private replacement/return lives in server tests.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::connection_control::private_consultation::replacement_lineage;
 
 mod return_binding;
@@ -122,12 +123,14 @@ fn assert_private(m: &Movement, target: &NativeMediaOrigin) {
 
 #[test]
 fn installed_private_successor_survives_recording_and_refuses_public_and_retired_sources() {
-    let (private, parent_seal) =
-        consultation_audiences::capture_started_fixture(true, |f, _, _, attempt, read| {
+    let (private, parent_seal) = consultation_audiences::capture_started_fixture(
+        IdentityKind::Human,
+        |f, _, _, attempt, read| {
             f.store
                 .seal_native_private_consultation(attempt, read)
                 .unwrap()
-        });
+        },
+    );
     let (m, parent) = finish_private_scene(private);
     let _watcher = m.f.store.start_media_authorization_watcher().unwrap();
     let (captured, epochs) = {
@@ -219,7 +222,7 @@ fn installed_private_successor_survives_recording_and_refuses_public_and_retired
         "UPDATE credentials SET revoked=1 WHERE id=?1",
         [&m.f.keys[2]],
     )
-    .unwrap();
+    .changed();
     assert!(epochs.iter().all(|route| !route.packet_epoch().current()));
     assert!(epochs.iter().all(|route| !route.is_terminal()));
     drop(c);
@@ -333,49 +336,49 @@ fn private_successor_requires_current_target_key_device_membership_generation_an
                     "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
                     [&m.target_request.key_id],
                 )
-                .unwrap();
+                .changed();
             }
             "credential" => {
                 c.execute(
                     "UPDATE credentials SET revoked=1 WHERE id=?1",
                     [&m.target_request.credentials[0]],
                 )
-                .unwrap();
+                .changed();
             }
             "device" => {
                 c.execute(
                     "UPDATE devices SET revoked=1 WHERE id=?1",
                     [&m.target_request.device.id],
                 )
-                .unwrap();
+                .changed();
             }
             "generation" => {
                 c.execute(
                     "UPDATE connections SET generation=generation+1 WHERE id=?1",
                     [target.connection_id()],
                 )
-                .unwrap();
+                .changed();
             }
             "membership" => {
                 c.execute(
                     "UPDATE participants SET active=0 WHERE participant_id=?1",
                     [target.participant_id()],
                 )
-                .unwrap();
+                .changed();
             }
             "runtime" => {
                 c.execute(
                     "UPDATE connections SET observed_runtime_id='wrong-runtime' WHERE id=?1",
                     [target.connection_id()],
                 )
-                .unwrap();
+                .changed();
             }
             "expiry" => {
                 c.execute(
                     "UPDATE credentials SET expires_at=?2 WHERE id=?1",
                     params![m.target_request.credentials[0], crate::now() - 1],
                 )
-                .unwrap();
+                .changed();
             }
             _ => unreachable!(),
         }
@@ -435,7 +438,7 @@ fn private_successor_original_private_expiry_is_not_renewed_by_longer_target_gra
             "UPDATE credentials SET expires_at=?2 WHERE id=?1",
             params![m.f.keys[0], original_until],
         )
-        .unwrap();
+        .changed();
     let captured = private_capture(&m, &parent);
     m.f.store
         .record_native_replacement_committed(&captured)
@@ -712,7 +715,7 @@ fn private_successor_changed_or_missing_predecessor_root_and_physical_tuple_are_
         assert!(c.execute("UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='commit'",params![second.offer_record_id(),value.to_string()]).is_err());
         c.execute_batch("DROP TRIGGER native_replacement_step_immutable")
             .unwrap();
-        c.execute("UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='commit'",params![second.offer_record_id(),value.to_string()]).unwrap();
+        c.execute("UPDATE native_replacement_steps SET observation_json=?2 WHERE operation_record_id=?1 AND phase='commit'",params![second.offer_record_id(),value.to_string()]).changed();
         drop(c);
         assert!(
             m.f.store
@@ -735,7 +738,7 @@ fn private_successor_restart_cannot_reopen_the_previous_runtime_or_public_fallba
     let target = complete(&m, &parent);
     let path = m.f.store.path().to_owned();
     drop(m.f.store);
-    let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
     assert!(successor.try_native_media_read(&target, None).is_err());
     assert!(successor
         .try_native_media_read(&m.sources[1], Some(&target))
@@ -780,7 +783,7 @@ fn private_successor_new_target_still_requires_original_private_recipient_and_su
                     serde_json::to_string(&scope.recipients).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
         assert!(
             m.f.store
                 .try_native_media_read(&m.sources[1], Some(&target))

@@ -452,7 +452,7 @@ fn telephone_runtime_submission_restart_keeps_exact_correlation_and_no_second_at
         let path = f.store.path().to_path_buf();
         let Fixture { _dir, store, .. } = f;
         drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         assert!(successor
             .telephone_replacement_submission_write_read(attempt.clone())
             .is_err());

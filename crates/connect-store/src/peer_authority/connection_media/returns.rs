@@ -240,7 +240,16 @@ impl NativeReturnSelection {
             let ended = if port.get("source_kind").is_some() {
                 Store::recorded_sip_departure(c, port, &self.origin.runtime)?
             } else {
-                c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_connections v ON v.id=l.connection_id JOIN current_native_offers m ON m.connection_id=v.id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed') AND v.participant_id=?4 AND v.membership_epoch=?5 AND m.runtime_connection_id=?6)",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,self.origin.runtime,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?
+                let recorded: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_connections v ON v.id=l.connection_id JOIN current_native_offers m ON m.connection_id=v.id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed') AND v.participant_id=?4 AND v.membership_epoch=?5 AND m.runtime_connection_id=?6)",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,self.origin.runtime,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
+                recorded
+                    || held_port_ended(
+                        c,
+                        &self.origin.request.session_id,
+                        id,
+                        port["runtime_connection_id"]
+                            .as_str()
+                            .ok_or_else(Error::storage)?,
+                    )?
             };
             if !ended {
                 return Err(Error::new(
@@ -300,7 +309,7 @@ impl NativeReturnSelection {
             ));
         }
         for source in &self.sources {
-            let revision:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
+            let revision = receiver_revision(c, source)?;
             if revision >= 9_007_199_254_740_990 {
                 return Err(Error::forbidden());
             }
@@ -376,17 +385,7 @@ fn resolve(
     {
         return Err(Error::forbidden());
     }
-    let mut statement = c
-        .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
-        .map_err(|_| Error::storage())?;
-    let expected = statement
-        .query_map(
-            params![selection.origin.request.session_id, store.runtime_epoch()],
-            |r| r.get::<_, String>(0),
-        )
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<BTreeSet<_>>>()
-        .map_err(|_| Error::storage())?;
+    let expected = installed_roster(store, c, &selection.origin.request.session_id)?;
     if actual != expected {
         return Err(Error::new("forbidden", "Native return source set changed"));
     }
@@ -694,6 +693,13 @@ fn physical_facts(
     require_media: bool,
 ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
     current_owner(store, origin)?;
+    if let Some(active) = origin.session_active() {
+        crate::authority_facts::used_process_state();
+        if !origin.credential_matches() {
+            return Err(Error::forbidden());
+        }
+        return active.facts();
+    }
     super::credential_refresh::require_epoch(store, c, origin)?;
     let attempt_expiry = origin.attempt.current(c, store)?;
     let (meta, key, mut scopes, expires_at) = checked(store, c, &origin.binding)?;

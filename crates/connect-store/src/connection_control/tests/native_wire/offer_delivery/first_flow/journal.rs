@@ -224,7 +224,7 @@ async fn restart_reconciles_a_joined_offer_that_lost_the_physical_retirement_cal
     Arc::try_unwrap(db).ok().unwrap().close();
     let path = f.store.path().to_owned();
     drop(f.store);
-    f.store = crate::Store::open(&path, crate::Limits::default()).unwrap();
+    f.store = crate::Store::open_owned_for_test(&path, crate::Limits::default()).unwrap();
     let db = issuer::writer(&f);
     assert!(f
         .store

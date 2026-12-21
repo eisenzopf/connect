@@ -85,6 +85,12 @@ pub(crate) fn directory(owner: &InstallationOwnership) -> Result<&RwLock<Index>>
 }
 
 impl Projection {
+    /// Tell the Session owner about its own receiver once this is committed.
+    pub(crate) fn publish(&self, owner: &InstallationOwnership, session: &str) {
+        owner
+            .session_offers
+            .audience_applied(session, &self.connection, self.base, self.revision);
+    }
     fn covers(&self, generation: u64, epoch: &str, base: u64) -> bool {
         self.generation == generation && self.epoch == epoch && self.base == base
     }
@@ -94,6 +100,7 @@ impl Projection {
 /// historical recording boundary. No routing privilege comes from a Shift.
 pub(crate) fn capture(
     c: &Connection,
+    session: &str,
     binding: &Value,
     epoch: &str,
     previous: u64,
@@ -129,6 +136,27 @@ pub(crate) fn capture(
         }
         _ => (0, "", ""),
     };
+    let held = if source == 0 {
+        crate::authority_facts::active_owner(c).and_then(|owner| {
+            crate::authority_facts::used_process_state();
+            owner
+                .session_offers
+                .receiver(session, id, generation, receiver)
+        })
+    } else {
+        None
+    };
+    if let Some(base) = held {
+        return Ok((base == previous).then(|| Shift {
+            connection: id.into(),
+            receiver: receiver.into(),
+            generation,
+            base,
+            previous,
+            revision,
+            gates: gates.to_vec(),
+        }));
+    }
     let base:Option<u64> = c.query_row(
         "SELECT json_extract(v.readiness_json,'$.stream_revision') FROM current_native_connections v
          WHERE v.id=?1 AND v.generation=?2 AND v.observed_runtime_id=?3 AND v.state IN ('ready','active')

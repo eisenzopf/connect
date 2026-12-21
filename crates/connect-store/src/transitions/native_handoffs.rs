@@ -1602,6 +1602,10 @@ impl Store {
                 if journal {
                     if let Some(stream) = attempts::media::capture(
                         &tx,
+                        row.record
+                            .session_id
+                            .as_deref()
+                            .ok_or_else(Error::storage)?,
                         binding,
                         &receipt.runtime,
                         previous,

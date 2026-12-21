@@ -1,6 +1,7 @@
 //! Controlled Store readiness facts. Actual physical readiness belongs to the
 //! production listener/SDK suite; these fixtures cannot qualify media IO.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 pub(super) fn completed_peer(
     f: &Fixture,
@@ -14,46 +15,7 @@ fn completed_request(
     actor: usize,
     request: &crate::PeerAuthorityRequest,
 ) -> std::sync::Arc<crate::NativeMediaOrigin> {
-    let proof = f.admit(request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    // The original preparation proof owns a Read interval. Its immutable
-    // captured origin/lease carry no reader; release the proof before this
-    // independent controlled readiness mutation acquires the actual writer.
-    drop(proof);
-    let writer = f.controlled_conversation_writer(actor);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),crate::now(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-        [lease.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    tx.commit().unwrap();
-    origin
+    f.observed_offer(actor, request).1
 }
 pub(super) fn record(f: &Fixture, origin: &crate::NativeMediaOrigin) {
     let read = f.store.try_native_media_read(origin, None).unwrap();
@@ -149,14 +111,14 @@ fn session_activation_excludes_retired_foreign_runtime_and_revoked_ready_sources
                     "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
                     [origin.connection_id()],
                 )
-                .unwrap();
+                .changed();
             }
             "runtime" => {
                 c.execute(
                     "UPDATE connections SET observed_runtime_id='foreign-runtime' WHERE id=?1",
                     [origin.connection_id()],
                 )
-                .unwrap();
+                .changed();
             }
             "key" => {
                 assert_eq!(

@@ -15,9 +15,6 @@ const MAX_PAGE_BYTES: usize = 384 * 1024;
 fn invalid() -> Error {
     Error::new("invalid-request", "Invalid conversation request")
 }
-fn conflict() -> Error {
-    Error::new("conflict", "Conversation state or revision conflicts")
-}
 pub(crate) fn normalize_create(
     c: &Connection,
     actor: &Actor,
@@ -252,113 +249,6 @@ pub(crate) fn view(c: &Connection, actor: &Actor, cid: &str) -> Result<Conversat
         reason,
         receipt: None,
     })
-}
-pub(crate) fn create(
-    c: &Connection,
-    actor: &Actor,
-    id: &str,
-    request: &CreateRequest,
-    resources: &[String],
-    store: &Store,
-) -> Result<Conversation> {
-    let mut request = request.clone();
-    normalize_create(c, actor, &mut request)?;
-    if !capacity(c, resources.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable event capacity exceeded",
-        ));
-    }
-    let opened_at = crate::now();
-    c.execute("INSERT INTO conversations(id,tenant_id,policy,idle_close_secs,metadata_json,opened_at,creator_identity) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![id,request.tenant_id,request.policy.as_str(),request.idle_close_secs,request.metadata.as_ref().map(crate::provisioning::canonical_json).transpose()?,opened_at,actor.identity_id]).map_err(|_|Error::storage())?;
-    if request.policy == ConversationPolicy::Ephemeral {
-        let idle = request
-            .idle_close_secs
-            .and_then(|n| i64::try_from(n).ok())
-            .ok_or_else(invalid)?;
-        store
-            .authority_writer_boundary
-            .schedule_idle(id, opened_at.saturating_add(idle))?;
-    }
-    for p in &request.initial_participants {
-        if !resources.contains(&p.identity_id) {
-            return Err(Error::forbidden());
-        }
-        c.execute("INSERT INTO main.participants(conversation_id,identity_id,tenant_id,kind,role) SELECT ?1,id,tenant_id,kind,?3 FROM identities WHERE id=?2",params![id,p.identity_id,p.role]).map_err(|_|Error::storage())?;
-    }
-    insert_events(
-        c,
-        request
-            .initial_participants
-            .iter()
-            .map(|p| p.identity_id.as_str()),
-        id,
-        "conversation_created",
-        None,
-    )?;
-    view(c, actor, id)
-}
-pub(crate) fn close(
-    c: &Connection,
-    actor: &Actor,
-    cid: &str,
-    options: &CloseOptions,
-    store: &Store,
-) -> Result<Conversation> {
-    options.validate()?;
-    if crate::authority_facts::active_owner(c)
-        .is_some_and(|owner| owner.session_media.get().is_some())
-    {
-        return Err(Error::new(
-            "unavailable",
-            "Use the installed Conversation owner",
-        ));
-    }
-    let existing = view(c, actor, cid)?;
-    if options
-        .expected_revision
-        .is_some_and(|v| v != existing.revision)
-    {
-        return Err(conflict());
-    }
-    if existing.closed {
-        if options
-            .reason_code
-            .is_some_and(|v| Some(v) != existing.reason_code)
-            || options
-                .reason
-                .as_ref()
-                .is_some_and(|v| Some(v) != existing.reason.as_ref())
-        {
-            return Err(conflict());
-        }
-        return Ok(existing);
-    }
-    crate::sessions::ensure_conversation_closable(c, cid)?;
-    let recipients = authorized_conversation(c, actor, cid)?.participants;
-    if !capacity(c, recipients.len() as u64, 0, store)? {
-        return Err(Error::new(
-            "capacity-exceeded",
-            "Durable event capacity exceeded",
-        ));
-    }
-    c.execute(
-        "UPDATE conversations SET closed=1,reason_code=?2,reason=?3 WHERE id=?1",
-        params![
-            cid,
-            options.reason_code.unwrap_or(0),
-            options.reason.as_deref().unwrap_or("explicit closure")
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    insert_events(
-        c,
-        recipients.iter().map(String::as_str),
-        cid,
-        "conversation_closed",
-        None,
-    )?;
-    view(c, actor, cid)
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

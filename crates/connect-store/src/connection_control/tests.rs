@@ -17,7 +17,9 @@ mod handoff_preparation;
 mod handoff_reads;
 mod handoff_roles;
 mod handoff_sources;
+mod movement_restart;
 mod native_operation_writer;
+mod observation_routes;
 mod private_consultation;
 mod private_provider;
 mod replacement_sources;
@@ -47,7 +49,32 @@ fn runtime_session_on(
 ) -> std::sync::Arc<crate::session_control::SessionProjection> {
     crate::runtime_membership::adapters::live(c, sid).unwrap()
 }
+/// Controlled provisioning evidence only: these fixtures exercise durable
+/// intent, not a physical native or media proof. The installed owner holds
+/// endpoints, so a row edit would change nothing and report no error.
+fn verify_endpoint(store: &Store, admin: &str, endpoint: &str) {
+    store
+        .execute_provisioning(
+            admin,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: format!("verify-{endpoint}"),
+                endpoint_id: endpoint.into(),
+                expected_revision: 0,
+                evidence_ref: "controlled-store-fixture".into(),
+            },
+        )
+        .unwrap();
+}
+
+struct Restarted {
+    _host: native_stream_authority::TaskSessionHost,
+    store: Store,
+    _dir: tempfile::TempDir,
+}
 struct Fixture {
+    // Original offer leases, kept as the runtime keeps them, so a test can
+    // retire one physical slot with the real cleanup observation.
+    offers: std::sync::Mutex<Vec<crate::NativeOfferLease>>,
     signal_history: SignalHistory,
     signal_writer: Option<std::sync::Arc<connect_durable::Durable>>,
     packet_scope: Option<crate::PacketObserverScope>,
@@ -62,6 +89,82 @@ struct Fixture {
     endpoints: Vec<String>,
     cid: String,
 }
+/// Count the current records of one kind. The Session owner keeps most of them
+/// in its journal, where the old table would always count zero.
+fn stored(store: &Store, table: &str) -> u64 {
+    let source = match table {
+        "native_handoffs" => "issued_native_handoffs",
+        "native_offer_operations" => "current_native_admissions",
+        "native_stream_operations" => "current_native_stream_ops",
+        "native_connection_lifetimes" => "current_native_lifetimes",
+        "connections" => "current_native_connections",
+        "connection_offers" => "current_native_offers",
+        "native_data_messages" => "current_native_data_messages",
+        "native_data_recipients" => "current_native_data_recipients",
+        table => table,
+    };
+    let c = store.connection().unwrap();
+    let rows = |table: &str| -> u64 {
+        c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    // Consultations, returns and handoffs each have their own merged view.
+    // Every view repeats the rows of the old table, so count each id once.
+    let distinct = |id: &str, views: [&str; 3]| -> u64 {
+        let union = views
+            .map(|view| format!("SELECT {id} FROM {view}"))
+            .join(" UNION ");
+        c.query_row(&format!("SELECT COUNT(*) FROM ({union})"), [], |r| r.get(0))
+            .unwrap()
+    };
+    match table {
+        "operations" => {
+            return distinct(
+                "record_id",
+                [
+                    "current_native_operations",
+                    "private_execution_operations",
+                    "handoff_operations",
+                ],
+            )
+        }
+        "operation_effects" => {
+            return distinct(
+                "id",
+                [
+                    "current_native_effects",
+                    "issued_consultation_effects",
+                    "handoff_effects",
+                ],
+            )
+        }
+        _ => {}
+    }
+    let messages =
+        || crate::messages::journal::index(&c).map_or((0, 0), |index| index.stored_for_test());
+    rows(source) + match table {
+        "journal" => {
+            // A fact someone is told about. A reservation has no reader.
+            c.query_row(
+                "SELECT COUNT(DISTINCT seq) FROM durable_journal_deliveries",
+                [],
+                |r| r.get::<_, u64>(0),
+            )
+            .unwrap()
+        }
+        "messages" => messages().0,
+        "message_audiences" => messages().1,
+        "native_data_writes" => c
+            .query_row(
+                "SELECT COUNT(DISTINCT subject_k) FROM durable_journal_facts WHERE subject_kind=?1",
+                [connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE],
+                |r| r.get(0),
+            )
+            .unwrap(),
+        _ => 0,
+    }
+}
+
 impl Fixture {
     // Controlled fixture DML uses the same actual Writer/SQL boundary as
     // production. Include original principals after membership withdrawal;
@@ -76,13 +179,9 @@ impl Fixture {
             )
             .unwrap();
             for key in &self.keys {
-                let identity: String = c
-                    .query_row(
-                        "SELECT identity_id FROM credentials WHERE id=?1",
-                        [key],
-                        |row| row.get(0),
-                    )
-                    .unwrap();
+                let identity = crate::identity::actor_from_connection(&c, key)
+                    .unwrap()
+                    .identity_id;
                 scopes.push(
                     crate::AuthorityScope::identity(&identity, crate::AuthorityMode::Write)
                         .unwrap(),
@@ -130,6 +229,32 @@ impl Fixture {
             .unwrap()
             .republish(&self.keys[0], &self.cid, "session")
             .unwrap();
+    }
+    /// End this process and open the installation again. The Session host is
+    /// rebuilt as the service does it, before any command is accepted.
+    fn restart(self) -> Restarted {
+        self.restart_after(|_| ()).unwrap()
+    }
+    /// The same, with a change to the closed installation in between.
+    fn restart_after(self, change: impl FnOnce(&std::path::Path)) -> Result<Restarted> {
+        let path = self.store.path().to_path_buf();
+        let Fixture {
+            _dir,
+            store,
+            offers,
+            signal_writer,
+            packet_scope,
+            _session_host,
+            admin,
+            ..
+        } = self;
+        drop((offers, packet_scope, signal_writer, store));
+        // The host's reader also holds this installation.
+        let saved = _session_host.unwrap().stop_for_restart();
+        change(&path);
+        let store = Store::open_owned_for_test(&path, Limits::default())?;
+        let _host = store.restored_session_host_for_test(saved, &admin);
+        Ok(Restarted { _host, store, _dir })
     }
     /// The published Rust Session projection (the retired `sessions` row's
     /// owner): its view and initiator Identity.
@@ -218,7 +343,27 @@ impl Fixture {
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
+        Self::provisioned_in(
+            (dir, store),
+            capabilities,
+            kinds,
+            signal_transport,
+            medium,
+            offer,
+            accept,
+        )
+    }
+    fn provisioned_in(
+        (dir, store): (tempfile::TempDir, Store),
+        capabilities: Vec<String>,
+        kinds: [IdentityKind; 3],
+        signal_transport: Option<EndpointTransport>,
+        medium: &str,
+        offer: serde_json::Value,
+        accept: serde_json::Value,
+    ) -> Self {
         let host = store.create_identity("host").unwrap().id;
         let admin = store
             .issue(&host, Scope::operator(), crate::now() + 3600)
@@ -280,33 +425,7 @@ impl Fixture {
             else {
                 panic!()
             };
-            if signal_transport.is_some() {
-                store
-                    .execute_provisioning(
-                        &admin,
-                        ProvisioningCommand::VerifyEndpoint {
-                            operation_id: format!("verify-{index}"),
-                            endpoint_id: endpoint_id.clone(),
-                            expected_revision: 0,
-                            evidence_ref: "controlled-store-fixture".into(),
-                        },
-                    )
-                    .unwrap();
-                endpoints.push(endpoint_id);
-                continue;
-            }
-            // Controlled provisioning evidence only; this fixture deliberately
-            // exercises durable intent, not a physical native/media proof.
-            let writer = store
-                .acquire_authority(
-                    &[
-                        crate::AuthorityScope::identity(identity, crate::AuthorityMode::Write)
-                            .unwrap(),
-                    ],
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                )
-                .unwrap();
-            store.connection_with_authority(&writer).unwrap().execute("UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",params![endpoint_id,crate::now()]).unwrap();
+            verify_endpoint(&store, &admin, &endpoint_id);
             endpoints.push(endpoint_id);
         }
         let Outcome::Conversation(room) = store
@@ -345,6 +464,7 @@ impl Fixture {
             return Self {
                 packet_scope: Some(store.retain_packet_observers().unwrap()),
                 _session_host: None,
+                offers: Default::default(),
                 signal_history: Default::default(),
                 signal_writer: None,
                 _dir: dir,
@@ -361,6 +481,7 @@ impl Fixture {
         // runtime memberships, then the test host over the same reducer.
         let mut f = Self {
             _session_host: None,
+            offers: Default::default(),
             signal_history: Default::default(),
             signal_writer: None,
             packet_scope: None,
@@ -483,11 +604,7 @@ impl Fixture {
             .execute(&self.keys[actor], &Operation::ConnectionPrepare { request })
     }
     fn count(&self, table: &str) -> u64 {
-        self.store
-            .connection()
-            .unwrap()
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-            .unwrap()
+        stored(&self.store, table)
     }
     /// Setup steps of `phase` held in memory (decision D4).
     fn held(
@@ -618,10 +735,26 @@ fn camera_spoof_endpoint_and_stale_revision_refusals_do_not_create_connections()
     stale.intent.expected_revision = Some(1);
     let stale_id = stale.preparation_id.clone();
     assert_eq!(f.apply(0, stale).unwrap_err().code, "conflict");
-    assert_eq!(f.count("connections"), 0);
-    assert_eq!(f.count("connection_offers"), 0);
-    let c = f.store.connection().unwrap();
-    let metadata:(Option<String>,Option<String>,Option<u64>)=c.query_row("SELECT session_id,connection_id,expected_revision FROM operations WHERE operation_id=?1",[stale_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(f.count("current_native_connections"), 0);
+    assert_eq!(f.count("current_native_offers"), 0);
+    let refused = f
+        .store
+        .execute_operation_action(
+            &f.keys[0],
+            connect_protocol::transitions::OperationAction::Get {
+                operation_id: stale_id,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        refused.state,
+        connect_protocol::transitions::OperationState::Failed
+    );
+    let metadata = (
+        refused.session_id,
+        refused.connection_id,
+        refused.expected_revision,
+    );
     assert_eq!(metadata, (Some("session".into()), None, Some(1)));
 }
 #[test]
@@ -632,7 +765,12 @@ fn failed_offer_storage_rolls_back_connection_receipt_and_journal_then_original_
     f.store
         .connection()
         .unwrap()
-        .execute_batch("ALTER TABLE connection_offers RENAME TO unavailable_connection_offers")
+        .execute_batch(&format!(
+            "CREATE TRIGGER fixture_outage BEFORE INSERT ON durable_journal_facts
+              WHEN NEW.subject_kind={}
+              BEGIN SELECT RAISE(ABORT,'controlled outage'); END;",
+            connect_durable::session_journal::SUBJECT_CONNECTION_PREPARATION
+        ))
         .unwrap();
     assert_eq!(
         f.apply(0, request.clone()).unwrap_err().code,
@@ -641,12 +779,12 @@ fn failed_offer_storage_rolls_back_connection_receipt_and_journal_then_original_
     f.store
         .connection()
         .unwrap()
-        .execute_batch("ALTER TABLE unavailable_connection_offers RENAME TO connection_offers")
+        .execute_batch("DROP TRIGGER fixture_outage")
         .unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let original = f.apply(0, request.clone()).unwrap();
     assert_eq!(f.apply(0, request).unwrap(), original);
-    assert_eq!(f.count("connections"), 1);
+    assert_eq!(f.count("current_native_connections"), 1);
 }
 #[test]
 fn leaving_one_participant_fences_only_their_preparing_slots_and_preserves_original_receipts() {
@@ -675,11 +813,11 @@ fn leaving_one_participant_fences_only_their_preparing_slots_and_preserves_origi
         )
         .unwrap();
     let c = f.store.connection().unwrap();
-    let fenced:u64=c.query_row("SELECT COUNT(*) FROM connections WHERE participant_id=?1 AND state='retiring' AND generation=2",[&f.pids[1]],|r|r.get(0)).unwrap();
+    let fenced:u64=c.query_row("SELECT COUNT(*) FROM current_native_connections WHERE participant_id=?1 AND state='retiring' AND generation=2",[&f.pids[1]],|r|r.get(0)).unwrap();
     assert_eq!(fenced, 2);
     let unaffected: String = c
         .query_row(
-            "SELECT state FROM connections WHERE id='connection-other'",
+            "SELECT state FROM current_native_connections WHERE id='connection-other'",
             [],
             |r| r.get(0),
         )
@@ -785,7 +923,7 @@ fn native_connection_preparation_requires_exact_current_device_key_and_store_pro
     let c = f.store.connection().unwrap();
     let public_completed: u64 = c
         .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id=?1",
+            "SELECT COUNT(*) FROM current_native_operations WHERE operation_id=?1",
             [&intent.operation_id],
             |r| r.get(0),
         )
@@ -793,7 +931,7 @@ fn native_connection_preparation_requires_exact_current_device_key_and_store_pro
     assert_eq!(public_completed, 0);
     let wire_id: String = c
         .query_row(
-            "SELECT operation_id FROM connection_offers WHERE connection_id=?1",
+            "SELECT operation_id FROM current_native_offers WHERE connection_id=?1",
             [&intent.connection_id],
             |r| r.get(0),
         )
@@ -868,17 +1006,17 @@ fn native_connection_preparation_requires_exact_current_device_key_and_store_pro
     );
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     drop(proof);
-    request.command = crate::PeerCommand::NativeConnectionOffer(changed.clone());
-    let changed_proof = f.admit(&request);
+    request.command = crate::PeerCommand::NativeConnectionOffer(changed);
+    // The name belongs to the original preparation, so a changed offer is
+    // refused at admission and never reaches the preparation ledger.
     assert_eq!(
         f.store
-            .prepare_connection_with_peer(
-                &f.keys[0],
-                changed,
-                f.endpoints[0].clone(),
-                &changed_proof
+            .admit_peer_authority(
+                &request,
+                &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
             )
-            .unwrap_err()
+            .err()
+            .unwrap()
             .code,
         "conflict"
     );
@@ -982,7 +1120,7 @@ fn native_connection_projection_requires_completed_exact_preparation_and_preserv
         .contains(&json!("opus")));
     assert_eq!(first.connection.state, "preparing");
     let c = f.store.connection().unwrap();
-    let unobserved: bool = c.query_row("SELECT observed_runtime_id IS NULL AND readiness_json IS NULL FROM connections WHERE id=?1", [&intent.connection_id], |r|r.get(0)).unwrap();
+    let unobserved: bool = c.query_row("SELECT observed_runtime_id IS NULL AND readiness_json IS NULL FROM current_native_connections WHERE id=?1", [&intent.connection_id], |r|r.get(0)).unwrap();
     assert!(unobserved);
 }
 
@@ -1038,24 +1176,43 @@ fn native_connection_projection_refuses_binding_other_credential_foreign_store_a
 
 #[test]
 fn native_connection_projection_rechecks_slot_generation_instead_of_replaying_receipt_facts() {
-    let f = Fixture::new();
-    let request = f.native_request(600);
+    let mut f = Fixture::new();
+    let endpoint = native_wire::web_rtc_endpoint(&mut f);
+    let request = native_wire::web_rtc_request(&f);
     let proof = f.admit(&request);
-    let intent = f.request(0, "native").intent;
+    let crate::PeerCommand::NativeConnectionOffer(intent) = request.command.clone() else {
+        panic!()
+    };
     f.store
-        .prepare_connection_with_peer(&f.keys[0], intent.clone(), f.endpoints[0].clone(), &proof)
+        .prepare_connection_with_peer(&f.keys[0], intent.clone(), endpoint, &proof)
         .unwrap();
     assert!(f
         .store
         .project_connection_with_peer(&f.keys[0], &proof)
         .is_ok());
+    // The slot is journal state. No SQL row exists that could move it.
     let sql = "UPDATE connections SET state='retiring',generation=generation+1 WHERE id=?1";
-    assert!(f
+    assert_eq!(
+        f.store
+            .connection()
+            .unwrap()
+            .execute(sql, [&intent.connection_id])
+            .unwrap(),
+        0
+    );
+    f.store
+        .accept_native_offer_with_peer(&f.keys[0], &proof)
+        .unwrap();
+    let (lease, _) = f
         .store
-        .connection()
+        .begin_native_offer_with_peer(&f.keys[0], &proof)
         .unwrap()
-        .execute(sql, [&intent.connection_id])
-        .is_err());
+        .unwrap();
+    let origin = f
+        .store
+        .native_media_origin_with_peer(&f.keys[0], &proof, &lease)
+        .unwrap();
+    f.offers.lock().unwrap().push(lease);
     assert_eq!(
         f.store
             .try_acquire_authority(&[crate::AuthorityScope::conversation(
@@ -1073,11 +1230,8 @@ fn native_connection_projection_rechecks_slot_generation_instead_of_replaying_re
         .project_connection_with_peer(&f.keys[0], &proof)
         .is_ok());
     drop(proof);
-    // Controlled backend state change after the original interval drains;
-    // no physical retirement or negotiated readiness is inferred.
-    f.change_fixture()
-        .execute(sql, [&intent.connection_id])
-        .unwrap();
+    // The original interval drained; the engine reports this slot gone.
+    f.retire_offer(&origin);
     match f.store.admit_peer_authority(
         &request,
         &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),

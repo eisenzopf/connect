@@ -5,43 +5,53 @@ use super::*;
 #[derive(Clone, Default)]
 pub struct SessionLifetime(
     pub(super) Option<Weak<Active>>,
-    pub(super) Option<crate::runtime_membership::Generation>,
+    pub(super) Option<crate::runtime_membership::RoleGrant>,
 );
 
 impl PartialEq for SessionLifetime {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
+        let offer = match (&self.0, &other.0) {
             (None, None) => true,
-            (Some(a), Some(b)) if a.ptr_eq(b) => match (&self.1, &other.1) {
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            _ => false,
+        };
+        offer
+            && match (&self.1, &other.1) {
                 (None, None) => true,
                 (Some(a), Some(b)) => a.same(b),
                 _ => false,
-            },
-            _ => false,
-        }
+            }
     }
 }
 
 impl SessionLifetime {
-    pub(in crate::peer_authority::connection_media) fn current(&self) -> bool {
+    /// A connection admitted without a public offer, such as a private
+    /// consultation leg, still ends with the role its media is granted under.
+    pub(crate) fn role(grant: crate::runtime_membership::RoleGrant) -> Self {
+        Self(None, Some(grant))
+    }
+    /// The same connection once a sealed cut has given its member `role`.
+    pub(crate) fn given(&self, role: &str) -> Self {
+        Self(
+            self.0.clone(),
+            self.1.as_ref().map(|grant| grant.given(role)),
+        )
+    }
+    pub(crate) fn current(&self) -> bool {
         self.valid_with(Active::current)
     }
     pub(in crate::peer_authority::connection_media) fn signal_current(&self) -> bool {
         self.valid_with(Active::physical_current)
     }
     fn valid_with(&self, valid: fn(&Active) -> bool) -> bool {
-        self.0.as_ref().is_none_or(|weak| {
-            weak.upgrade().is_some_and(|active| {
-                valid(&active)
-                    && self
-                        .1
-                        .as_ref()
-                        .is_none_or(|role| role.current() && active.presence.active())
-            })
-        })
+        self.1.as_ref().is_none_or(|role| role.current())
+            && self
+                .0
+                .as_ref()
+                .is_none_or(|weak| weak.upgrade().is_some_and(|active| valid(&active)))
     }
-    pub(in crate::peer_authority::connection_media) fn terminal(&self) -> bool {
-        self.1.as_ref().is_some_and(|role| !role.current())
+    pub(crate) fn terminal(&self) -> bool {
+        self.1.as_ref().is_some_and(|role| role.terminal())
             || self
                 .0
                 .as_ref()
@@ -165,6 +175,7 @@ impl Store {
             let publishing = source.session_active().ok_or_else(Error::forbidden)?;
             let (source_view, dependencies, until) = publishing.facts()?;
             require_pair_recipient_ceilings(&active.actor, &publishing.actor, &view, &source_view)?;
+            require_private_scope(&owner, target, source)?;
             scopes.extend(dependencies);
             expires_at = expires_at.min(until);
             Some(source_view)

@@ -124,6 +124,9 @@ fn protected_sdp_overlapping_binds_share_one_activation_and_preserve_live_stages
 }
 
 pub(super) fn writer(store: &Store) -> Arc<connect_durable::Durable> {
+    if let Some(writer) = store.test_writer() {
+        return writer;
+    }
     Arc::new(
         connect_durable::Durable::open(
             store.path(),

@@ -32,7 +32,7 @@ fn matching_effect_survives_restore_and_distinct_tasks_namespace_wire_receipts()
     assert_ne!(message(&accepted), message(&other));
     let backup = f._dir.path().join("effect-backup.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     assert_eq!(restored.execute_task(&f.key.id, &a).unwrap(), accepted);
     assert_eq!(restored.execute_task(&f.key.id, &b).unwrap(), other);
     assert_eq!(count(&f, "messages"), 2);

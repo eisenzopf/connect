@@ -2,6 +2,7 @@
 //! No decoder, native queue invocation or remote delivery is inferred here.
 use super::*;
 use crate::authority_fences::reader_probe::Phase;
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, NativeMediaRead, NativeMediaSnapshot};
 use std::{sync::Arc, time::Instant};
 
@@ -212,26 +213,20 @@ fn real_credential_writer_drains_pcm_io_and_cannot_revive_original_queued_epoch(
     let stamp = io.snapshot_stamp().unwrap();
     let epoch = io.packet_epoch().unwrap();
     let scope = AuthorityScope::identity(&actor, AuthorityMode::Write).unwrap();
-    let refused = store.try_acquire_authority(&[scope.clone()]);
+    let refused = store.try_acquire_authority(&[scope]);
     let code = refused.err().unwrap().code;
     let invalidated = !epoch.current();
     drop(io);
-    let writer = store
-        .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
+    // The real revocation takes the identity writer once the IO drained.
     store
-        .connection_with_authority(&writer)
-        .unwrap()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&credential],
-        )
+        .revoke(&store.revalidate(&f.admin).unwrap(), &credential)
         .unwrap();
-    drop(writer);
     let old_refused = snapshot.admit_original(stamp).is_err();
     watcher.shutdown().unwrap();
     assert_eq!(code, "authority-busy");
-    assert!(invalidated && old_refused && !epoch.current());
+    assert!(invalidated, "the waiting writer left the queued epoch open");
+    assert!(old_refused, "a revoked credential's original read was admitted");
+    assert!(!epoch.current());
 }
 
 #[test]
@@ -297,7 +292,7 @@ fn queued_data_lifecycle_witness_refusal_uses_the_existing_historical_writer() {
     {
         let c = f.change_fixture();
         c.execute("UPDATE sessions SET state='active' WHERE id='session'", [])
-            .unwrap();
+            .changed();
         let fact = json!({"session":{"id":"session","conversation_id":f.cid,"state":"active"}})
             .to_string();
         c.execute(
@@ -305,7 +300,7 @@ fn queued_data_lifecycle_witness_refusal_uses_the_existing_historical_writer() {
             params![f.cid, fact],
         )
         .unwrap();
-        c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=(SELECT parent_record_id FROM native_stream_operations WHERE operation_record_id=?1)", [&record]).unwrap();
+        c.execute("UPDATE native_connection_lifetimes SET retired=1 WHERE operation_record_id=(SELECT parent_record_id FROM native_stream_operations WHERE operation_record_id=?1)", [&record]).changed();
     }
     let required = {
         let c = f.store.connection().unwrap();
@@ -335,7 +330,7 @@ fn receipt_record(f: &Fixture) -> String {
         .connection()
         .unwrap()
         .query_row(
-            "SELECT record_id FROM operations WHERE operation_id='publish-application'",
+            "SELECT record_id FROM current_native_operations WHERE operation_id='publish-application'",
             [],
             |r| r.get(0),
         )
@@ -520,7 +515,7 @@ fn queued_completion_releases_only_its_slot_and_never_restarts_the_original_effe
     assert_eq!(f.store.complete_native_stream(&receipt).unwrap(), completed);
     let c = f.store.connection().unwrap();
     let slot: (bool, bool) = c.query_row(
-        "SELECT old.closed,new.closed FROM native_stream_operations old JOIN operations o ON o.record_id=old.operation_record_id JOIN native_stream_operations new ON new.operation_record_id=?1 WHERE o.operation_id='publish-application'", [next_attempt.record_id()], |r|Ok((r.get(0)?,r.get(1)?)),
+        "SELECT old.closed,new.closed FROM current_native_stream_ops old JOIN current_native_operations o ON o.record_id=old.operation_record_id JOIN current_native_stream_ops new ON new.operation_record_id=?1 WHERE o.operation_id='publish-application'", [next_attempt.record_id()], |r|Ok((r.get(0)?,r.get(1)?)),
     ).unwrap();
     assert_eq!(
         slot,
@@ -741,21 +736,13 @@ fn immutable_endpoint_intent_and_exact_replay_preserve_original_pcm_grant_until_
     drop(old);
     drop(proof);
     let scope = AuthorityScope::identity(&actor, AuthorityMode::Write).unwrap();
-    let blocked = store.try_acquire_authority(&[scope.clone()]);
+    let blocked = store.try_acquire_authority(&[scope]);
     let was_revoked = !epoch.current();
     drop(io);
-    let writer = store
-        .acquire_authority(&[scope], &AuthorityWait::new(Duration::from_secs(1)))
-        .unwrap();
+    // The real revocation takes the identity writer once the IO drained.
     store
-        .connection_with_authority(&writer)
-        .unwrap()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&credential],
-        )
+        .revoke(&store.revalidate(&f.admin).unwrap(), &credential)
         .unwrap();
-    drop(writer);
     let stale_refused = snapshot.admit_original(stamp).is_err();
     watcher.shutdown().unwrap();
     assert!(

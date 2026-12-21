@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::Scope;
 use connect_protocol::{provisioning::ProvisioningCommand, Limits};
 use std::sync::{mpsc, Barrier};
@@ -14,7 +15,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap(),
         );
         let owner = store.create_identity("owner").unwrap().id;
         let target = store.create_identity("agent").unwrap().id;
@@ -227,7 +229,7 @@ fn admission_refuses_escalation_tenant_expiry_and_unknown_authority_fields_atomi
         "UPDATE identities SET tenant_id='other' WHERE id=?1",
         [&f.request.identity_id],
     )
-    .unwrap();
+    .changed();
     drop(c);
     drop(writer);
     assert!(f
@@ -484,7 +486,8 @@ fn installed_issue_replays_one_private_receipt_then_revocation_withdraws_the_liv
         admin,
     } = f;
     drop(store);
-    let store = Store::open(&_dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::open_owned_for_test(&_dir.path().join("state.sqlite3"), Limits::default()).unwrap();
     let writer = crate::artifacts::bind_test_writer(&store, &[]);
     let replay = store
         .issue_scoped_credential(&admin.credential_id, request.clone())

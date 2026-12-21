@@ -1,6 +1,7 @@
 //! Exercise the ordinary frozen snapshot, event resync and subsequent
 //! page authorization against the transitional connection fixture.
 use super::*;
+use crate::changed_rows::Changed as _;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -186,7 +187,7 @@ fn the_target_must_still_be_verified_on_the_page_that_discloses_it() {
         ];
         let writer = f.store.try_acquire_authority(&scopes).unwrap();
         let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute("UPDATE endpoints SET verification_state='revoked',revision=revision+1 WHERE id='target-endpoint'",[]).unwrap();
+        c.execute("UPDATE endpoints SET verification_state='revoked',revision=revision+1 WHERE id='target-endpoint'",[]).changed();
     }
     active.store(3, Ordering::Release);
     let frozen = all_pages(&f, first);
@@ -237,7 +238,7 @@ fn only_the_explicit_retired_candidate_can_transfer_its_public_id() {
             "UPDATE connections SET revision=revision+1 WHERE id='second'",
             [],
         )
-        .unwrap();
+        .changed();
     }
     assert!(
         read().is_err(),

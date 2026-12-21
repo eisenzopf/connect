@@ -385,7 +385,7 @@ mod tests {
     async fn dtmf_wait_retains_only_the_contended_lock_release_before_first_poll() {
         let temp = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
         let mut wake = NativeRecoveryWait::default();
         let until = std::time::Duration::from_secs(1);
 
@@ -434,7 +434,7 @@ mod tests {
     async fn a_recording_attempt_keeps_the_exact_sql_and_authority_release() {
         let temp = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
         let until = std::time::Duration::from_secs(5);
         let mut wake = NativeRecoveryWait::default();
 

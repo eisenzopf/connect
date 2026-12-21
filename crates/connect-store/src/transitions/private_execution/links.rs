@@ -116,6 +116,8 @@ pub(super) struct Directory {
     rows: HashMap<(String, &'static str), Arc<Step>>,
     names: HashSet<String>,
     candidates: HashMap<String, Arc<Step>>,
+    // Every consultation asked for on one connection, open or over.
+    primaries: HashMap<String, Vec<Arc<Step>>>,
     pub(super) phones: sip::Slots,
     pending: Option<(ThreadId, Arc<Step>)>,
 }
@@ -125,6 +127,23 @@ impl Directory {
             return None;
         };
         Some(c)
+    }
+    /// The connection that a private candidate was admitted to speak with.
+    pub(super) fn primary_of(&self, candidate: &str) -> Option<&str> {
+        match &self.candidates.get(candidate)?.link {
+            Link::Candidate(c) => Some(&c.primary),
+            Link::Joined { .. } => None,
+        }
+    }
+    pub(super) fn consulted_by<'a>(
+        &'a self,
+        primary: &str,
+    ) -> impl Iterator<Item = (&'a str, &'a str)> + use<'a> {
+        let steps = self.primaries.get(primary).into_iter().flatten();
+        steps.filter_map(|step| match &step.link {
+            Link::Candidate(c) => Some((step.origin.id.as_str(), c.connection.as_str())),
+            Link::Joined { .. } => None,
+        })
     }
     fn audience(&self, connection: &str) -> Option<&str> {
         let pending = self
@@ -241,6 +260,10 @@ impl Directory {
             Link::Candidate(c) => {
                 self.names.insert(c.connection.clone());
                 self.candidates.insert(c.connection.clone(), s.clone());
+                self.primaries
+                    .entry(c.primary.clone())
+                    .or_default()
+                    .push(s.clone());
                 // A private reservation is visible before the call starts.
                 // Keep this binding after discard so history shows retirement.
                 if c.sip_policy.is_some() {
@@ -513,7 +536,9 @@ pub(crate) fn views() -> std::collections::BTreeMap<String, String> {
 #[test]
 fn mounted_sip_snapshot_selects_exact_reserved_legs_before_signaling() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap();
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
     let c = store.connection().unwrap();
     let owner = crate::authority_facts::active_owner(&c).unwrap();

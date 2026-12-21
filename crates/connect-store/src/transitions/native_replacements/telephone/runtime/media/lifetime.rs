@@ -32,6 +32,7 @@ pub(super) struct TelephoneProjection {
     session: connect_protocol::session_control::SessionView,
     conversation_revision: u64,
     pub(super) role: String,
+    grant: crate::runtime_membership::RoleGrant,
     accepted: serde_json::Value,
     pub(super) expires: i64,
 }
@@ -171,6 +172,7 @@ impl Store {
         }
         Ok(PhoneFacts {
             role: p.role,
+            grant: p.grant,
             member: p.member,
             expires_at: p.expires,
             may_receive: p.actor.permits("stream.subscribe"),
@@ -355,7 +357,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
-        let appearance = crate::runtime_membership::adapters::require(
+        let (appearance, grant) = crate::runtime_membership::adapters::granted(
             c,
             &s.session_id,
             &s.participant_id,
@@ -401,6 +403,7 @@ impl Store {
             session,
             conversation_revision,
             role,
+            grant,
             accepted,
             expires,
         })

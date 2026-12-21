@@ -39,7 +39,7 @@ fn child_operation() {
     let Ok(path) = std::env::var("CONNECT_TASK_CRASH_DATABASE") else {
         return;
     };
-    let store = Store::open(std::path::Path::new(&path), Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(std::path::Path::new(&path), Limits::default()).unwrap();
     let request: TaskRequest =
         serde_json::from_str(&std::env::var("CONNECT_TASK_CRASH_INPUT").unwrap()).unwrap();
     let key = std::env::var("CONNECT_TASK_CRASH_CREDENTIAL").unwrap();

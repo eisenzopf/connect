@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used)]
+use crate::changed_rows::Changed as _;
 use crate::{AuthorityMode, AuthorityScope, Scope, Store};
 use connect_protocol::{
     events::*, provisioning::*, session_control::*, Limits, Operation, Outcome,
@@ -1462,7 +1463,7 @@ fn terminal_session_journal_keeps_original_metadata_for_each_authorized_recipien
             "UPDATE sessions SET ended_reason='later current metadata' WHERE id='main-session'",
             [],
         )
-        .unwrap();
+        .changed();
     }
     let page = f
         .store
@@ -1489,7 +1490,7 @@ fn terminal_session_journal_keeps_original_metadata_for_each_authorized_recipien
                 "UPDATE credentials SET operations='[\"conversation.get\",\"conversation.subscribe\"]' WHERE id=?1",
                 [&f.keys[1]],
             )
-            .unwrap();
+            .changed();
     }
     match f.store.conversation_events(
         &f.keys[1],
@@ -1611,7 +1612,7 @@ fn current_session_participant_can_end_with_only_named_permission_and_replay_req
                 "UPDATE credentials SET operations='[\"session_get\"]' WHERE id=?1",
                 [&key],
             )
-            .unwrap();
+            .changed();
     }
     assert_eq!(
         f.store

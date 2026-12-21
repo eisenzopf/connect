@@ -64,7 +64,7 @@ pub(super) fn projection(
     if !matches!(session.state.as_str(), "accepted" | "ready" | "active") {
         return Err(Error::forbidden());
     }
-    let appearance = crate::runtime_membership::adapters::require(
+    let (appearance, grant) = crate::runtime_membership::adapters::granted(
         c,
         &s.session_id,
         &s.target.participant_id,
@@ -87,6 +87,7 @@ pub(super) fn projection(
         member: s.target.clone(),
         session,
         role,
+        grant,
         accepted: json!({"audio":[origin.codec]}),
         conversation_revision: revision,
         expires,

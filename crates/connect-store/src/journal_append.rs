@@ -166,6 +166,15 @@ fn write(c: &Connection, rows: &[JournalRow<'_>], skip_present: bool) -> Result<
     if rows.is_empty() {
         return Ok(0);
     }
+    // The owner journals these facts once, with their own frozen audience.
+    if rows.iter().any(|row| {
+        matches!(
+            row.kind,
+            "session_ended" | "session_control" | "conversation_closed"
+        )
+    }) {
+        return Err(Error::storage());
+    }
     // Bind one envelope regardless of fanout. A late invalid recipient
     // aborts the entire audience even before the caller rolls back.
     let sql = statement(skip_present);

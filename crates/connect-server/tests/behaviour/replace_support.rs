@@ -86,7 +86,7 @@ async fn control_or_wake(
     Err(ClientError::Protocol)
 }
 
-fn answer_for(callback: &Envelope, capabilities: &Value) -> Value {
+pub(crate) fn answer_for(callback: &Envelope, capabilities: &Value) -> Value {
     let p = &callback.original()["payload"];
     let streams = p["substrate_setup"]["streams"]
         .as_array()

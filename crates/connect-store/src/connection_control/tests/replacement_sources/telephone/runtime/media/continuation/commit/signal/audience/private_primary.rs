@@ -1,5 +1,6 @@
 //! Controlled typed SIP-primary planning/capture. These are not network proof.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{
     AuthorityMode, AuthorityScope, ConsultationMediaOrigin, NativeConsultationOrigin,
     NativeMediaOrigin,
@@ -27,16 +28,16 @@ impl Scene {
                     "UPDATE credentials SET operations=?2 WHERE id=?1",
                     params![key, serde_json::to_string(&actor.scope.operations).unwrap()],
                 )
-                .unwrap();
+                .changed();
         }
         {
             let c = fixture_change(&f, &[]);
-            c.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).unwrap();
+            c.execute("UPDATE identities SET kind='human' WHERE id=(SELECT identity_id FROM participants WHERE participant_id=?1)",[&f.pids[2]]).changed();
             c.execute(
                 "UPDATE participants SET kind='human' WHERE participant_id=?1",
                 [&f.pids[2]],
             )
-            .unwrap();
+            .changed();
         }
         let controller = f
             .store
@@ -71,7 +72,6 @@ impl Scene {
         let candidate = crate::connection_control::tests::consultation_audiences::candidate_named(
             &f,
             &origin,
-            true,
             "sip-primary-consultant",
         );
         let admin = f.store.revalidate(&f.admin).unwrap();
@@ -288,7 +288,7 @@ fn sip_primary_read_requires_current_named_receive_and_reciprocal_participant_ce
                 serde_json::to_string(&vec![s.phone.snapshot().identity_id.clone()]).unwrap()
             ],
         )
-        .unwrap();
+        .changed();
     }
     drop(s.f.store.try_telephone_media_read(s.phone.clone()).unwrap());
     assert!(s
@@ -307,7 +307,7 @@ fn sip_primary_read_requires_current_named_receive_and_reciprocal_participant_ce
             "UPDATE credentials SET recipients='[\"*\"]' WHERE id=?1",
             [&s.route],
         )
-        .unwrap();
+        .changed();
     permissions(
         &s.f,
         &s.f.keys[2],
@@ -778,7 +778,7 @@ fn sip_primary_private_dtmf_does_not_require_offer_subscribe_or_codec_permission
     fixture_change(&s.f, &[&s.route]).execute(
         "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
         params![s.phone.snapshot().session_id, s.phone.snapshot().participant_id,
-            json!({"audio":["g.711-a"]}).to_string()]).unwrap();
+            json!({"audio":["g.711-a"]}).to_string()]).changed();
     for direction in [FromTelephone, ToTelephone] {
         assert!(s.signal(s.candidate.clone(), direction).unwrap().current());
         assert!(s.signal(s.remote.clone(), direction).is_err());

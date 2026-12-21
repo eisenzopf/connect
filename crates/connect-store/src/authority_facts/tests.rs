@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{Scope, Store};
 use connect_protocol::Limits;
 use std::cell::Cell;
@@ -16,6 +17,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.sqlite3");
+        // These tests change identity rows and watch each read see them. An
+        // installed Session owner would answer from its directory instead.
         let store = Arc::new(Store::initialize(&path, Limits::default()).unwrap());
         // The owner this open Store already holds, not a second one.
         let owner = InstallationOwnership::for_store(&path).unwrap();
@@ -61,7 +64,7 @@ impl Fixture {
             "UPDATE identities SET revoked=?2 WHERE id=?1",
             rusqlite::params![self.identity, revoked],
         )
-        .unwrap();
+        .changed();
     }
     fn writer(&self) -> Arc<crate::AuthorityGuardSet> {
         let scope = crate::AuthorityScope::identity(&self.identity, crate::AuthorityMode::Write);

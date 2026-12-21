@@ -1,5 +1,6 @@
 //! Controlled origins: phase custody, complete cumulative memory and recovery.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::{messages::*, ContextDeliveryPhase};
 fn send(f: &Fixture, id: &str, body: &str) {
     f.store
@@ -567,7 +568,7 @@ fn update_recovery_is_metadata_only_and_distinguishes_zero_io_from_possible_expo
             drop(read);
             let writer = f.controlled_conversation_writer(0);
             let c = f.store.connection_with_authority(&writer).unwrap();
-            c.execute("UPDATE native_assistant_context_updates SET export_expires_at=1 WHERE delivery_id=?1",[update.delivery_id()]).unwrap();
+            c.execute("UPDATE native_assistant_context_updates SET export_expires_at=1 WHERE delivery_id=?1",[update.delivery_id()]).changed();
             drop(c);
             drop(writer);
         } else {
@@ -638,8 +639,23 @@ fn update_historical_capture_defers_original_read_and_records_after_revocation_w
             .store
             .try_native_assistant_update_read(&update, &applied)
             .is_err());
-        assert_eq!(f.count("native_assistant_context_updates"), 1);
-        assert_eq!(f.count("native_assistant_providers"), 1);
+        // One provider lifecycle and its one update, each with one outcome.
+        let c = f.store.connection().unwrap();
+        let original = crate::assistant_lifecycle::get(&c, context.delivery_id())
+            .unwrap()
+            .unwrap();
+        assert!(original.delivered);
+        let updates = crate::assistant_lifecycle::updates(&c, context.delivery_id()).unwrap();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].id, update.delivery_id());
+        assert_eq!(
+            (
+                updates[0].delivered,
+                updates[0].rejected,
+                updates[0].uncertain
+            ),
+            (mode == "delivered", mode == "rejected", mode == "uncertain")
+        );
     }
 }
 
@@ -739,15 +755,7 @@ fn update_begun_read_refuses_changed_authority_but_original_no_io_receipt_can_se
         .store
         .begin_native_assistant_update(&update, selected)
         .unwrap();
-    let writer = f.controlled_conversation_writer(0);
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    assert_eq!(
-        c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-            .unwrap(),
-        1
-    );
-    drop(c);
-    drop(writer);
+    f.revoke_key(&f.keys[0]);
     assert!(f
         .store
         .try_native_assistant_begun_update_read(&export)

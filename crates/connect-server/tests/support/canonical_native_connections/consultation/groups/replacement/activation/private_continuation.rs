@@ -161,13 +161,7 @@ async fn exercise(case: Case) {
         target_scope,
     );
     let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let endpoint: String = db
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id=?1",
-            [&target.device_id],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let endpoint = endpoint_of(&f, &target.device_id);
     let old_core: String = db
         .query_row(
             "SELECT runtime_connection_id FROM connection_offers WHERE connection_id=?1",

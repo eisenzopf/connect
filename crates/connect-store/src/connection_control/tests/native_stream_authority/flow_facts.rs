@@ -1,5 +1,6 @@
 //! Controlled attribution/rollback fixtures; production owns actual IO proof.
 use super::*;
+use crate::changed_rows::Changed as _;
 mod activation;
 // Grouped appearance capacity and rollback live at the Session receipt writer.
 mod reads;
@@ -94,7 +95,7 @@ fn original_flow_fact_is_immutable_and_recapture_does_not_create_effects_or_rewr
             "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
             [origin.connection_id()],
         )
-        .unwrap();
+        .changed();
     assert!(f.store.try_native_media_read(&origin, None).is_err());
     assert_eq!(f.count("native_connection_flow_facts"), 1);
 }
@@ -220,7 +221,7 @@ fn session_start_failure_rolls_back_readiness_phase_and_journal_then_recovers_on
             "UPDATE sessions SET state='ended',ended_reason='fixture-ended' WHERE id=?1",
             [origin.session_id()],
         )
-        .unwrap();
+        .changed();
     assert!(f.store.try_native_media_read(&origin, None).is_err());
     assert_eq!(
         f.store
@@ -302,7 +303,7 @@ fn grace_loss(f: &Fixture, origin: &crate::NativeMediaOrigin, expired: bool) {
             "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
             [origin.connection_id()],
         )
-        .unwrap();
+        .changed();
         crate::session_reconnect::observe_loss(
             c,
             &f.store,
@@ -331,7 +332,7 @@ fn started_fixture() -> (
     // both their physical retirement and the resulting public presence.
     reconnect_fixture_change(&f, |c| {
         let tx = c.unchecked_transaction().unwrap();
-        tx.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE session_id='session' AND id!=?1",[origin.connection_id()]).unwrap();
+        tx.execute("UPDATE connections SET state='retired',generation=generation+1 WHERE session_id='session' AND id!=?1",[origin.connection_id()]).changed();
         crate::session_participant_lifecycle::reconcile(
             &tx,
             &f.store,
@@ -448,7 +449,7 @@ fn connected_reconnect_boundary_clearing_still_waits_for_original_media_readers(
     let (f, _, origin) = started_fixture();
     let at = chrono::Utc::now().timestamp_millis() - 40_000;
     reconnect_fixture_change(&f, |c| {
-        c.execute("UPDATE session_reconnect_boundaries SET lost_at_millis=?2,deadline_millis=?2+grace_seconds*1000 WHERE session_id=?1", params![origin.session_id(), at]).unwrap();
+        c.execute("UPDATE session_reconnect_boundaries SET lost_at_millis=?2,deadline_millis=?2+grace_seconds*1000 WHERE session_id=?1", params![origin.session_id(), at]).changed();
     });
     let held = f.store.try_native_media_read(&origin, None).unwrap();
     let store = &f.store;
@@ -490,7 +491,7 @@ fn reconnect_current_pending_offer_preserves_session_after_grace_until_permissio
             "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
             [&request.key_id],
         )
-        .unwrap();
+        .changed();
     });
     f.store
         .reconcile_session_reconnect(origin.conversation_id(), origin.session_id())
@@ -508,28 +509,28 @@ fn reconnect_revoked_credential_ceiling_endpoint_and_stale_runtime_cannot_extend
             reconnect_fixture_change(&f, |c| match change {
                 0 => {
                     c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-                        .unwrap();
+                        .changed();
                 }
                 1 => {
                     c.execute(
                         "UPDATE credentials SET recipients='[]' WHERE id=?1",
                         [&f.keys[0]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 2 => {
                     c.execute(
                         "UPDATE endpoints SET verification_state='revoked' WHERE id=?1",
                         [&f.endpoints[0]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 3 => {
                     c.execute(
                         "UPDATE credentials SET operations='[\"session_get\"]' WHERE id=?1",
                         [&f.keys[0]],
                     )
-                    .unwrap();
+                    .changed();
                 }
                 _ => unreachable!(),
             });
@@ -605,7 +606,7 @@ fn terminal_native_hint_uses_original_fact_and_current_captured_epoch_and_ceilin
             "UPDATE sessions SET ended_reason='later mutable metadata' WHERE id=?1",
             [origin.session_id()],
         )
-        .unwrap();
+        .changed();
     });
     let proof = f.admit(&request);
     assert_eq!(
@@ -618,7 +619,7 @@ fn terminal_native_hint_uses_original_fact_and_current_captured_epoch_and_ceilin
             "UPDATE credentials SET recipients='[]' WHERE id=?1",
             [&f.keys[0]],
         )
-        .unwrap();
+        .changed();
     });
     assert!(admit(&f, &request).is_err());
     reconnect_fixture_change(&f, |c| {
@@ -626,17 +627,17 @@ fn terminal_native_hint_uses_original_fact_and_current_captured_epoch_and_ceilin
             "UPDATE credentials SET recipients='[\"*\"]' WHERE id=?1",
             [&f.keys[0]],
         )
-        .unwrap();
+        .changed();
     });
     reconnect_fixture_change(&f, |c| {
         c.execute(
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [origin.participant_id()],
         )
-        .unwrap();
+        .changed();
     });
     reconnect_fixture_change(&f, |c| {
-        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1", [origin.participant_id()]).unwrap();
+        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1", [origin.participant_id()]).changed();
     });
     assert!(admit(&f, &request).is_err());
 }
@@ -645,7 +646,7 @@ fn terminal_native_hint_uses_original_fact_and_current_captured_epoch_and_ceilin
 fn reconnect_connected_native_activation_preserves_started_session_without_requiring_new_packets() {
     let (f, request, origin) = started_fixture();
     reconnect_fixture_change(&f, |c| {
-        c.execute("UPDATE session_reconnect_boundaries SET lost_at_millis=?2,deadline_millis=?2+30000 WHERE session_id=?1",params![origin.session_id(),chrono::Utc::now().timestamp_millis()-31_000]).unwrap();
+        c.execute("UPDATE session_reconnect_boundaries SET lost_at_millis=?2,deadline_millis=?2+30000 WHERE session_id=?1",params![origin.session_id(),chrono::Utc::now().timestamp_millis()-31_000]).changed();
     });
     // The actual activation was independently committed by the sealed adapter.
     // Historical flow is not re-inferred from packet arrival or packet silence.

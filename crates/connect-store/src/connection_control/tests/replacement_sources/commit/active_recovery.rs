@@ -111,7 +111,7 @@ fn successor_retires_established_replacement_without_rewriting_receipt_or_revivi
         assert!(m.f.store.try_native_media_read(&origin, None).is_err());
         let path = m.f.store.path().to_owned();
         drop(m.f.store);
-        let successor = Store::open(&path, connect_protocol::Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         assert!(successor.try_native_media_read(&origin, None).is_err());
         assert_eq!(
             successor

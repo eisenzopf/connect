@@ -240,47 +240,11 @@ impl Store {
                 )
                 .map(Some);
         }
-        if !crate::conversations::capacity(
-            &tx,
-            facts.audience.len() as u64,
-            body.len() as u64,
-            self,
-        )? {
-            return Err(Error::new(
-                "capacity-exceeded",
-                "Private transcript capacity exceeded",
-            ));
-        }
-        self.authority_writer_boundary.message_body(body)?;
-        tx.execute("INSERT INTO messages(id,conversation_id,sender,body,audience_mode,sender_participant_id,content_type,body_encoding,label,accepted_at) VALUES(?1,?2,?3,?4,'explicit',?5,'text/plain','utf8','voice_transcript',?6)",params![id,facts.conversation,sender,body,pid,crate::now()]).map_err(|_|Error::storage())?;
-        for (identity, pid, epoch) in &facts.audience {
-            tx.execute("INSERT INTO message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose) VALUES(?1,?2,?3,?4,?5)",params![id,facts.conversation,pid,epoch,if identity==&sender{"sender"}else{"recipient"}]).map_err(|_|Error::storage())?;
-        }
-        tx.execute("INSERT INTO private_content_sources(kind,source_id,conversation_id,operation_record_id,connection_id) VALUES('message',?1,?2,?3,?4)",params![id,facts.conversation,context.consultation_record_id(),facts.candidate]).map_err(|_|Error::storage())?;
-        let data = json!({"source_kind":"message","source_id":id,"session_id":context.selection.origin.request.session_id,"connection_id":facts.candidate}).to_string();
-        let rows: Vec<_> = facts
-            .audience
-            .iter()
-            .map(|(identity, pid, epoch)| crate::journal_append::JournalRow {
-                message_id: Some(&id),
-                data_json: Some(data.clone()),
-                recipient_participant_id: Some(pid),
-                recipient_epoch: Some(*epoch),
-                ..crate::journal_append::JournalRow::new(
-                    format!("evt_{}", uuid::Uuid::new_v4()),
-                    identity,
-                    &facts.conversation,
-                    "voice_transcript",
-                )
-            })
-            .collect();
-        crate::journal_append::append_all(&tx, &rows)?;
-        if !owner.current() {
-            return Err(Error::forbidden());
-        }
-        let message = crate::messages::get(&tx, &facts.conversation, &id)?;
-        tx.commit().map_err(|_| Error::storage())?;
-        Ok(Some(message))
+        // Only the installed consultation owner records a transcript.
+        Err(Error::new(
+            "authority-unavailable",
+            "No Session owner holds this consultation; nothing was recorded",
+        ))
     }
 }
 

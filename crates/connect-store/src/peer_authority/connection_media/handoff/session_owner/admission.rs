@@ -48,11 +48,19 @@ impl AdmissionFacts {
             established: BTreeSet::new(),
         };
         for src in sources {
-            let (identity, state, revision) = c.query_row(
-                "SELECT n.identity_id,n.state,e.revision FROM current_native_connections n JOIN endpoints e ON e.id=n.endpoint_id AND e.identity_id=n.identity_id JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE n.id=?1 AND n.session_id=?2 AND n.observed_runtime_id=?3 AND n.endpoint_id=?4 AND n.participant_id=?5 AND n.generation=?6 AND n.membership_epoch=?7 AND e.verification_state='verified' AND i.revoked=0",
+            let held = held_connection(c, session, src.connection_id())?;
+            let (identity, state) = match &held {
+                Some(live) if live.origin().is_same_rtp_incarnation(src) => {
+                    (live.identity()?.to_owned(), "active".to_owned())
+                }
+                Some(_) => return Err(Error::forbidden()),
+                None => c.query_row(
+                "SELECT n.identity_id,n.state FROM current_native_connections n JOIN identities i ON i.id=n.identity_id AND i.tenant_id=n.tenant_id WHERE n.id=?1 AND n.session_id=?2 AND n.observed_runtime_id=?3 AND n.endpoint_id=?4 AND n.participant_id=?5 AND n.generation=?6 AND n.membership_epoch=?7 AND i.revoked=0",
                 params![src.connection_id(), session, store.runtime_epoch(), src.endpoint_id, src.participant_id, src.generation, src.membership_epoch],
-                |r| Ok((r.get::<_, String>(0)?,r.get::<_,String>(1)?,r.get::<_,u64>(2)?)),
-            ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
+                |r| Ok((r.get::<_, String>(0)?,r.get::<_,String>(1)?)),
+            ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?,
+            };
+            let (revision, _) = authority::verified_endpoint(c, &src.endpoint_id, &identity)?;
             facts
                 .endpoint_revisions
                 .insert(src.endpoint_id.clone(), revision);

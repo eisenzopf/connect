@@ -91,19 +91,22 @@ fn add_member(
     Ok(m)
 }
 fn add_endpoint(c: &Connection, id: &str, owner: &str, sources: &mut Sources) -> Result<()> {
+    let (revision, _) = verified_endpoint(c, id, owner)?;
+    sources.endpoints.insert(id.into(), revision);
+    Ok(())
+}
+/// The revision and device of an identity's verified endpoint. The installed
+/// owner keeps endpoints in its directory, where SQL has no row.
+pub(crate) fn verified_endpoint(c: &Connection, id: &str, owner: &str) -> Result<(u64, String)> {
     if let Some(index) = crate::operations::application::installed(c) {
         let endpoint = index.resources.endpoint(id)?.ok_or_else(Error::forbidden)?;
         if endpoint.device.identity != owner || !endpoint.verified() {
             return Err(Error::forbidden());
         }
-        sources.endpoints.insert(id.into(), endpoint.revision);
-        return Ok(());
+        return Ok((endpoint.revision, endpoint.device.spec.id));
     }
-    let revision: Option<u64> = c.query_row("SELECT e.revision FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-    sources
-        .endpoints
-        .insert(id.into(), revision.ok_or_else(Error::forbidden)?);
-    Ok(())
+    let row: Option<(u64, String)> = c.query_row("SELECT e.revision,e.device_id FROM endpoints e JOIN identities i ON i.id=e.identity_id AND i.tenant_id=e.tenant_id WHERE e.id=?1 AND e.identity_id=?2 AND e.verification_state='verified' AND i.revoked=0",params![id,owner],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|_|Error::storage())?;
+    row.ok_or_else(Error::forbidden)
 }
 /// A current native activation or captured telephone compound move records `ready`.
 /// A declared ready row alone is not a settled retained route. This recognizes
@@ -126,9 +129,35 @@ fn add_connection(
     sources: &mut Sources,
     store: &Store,
 ) -> Result<String> {
-    let (pid,owner,epoch,gen,endpoint,state,runtime):(String,String,u64,u64,String,String,Option<String>)=crate::authority_facts::row(c, "SELECT participant_id,identity_id,membership_epoch,generation,endpoint_id,state,observed_runtime_id FROM current_native_connections WHERE id=?1 AND session_id=?2", params![id,r.session_id], |v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?)))?.ok_or_else(Error::forbidden)?;
+    // The Session owner holds ordinary public connections; only a connection
+    // that the Store issued itself has a row to read.
+    let held = crate::peer_authority::held_connection(c, &r.session_id, id)?;
+    let (pid, owner, epoch, gen, endpoint, state, runtime): (
+        String,
+        String,
+        u64,
+        u64,
+        String,
+        String,
+        Option<String>,
+    ) = match &held {
+        Some(live) => {
+            let origin = live.origin();
+            (
+                origin.participant_id().into(),
+                live.identity()?.into(),
+                origin.membership_epoch(),
+                origin.generation(),
+                live.endpoint().into(),
+                "active".into(),
+                Some(store.runtime_epoch().into()),
+            )
+        }
+        None => crate::authority_facts::row(c, "SELECT participant_id,identity_id,membership_epoch,generation,endpoint_id,state,observed_runtime_id FROM current_native_connections WHERE id=?1 AND session_id=?2", params![id,r.session_id], |v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?)))?.ok_or_else(Error::forbidden)?,
+    };
     let m = add_member(c, actor, &r.conversation_id, &pid, sources)?;
-    let selected_candidate = candidate
+    let selected_candidate = held.is_none()
+        && candidate
         && matches!(&r.intent,TransitionIntent::Replace{candidate_connid:Some(selected),..} if selected==id);
     let pending=selected_candidate && c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_offers m ON m.connection_id=v.id JOIN private_execution_operations o ON o.connection_id=v.id AND o.command_type='connection.offer' JOIN current_native_admissions n ON n.operation_record_id=o.record_id JOIN issued_consultation_effects e ON e.id=n.effect_id JOIN credentials credential ON credential.id=n.credential_id AND credential.revoked=0 JOIN peer_signing_keys key ON key.key_id=n.key_id AND key.revoked=0 WHERE v.id=?1 AND v.state='preparing' AND v.generation=1 AND v.observed_runtime_id IS NULL AND v.readiness_json IS NULL AND n.attempt_runtime=?2 AND n.generation=v.generation AND n.effect_started=1 AND o.state='preparing' AND o.cancel_requested=0 AND o.lease_owner=n.attempt_id AND o.worker_runtime=n.attempt_runtime AND o.lease_expires_at=o.expires_at AND o.expires_at>?3 AND credential.expires_at>?3 AND key.expires_at>?3 AND m.operation_id=o.operation_id AND m.credential_id=n.credential_id AND e.operation_record_id=o.record_id AND e.provider='native-media' AND e.state='submitting' AND e.attempt=1)",params![id,store.runtime_epoch(),crate::now()],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
     let claimed=selected_candidate && c.query_row("SELECT EXISTS(SELECT 1 FROM native_candidate_retired_slots q JOIN operations parent ON parent.record_id=q.operation_record_id WHERE q.candidate_connection_id=?1 AND parent.operation_id=?2 AND parent.owner_id=?3 AND parent.conversation_id=?4 AND parent.session_id=?5 AND q.credential_id=?6 AND q.runtime_epoch=?7 AND q.original_digest=parent.digest)",params![id,r.operation_id,actor.identity_id,r.conversation_id,r.session_id,actor.credential_id,store.runtime_epoch()],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
@@ -730,16 +759,6 @@ fn return_admission(
     {
         return Err(Error::forbidden());
     }
-    let primary_owner: String = c
-        .query_row(
-            "SELECT identity_id FROM current_native_connections WHERE id=?1",
-            [&target.primary],
-            |v| v.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if actor.identity_id != primary_owner && actor.identity_id != target.owner {
-        return Err(Error::forbidden());
-    }
     let original = target.selection["private"]
         .as_array()
         .ok_or_else(Error::storage)?;
@@ -754,12 +773,57 @@ fn return_admission(
     {
         return Err(Error::forbidden());
     }
+    // Each captured slot's identity is compared with these members below.
+    let primary_owner = original
+        .iter()
+        .find(|v| v["connection_id"] == target.primary)
+        .and_then(|v| v["participant_id"].as_str())
+        .and_then(|pid| sources.members.get(pid))
+        .map(|(identity, _)| identity.clone())
+        .ok_or_else(Error::forbidden)?;
+    if actor.identity_id != primary_owner && actor.identity_id != target.owner {
+        return Err(Error::forbidden());
+    }
     for slot in original
         .iter()
         .chain(std::iter::once(&target.selection["remote"]))
     {
         let id = slot["connection_id"].as_str().ok_or_else(Error::storage)?;
         let generation = slot["generation"].as_u64().ok_or_else(Error::storage)?;
+        let port = slot["runtime_connection_id"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        let held = if slot.get("source_kind").is_none() {
+            if crate::peer_authority::held_port_ended(c, &r.session_id, id, port)? {
+                // This public connection ended with its owner's record.
+                sources.connections.insert(id.into(), generation);
+                continue;
+            }
+            crate::peer_authority::held_connection(c, &r.session_id, id)?
+        } else {
+            None
+        };
+        if let Some(live) = held {
+            let (pid, epoch) = (
+                live.origin().participant_id(),
+                live.origin().membership_epoch(),
+            );
+            let identity = live.identity()?.to_owned();
+            let member = crate::audience::member(c, &identity, &r.conversation_id, true)?;
+            if slot["participant_id"] != pid
+                || slot["membership_epoch"] != epoch
+                || sources.members.get(pid) != Some(&(identity.clone(), epoch))
+                || live.origin().generation() != generation
+                || live.origin().runtime_connection_id() != port
+                || member.participant_id != pid
+                || member.membership_epoch != epoch
+            {
+                return Err(Error::forbidden());
+            }
+            add_endpoint(c, live.endpoint(), &identity, &mut sources)?;
+            sources.connections.insert(id.into(), generation);
+            continue;
+        }
         let current:Option<(String,String,u64,String,u64,String,Option<String>)>=c.query_row("SELECT participant_id,identity_id,membership_epoch,endpoint_id,generation,state,observed_runtime_id FROM current_native_connections WHERE id=?1 AND session_id=?2",params![id,r.session_id],|v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?))).optional().map_err(|_|Error::storage())?;
         let (pid, identity, epoch, endpoint, current_generation, state, runtime) =
             current.ok_or_else(Error::forbidden)?;

@@ -1,33 +1,7 @@
 use super::*;
+#[cfg(test)]
+mod fanout_tests;
 use connect_protocol::membership::ContentKind;
-/// Emit the same membership fact to the caller's ordered, authorized audience.
-/// The surrounding mutation owns the transaction, quota check and visibility.
-pub(crate) fn append_member_events(
-    c: &Connection,
-    recipients: &[String],
-    conversation: &str,
-    kind: &str,
-    data: &serde_json::Value,
-    revision: u64,
-    original: Option<&str>,
-) -> Result<()> {
-    let data = serde_json::to_string(data).map_err(|_| Error::storage())?;
-    let rows: Vec<_> = recipients
-        .iter()
-        .map(|recipient| crate::journal_append::JournalRow {
-            data_json: Some(data.clone()),
-            resource_revision: Some(revision),
-            operation_record_id: original,
-            ..crate::journal_append::JournalRow::new(
-                uuid::Uuid::new_v4().to_string(),
-                recipient,
-                conversation,
-                kind,
-            )
-        })
-        .collect();
-    crate::journal_append::append_all(c, &rows)
-}
 
 struct Row {
     sequence: i64,
@@ -723,5 +697,3 @@ fn terminal_fact(
     Ok(Some(fact))
 }
 
-#[cfg(test)]
-mod fanout_tests;

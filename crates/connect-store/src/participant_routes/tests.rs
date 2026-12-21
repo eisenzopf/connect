@@ -11,7 +11,7 @@ use connect_protocol::{
 fn installed_provider_route_uses_current_device_and_rejects_stale_selection() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("routing.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let host = store.create_identity("host").unwrap().id;
     let target = store.create_identity("target").unwrap().id;
     let admin = store
@@ -180,7 +180,7 @@ fn mounted_availability_is_published_after_append_and_replays_once() {
     use connect_protocol::AvailabilityState;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("availability.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let owner = store.create_identity("room-owner").unwrap().id;
     let credential = store
         .issue(&owner, Scope::operator(), crate::now() + 600)
@@ -220,7 +220,7 @@ fn mounted_availability_is_published_after_append_and_replays_once() {
     let restored = dir.path().join("presence-restore.sqlite3");
     std::fs::copy(&backup, &restored).unwrap();
     Store::protected_sdp_snapshot(&backup, Some(writer.ids()), Some(&restored)).unwrap();
-    let reopened = Store::open(&restored, Default::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&restored, Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&reopened, &[]);
     reopened.load_runtime_memberships().unwrap();
     assert_eq!(
@@ -239,7 +239,7 @@ fn mounted_availability_is_published_after_append_and_replays_once() {
 fn sms_authority_renewal_uses_no_append_and_stop_survives_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("grants.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let owner = store.create_identity("operator").unwrap().id;
     let writer = crate::artifacts::bind_test_writer(&store, &[&owner]);
     store.load_runtime_memberships().unwrap();
@@ -289,7 +289,7 @@ fn sms_authority_renewal_uses_no_append_and_stop_survives_recovery() {
     let restored = dir.path().join("grants-restore.sqlite3");
     std::fs::copy(&backup, &restored).unwrap();
     Store::protected_sdp_snapshot(&backup, Some(writer.ids()), Some(&restored)).unwrap();
-    let reopened = Store::open(&restored, Default::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&restored, Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&reopened, &[]);
     reopened.load_runtime_memberships().unwrap();
     reopened.refresh_sms_grants("calendar", &snapshot).unwrap();
@@ -306,7 +306,7 @@ fn installation_manifest_needs_no_tenant_and_remains_immutable_on_restart() {
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("registration.sqlite3");
-    let store = Store::initialize(&path, Default::default()).unwrap();
+    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
     let writer = crate::artifacts::bind_test_writer(&store, &[]);
     let contract = Manifest::messaging(VAPI);
     store.register_connector_manifest(VAPI, &contract).unwrap();
@@ -326,7 +326,7 @@ fn installation_manifest_needs_no_tenant_and_remains_immutable_on_restart() {
     let restored = dir.path().join("registration-restore.sqlite3");
     std::fs::copy(&backup, &restored).unwrap();
     Store::protected_sdp_snapshot(&backup, Some(writer.ids()), Some(&restored)).unwrap();
-    let reopened = Store::open(&restored, Default::default()).unwrap();
+    let reopened = Store::open_owned_for_test(&restored, Default::default()).unwrap();
     let _writer = crate::artifacts::bind_test_writer(&reopened, &[]);
     reopened
         .register_connector_manifest(VAPI, &contract)

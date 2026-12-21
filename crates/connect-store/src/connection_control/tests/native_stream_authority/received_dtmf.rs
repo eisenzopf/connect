@@ -340,7 +340,7 @@ fn received_dtmf_empty_or_disqualified_audience_has_no_operation_or_recovery_wor
         let path = f.store.path.clone();
         drop(f.signal_writer);
         drop(f.store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let _writer = signal_writer(&successor);
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 0);
         // Reopening cannot revive an old physical source or elevate a
@@ -411,7 +411,7 @@ fn received_dtmf_successor_records_reserved_uncertainty_without_replaying_input(
         let key = f.keys[1].clone();
         drop(f.signal_writer);
         drop(f.store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let _writer = signal_writer(&successor);
         let _owner = signal_fixture::restore(&successor, &f.signal_history);
         assert_eq!(successor.recover_received_dtmf(1).unwrap(), 1);

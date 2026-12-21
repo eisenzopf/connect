@@ -249,7 +249,7 @@ fn stored_task_resource_binding_survives_store_reopen() {
         "grant",
         vec![TaskPermission::SessionGet, TaskPermission::SessionInvite],
     );
-    let reopened = crate::Store::open(
+    let reopened = crate::Store::open_owned_for_test(
         &m.f._dir.path().join("state.sqlite3"),
         connect_protocol::Limits::default(),
     )

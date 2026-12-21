@@ -13,6 +13,9 @@ pub enum MembershipAction {
     /// records an effect and cannot originate from a public Session command.
     ConfirmTopology {
         handoff: Option<(ParticipantId, u64, Role, ParticipantId, u64, bool)>,
+        /// The published cut of this handoff, if the owner followed it. Its
+        /// reservation of revision `expected + 1` is then committed as is.
+        reservation: Option<crate::CutAttempt>,
     },
     Open {
         creator: Grant,
@@ -169,6 +172,7 @@ struct Proposal {
     retryable: bool,
     submitted: bool,
     revoked: bool,
+    reserved: Option<crate::CutAttempt>,
 }
 
 pub(crate) struct Owner {
@@ -298,11 +302,12 @@ impl Owner {
             }
             self.pending = None;
         }
+        let reserved = request.in_window(session)?;
         let (mut roster, mut preview) = self.live.preview(session)?;
         if let Some(saved) = retained {
             saved.supply(&self.live, &mut roster, &request)?;
         }
-        let answer = request.decide(&mut roster, &mut preview)?;
+        let answer = request.decide(&mut roster, &mut preview, reserved.is_some())?;
         let mut decision = match answer {
             Answer::Replay { revision } => return Ok(MembershipStage::Replay { revision }),
             Answer::Applied(_) if retained.is_some() => return Err(Refusal::Conflict),
@@ -349,6 +354,7 @@ impl Owner {
             retryable: false,
             submitted: false,
             revoked: false,
+            reserved,
         });
         Ok(MembershipStage::Write { stamp, intent })
     }

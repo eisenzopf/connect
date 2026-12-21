@@ -15,7 +15,6 @@ pub use publications::RuntimePublication;
 pub(crate) use session_inbox::context_event;
 pub(crate) mod session_journal;
 pub(crate) use connection_revision::stream_revision;
-pub(crate) use journal::append_member_events;
 pub(crate) mod observations;
 pub(crate) mod snapshot_reader;
 mod snapshots;

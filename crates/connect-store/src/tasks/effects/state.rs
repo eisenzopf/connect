@@ -10,27 +10,6 @@ use connect_protocol::{
 };
 use rusqlite::{params, Connection};
 
-pub(super) fn event(
-    c: &Connection,
-    actor: &Actor,
-    task: &TaskRecord,
-    effect: &TaskEffect,
-    timestamp: i64,
-    store: &Store,
-) -> Result<()> {
-    if super::journal::installed(c).is_some() {
-        return Ok(());
-    }
-    let mut task = task.clone();
-    task.updated_at = timestamp;
-    super::super::storage::event_data(
-        c,
-        actor,
-        &task,
-        &TaskEventData::Effect(effect.clone()),
-        store,
-    )
-}
 pub(super) fn change(
     c: &Connection,
     actor: &Actor,
@@ -45,20 +24,7 @@ pub(super) fn change(
     }
     effect.state.transition(next)?;
     effect.state = next;
-    if super::journal::installed(c).is_some() {
-        return Ok(());
-    }
-    let name = serde_json::to_value(next).map_err(|_| Error::storage())?;
-    c.execute(
-        "UPDATE task_effects SET state=?1,updated_at=?2 WHERE id=?3",
-        params![
-            name.as_str().ok_or_else(Error::storage)?,
-            timestamp,
-            effect.id
-        ],
-    )
-    .map_err(|_| Error::storage())?;
-    event(c, actor, task, effect, timestamp, store)
+    Ok(())
 }
 pub(super) fn reconcile(
     c: &Connection,
@@ -97,7 +63,6 @@ pub(super) fn reconcile(
             "provider-failed",
             "The recorded provider operation failed or was blocked",
         ));
-        rows::save_result(c, effect)?;
     }
     change(c, actor, task, &mut effect.effect, next, timestamp, store)
 }

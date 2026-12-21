@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use crate::changed_rows::Changed as _;
 mod authority_rows;
 mod authority_tests;
 mod consultation;
@@ -45,7 +46,9 @@ impl Fixture {
     }
     fn limits(limits: Limits) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap());
+        let store = Arc::new(
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), limits).unwrap(),
+        );
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol"] {
@@ -364,7 +367,7 @@ fn stable_owner_replay_conflict_current_scope_and_connection_epoch_are_enforced(
             "UPDATE connections SET generation=generation+1 WHERE id='conn-bob'",
             [],
         )
-        .unwrap();
+        .changed();
     assert_eq!(
         f.store
             .advance_transition(&rotated, &lease, OperationState::Ready)
@@ -466,7 +469,7 @@ fn backup_after_submit_is_unknown_reserved_and_never_automatically_submitted_aga
     let effect = f.effect(&lease, "external");
     let backup = f.dir.path().join("restored.sqlite3");
     f.store.backup(&backup).unwrap();
-    let restored = Store::open(&backup, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&backup, Limits::default()).unwrap();
     let row = restored
         .execute_operation_action(
             &f.keys[0],
@@ -491,7 +494,7 @@ fn backup_after_submit_is_unknown_reserved_and_never_automatically_submitted_aga
     );
     // A restored graph needs a fresh trusted adapter observation. This local
     // fixture re-observes it explicitly; it cannot release the unknown reservation.
-    fixture_write(&restored, &f.cid).execute("UPDATE connections SET observed_runtime_id=?1,state=CASE WHEN id='conn-carol' THEN 'ready' ELSE 'active' END,readiness_json='{\"ingress\":true,\"egress\":true}'", [restored.runtime_epoch()]).unwrap();
+    fixture_write(&restored, &f.cid).execute("UPDATE connections SET observed_runtime_id=?1,state=CASE WHEN id='conn-carol' THEN 'ready' ELSE 'active' END,readiness_json='{\"ingress\":true,\"egress\":true}'", [restored.runtime_epoch()]).changed();
     assert_eq!(
         restored
             .admit_transition(&f.keys[0], f.request("competing"))
@@ -872,7 +875,7 @@ fn crash_worker() {
     let store = if stage == "administration" {
         Store::open_administration(&path, Limits::default()).unwrap()
     } else {
-        Store::open(&path, Limits::default()).unwrap()
+        Store::open_owned_for_test(&path, Limits::default()).unwrap()
     };
     let key = std::env::var("CONNECT_LEDGER_FIXTURE_KEY").unwrap();
     let request: TransitionRequest =
@@ -914,7 +917,7 @@ fn crash_worker() {
     // copied network handles and are never a real provider/media qualification.
     {
         let c = fixture_write(&store, &request.conversation_id);
-        c.execute("UPDATE connections SET observed_runtime_id=?1,state=CASE WHEN id='conn-carol' THEN 'ready' ELSE 'active' END",[store.runtime_epoch()]).unwrap();
+        c.execute("UPDATE connections SET observed_runtime_id=?1,state=CASE WHEN id='conn-carol' THEN 'ready' ELSE 'active' END",[store.runtime_epoch()]).changed();
     }
     store.admit_transition(&key, request.clone()).unwrap();
     let (lease, _) = store
@@ -1153,7 +1156,9 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
     ];
     for stage in stages {
         let (f, request, counter) = crashed_fixture(stage);
-        let restored = Store::open(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let restored =
+            Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let c = restored.connection().unwrap();
         let count: u64 = c
             .query_row(
@@ -1279,7 +1284,9 @@ fn process_crashes_keep_cancellation_evidence_reconciliation_and_cleanup_atomic(
     ];
     for stage in decision_stages {
         let (f, request, counter) = crashed_fixture(stage);
-        let store = Store::open(&f.dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let store =
+            Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let record = store
             .execute_operation_action(
                 &f.keys[0],
@@ -1482,7 +1489,7 @@ fn stale_lease_and_membership_readmission_cannot_restore_old_execution_authority
             "UPDATE operations SET lease_expires_at=?1 WHERE operation_id='one'",
             [crate::now() - 1],
         )
-        .unwrap();
+        .changed();
     }
     let new = f.claim("one");
     assert_ne!(old.generation, new.generation);
@@ -1499,8 +1506,8 @@ fn stale_lease_and_membership_readmission_cannot_restore_old_execution_authority
             "UPDATE participants SET active=0 WHERE participant_id=?1",
             [&f.parts[2]],
         )
-        .unwrap();
-        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&f.parts[2]]).unwrap();
+        .changed();
+        c.execute("UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE participant_id=?1",[&f.parts[2]]).changed();
     }
     assert_eq!(
         f.store
@@ -1541,17 +1548,17 @@ fn expired_unclaimed_work_settles_without_dispatch_and_tombstones_never_reuse_id
     {
         let c = fixture_write(&f.store, &f.cid);
         c.execute("UPDATE conversations SET closed=1 WHERE id=?1", [&f.cid])
-            .unwrap();
+            .changed();
         c.execute(
             "UPDATE conversations SET closed_at=?2 WHERE id=?1",
             params![f.cid, crate::now() - 31 * 86400],
         )
-        .unwrap();
+        .changed();
         c.execute(
             "UPDATE operations SET updated_at=?1 WHERE operation_id='one'",
             [crate::now() - 31 * 86400],
         )
-        .unwrap();
+        .changed();
     }
     assert_eq!(f.store.purge_transition_results(10).unwrap(), 1);
     assert_eq!(
@@ -1624,7 +1631,7 @@ fn shared_capacity_keeps_room_for_a_terminal_cancel_decision_and_its_causal_even
         )
         .unwrap();
     drop(c);
-    let tiny = Store::open(
+    let tiny = Store::open_owned_for_test(
         &f.dir.path().join("state.sqlite3"),
         Limits {
             operation_receipts: consumed + 1,
@@ -2044,7 +2051,8 @@ fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_te
         journal_events: events + 1,
         ..Limits::default()
     };
-    let tiny = Store::open(&f.dir.path().join("state.sqlite3"), limits.clone()).unwrap();
+    let tiny =
+        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), limits.clone()).unwrap();
     assert_eq!(tiny.fence_transition_workers(1000).unwrap(), 1);
     assert_eq!(
         tiny.recover_transition_work(1000).unwrap_err().code,
@@ -2059,7 +2067,7 @@ fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_te
     );
     drop(tiny);
     assert_eq!(
-        Store::open(&f.dir.path().join("state.sqlite3"), limits.clone())
+        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), limits.clone())
             .err()
             .unwrap()
             .code,

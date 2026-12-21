@@ -15,6 +15,11 @@ mod control;
 mod control_origin;
 mod credential;
 mod flow;
+mod held;
+pub(crate) use held::{connection_participant, held_connection, held_port_ended, held_port_live};
+pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
+mod private_scope;
+pub(super) use private_scope::{attach_private_keys, require_private_scope};
 mod selection;
 mod selector;
 mod signed;
@@ -31,6 +36,8 @@ const RETIRED: u8 = 2;
 
 pub(super) struct Active {
     pub(super) record: String,
+    // This connection first, then each one the same person replaced with it.
+    slot: Arc<[String]>,
     // Frozen by publication, never reconstructed from an operation lookup.
     ready_sequence: std::sync::OnceLock<i64>,
     ready_streams: std::sync::OnceLock<Arc<[String]>>,
@@ -352,6 +359,7 @@ impl Store {
         let scopes = proof._scopes.read_scopes();
         let active = Arc::new(Active {
             record: signal.record_id(),
+            slot: [view.connection.connection_id.clone()].into(),
             ready_sequence: Default::default(),
             ready_streams: Default::default(),
             actor: issuer.actor.clone(),

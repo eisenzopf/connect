@@ -11,7 +11,7 @@ fn fixture() -> (Fixture, TransitionCommand, String, String) {
     let (f, command, key, parent, _) = fixture_full();
     (f, command, key, parent)
 }
-fn fixture_full() -> (
+pub(super) fn fixture_full() -> (
     Fixture,
     TransitionCommand,
     String,
@@ -44,7 +44,7 @@ fn fixture_full() -> (
         .connection()
         .unwrap()
         .query_row(
-            "SELECT selection_json FROM native_consultation_attempts WHERE operation_record_id=?1",
+            "SELECT selection_json FROM issued_native_consultations WHERE operation_record_id=?1",
             [origin.record_id()],
             |r| r.get::<_, String>(0),
         )
@@ -121,7 +121,15 @@ fn native_return_new_current_permission_and_exact_original_context_precede_zero_
         "conflict"
     );
     let c = f.store.connection().unwrap();
-    assert_eq!(c.query_row("SELECT consultation_record_id FROM native_consultation_returns WHERE operation_record_id=?1",[&accepted.record_id],|r|r.get::<_,String>(0)).unwrap(),parent);
+    assert_eq!(
+        c.query_row(
+            "SELECT consultation_record_id FROM issued_native_returns WHERE operation_record_id=?1",
+            [&accepted.record_id],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        parent
+    );
     assert_eq!(
         c.query_row(
             "SELECT COUNT(*) FROM native_private_content_floors WHERE is_candidate=0",
@@ -215,20 +223,7 @@ fn native_return_known_original_remote_departure_is_admitted_as_intent_without_c
 ) {
     let (f, command, key, _) = fixture();
     let remote = command.intent.retained();
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [remote],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [remote],
-        )
-        .unwrap();
-    }
+    f.retire_connection(remote);
     let accepted = f.store.admit_transition_command(&key, command).unwrap();
     assert_eq!(accepted.state, OperationState::Accepted);
     assert!(accepted.effects.is_empty());
@@ -240,32 +235,29 @@ fn native_return_primary_departure_requires_original_retirement_observation_befo
     for observed in [false, true] {
         let (f, command, key, _) = fixture();
         let primary = command.connection_id.clone().unwrap();
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [&primary],
-        )
-        .unwrap();
         if observed {
-            c.execute(
-                "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
+            f.retire_connection(&primary);
+        } else {
+            // The signed retirement is the only record of a departure. While
+            // it cannot be written, the connection is still the live primary.
+            f.fail_native_facts();
+            assert!(f.try_retire_connection(&primary).is_err());
+            f.restore_native_facts();
+        }
+        let receipt = f.store.admit_transition_command(&key, command).unwrap();
+        assert_eq!(receipt.state, OperationState::Accepted);
+        assert!(receipt.effects.is_empty() && receipt.result.is_none());
+        let state: String = f
+            .store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT state FROM current_native_connections WHERE id=?1",
                 [&primary],
+                |r| r.get(0),
             )
             .unwrap();
-        }
-        drop(c);
-        drop(writer);
-        let before = f.count("operations");
-        let result = f.store.admit_transition_command(&key, command);
-        if observed {
-            let receipt = result.unwrap();
-            assert_eq!(receipt.state, OperationState::Accepted);
-            assert!(receipt.effects.is_empty() && receipt.result.is_none());
-        } else {
-            assert_eq!(result.unwrap_err().code, "not-ready");
-            assert_eq!(f.count("operations"), before);
-        }
+        assert_eq!(state, if observed { "retired" } else { "ready" });
     }
 }
 
@@ -275,14 +267,21 @@ pub(super) fn return_plan(
     sources: &[Arc<NativeMediaOrigin>],
 ) -> Value {
     let c = f.store.connection().unwrap();
-    let context:Value=c.query_row("SELECT context_selection_json FROM native_consultation_returns WHERE operation_record_id=?1",[origin.record_id()],|r|r.get::<_,String>(0)).map(|s|serde_json::from_str(&s).unwrap()).unwrap();
+    let context: Value = c
+        .query_row(
+            "SELECT context_selection_json FROM issued_native_returns WHERE operation_record_id=?1",
+            [origin.record_id()],
+            |r| r.get::<_, String>(0),
+        )
+        .map(|s| serde_json::from_str(&s).unwrap())
+        .unwrap();
     let revisions=sources.iter().map(|s|{
-        let revision:u64=c.query_row("SELECT json_extract(readiness_json,'$.stream_revision') FROM connections WHERE id=?1",[s.connection_id()],|r|r.get(0)).unwrap();
+        let revision:u64=c.query_row("SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",[s.connection_id()],|r|r.get(0)).unwrap();
         (s.runtime_connection_id().to_owned(),json!(revision))
     }).collect::<serde_json::Map<_,_>>();
     json!({"operation_id":origin.record_id(),"consultation_record_id":origin.consultation_record_id(),"restore":true,"known_departed_connections":[],"audience_revision":1,"private_connections":context["private"].as_array().unwrap().iter().map(|s|s["runtime_connection_id"].clone()).collect::<Vec<_>>(),"activate_muted":null,"receivers":{},"expected_receiver_revisions":revisions})
 }
-fn prepared(
+pub(super) fn prepared(
     f: &Fixture,
     command: TransitionCommand,
     key: &str,
@@ -486,20 +485,7 @@ fn native_return_single_attempt_and_captured_recording_lifts_only_primary_floor_
         .complete_native_consultation_return(&receipt)
         .unwrap()
         .is_none());
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [sources[3].connection_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [sources[3].connection_id()],
-        )
-        .unwrap();
-    }
+    f.retire_offer(&sources[3]);
     let completed = f
         .store
         .complete_native_consultation_return(&receipt)
@@ -610,20 +596,7 @@ fn return_after_source_departure(index: usize) {
         .admit_transition_command(&key, command.clone())
         .unwrap();
     let remote = sources.remove(index);
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [remote.connection_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [remote.connection_id()],
-        )
-        .unwrap();
-    }
+    f.retire_offer(&remote);
     let origin = f
         .store
         .native_consultation_return_origin(&key, command)
@@ -661,20 +634,7 @@ fn return_after_source_departure(index: usize) {
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
     let candidate = sources.last().unwrap();
-    {
-        let writer = f.controlled_conversation_writer(0);
-        let c = f.store.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
-            [candidate.connection_id()],
-        )
-        .unwrap();
-        c.execute(
-            "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
-            [candidate.connection_id()],
-        )
-        .unwrap();
-    }
+    f.retire_offer(candidate);
     let completed = f
         .store
         .complete_native_consultation_return(&receipt)
@@ -731,10 +691,8 @@ fn native_return_restart_preserves_private_floor_and_never_reuses_predecessor_re
                 (None, receipt)
             }
         };
-        let path = f.store.path().to_path_buf();
-        let Fixture { _dir, store, .. } = f;
-        drop(store);
-        let successor = Store::open(&path, Limits::default()).unwrap();
+        let next = f.restart();
+        let successor = &next.store;
         let state = successor
             .execute_operation_action(
                 &key,
@@ -787,11 +745,11 @@ fn native_return_restart_preserves_private_floor_and_never_reuses_predecessor_re
             )
             .unwrap();
         assert_eq!(floors, 2, "{stage}: restart cannot invent restoration");
-        let observed: bool = c.query_row("SELECT applied_json IS NOT NULL FROM native_consultation_returns WHERE consultation_record_id=?1", [&parent], |r|r.get(0)).unwrap();
+        let observed: bool = c.query_row("SELECT applied_json IS NOT NULL FROM issued_native_returns WHERE consultation_record_id=?1", [&parent], |r|r.get(0)).unwrap();
         assert!(!observed);
         let live: u64 = c
             .query_row(
-                "SELECT COUNT(*) FROM native_connection_lifetimes WHERE runtime_epoch=?1 AND retired=0",
+                "SELECT COUNT(*) FROM current_native_lifetimes WHERE runtime_epoch=?1 AND retired=0",
                 [successor.runtime_epoch()],
                 |r| r.get(0),
             )
@@ -804,8 +762,6 @@ fn native_return_restart_preserves_private_floor_and_never_reuses_predecessor_re
         for source in &sources {
             assert!(successor.try_native_media_read(source, None).is_err());
         }
-        drop(successor);
-        drop(_dir);
     }
 }
 
@@ -867,7 +823,7 @@ fn native_return_cut_consumes_reads_and_preserves_same_unknown_attempt_through_m
         "authority-busy"
     );
     let exact: (bool,u64,String) = f.store.connection().unwrap().query_row(
-        "SELECT n.started,e.attempt,e.state FROM native_consultation_returns n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
+        "SELECT n.started,e.attempt,e.state FROM issued_native_returns n JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
         [origin.record_id()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).unwrap();
     assert_eq!(exact, (true, 1, "submitting".into()));
@@ -904,7 +860,7 @@ fn native_return_cut_consumes_reads_and_preserves_same_unknown_attempt_through_m
         .unwrap();
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), recorded);
     let state: (String,u64,String) = f.store.connection().unwrap().query_row(
-        "SELECT o.state,e.attempt,e.state FROM native_consultation_returns n JOIN operations o ON o.record_id=n.operation_record_id JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
+        "SELECT o.state,e.attempt,e.state FROM issued_native_returns n JOIN private_execution_operations o ON o.record_id=n.operation_record_id JOIN issued_consultation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1",
         [origin.record_id()], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).unwrap();
     assert_eq!(state, ("unknown".into(), 1, "unknown".into()));
@@ -960,7 +916,7 @@ fn native_return_get_recovers_only_under_fresh_writer_and_keeps_current_and_term
         .connection()
         .unwrap()
         .query_row(
-            "SELECT state FROM operations WHERE record_id=?1",
+            "SELECT state FROM private_execution_operations WHERE record_id=?1",
             [lease.record_id()],
             |r| r.get(0),
         )

@@ -1,5 +1,6 @@
 //! Ordinary Session source diagnostics only; these rows are not physical media.
 use super::*;
+use crate::changed_rows::Changed as _;
 fn fixture(kinds: Option<Vec<&str>>) -> (Fixture, PeerAuthorityRequest) {
     let (f, mut request, _) = parent(true, true);
     let PeerCommand::NativeStream(wire) = &mut request.command else {
@@ -91,7 +92,7 @@ fn selector_preflight_does_not_reuse_a_foreign_credential_or_stale_named_permiss
         "UPDATE credentials SET operations=?2 WHERE id=?1",
         params![f.keys[0], serde_json::to_string(&operations).unwrap()],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert_eq!(admit(&f, &request).err().unwrap().code, "forbidden");
 }

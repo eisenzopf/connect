@@ -1,5 +1,6 @@
 //! Controlled restore/absence custody. These are not actual Core return proofs.
 use super::*;
+use crate::changed_rows::Changed as _;
 use connect_protocol::transitions::{OperationState, TransitionCommand, TransitionIntent};
 
 struct Absent(bool);
@@ -38,7 +39,7 @@ impl Returning {
                 "UPDATE credentials SET revoked=1 WHERE id=?1",
                 [&scene.root.credential],
             )
-            .unwrap();
+            .changed();
         if departed {
             scene
                 .f
@@ -234,7 +235,7 @@ fn private_sip_return_has_only_original_closure_control_and_restored_native_edge
                 serde_json::to_string(&scope.operations).unwrap()
             ],
         )
-        .unwrap();
+        .changed();
     let read = r.read(true).unwrap();
     assert!(!read.sip(s.phone.connection_id()).unwrap().may_receive());
 }
@@ -340,7 +341,7 @@ fn private_sip_return_closure_survives_candidate_media_withdrawal_without_packet
                     serde_json::to_string(&scope.operations).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
         assert!(s.packets().is_err());
         let read = r.read(true).unwrap();
         let phone = read.sip(s.phone.connection_id()).unwrap();
@@ -356,7 +357,7 @@ fn private_sip_return_closure_survives_candidate_media_withdrawal_without_packet
         drop(phone);
         drop(read);
         // Withdrawal of codec preferences cannot obstruct closure either.
-        s.change_fixture().execute("UPDATE session_presence_capabilities SET capabilities_json=?2 WHERE participant_id=?1", params![s.f.pids[2], json!({"audio":["g.711-a"]}).to_string()]).unwrap();
+        s.change_fixture().execute("UPDATE session_presence_capabilities SET capabilities_json=?2 WHERE participant_id=?1", params![s.f.pids[2], json!({"audio":["g.711-a"]}).to_string()]).changed();
         assert!(r.read(true).unwrap().current());
         let receipt = r.applied(true);
         s.f.store
@@ -382,7 +383,7 @@ fn private_sip_return_accepts_exact_previously_observed_departure_without_curren
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.policy.route_credential_id],
         )
-        .unwrap();
+        .changed();
     let read = r.read(false).unwrap();
     assert!(read.sip(s.phone.connection_id()).is_none());
     drop(read);
@@ -468,7 +469,7 @@ fn private_sip_return_refuses_missing_duplicate_foreign_sources_and_changed_plan
     );
     s.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&r.key])
-        .unwrap();
+        .changed();
     assert!(r.read(true).is_err());
 }
 
@@ -525,7 +526,7 @@ fn private_sip_return_recording_survives_ended_return_grant_and_foreign_runtime_
     let receipt = r.applied(true);
     s.change_fixture()
         .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&r.key])
-        .unwrap();
+        .changed();
     s.f.store
         .record_native_consultation_return_applied(&receipt)
         .unwrap();
@@ -548,7 +549,7 @@ fn private_sip_return_recording_survives_ended_return_grant_and_foreign_runtime_
     let path = s.f._dir.path().join("sip-return-backup.sqlite3");
     let snapshot = s.f.store.backup(&path).unwrap();
     assert_eq!(Store::inspect_snapshot(&path).unwrap(), snapshot);
-    let restored = Store::open(&path, Limits::default()).unwrap();
+    let restored = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     assert!(restored
         .complete_native_consultation_return(&receipt)
         .is_err());
@@ -586,7 +587,7 @@ fn restored_private_sip_candidate_loses_signal_context_before_physical_cleanup()
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.policy.route_credential_id],
         )
-        .unwrap();
+        .changed();
     assert_eq!(
         s.phase().unwrap(),
         crate::PrivateInitialTelephonePhase::Closed

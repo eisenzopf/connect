@@ -1,4 +1,5 @@
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::{EndpointDirectory, VerifiedEndpoint};
 use std::{cell::Cell, sync::Arc};
 use EndpointTransport::{Quic, Webrtc, Webtransport};
@@ -101,7 +102,7 @@ fn a_second_verification_or_revocation_cannot_temporarily_expose_a_unique_siblin
              verification_evidence='fixture',revision=revision+1 WHERE id=?1",
             [&other],
         )
-        .unwrap();
+        .changed();
         assert!(Arc::ptr_eq(&original, &first().unwrap()));
         if !commit {
             tx.rollback().unwrap();
@@ -126,7 +127,7 @@ fn a_second_verification_or_revocation_cannot_temporarily_expose_a_unique_siblin
             "UPDATE endpoints SET verification_state='revoked',revision=revision+1 WHERE id=?1",
             [id],
         )
-        .unwrap();
+        .changed();
         tx.commit().unwrap();
         writer
     };

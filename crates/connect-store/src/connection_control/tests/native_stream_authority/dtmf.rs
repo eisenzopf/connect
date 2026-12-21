@@ -584,7 +584,7 @@ fn native_dtmf_successor_recovers_original_uncertainty_without_automatic_resubmi
     drop(registrations);
     drop(f.signal_writer);
     drop(f.store);
-    let successor = Store::open(&path, Limits::default()).unwrap();
+    let successor = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     let _writer = signal_writer(&successor);
     let _owner = signal_fixture::restore(&successor, &f.signal_history);
     assert_ne!(old_epoch, successor.runtime_epoch());

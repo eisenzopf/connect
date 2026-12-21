@@ -45,7 +45,7 @@ fn cancel(task: &TaskRecord) -> TaskRequest {
 #[test]
 fn delegated_cancel_receipt_capacity_failure_rolls_back_state_event_and_grant_revocation() {
     let (f, task, invocation) = setup();
-    let strict = Store::open(
+    let strict = Store::open_owned_for_test(
         f.store.path(),
         Limits {
             operation_receipts: 0,

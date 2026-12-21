@@ -6,6 +6,8 @@ fn exact_previous_writer_programs_upgrade_before_restored_database_admission() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("previous.sqlite3");
     let restored = dir.path().join("restored.sqlite3");
+    // The predecessor kept its identities in ordinary rows, before any Session
+    // owner existed to hold them.
     let store = Store::initialize(&source, Limits::default()).unwrap();
     let identity = store.create_identity("legacy-media-owner").unwrap();
     let installation_id = store.installation_id().unwrap();
@@ -48,7 +50,7 @@ fn exact_previous_writer_programs_upgrade_before_restored_database_admission() {
 fn exact_established_writer_programs_upgrade_before_local_record_expiry() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("established.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     {
         let c = Connection::open(&path).unwrap();
         let current = definitions(&c, WriterPrograms::Current).unwrap();
@@ -56,7 +58,7 @@ fn exact_established_writer_programs_upgrade_before_local_record_expiry() {
         replace_changed(&c, &current, &previous).unwrap();
         assert!(validate(&c).is_err());
     }
-    let store = Store::open(&path, Limits::default()).unwrap();
+    let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
     validate(&store.connection().unwrap()).unwrap();
 }
 
@@ -64,12 +66,12 @@ fn exact_established_writer_programs_upgrade_before_local_record_expiry() {
 fn incomplete_writer_programs_do_not_get_repaired_as_predecessor() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("incomplete.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     Connection::open(&path)
         .unwrap()
         .execute_batch("DROP TRIGGER connect_writer_credentials_update")
         .unwrap();
-    assert!(Store::open(&path, Limits::default()).is_err());
+    assert!(Store::open_owned_for_test(&path, Limits::default()).is_err());
     let c = Connection::open(&path).unwrap();
     let count: usize = c
         .query_row(
@@ -92,7 +94,7 @@ fn exact_selected_sip_and_private_predecessors_upgrade_to_both_programs() {
         ("prior-sip-scope", WriterPrograms::PriorSipScope),
     ] {
         let path = dir.path().join(format!("{name}.sqlite3"));
-        let store = Store::initialize(&path, Limits::default()).unwrap();
+        let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
         let identity = store.create_identity(name).unwrap();
         drop(store);
         let c = Connection::open(&path).unwrap();
@@ -103,7 +105,7 @@ fn exact_selected_sip_and_private_predecessors_upgrade_to_both_programs() {
         validate_programs(&c, &predecessor).unwrap();
         drop(c);
 
-        let store = Store::open(&path, Limits::default()).unwrap();
+        let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
         let c = store.connection().unwrap();
         validate_programs(&c, &current).unwrap();
         let actual: String = c
@@ -121,7 +123,7 @@ fn exact_selected_sip_and_private_predecessors_upgrade_to_both_programs() {
 fn mixed_or_unknown_writer_sql_is_refused_without_repair() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mixed.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     let current = definitions(&c, WriterPrograms::Current).unwrap();
     let sip = definitions(&c, WriterPrograms::SelectedSip).unwrap();
@@ -139,7 +141,7 @@ fn mixed_or_unknown_writer_sql_is_refused_without_repair() {
         private_sql.2
     ))
     .unwrap();
-    assert!(Store::open(&path, Limits::default()).is_err());
+    assert!(Store::open_owned_for_test(&path, Limits::default()).is_err());
     validate_programs(&c, &current).unwrap_err();
     validate_programs(&c, &selected).unwrap_err();
     validate_programs(&c, &sip).unwrap_err();
@@ -163,7 +165,7 @@ fn mixed_or_unknown_writer_sql_is_refused_without_repair() {
         "CREATE TRIGGER connect_writer_unknown AFTER INSERT ON journal BEGIN SELECT 1; END",
     )
     .unwrap();
-    assert!(Store::open(&path, Limits::default()).is_err());
+    assert!(Store::open_owned_for_test(&path, Limits::default()).is_err());
     let extra_count: usize = c
         .query_row(
             "SELECT COUNT(*) FROM sqlite_schema WHERE name='connect_writer_unknown'",
@@ -181,7 +183,7 @@ fn combined_program_upgrade_rolls_back_earlier_replacements_when_later_ddl_fails
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollback.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     let current = definitions(&c, WriterPrograms::Current).unwrap();
     let previous = definitions(&c, WriterPrograms::SelectedRtp).unwrap();
@@ -215,7 +217,7 @@ fn combined_program_upgrade_rolls_back_earlier_replacements_when_later_ddl_fails
 fn only_the_exact_pre_scope_writer_can_upgrade_with_ownership() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sip-credential.sqlite3");
-    drop(Store::initialize(&path, Limits::default()).unwrap());
+    drop(Store::initialize_owned_for_test(&path, Limits::default()).unwrap());
     let c = Connection::open(&path).unwrap();
     let current = definitions(&c, WriterPrograms::Current).unwrap();
     let previous = definitions(&c, WriterPrograms::PriorSipScope).unwrap();

@@ -1,6 +1,7 @@
 //! Controlled provider custody/content probes. These do not call Vapi or claim
 //! actual provider initialization or native audio behavior.
 use super::*;
+use crate::changed_rows::Changed as _;
 mod media_snapshot;
 use crate::{
     NativeConsultationOrigin, NativeMediaOrigin, PrivateProviderApplied, PrivateProviderContext,
@@ -13,37 +14,47 @@ type ProviderFixture = (
     NativeConsultationOrigin,
     String,
     String,
-    crate::NativeConsultationApplied,
 );
+/// An AI consultant with its own execution credential. Nothing is prepared.
 fn fixture() -> ProviderFixture {
-    let (f, sources, candidate, origin, execution, native_receipt) =
-        consultation_audiences::established_fixture();
-    let endpoint_id = ai_endpoint(&f, &candidate);
-
-    (
-        f,
-        sources,
-        candidate,
-        origin,
-        execution,
-        endpoint_id,
-        native_receipt,
-    )
+    let (f, sources, candidate, origin, execution) =
+        consultation_audiences::unprepared_fixture(IdentityKind::Ai, false);
+    let endpoint = ai_endpoint(&f, &candidate);
+    (f, sources, candidate, origin, execution, endpoint)
+}
+/// The private audio, which the Store admits only after `delivered`.
+fn established(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    candidate: &Arc<NativeMediaOrigin>,
+    origin: &NativeConsultationOrigin,
+) -> crate::NativeConsultationApplied {
+    consultation_audiences::establish(f, sources, candidate, origin, |_, _, _, _, _| ()).0
+}
+/// A private consultation with an AI: its context delivered, its audio recorded.
+pub(super) fn established_fixture() -> consultation_audiences::EstablishedFixture {
+    let (f, sources, candidate, origin, execution, endpoint) = fixture();
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    delivered(&f, &context);
+    let receipt = established(&f, &sources, &candidate, &origin);
+    (f, sources, candidate, origin, execution, receipt)
 }
 fn ai_endpoint(f: &Fixture, candidate: &Arc<NativeMediaOrigin>) -> String {
     ai_endpoint_profile(f, candidate, true)
 }
 fn ai_endpoint_profile(f: &Fixture, candidate: &Arc<NativeMediaOrigin>, private: bool) -> String {
-    {
-        let c = f.change_fixture();
-        c.execute("UPDATE identities SET kind='ai' WHERE id=(SELECT identity_id FROM connections WHERE id=?1)",[candidate.connection_id()]).unwrap();
-        c.execute(
-            "UPDATE participants SET kind='ai' WHERE participant_id=?1",
-            [candidate.participant_id()],
-        )
-        .unwrap();
-    }
-    f.republish_session();
+    // The consultant was created as an AI; no command changes a kind later.
+    assert_eq!(
+        f.store
+            .membership_snapshot(&f.admin, &f.cid)
+            .unwrap()
+            .participants
+            .iter()
+            .find(|m| m.participant_id == candidate.participant_id())
+            .unwrap()
+            .kind,
+        IdentityKind::Ai
+    );
     let identity = f.store.revalidate(&f.keys[2]).unwrap().identity_id;
     let ProvisioningOutcome::Endpoint { endpoint_id, .. } = f
         .store
@@ -86,7 +97,7 @@ fn ai_endpoint_profile(f: &Fixture, candidate: &Arc<NativeMediaOrigin>, private:
     else {
         panic!()
     };
-    f.change_fixture().execute("UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",params![endpoint_id,crate::now()]).unwrap();
+    verify_endpoint(&f.store, &f.admin, &endpoint_id);
     endpoint_id
 }
 fn fresh_fixture() -> (
@@ -96,7 +107,8 @@ fn fresh_fixture() -> (
     NativeConsultationOrigin,
     String,
 ) {
-    let (f, sources, _, origin) = consultation_reads::fixture();
+    let (f, sources, _, origin) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Ai, false);
     let candidate = consultation_audiences::candidate(&f, &origin);
     let endpoint = ai_endpoint(&f, &candidate);
     (f, sources, candidate, origin, endpoint)
@@ -202,7 +214,7 @@ fn protected_initializer_target_is_current_original_member_metadata_without_an_i
     assert!(view.present && view.registered);
     let (other, _, _, _, _) = fresh_fixture();
     assert!(other.store.native_consultation_target(&origin).is_err());
-    f.change_fixture().execute("UPDATE session_participants SET state='invited' WHERE session_id='session' AND participant_id=?1",[candidate.participant_id()]).unwrap();
+    f.change_fixture().execute("UPDATE session_participants SET state='invited' WHERE session_id='session' AND participant_id=?1",[candidate.participant_id()]).changed();
     assert!(!f.store.native_consultation_target(&origin).unwrap().present);
     let admin = f.store.revalidate(&f.admin).unwrap();
     f.store.revoke(&admin, &f.keys[0]).unwrap();
@@ -460,7 +472,7 @@ fn expired_unstarted_native_preparation_keeps_unconfirmed_provider_cleanup_unkno
             "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
             params![origin.record_id(), crate::now() - 1],
         )
-        .unwrap();
+        .changed();
     let get = || {
         f.store
             .execute_operation_action(
@@ -496,7 +508,7 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
         "delegate-permission",
         "public-provider-profile",
     ] {
-        let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+        let (f, sources, candidate, origin, _, endpoint) = fixture();
         let mut key = f.keys[0].clone();
         let mut target = endpoint.clone();
         match refusal {
@@ -511,7 +523,7 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
                         "UPDATE endpoints SET verification_state='unverified' WHERE id=?1",
                         [&endpoint],
                     )
-                    .unwrap();
+                    .changed();
             }
             "context-permission" => {
                 let actor = f.store.revalidate(&key).unwrap();
@@ -531,7 +543,7 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
                     "UPDATE credentials SET operations=?2 WHERE id=?1",
                     params![f.keys[2], serde_json::to_string(&scope.operations).unwrap()],
                 )
-                .unwrap();
+                .changed();
             }
             _ => unreachable!(),
         }
@@ -552,7 +564,7 @@ fn private_provider_context_requires_current_private_source_and_verified_ai_dest
 }
 #[test]
 fn private_provider_exact_selection_and_one_attempt_cannot_complete_through_generic_context_api() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     f.store
         .execute(
             &f.keys[0],
@@ -646,7 +658,7 @@ fn private_provider_exact_selection_and_one_attempt_cannot_complete_through_gene
 #[test]
 fn private_provider_final_transcripts_keep_original_audience_and_never_enter_public_provider_memory(
 ) {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
     assert!(f
@@ -816,7 +828,7 @@ fn private_provider_final_transcripts_keep_original_audience_and_never_enter_pub
 }
 #[test]
 fn private_provider_captured_delivery_survives_revocation_but_cannot_authorize_new_transcripts() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "captured-before-revocation");
     let receipt = export_attempt(&f, &context).delivered();
@@ -839,7 +851,7 @@ fn private_provider_captured_delivery_survives_revocation_but_cannot_authorize_n
 
 #[test]
 fn private_provider_uncertainty_reserves_the_original_context_and_never_reexports() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let read = f.store.try_private_provider_read(&context).unwrap();
     let attempt = f
@@ -865,22 +877,29 @@ fn private_provider_uncertainty_reserves_the_original_context_and_never_reexport
 #[test]
 fn private_ai_completion_requires_independent_context_and_decoded_audio_then_follows_current_physical_grants(
 ) {
-    let (f, sources, candidate, origin, execution, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, execution, endpoint) = fixture();
+    let refused = || {
+        f.store
+            .prepare_native_consultation(
+                read(&f, &sources, &candidate, &origin),
+                media_plan(&origin, &sources, &candidate),
+            )
+            .unwrap_err()
+            .code
+    };
+    assert_eq!(refused(), "not-ready");
+    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
+    assert_eq!(refused(), "not-ready");
+    let proof = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
+    assert!(f
+        .store
+        .complete_native_consultation(&native_receipt)
+        .unwrap()
+        .is_none());
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
-    assert!(f
-        .store
-        .complete_native_consultation(&native_receipt)
-        .unwrap()
-        .is_none());
-    let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
-    assert!(f
-        .store
-        .complete_native_consultation(&native_receipt)
-        .unwrap()
-        .is_none());
-    let proof = delivered(&f, &context);
     let completed = f
         .store
         .complete_native_consultation(&native_receipt)
@@ -1110,7 +1129,7 @@ fn private_provider_context_source_loss_recovery_distinguishes_unstarted_from_po
 }
 #[test]
 fn private_provider_capture_rolls_back_recording_failure_then_records_exact_result_once() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "captured-controlled-context");
     let receipt = export_attempt(&f, &context).delivered();
@@ -1136,7 +1155,7 @@ fn private_provider_capture_rolls_back_recording_failure_then_records_exact_resu
 
 #[test]
 fn private_provider_current_export_reader_blocks_revocation_then_releases_it_without_idle_grants() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "before-export-writer-ordering");
     let read = f.store.try_private_provider_read(&context).unwrap();
@@ -1169,7 +1188,7 @@ fn private_provider_current_export_reader_blocks_revocation_then_releases_it_wit
 
 #[test]
 fn private_provider_reused_public_memory_refuses_before_private_json_is_exportable() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let owner = f.store.revalidate(&f.keys[0]).unwrap();
     f.change_fixture().execute("INSERT INTO context_deliveries(id,conversation_id,session_id,provider,watermark,selection_json,state,provider_ref,created_at,updated_at,sequence,owner_id) VALUES('old-public-context',?1,'session','vapi',0,'{}','delivered','public-memory',?2,?2,(SELECT COALESCE(MAX(sequence),0)+1 FROM context_deliveries),?3)",params![f.cid,crate::now(),owner.identity_id]).unwrap();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
@@ -1221,7 +1240,7 @@ fn private_provider_reused_public_memory_refuses_before_private_json_is_exportab
 #[test]
 fn private_provider_late_export_ack_records_only_the_original_reserved_instance_after_uncertainty()
 {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let _creation = created(&f, &context, "one-fresh-private-instance");
     let export = export_attempt(&f, &context);
@@ -1288,7 +1307,8 @@ fn private_provider_lost_creation_worker_expires_as_uncertain_without_repeating_
 
 #[test]
 fn native_consultation_cannot_turn_an_existing_public_context_into_a_private_attempt() {
-    let (f, sources, _, origin) = consultation_reads::fixture();
+    let (f, sources, _, origin) =
+        consultation_reads::fixture_with_consultant(IdentityKind::Ai, false);
     let before = f.count("operation_effects");
     let read = f
         .store
@@ -1334,7 +1354,7 @@ fn private_provider_changed_session_revision_settles_stopped_preparation_without
                 "UPDATE sessions SET topology_revision=topology_revision+1 WHERE id='session'",
                 [],
             )
-            .unwrap();
+            .changed();
         let status = f
             .store
             .execute_operation_action(
@@ -1373,48 +1393,15 @@ fn ready_named(f: &Fixture, actor: usize, name: &str) -> Arc<NativeMediaOrigin> 
     } else {
         f.native_request_for(actor, 600, name)
     };
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(
-            &f.keys[actor],
-            &proof,
-            Some(connect_protocol::provisioning::EndpointTransport::Quic),
-        )
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    drop(proof);
-    let writer = f.controlled_conversation_writer(actor);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,readiness_json=?3 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),json!({"streams":["audio"],"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed' WHERE record_id=?1",
-        [lease.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    tx.commit().unwrap();
-    origin
+    f.observed_offer(actor, &request).1
 }
 #[test]
 fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_it_to_public_memory(
 ) {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let receipt = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
@@ -1457,7 +1444,7 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
         .native_consultation_origin(&f.keys[0], command)
         .unwrap();
     let next_candidate =
-        consultation_audiences::candidate_named(&f, &next, true, "another-private-candidate");
+        consultation_audiences::candidate_named(&f, &next, "another-private-candidate");
     let outside = [
         sources[0].clone(),
         sources[1].clone(),
@@ -1530,7 +1517,7 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
 
 #[test]
 fn private_provider_opaque_memory_and_new_transcripts_require_current_history_recipient_policy() {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     f.store
         .execute(
             &f.keys[1],
@@ -1558,6 +1545,7 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
         )
         .unwrap();
     let receipt = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
@@ -1589,7 +1577,7 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
                 serde_json::to_string(&vec![primary, ai]).unwrap()
             ],
         )
-        .unwrap();
+        .changed();
     assert!(f.store.try_native_media_read(&sources[0], None).is_ok());
     assert!(f.store.try_native_media_read(&candidate, None).is_err());
     assert!(f
@@ -1615,7 +1603,7 @@ fn private_provider_opaque_memory_and_new_transcripts_require_current_history_re
 
 #[test]
 fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry() {
-    let (f, sources, candidate, origin, _, endpoint, native_receipt) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     f.store
         .execute(
             &f.keys[1],
@@ -1640,6 +1628,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
         .prepare_private_provider_context(read(&f, &sources, &candidate, &origin), &key, &endpoint)
         .unwrap();
     let _receipt = delivered(&f, &context);
+    let native_receipt = established(&f, &sources, &candidate, &origin);
     f.store
         .record_native_consultation_decoded(&native_receipt)
         .unwrap();
@@ -1721,7 +1710,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
                     serde_json::to_string(&vec![owner.identity_id, ai]).unwrap()
                 ],
             )
-            .unwrap();
+            .changed();
     }
     let version_after: i64 = version_connection
         .query_row("PRAGMA data_version", [], |r| r.get(0))
@@ -1740,7 +1729,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
                 "UPDATE credentials SET recipients=?3,expires_at=?2 WHERE id=?1",
                 params![key, expires, serde_json::to_string(&vec!["*"]).unwrap()],
             )
-            .unwrap();
+            .changed();
     }
     let current = f.store.try_native_media_read(&candidate, None).unwrap();
     assert!(current.current());
@@ -1756,7 +1745,7 @@ fn private_provider_native_policy_tracks_foreign_sqlite_writes_and_clock_expiry(
 
 #[test]
 fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     use connect_protocol::messages::*;
     for (operation, to, body) in [
         (
@@ -1898,7 +1887,7 @@ fn ai_owned_private_context_requires_every_private_listener_for_all_sources() {
 #[test]
 fn private_context_receipt_keeps_original_native_generation_and_private_audience() {
     use connect_protocol::{ContextDeliveryPurpose, Operation, Outcome};
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = delivered(&f, &context);
     f.store.record_private_provider_closed(&applied).unwrap();
@@ -1908,7 +1897,7 @@ fn private_context_receipt_keeps_original_native_generation_and_private_audience
             "UPDATE connections SET generation=generation+1,state='retired' WHERE id=?1",
             [candidate.connection_id()],
         )
-        .unwrap();
+        .changed();
     let page = |key: &str| {
         let Outcome::ContextDeliveries(page) = f
             .store
@@ -1961,7 +1950,7 @@ mod observation_sources;
 #[test]
 fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contention() {
     for revoked in [false, true] {
-        let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+        let (f, sources, candidate, origin, _, endpoint) = fixture();
         let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
         let c = f.change_fixture();
         std::thread::scope(|threads| {
@@ -1982,7 +1971,7 @@ fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contentio
             );
             if revoked {
                 c.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-                    .unwrap();
+                    .changed();
             }
             drop(c);
             let result = pending.join().unwrap();
@@ -2003,7 +1992,7 @@ fn private_provider_metadata_wait_rechecks_current_authority_after_sql_contentio
 
 #[test]
 fn private_provider_metadata_cancelled_wait_cannot_start_or_export() {
-    let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+    let (f, sources, candidate, origin, _, endpoint) = fixture();
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let wait = crate::AuthorityWait::new(std::time::Duration::from_secs(2));
     wait.cancel();
@@ -2277,7 +2266,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
             "UPDATE operations SET lease_expires_at=?2 WHERE record_id=?1",
             params![origin.record_id(), crate::now() - 1],
         )
-        .unwrap();
+        .changed();
     assert_eq!(
         f.store
             .try_native_media_read(&sources[0], Some(&sources[1]))
@@ -2356,7 +2345,7 @@ fn native_consultation_get_uses_read_until_recovery_then_drains_before_original_
 fn private_provider_lifecycle_preserves_unrelated_identity_readers_and_exact_cid_exclusion() {
     for completed in [false, true] {
         let (f, sources, candidate, origin, endpoint) = if completed {
-            let (f, sources, candidate, origin, _, endpoint, _) = fixture();
+            let (f, sources, candidate, origin, _, endpoint) = fixture();
             (f, sources, candidate, origin, endpoint)
         } else {
             fresh_fixture()

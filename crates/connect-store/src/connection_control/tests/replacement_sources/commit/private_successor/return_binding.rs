@@ -1,6 +1,7 @@
 //! SQL provenance controls over real controlled Store replacement captures.
 //! These are metadata/authorization tests, not decoded-media evidence.
 use super::*;
+use crate::changed_rows::Changed as _;
 use crate::connection_control::tests::consultation_returns;
 use crate::NativeConsultationReturnOrigin;
 
@@ -273,7 +274,7 @@ fn installed_private_successor_return_keeps_public_pair_before_and_after_recordi
         "UPDATE credentials SET revoked=1 WHERE id=?1",
         [&m.target_request.credentials[0]],
     )
-    .unwrap();
+    .changed();
     assert!(installed
         .iter()
         .all(|route| !route.packet_epoch().current()));
@@ -447,7 +448,7 @@ fn private_successor_return_keeps_current_actor_and_physical_authority() {
             let before_operations = m.f.count("operations");
             m.f.change_fixture()
                 .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-                .unwrap();
+                .changed();
             assert!(m.f.store.admit_transition_command(&key, command).is_err());
             assert_eq!(m.f.count("operations"), before_operations);
             assert_eq!(m.f.count("native_consultation_returns"), 0);
@@ -472,7 +473,7 @@ fn private_successor_return_keeps_current_actor_and_physical_authority() {
                     "UPDATE peer_signing_keys SET revoked=1 WHERE key_id=?1",
                     [&m.target_request.key_id],
                 )
-                .unwrap();
+                .changed();
             assert!(m
                 .f
                 .store
@@ -496,13 +497,13 @@ fn private_successor_return_requires_recorded_departure_of_the_latest_physical_o
             "UPDATE connections SET state='retired',generation=generation+1 WHERE id=?1",
             [target.connection_id()],
         )
-        .unwrap();
+        .changed();
         if observed {
             c.execute(
                 "UPDATE native_connection_lifetimes SET retired=1 WHERE connection_id=?1",
                 [target.connection_id()],
             )
-            .unwrap();
+            .changed();
         }
         drop(c);
         let before = (m.f.count("operations"), m.f.count("operation_effects"));

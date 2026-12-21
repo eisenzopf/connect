@@ -213,7 +213,7 @@ impl NativePrivateConsultationSeal {
             "SELECT EXISTS(
              SELECT 1 FROM issued_native_consultations n
              JOIN private_execution_operations o ON o.record_id=n.operation_record_id
-             JOIN handoff_effects e ON e.operation_record_id=o.record_id AND e.id=n.effect_id
+             JOIN issued_consultation_effects e ON e.operation_record_id=o.record_id AND e.id=n.effect_id
              JOIN consultation_candidate_bindings a ON a.operation_record_id=o.record_id
              WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.effect_id=?3 AND
                    n.plan_digest=?4 AND n.selection_json=?5 AND a.audience_json=?6
@@ -370,6 +370,13 @@ impl NativePrivateConsultationSeal {
         let selected: serde_json::Value =
             serde_json::from_str(&self.selection).map_err(|_| Error::storage())?;
         let private = selected["private"].as_array().ok_or_else(Error::storage)?;
+        let session: String = c
+            .query_row(
+                "SELECT session_id FROM private_execution_operations WHERE record_id=?1",
+                [&self.record],
+                |row| row.get(0),
+            )
+            .map_err(|_| Error::storage())?;
         for binding in private.iter().chain(std::iter::once(&selected["remote"])) {
             let connection = binding["connection_id"]
                 .as_str()
@@ -378,7 +385,13 @@ impl NativePrivateConsultationSeal {
                 continue;
             }
             keys.insert(Key::new("connection", connection, None));
-            let credential = if let Some(origin) = self.credential_origins.get(connection) {
+            let held = crate::peer_authority::held_connection(c, &session, connection)?;
+            let credential = if let Some(origin) = self
+                .credential_origins
+                .get(connection)
+                .map(AsRef::as_ref)
+                .or_else(|| held.as_ref().map(|live| live.origin()))
+            {
                 Some((
                     origin
                         .binding
@@ -414,14 +427,17 @@ impl NativePrivateConsultationSeal {
                     keys.insert(Key::new(relation, id, None));
                 }
             }
-            let identity: Option<String> = c
-                .query_row(
-                    "SELECT identity_id FROM current_native_connections WHERE id=?1",
-                    [connection],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|_| Error::storage())?;
+            let identity: Option<String> = match &held {
+                Some(live) => Some(live.identity()?.to_owned()),
+                None => c
+                    .query_row(
+                        "SELECT identity_id FROM current_native_connections WHERE id=?1",
+                        [connection],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| Error::storage())?,
+            };
             if let Some(identity) = identity {
                 keys.insert(Key::new("identity", &identity, None));
             }

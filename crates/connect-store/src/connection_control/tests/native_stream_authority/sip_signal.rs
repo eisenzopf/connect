@@ -15,6 +15,16 @@ pub(super) fn fixture() -> (
     Arc<crate::NativeMediaOrigin>,
     Arc<InitialTelephoneMediaOrigin>,
 ) {
+    let (f, native, phone) = commanded();
+    (Arc::try_unwrap(f).ok().unwrap(), native, phone)
+}
+
+/// The same room with its Session command handler still installed.
+fn commanded() -> (
+    Arc<Fixture>,
+    Arc<crate::NativeMediaOrigin>,
+    Arc<InitialTelephoneMediaOrigin>,
+) {
     let signal_fixture::Setup {
         f,
         native,
@@ -77,7 +87,90 @@ pub(super) fn fixture() -> (
             }),
         )
         .unwrap();
-    (Arc::try_unwrap(f).ok().unwrap(), native, phone)
+    (f, native, phone)
+}
+
+/// A phone and its signed peer carry the same live Session roles as a public
+/// native route. Either one's demotion or departure ends the installed pair.
+#[test]
+fn a_role_change_on_either_side_ends_an_installed_phone_route() {
+    use connect_protocol::session_control::{Action, Request};
+    for (side, removed) in [(0, false), (1, false), (0, true), (1, true)] {
+        let (f, native, phone) = commanded();
+        let _watcher = f.store.start_media_authorization_watcher().unwrap();
+        let audio = crate::EstablishedRtpFormat::new("audio", "opus").unwrap();
+        let alone = || {
+            f.store
+                .try_install_initial_sip_established(phone.clone(), None, |_, _| Ok(()))
+                .unwrap()
+        };
+        let pair = || {
+            f.store
+                .try_install_initial_sip_established(
+                    phone.clone(),
+                    Some((&native, &audio)),
+                    |_, _| Ok(()),
+                )
+                .unwrap()
+        };
+        let (single, both) = (alone(), pair());
+        let (lone, paired) = (single.packet_epoch(), both.packet_epoch());
+        assert!(single.admit().is_ok() && both.admit().is_ok());
+        assert!(lone.current() && paired.current());
+        let apply = |id: &str, action: Action| {
+            let revision = f
+                .store
+                .session_view(&f.keys[2], &f.cid, "session")
+                .unwrap()
+                .topology_revision;
+            f.store
+                .run_routed_session_command(
+                    &f.keys[if removed { side } else { 0 }],
+                    Request {
+                        operation_id: id.into(),
+                        conversation_id: f.cid.clone(),
+                        session_id: "session".into(),
+                        by_participant: None,
+                        expected_revision: Some(revision),
+                        action,
+                    },
+                )
+                .unwrap();
+        };
+        let participant_id = f.pids[side].clone();
+        if removed {
+            apply(
+                "leave",
+                Action::Leave {
+                    participant_id: participant_id.clone(),
+                },
+            );
+        } else {
+            apply(
+                "demote",
+                Action::Role {
+                    participant_id: participant_id.clone(),
+                    role: "observer".into(),
+                },
+            );
+        }
+        assert!(!paired.current(), "side {side} kept its queued pair");
+        assert!(both.admit().is_err() && both.is_terminal());
+        // Only the phone's own change reaches a route without the peer.
+        assert_eq!(lone.current(), side == 0, "side {side} removed {removed}");
+        assert_eq!(single.admit().is_ok(), side == 0);
+        if !removed {
+            assert!(pair().admit().is_ok(), "the new role may still listen");
+            apply(
+                "restore",
+                Action::Role {
+                    participant_id,
+                    role: "participant".into(),
+                },
+            );
+            assert!(!paired.current() && both.admit().is_err());
+        }
+    }
 }
 #[test]
 fn selected_initial_sip_pair_keeps_its_packet_epoch_when_its_receive_revision_is_recorded() {

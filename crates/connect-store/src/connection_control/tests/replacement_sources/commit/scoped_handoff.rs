@@ -67,17 +67,7 @@ fn return_endpoint(f: &Fixture) -> String {
     else {
         panic!()
     };
-    let writer = f
-        .store
-        .acquire_authority(
-            &[crate::AuthorityScope::identity(&identity, crate::AuthorityMode::Write).unwrap()],
-            &crate::AuthorityWait::new(Duration::from_secs(1)),
-        )
-        .unwrap();
-    f.store.connection_with_authority(&writer).unwrap().execute(
-        "UPDATE endpoints SET verification_state='verified',verification_evidence='controlled-fixture',verified_at=?2 WHERE id=?1",
-        params![endpoint_id, crate::now()],
-    ).unwrap();
+    verify_endpoint(&f.store, &f.admin, &endpoint_id);
     endpoint_id
 }
 fn ready_with_lease(
@@ -87,43 +77,7 @@ fn ready_with_lease(
     video: bool,
     with_flow: bool,
 ) -> (Arc<NativeMediaOrigin>, crate::NativeOfferLease) {
-    let proof = f.admit(&request);
-    f.store
-        .prepare_native_offer_with_peer(&f.keys[actor], &proof, Some(EndpointTransport::Quic))
-        .unwrap();
-    let (lease, _) = f
-        .store
-        .begin_native_offer_with_peer(&f.keys[actor], &proof)
-        .unwrap()
-        .unwrap();
-    let origin = f
-        .store
-        .native_media_origin_with_peer(&f.keys[actor], &proof, &lease)
-        .unwrap();
-    drop(proof);
-    let writer = f.controlled_conversation_writer(actor);
-    let mut c = f.store.connection_with_authority(&writer).unwrap();
-    let tx = c.transaction().unwrap();
-    tx.execute(
-        "UPDATE operation_effects SET state='confirmed' WHERE id=?1",
-        [lease.effect_id()],
-    )
-    .unwrap();
-    let streams = if video {
-        json!(["audio", "video"])
-    } else {
-        json!(["audio"])
-    };
-    tx.execute("UPDATE connections SET state='ready',revision=1,observed_runtime_id=?2,observed_at=?3,readiness_json=?4 WHERE id=?1",params![lease.connection_id(),f.store.runtime_epoch(),crate::now(),json!({"streams":streams,"stream_revision":1,"participant_revision":1}).to_string()]).unwrap();
-    tx.execute(
-        "UPDATE operations SET state='completed',revision=revision+1 WHERE record_id=?1",
-        [lease.record_id()],
-    )
-    .unwrap();
-    tx.execute("INSERT INTO native_connection_lifetimes(operation_record_id,connection_id,runtime_epoch,generation) VALUES(?1,?2,?3,?4)",params![lease.record_id(),lease.connection_id(),f.store.runtime_epoch(),lease.generation()]).unwrap();
-    tx.commit().unwrap();
-    drop(c);
-    drop(writer);
+    let (lease, origin) = f.observed_offer(actor, &request);
     if with_flow {
         flow(f, &origin, video);
     }

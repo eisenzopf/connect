@@ -335,22 +335,6 @@ impl Store {
     }
 }
 
-pub(crate) fn ensure_conversation_closable(c: &Connection, conversation_id: &str) -> Result<()> {
-    let sessions = crate::audience::session_runtime(c)?
-        .memberships
-        .snapshot_sessions(conversation_id)?;
-    if sessions.iter().any(|s| {
-        !matches!(
-            s.session.state.as_str(),
-            "ended" | "rejected" | "cancelled" | "failed"
-        )
-    }) {
-        return Err(conflict(
-            "End or reject live sessions before closing the conversation",
-        ));
-    }
-    ensure_external_releases(c, conversation_id)
-}
 
 pub(crate) fn pending_bootstrap_operation(c: &Connection, conversation_id: &str) -> Result<bool> {
     // Only adopted rooms can have an ordinary operation. Its composite

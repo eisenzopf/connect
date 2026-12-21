@@ -194,15 +194,7 @@ impl Store {
             })
             .transpose()?;
         let expected = BTreeSet::from([outgoing_conn, incoming_conn, retained_conn]);
-        let mut st = tx
-            .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
-            .map_err(|_| Error::storage())?;
-        let actual = st
-            .query_map(params![session_id, self.runtime_epoch()], |r| r.get(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<BTreeSet<String>>>()
-            .map_err(|_| Error::storage())?;
-        drop(st);
+        let actual = installed_roster(self, &tx, session_id)?;
         if actual.len() != 3 {
             return Err(Error::new(
                 "unsupported-owner-profile",
@@ -311,7 +303,7 @@ impl Store {
             keys.insert(Key::new("owner-connection", id, None));
             keys.insert(Key::new("owner-endpoint", &source.endpoint_id, None));
             scopes.extend(required);
-            let revision:u64=crate::authority_facts::one(&tx, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![id,source.generation()], |r|r.get(0))?;
+            let revision = receiver_revision(&tx, source)?;
             if negotiated_revisions.is_some_and(|revisions| revisions.get(id) != Some(&revision)) {
                 return Err(Error::new(
                     "authority-busy",

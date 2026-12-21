@@ -1,5 +1,6 @@
 //! Controlled packet authority; these tests do not send physical RTP.
 use super::*;
+use crate::changed_rows::Changed as _;
 
 impl Scene {
     pub(super) fn packets(&self) -> Result<crate::InitialTelephoneMediaRead> {
@@ -64,7 +65,7 @@ fn private_sip_packets_survive_ended_controller_only_after_sealing() {
             "UPDATE credentials SET revoked=1 WHERE id=?1",
             [&s.root.credential],
         )
-        .unwrap();
+        .changed();
     assert!(s.packets().is_err());
     s.f.store
         .complete_native_consultation(&receipt)
@@ -191,7 +192,7 @@ fn captured_private_sip_io_requires_live_ai_provider_before_and_after_sealing() 
         "UPDATE participants SET kind='ai' WHERE participant_id=?1",
         [&s.f.pids[2]],
     )
-    .unwrap();
+    .changed();
     drop(c);
     assert!(s.packets().is_err());
     assert!(s
@@ -210,7 +211,7 @@ fn captured_private_sip_io_requires_live_ai_provider_before_and_after_sealing() 
             "UPDATE participants SET kind='human' WHERE participant_id=?1",
             [&s.f.pids[2]],
         )
-        .unwrap();
+        .changed();
     s.f.store
         .complete_native_consultation(&receipt)
         .unwrap()
@@ -220,7 +221,7 @@ fn captured_private_sip_io_requires_live_ai_provider_before_and_after_sealing() 
             "UPDATE participants SET kind='ai' WHERE participant_id=?1",
             [&s.f.pids[2]],
         )
-        .unwrap();
+        .changed();
     assert!(s.packets().is_err());
     assert!(s
         .signal(0, crate::TelephoneSignalDirection::FromTelephone)
