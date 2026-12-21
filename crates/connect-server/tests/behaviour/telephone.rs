@@ -29,6 +29,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 const REPLACE_OPS: &[&str] = &["connection.replace", "operation.cancel", "connection.end"];
+const ELSEWHERE: &str = "elsewhere-device";
+const THIRD: &str = "replace-third";
 const TERMINAL: &[&str] = &[
     "completed",
     "failed",
@@ -70,6 +72,116 @@ async fn start_transfer(host: &Host, call: &Call, route: &PhoneRoute, id: &str) 
         command,
         reader,
     }
+}
+
+/// A call with a third person. They talk with the remote party on their own
+/// device; the device that moves to the phone is not subscribed to them.
+async fn three_person_call(host: &Host) -> (Call, Party, String) {
+    let identity = host
+        .server()
+        .store
+        .create_identity("behaviour-third")
+        .unwrap()
+        .id;
+    let mut call = negotiate_call_with(host, &[&identity]).await;
+    let (config, _) = host.device(&identity, "third", &["stream.subscribe"]);
+    let mut client = CanonicalClient::open(config.clone()).await.unwrap();
+    let handle = join_audio(&mut client, &call.cid, "third-offer", THIRD, "third-voice").await;
+    wait_completed(host, &config.credential, &call.cid, "third-offer").await;
+    subscribe(
+        &mut client,
+        &call.cid,
+        THIRD,
+        "third-hears-remote",
+        1,
+        "remote-voice",
+    )
+    .await;
+    let mut third = Party::new(client, THIRD, handle, 0x7468_6901);
+    activate_call_with(&mut call, Some(&mut third)).await;
+    assert!(
+        hears(&mut call.remote, &mut third).await,
+        "remote→third before the transfer"
+    );
+    (call, third, config.credential)
+}
+
+/// An unrelated call of the remote party on the same host, with one device
+/// connected to it.
+async fn another_call(host: &Host) -> CanonicalClient {
+    use connect_client::session_control::{Action, Request};
+    const OTHER: &str = "elsewhere-session";
+    let identity = host
+        .server()
+        .store
+        .create_identity("behaviour-elsewhere")
+        .unwrap()
+        .id;
+    let (config, _) = host.device(&identity, "elsewhere", &[]);
+    let mut client = CanonicalClient::open(config).await.unwrap();
+    let mut input = connect_client::conversations::CreateRequest::persistent(vec![host
+        .peer
+        .identity_id
+        .clone()]);
+    input.tenant_id = Some(TENANT.into());
+    let room = client
+        .create_conversation("elsewhere-room", input)
+        .await
+        .unwrap();
+    let peer = room
+        .participants
+        .iter()
+        .find(|p| p.identity_id == host.peer.identity_id)
+        .unwrap()
+        .participant_id
+        .clone();
+    let media = json!({"audio":["g.711-mu"]});
+    let command = |operation: &str, revision, action| Request {
+        operation_id: operation.into(),
+        conversation_id: room.id.clone(),
+        session_id: OTHER.into(),
+        by_participant: None,
+        expected_revision: revision,
+        action,
+    };
+    client
+        .session_command(command(
+            "elsewhere-invite",
+            None,
+            Action::Invite {
+                participants: vec![peer],
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: media.clone(),
+            },
+        ))
+        .await
+        .unwrap();
+    let key = host.issue(&host.peer.identity_id, &[]);
+    connect_client::canonical::CanonicalHttpClient::open(host.http_config(&key.token))
+        .await
+        .unwrap()
+        .session_command(command(
+            "elsewhere-accept",
+            Some(0),
+            Action::Accept {
+                capabilities: media,
+            },
+        ))
+        .await
+        .unwrap();
+    // The inviter hears the accept before it offers media.
+    let accepted = receive_control(&mut client).await.unwrap();
+    assert_eq!(accepted.kind(), "session.accept", "{accepted:?}");
+    join_audio_in(
+        &mut client,
+        (&room.id, OTHER),
+        "elsewhere-offer",
+        ELSEWHERE,
+        "elsewhere-voice",
+    )
+    .await;
+    client
 }
 
 /// Transfer to an answering phone and confirm with the right digits; returns
@@ -1324,6 +1436,141 @@ async fn consultation_holding_a_phone_party_is_admitted_without_disturbing_the_p
     assert!(
         !route.phone.received(Method::Bye),
         "the phone party stays on the call"
+    );
+    close(call).await;
+    host.finish().await;
+}
+
+/// Core activates the muted phone leg against everyone in the call, not only
+/// the two people whose audio moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_phone_hears_and_is_heard_after_a_transfer_with_a_third_person_in_the_call() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, mut third, _) = three_person_call(&host).await;
+    let _moved = transfer_to_phone(&host, &call, &route, "three-transfer").await;
+    assert!(
+        phone_hears(&mut call.remote, &route.phone).await > 30,
+        "remote→phone"
+    );
+    assert!(
+        hears_phone(&route.phone, &mut call.remote).await > 30,
+        "phone→remote"
+    );
+    assert!(
+        hears(&mut call.remote, &mut third).await,
+        "remote→third after the transfer"
+    );
+    let _ = third.client.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
+/// While the phone leg is muted and not yet activated, each person is
+/// answered for only with their own credential and only for what they hear.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn muted_activation_answers_for_each_person_from_their_own_authority() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let (mut call, third, third_token) = three_person_call(&host).await;
+    // The remote party is also alone in an unrelated call on this host.
+    let elsewhere = another_call(&host).await;
+    let pause = host
+        .server()
+        .service
+        .pause_canonical_telephone_muted_activation_for_test("muted-answers")
+        .unwrap();
+    let mut transfer = start_transfer(&host, &call, &route, "muted-answers").await;
+    let story = async {
+        pause.entered().await;
+        let people = [OLD, REMOTE, THIRD];
+        for person in people {
+            for credential in people {
+                assert_eq!(
+                    pause.answers(person, credential),
+                    person == credential,
+                    "{person} with the credential of {credential}"
+                );
+            }
+        }
+        assert!(
+            !pause.answers(ELSEWHERE, ELSEWHERE),
+            "a connection of another call was answered for"
+        );
+        for (listener, speaker) in [(OLD, REMOTE), (REMOTE, OLD), (THIRD, REMOTE)] {
+            assert!(
+                pause.keeps_hearing(listener, speaker),
+                "{listener}←{speaker}"
+            );
+        }
+        for (listener, speaker) in [
+            (OLD, THIRD),
+            (THIRD, OLD),
+            (REMOTE, THIRD),
+            (REMOTE, ELSEWHERE),
+        ] {
+            assert!(
+                !pause.keeps_hearing(listener, speaker),
+                "{listener} never subscribed to {speaker}"
+            );
+        }
+        let private = pause.consult([THIRD, REMOTE]);
+        assert!(!pause.answers(THIRD, THIRD) && !pause.answers(REMOTE, REMOTE));
+        assert!(pause.answers(OLD, OLD));
+        drop(private);
+        assert!(pause.answers(THIRD, THIRD) && pause.answers(REMOTE, REMOTE));
+        host.revoke(&third_token).await;
+        assert!(!pause.answers(THIRD, THIRD), "a revoked member");
+        assert!(pause.answers(OLD, OLD) && pause.answers(REMOTE, REMOTE));
+        pause.release();
+    };
+    let (done, ()) = tokio::join!(
+        answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command),
+        story
+    );
+    observe("third-revoked-before-activation", state_of(&done));
+    if state_of(&done) == "completed" {
+        assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    } else {
+        natives_still_talk(&mut call, "after the refused transfer").await;
+    }
+    let _ = third.client.shutdown().await;
+    let _ = elsewhere.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
+
+/// The person the phone would talk to loses their credential after the leg
+/// was muted. Nothing may be activated on their behalf.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_revoked_between_mute_and_activation_refuses_the_transfer() {
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let call = establish_call(&host).await;
+    let pause = host
+        .server()
+        .service
+        .pause_canonical_telephone_muted_activation_for_test("muted-revoked")
+        .unwrap();
+    let mut transfer = start_transfer(&host, &call, &route, "muted-revoked").await;
+    let story = async {
+        pause.entered().await;
+        assert!(pause.answers(REMOTE, REMOTE) && pause.answers(OLD, OLD));
+        host.revoke(&call.remote_config.credential).await;
+        assert!(!pause.answers(REMOTE, REMOTE), "a revoked member");
+        pause.release();
+    };
+    let (done, ()) = tokio::join!(
+        answer_and_confirm(&route.phone, &mut transfer.controller, &transfer.command),
+        story
+    );
+    assert_eq!(state_of(&done), "failed");
+    assert!(
+        route
+            .phone
+            .wait_for(Method::Bye, Duration::from_secs(5))
+            .await,
+        "the answered phone must be hung up"
     );
     close(call).await;
     host.finish().await;
