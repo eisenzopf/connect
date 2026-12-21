@@ -15928,7 +15928,7 @@
   },
   "runs": {
     "client": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-004": "canonical::tests::sdk_worker::conversation",
@@ -15949,22 +15949,23 @@
       },
       "cases": {
         "RTEST-004": "Unrun",
-        "RTEST-009": "Unrun",
+        "RTEST-009": "Passed",
         "RTEST-081": "Unrun",
         "RTEST-085": "Unrun",
         "RTEST-122": "Unrun",
         "RTEST-150": "Unrun",
-        "RTEST-156": "Unrun",
-        "RTEST-157": "Unrun",
-        "RTEST-158": "Unrun",
+        "RTEST-156": "Passed",
+        "RTEST-157": "Passed",
+        "RTEST-158": "Passed",
         "RTEST-170": "Unrun",
         "RTEST-274": "Unrun",
         "RTEST-275": "Unrun",
         "RTEST-283": "Unrun",
-        "RTEST-296": "Unrun",
+        "RTEST-296": "Passed",
         "RTEST-332": "Unrun"
       },
-      "inputs_sha256": "85e25e07f17e80ad72e9eb41cf699bd1bb9a6279a6c666b48046d960b139505f"
+      "inputs_sha256": "85e25e07f17e80ad72e9eb41cf699bd1bb9a6279a6c666b48046d960b139505f",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "node": {
       "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner node",
@@ -16021,7 +16022,7 @@
       "inputs_sha256": "ea74af0575114c049690cabc0241bc249b21673eddaf118a3ee484494f62acbd"
     },
     "service": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-003": "canonical_sessions::http_projection_tests",
@@ -16168,59 +16169,59 @@
       },
       "cases": {
         "RTEST-003": "Unrun",
-        "RTEST-006": "Unrun",
+        "RTEST-006": "Passed",
         "RTEST-007": "Unrun",
         "RTEST-008": "Unrun",
         "RTEST-013": "Unrun",
         "RTEST-014": "Unrun",
-        "RTEST-015": "Unrun",
+        "RTEST-015": "Passed",
         "RTEST-017": "Unrun",
         "RTEST-018": "Unrun",
-        "RTEST-024": "Unrun",
+        "RTEST-024": "Passed",
         "RTEST-025": "Unrun",
-        "RTEST-028": "Unrun",
+        "RTEST-028": "Passed",
         "RTEST-029": "Unrun",
-        "RTEST-032": "Unrun",
+        "RTEST-032": "Passed",
         "RTEST-045": "Unrun",
         "RTEST-046": "Unrun",
         "RTEST-047": "Unrun",
         "RTEST-048": "Unrun",
         "RTEST-049": "Unrun",
         "RTEST-050": "Unrun",
-        "RTEST-051": "Unrun",
+        "RTEST-051": "Passed",
         "RTEST-052": "Unrun",
         "RTEST-053": "Unrun",
-        "RTEST-054": "Unrun",
+        "RTEST-054": "Passed",
         "RTEST-063": "Unrun",
         "RTEST-064": "Unrun",
-        "RTEST-065": "Unrun",
-        "RTEST-068": "Unrun",
-        "RTEST-069": "Unrun",
+        "RTEST-065": "Passed",
+        "RTEST-068": "Passed",
+        "RTEST-069": "Passed",
         "RTEST-071": "Unrun",
-        "RTEST-072": "Unrun",
+        "RTEST-072": "Passed",
         "RTEST-073": "Unrun",
         "RTEST-074": "Unrun",
         "RTEST-089": "Unrun",
-        "RTEST-092": "Unrun",
-        "RTEST-093": "Unrun",
+        "RTEST-092": "Passed",
+        "RTEST-093": "Passed",
         "RTEST-094": "Unrun",
         "RTEST-108": "Unrun",
         "RTEST-109": "Unrun",
-        "RTEST-110": "Unrun",
+        "RTEST-110": "Passed",
         "RTEST-111": "Unrun",
-        "RTEST-114": "Unrun",
+        "RTEST-114": "Passed",
         "RTEST-115": "Unrun",
         "RTEST-116": "Unrun",
         "RTEST-117": "Unrun",
         "RTEST-118": "Unrun",
-        "RTEST-119": "Unrun",
-        "RTEST-120": "Unrun",
+        "RTEST-119": "Passed",
+        "RTEST-120": "Passed",
         "RTEST-121": "Unrun",
-        "RTEST-123": "Unrun",
+        "RTEST-123": "Passed",
         "RTEST-124": "Unrun",
-        "RTEST-125": "Unrun",
-        "RTEST-138": "Unrun",
-        "RTEST-139": "Unrun",
+        "RTEST-125": "Passed",
+        "RTEST-138": "Passed",
+        "RTEST-139": "Passed",
         "RTEST-140": "Unrun",
         "RTEST-141": "Unrun",
         "RTEST-142": "Unrun",
@@ -16229,14 +16230,14 @@
         "RTEST-145": "Unrun",
         "RTEST-152": "Unrun",
         "RTEST-168": "Unrun",
-        "RTEST-169": "Unrun",
+        "RTEST-169": "Passed",
         "RTEST-186": "Unrun",
         "RTEST-187": "Unrun",
         "RTEST-194": "Unrun",
-        "RTEST-195": "Unrun",
+        "RTEST-195": "Passed",
         "RTEST-196": "Unrun",
-        "RTEST-197": "Unrun",
-        "RTEST-198": "Unrun",
+        "RTEST-197": "Passed",
+        "RTEST-198": "Passed",
         "RTEST-199": "Unrun",
         "RTEST-200": "Unrun",
         "RTEST-212": "Unrun",
@@ -16244,15 +16245,15 @@
         "RTEST-255": "Unrun",
         "RTEST-256": "Unrun",
         "RTEST-311": "Unrun",
-        "RTEST-312": "Unrun",
-        "RTEST-313": "Unrun",
-        "RTEST-319": "Unrun",
+        "RTEST-312": "Passed",
+        "RTEST-313": "Passed",
+        "RTEST-319": "Passed",
         "RTEST-320": "Unrun",
-        "RTEST-321": "Unrun",
-        "RTEST-329": "Unrun",
+        "RTEST-321": "Passed",
+        "RTEST-329": "Passed",
         "RTEST-359": "Unrun",
         "RTEST-363": "Unrun",
-        "RTEST-364": "Unrun",
+        "RTEST-364": "Passed",
         "RTEST-366": "Unrun",
         "RTEST-367": "Unrun",
         "RTEST-368": "Unrun",
@@ -16260,9 +16261,9 @@
         "RTEST-370": "Unrun",
         "RTEST-373": "Unrun",
         "RTEST-374": "Unrun",
-        "RTEST-375": "Unrun",
+        "RTEST-375": "Passed",
         "RTEST-376": "Unrun",
-        "RTEST-377": "Unrun",
+        "RTEST-377": "Passed",
         "RTEST-387": "Unrun",
         "RTEST-388": "Unrun",
         "RTEST-391": "Unrun",
@@ -16270,7 +16271,7 @@
         "RTEST-411": "Unrun",
         "RTEST-423": "Unrun",
         "RTEST-424": "Unrun",
-        "RTEST-425": "Unrun",
+        "RTEST-425": "Passed",
         "RTEST-426": "Unrun",
         "RTEST-431": "Unrun",
         "RTEST-432": "Unrun",
@@ -16295,10 +16296,10 @@
         "RTEST-451": "Unrun",
         "RTEST-452": "Unrun",
         "RTEST-453": "Unrun",
-        "RTEST-454": "Unrun",
+        "RTEST-454": "Passed",
         "RTEST-455": "Unrun",
         "RTEST-456": "Unrun",
-        "RTEST-457": "Unrun",
+        "RTEST-457": "Passed",
         "RTEST-458": "Unrun",
         "RTEST-459": "Unrun",
         "RTEST-460": "Unrun",
@@ -16309,7 +16310,8 @@
         "RTEST-467": "Unrun",
         "RTEST-468": "Unrun"
       },
-      "inputs_sha256": "b83b74a87fa1e722fb5e4b039f8bf1a0a5336e76367c528bbef425cf351b67f8"
+      "inputs_sha256": "b83b74a87fa1e722fb5e4b039f8bf1a0a5336e76367c528bbef425cf351b67f8",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "store": {
       "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
@@ -16605,7 +16607,7 @@
         "RTEST-421": "Unrun"
       },
       "inputs_sha256": "e387e0be3c614465e88920ffb7b06fb9d26acc41cf19997d7f1268ca8efc893b",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "server": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16743,7 +16745,7 @@
         "RTEST-940": "Passed"
       },
       "inputs_sha256": "bed1930b3de930266ecd0ecc3620da30d47fa84c45e8a5d152adf3c96a238ea9",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "retained": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16780,10 +16782,10 @@
         "RTEST-464": "Passed"
       },
       "inputs_sha256": "eaeb9887f8f842495c6ba444c55763431a760147b7013f063a08d00c30dd91e9",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "replacement": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-096": "connection_replace",
@@ -16805,29 +16807,30 @@
         "RTEST-1272": "connection_replace::replacement_stop"
       },
       "cases": {
-        "RTEST-096": "Unrun",
-        "RTEST-097": "Unrun",
-        "RTEST-098": "Unrun",
-        "RTEST-179": "Unrun",
-        "RTEST-180": "Unrun",
-        "RTEST-181": "Unrun",
-        "RTEST-182": "Unrun",
-        "RTEST-263": "Unrun",
-        "RTEST-301": "Unrun",
-        "RTEST-302": "Unrun",
-        "RTEST-763": "Unrun",
-        "RTEST-1049": "Unrun",
-        "RTEST-1050": "Unrun",
-        "RTEST-1219": "Unrun",
-        "RTEST-1220": "Unrun",
-        "RTEST-1271": "Unrun",
-        "RTEST-1272": "Unrun"
+        "RTEST-096": "Passed",
+        "RTEST-097": "Passed",
+        "RTEST-098": "Passed",
+        "RTEST-179": "Passed",
+        "RTEST-180": "Passed",
+        "RTEST-181": "Passed",
+        "RTEST-182": "Passed",
+        "RTEST-263": "Passed",
+        "RTEST-301": "Passed",
+        "RTEST-302": "Passed",
+        "RTEST-763": "Passed",
+        "RTEST-1049": "Passed",
+        "RTEST-1050": "Passed",
+        "RTEST-1219": "Passed",
+        "RTEST-1220": "Passed",
+        "RTEST-1271": "Passed",
+        "RTEST-1272": "Passed"
       },
       "integration_target": "behaviour_connection_replace",
-      "inputs_sha256": "48d6291806636764482c94ac381c6903a04224cd397be409722bc4958697d577"
+      "inputs_sha256": "48d6291806636764482c94ac381c6903a04224cd397be409722bc4958697d577",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "device": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-099": "replace_native",
@@ -16836,16 +16839,17 @@
         "RTEST-178": "replace_support"
       },
       "cases": {
-        "RTEST-099": "Unrun",
-        "RTEST-100": "Unrun",
-        "RTEST-101": "Unrun",
+        "RTEST-099": "Passed",
+        "RTEST-100": "Passed",
+        "RTEST-101": "Passed",
         "RTEST-178": "Unrun"
       },
       "integration_target": "behaviour_replace_mac",
-      "inputs_sha256": "90890c41b10506753e602790bba5bd30fc72a54444392d8e634f40c7d9c05036"
+      "inputs_sha256": "90890c41b10506753e602790bba5bd30fc72a54444392d8e634f40c7d9c05036",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "presence": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-102": "canonical_native_connections::participants",
@@ -16862,15 +16866,16 @@
         "RTEST-102": "Unrun",
         "RTEST-126": "Unrun",
         "RTEST-289": "Unrun",
-        "RTEST-290": "Unrun",
+        "RTEST-290": "Passed",
         "RTEST-291": "Unrun",
-        "RTEST-292": "Unrun",
+        "RTEST-292": "Passed",
         "RTEST-297": "Unrun",
         "RTEST-371": "Unrun",
         "RTEST-372": "Unrun"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "82a6944df536957ab6b2d20dd6183cc1991460fef80b8d9790b66d5ece13d4e6"
+      "inputs_sha256": "82a6944df536957ab6b2d20dd6183cc1991460fef80b8d9790b66d5ece13d4e6",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "client_readers": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -16933,44 +16938,47 @@
         "RTEST-107": "Passed"
       },
       "inputs_sha256": "3194b655e41ca877902de56cedde7310dec84c67758d1ecbd026809dabebe374",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "projection": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-147": "canonical_native_streams::projection::tests"
       },
       "cases": {
-        "RTEST-147": "Unrun"
+        "RTEST-147": "Passed"
       },
-      "inputs_sha256": "3194b655e41ca877902de56cedde7310dec84c67758d1ecbd026809dabebe374"
+      "inputs_sha256": "3194b655e41ca877902de56cedde7310dec84c67758d1ecbd026809dabebe374",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "runtime_offer_cost": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-148": ""
       },
       "cases": {
-        "RTEST-148": "Unrun"
+        "RTEST-148": "Passed"
       },
       "integration_target": "runtime_offer_cost",
-      "inputs_sha256": "2f4d20a7fbf8fa91abc1dae5a9d61c5815476bfeec8eb38b78a9218e63295cbb"
+      "inputs_sha256": "2f4d20a7fbf8fa91abc1dae5a9d61c5815476bfeec8eb38b78a9218e63295cbb",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "runtime_replace_cost": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-149": "",
         "RTEST-175": ""
       },
       "cases": {
-        "RTEST-149": "Unrun",
-        "RTEST-175": "Unrun"
+        "RTEST-149": "Passed",
+        "RTEST-175": "Passed"
       },
       "integration_target": "runtime_replace_cost",
-      "inputs_sha256": "fe1b247bf76252d6c6805db3b673c6b8b4fa3854244e171f750fd1fc95a6ada1"
+      "inputs_sha256": "fe1b247bf76252d6c6805db3b673c6b8b4fa3854244e171f750fd1fc95a6ada1",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "counter": {
       "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
@@ -16982,7 +16990,7 @@
         "RTEST-151": "Passed"
       },
       "inputs_sha256": "b2cbf0f7b0a6dc6d585651035d7d2fba89b3fa6dad7ab82ede7278d0ece64079",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "codec_node": {
       "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner node",
@@ -17040,7 +17048,7 @@
       },
       "integration_target": "offer_source",
       "inputs_sha256": "07eb24b29cb6fc47bb49c3810bd7d98cee77092c033977adb29f2437a7626df1",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "expire_stream": {
       "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
@@ -17053,24 +17061,25 @@
       },
       "integration_target": "stream_reconcile",
       "inputs_sha256": "07eb24b29cb6fc47bb49c3810bd7d98cee77092c033977adb29f2437a7626df1",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "codec_repeat": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-293": "canonical_native_connections::session_codecs",
         "RTEST-294": "canonical_native_connections::session_codecs"
       },
       "cases": {
-        "RTEST-293": "Unrun",
-        "RTEST-294": "Unrun"
+        "RTEST-293": "Passed",
+        "RTEST-294": "Passed"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "c2bfbf6ff369d70d2ee77242a727bf922f694272b9b6bf622fda83fe9f1c906d"
+      "inputs_sha256": "c2bfbf6ff369d70d2ee77242a727bf922f694272b9b6bf622fda83fe9f1c906d",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "native_wait": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-298": "canonical::tests::sdk_native::data::idle",
@@ -17080,9 +17089,10 @@
       "cases": {
         "RTEST-298": "Unrun",
         "RTEST-299": "Unrun",
-        "RTEST-300": "Unrun"
+        "RTEST-300": "Passed"
       },
-      "inputs_sha256": "2eea84be12c50a3d6470c3a11d7ecf724b5af03001e3b6b71d147416c734cfad"
+      "inputs_sha256": "2eea84be12c50a3d6470c3a11d7ecf724b5af03001e3b6b71d147416c734cfad",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "sdk_contract": {
       "scope": "December 20 integrated sources awaiting verification",
@@ -17098,7 +17108,7 @@
       "inputs_sha256": "5e84d77072c71f2a2d48718d71ad0170f7b53fe62156166c8e9b25a3f4c1ed8f"
     },
     "server_lib": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-333": "cli::sdk_stdio::tests",
@@ -17108,9 +17118,10 @@
       "cases": {
         "RTEST-333": "Unrun",
         "RTEST-334": "Unrun",
-        "RTEST-352": "Unrun"
+        "RTEST-352": "Passed"
       },
-      "inputs_sha256": "d7bd59030f653e4f370dc90ba1ac61450d3c9f581e8cbc994701a706204cd0a9"
+      "inputs_sha256": "d7bd59030f653e4f370dc90ba1ac61450d3c9f581e8cbc994701a706204cd0a9",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "helper_server": {
       "scope": "December 21 integrated sources awaiting verification",
@@ -17125,7 +17136,7 @@
       "inputs_sha256": "0cd12ed0056d8b7b623b1455703c788b9fa5a78ebc382362ca3a1d879f4739f8"
     },
     "assistant_server": {
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "runner": "cargo",
       "modules": {
         "RTEST-355": "assistant",
@@ -17135,14 +17146,15 @@
         "RTEST-463": "assistant"
       },
       "cases": {
-        "RTEST-355": "Unrun",
-        "RTEST-356": "Unrun",
-        "RTEST-357": "Unrun",
-        "RTEST-358": "Unrun",
-        "RTEST-463": "Unrun"
+        "RTEST-355": "Passed",
+        "RTEST-356": "Passed",
+        "RTEST-357": "Passed",
+        "RTEST-358": "Passed",
+        "RTEST-463": "Passed"
       },
       "integration_target": "behaviour_assistant",
-      "inputs_sha256": "f3b12d4e8b86b3b7bbd36d1c5c4cf6691615977373b5308f4cacadeb795be29c"
+      "inputs_sha256": "f3b12d4e8b86b3b7bbd36d1c5c4cf6691615977373b5308f4cacadeb795be29c",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "migration_batch": {
       "runner": "cargo",
@@ -17157,16 +17169,16 @@
         "RTEST-565": "Passed",
         "RTEST-566": "Passed",
         "RTEST-567": "Passed",
-        "RTEST-559": "Unrun",
-        "RTEST-469": "Unrun",
-        "RTEST-470": "Unrun",
-        "RTEST-471": "Unrun",
-        "RTEST-472": "Unrun",
-        "RTEST-473": "Unrun",
-        "RTEST-631": "Unrun",
-        "RTEST-632": "Unrun",
-        "RTEST-640": "Unrun",
-        "RTEST-633": "Unrun",
+        "RTEST-559": "Passed",
+        "RTEST-469": "Passed",
+        "RTEST-470": "Passed",
+        "RTEST-471": "Passed",
+        "RTEST-472": "Passed",
+        "RTEST-473": "Passed",
+        "RTEST-631": "Passed",
+        "RTEST-632": "Passed",
+        "RTEST-640": "Passed",
+        "RTEST-633": "Passed",
         "RTEST-611": "Passed",
         "RTEST-622": "Passed",
         "RTEST-634": "Passed",
@@ -17204,8 +17216,8 @@
         "RTEST-474": "Passed",
         "RTEST-646": "Passed",
         "RTEST-475": "Passed",
-        "RTEST-476": "Unrun",
-        "RTEST-477": "Unrun",
+        "RTEST-476": "Passed",
+        "RTEST-477": "Passed",
         "RTEST-614": "Passed",
         "RTEST-615": "Passed",
         "RTEST-616": "Passed",
@@ -17218,7 +17230,7 @@
         "RTEST-637": "Passed",
         "RTEST-638": "Passed",
         "RTEST-478": "Passed",
-        "RTEST-479": "Unrun",
+        "RTEST-479": "Passed",
         "RTEST-480": "Passed",
         "RTEST-481": "Passed",
         "RTEST-482": "Passed",
@@ -17234,7 +17246,7 @@
         "RTEST-488": "Passed",
         "RTEST-489": "Passed",
         "RTEST-618": "Passed",
-        "RTEST-692": "Unrun",
+        "RTEST-692": "Passed",
         "RTEST-693": "Passed",
         "RTEST-694": "Passed",
         "RTEST-526": "Passed",
@@ -17276,9 +17288,9 @@
         "RTEST-667": "Passed",
         "RTEST-703": "Passed",
         "RTEST-712": "Passed",
-        "RTEST-668": "Unrun",
-        "RTEST-669": "Unrun",
-        "RTEST-696": "Unrun",
+        "RTEST-668": "Passed",
+        "RTEST-669": "Passed",
+        "RTEST-696": "Passed",
         "RTEST-670": "Passed",
         "RTEST-671": "Passed",
         "RTEST-672": "Passed",
@@ -17313,40 +17325,40 @@
         "RTEST-656": "Passed",
         "RTEST-657": "Passed",
         "RTEST-507": "Passed",
-        "RTEST-627": "Unrun",
-        "RTEST-653": "Unrun",
-        "RTEST-581": "Unrun",
-        "RTEST-582": "Unrun",
-        "RTEST-583": "Unrun",
-        "RTEST-584": "Unrun",
-        "RTEST-585": "Unrun",
-        "RTEST-586": "Unrun",
-        "RTEST-587": "Unrun",
-        "RTEST-588": "Unrun",
-        "RTEST-589": "Unrun",
-        "RTEST-590": "Unrun",
-        "RTEST-591": "Unrun",
-        "RTEST-592": "Unrun",
-        "RTEST-593": "Unrun",
-        "RTEST-594": "Unrun",
-        "RTEST-595": "Unrun",
-        "RTEST-596": "Unrun",
-        "RTEST-597": "Unrun",
-        "RTEST-598": "Unrun",
-        "RTEST-599": "Unrun",
-        "RTEST-658": "Unrun",
-        "RTEST-659": "Unrun",
-        "RTEST-600": "Unrun",
-        "RTEST-601": "Unrun",
-        "RTEST-602": "Unrun",
-        "RTEST-603": "Unrun",
-        "RTEST-604": "Unrun",
-        "RTEST-605": "Unrun",
+        "RTEST-627": "Passed",
+        "RTEST-653": "Passed",
+        "RTEST-581": "Passed",
+        "RTEST-582": "Passed",
+        "RTEST-583": "Passed",
+        "RTEST-584": "Passed",
+        "RTEST-585": "Passed",
+        "RTEST-586": "Passed",
+        "RTEST-587": "Passed",
+        "RTEST-588": "Passed",
+        "RTEST-589": "Passed",
+        "RTEST-590": "Passed",
+        "RTEST-591": "Passed",
+        "RTEST-592": "Passed",
+        "RTEST-593": "Passed",
+        "RTEST-594": "Passed",
+        "RTEST-595": "Passed",
+        "RTEST-596": "Passed",
+        "RTEST-597": "Passed",
+        "RTEST-598": "Passed",
+        "RTEST-599": "Passed",
+        "RTEST-658": "Passed",
+        "RTEST-659": "Passed",
+        "RTEST-600": "Passed",
+        "RTEST-601": "Passed",
+        "RTEST-602": "Passed",
+        "RTEST-603": "Passed",
+        "RTEST-604": "Passed",
+        "RTEST-605": "Passed",
         "RTEST-606": "Passed",
         "RTEST-607": "Passed",
         "RTEST-608": "Passed",
         "RTEST-609": "Passed",
-        "RTEST-512": "Unrun",
+        "RTEST-512": "Passed",
         "RTEST-674": "Passed",
         "RTEST-675": "Passed",
         "RTEST-676": "Passed",
@@ -17356,10 +17368,10 @@
         "RTEST-680": "Passed",
         "RTEST-681": "Passed",
         "RTEST-682": "Passed",
-        "RTEST-683": "Unrun",
-        "RTEST-684": "Unrun",
-        "RTEST-685": "Unrun",
-        "RTEST-686": "Unrun",
+        "RTEST-683": "Passed",
+        "RTEST-684": "Passed",
+        "RTEST-685": "Passed",
+        "RTEST-686": "Passed",
         "RTEST-704": "Passed",
         "RTEST-705": "Passed",
         "RTEST-706": "Passed",
@@ -17385,7 +17397,7 @@
         "RTEST-551": "Passed",
         "RTEST-552": "Passed",
         "RTEST-544": "Passed",
-        "RTEST-513": "Unrun",
+        "RTEST-513": "Passed",
         "RTEST-764": "Passed",
         "RTEST-765": "Passed",
         "RTEST-766": "Passed",
@@ -17395,7 +17407,7 @@
         "RTEST-717": "Passed",
         "RTEST-718": "Passed",
         "RTEST-719": "Passed",
-        "RTEST-720": "Unrun",
+        "RTEST-720": "Passed",
         "RTEST-721": "Passed",
         "RTEST-722": "Passed",
         "RTEST-723": "Passed",
@@ -17425,13 +17437,13 @@
         "RTEST-747": "Passed",
         "RTEST-748": "Passed",
         "RTEST-749": "Passed",
-        "RTEST-750": "Unrun",
-        "RTEST-751": "Unrun",
-        "RTEST-752": "Unrun",
-        "RTEST-767": "Unrun",
-        "RTEST-768": "Unrun",
-        "RTEST-769": "Unrun",
-        "RTEST-753": "Unrun",
+        "RTEST-750": "Passed",
+        "RTEST-751": "Passed",
+        "RTEST-752": "Passed",
+        "RTEST-767": "Passed",
+        "RTEST-768": "Passed",
+        "RTEST-769": "Passed",
+        "RTEST-753": "Passed",
         "RTEST-754": "Passed",
         "RTEST-755": "Passed",
         "RTEST-756": "Passed",
@@ -17440,13 +17452,13 @@
         "RTEST-771": "Passed",
         "RTEST-758": "Passed",
         "RTEST-759": "Passed",
-        "RTEST-760": "Unrun",
-        "RTEST-761": "Unrun",
-        "RTEST-762": "Unrun",
-        "RTEST-772": "Unrun",
-        "RTEST-773": "Unrun",
-        "RTEST-774": "Unrun",
-        "RTEST-775": "Unrun",
+        "RTEST-760": "Passed",
+        "RTEST-761": "Passed",
+        "RTEST-762": "Passed",
+        "RTEST-772": "Passed",
+        "RTEST-773": "Passed",
+        "RTEST-774": "Passed",
+        "RTEST-775": "Passed",
         "RTEST-989": "Passed",
         "RTEST-990": "Passed",
         "RTEST-993": "Passed"
@@ -17756,28 +17768,28 @@
         "RTEST-993": ""
       },
       "inputs_sha256": "987892b9ebcd8ea8c6f1be175c7f5a4f9a340fce093055024e9ce451107f7da5",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "migration_server": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-508": "Unrun",
-        "RTEST-509": "Unrun",
-        "RTEST-510": "Unrun",
-        "RTEST-511": "Unrun",
-        "RTEST-829": "Unrun",
-        "RTEST-830": "Unrun",
-        "RTEST-831": "Unrun",
-        "RTEST-832": "Unrun",
-        "RTEST-833": "Unrun",
-        "RTEST-834": "Unrun",
-        "RTEST-835": "Unrun",
-        "RTEST-836": "Unrun",
-        "RTEST-837": "Unrun",
-        "RTEST-838": "Unrun",
-        "RTEST-839": "Unrun",
-        "RTEST-976": "Unrun"
+        "RTEST-508": "Passed",
+        "RTEST-509": "Passed",
+        "RTEST-510": "Passed",
+        "RTEST-511": "Passed",
+        "RTEST-829": "Passed",
+        "RTEST-830": "Passed",
+        "RTEST-831": "Passed",
+        "RTEST-832": "Passed",
+        "RTEST-833": "Passed",
+        "RTEST-834": "Passed",
+        "RTEST-835": "Passed",
+        "RTEST-836": "Passed",
+        "RTEST-837": "Passed",
+        "RTEST-838": "Passed",
+        "RTEST-839": "Passed",
+        "RTEST-976": "Passed"
       },
       "modules": {
         "RTEST-508": "public_contracts",
@@ -17798,7 +17810,8 @@
         "RTEST-976": "public_contracts"
       },
       "integration_target": "behaviour_session_end",
-      "inputs_sha256": "d78bb581b18e4b1639953f00ad592091831305150471b582ee4ba79ea1e96c71"
+      "inputs_sha256": "d78bb581b18e4b1639953f00ad592091831305150471b582ee4ba79ea1e96c71",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "field_node": {
       "runner": "node",
@@ -17826,21 +17839,21 @@
       "runner": "cargo",
       "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-776": "Unrun",
-        "RTEST-777": "Unrun",
-        "RTEST-778": "Unrun",
-        "RTEST-779": "Unrun",
-        "RTEST-780": "Unrun",
-        "RTEST-781": "Unrun",
-        "RTEST-782": "Unrun",
-        "RTEST-783": "Unrun",
-        "RTEST-784": "Unrun",
-        "RTEST-785": "Unrun",
-        "RTEST-786": "Unrun",
-        "RTEST-787": "Unrun",
-        "RTEST-788": "Unrun",
-        "RTEST-789": "Unrun",
-        "RTEST-790": "Unrun",
+        "RTEST-776": "Passed",
+        "RTEST-777": "Passed",
+        "RTEST-778": "Passed",
+        "RTEST-779": "Passed",
+        "RTEST-780": "Passed",
+        "RTEST-781": "Passed",
+        "RTEST-782": "Passed",
+        "RTEST-783": "Passed",
+        "RTEST-784": "Passed",
+        "RTEST-785": "Passed",
+        "RTEST-786": "Passed",
+        "RTEST-787": "Passed",
+        "RTEST-788": "Passed",
+        "RTEST-789": "Passed",
+        "RTEST-790": "Passed",
         "RTEST-791": "Passed",
         "RTEST-792": "Passed",
         "RTEST-793": "Passed",
@@ -17886,7 +17899,7 @@
         "RTEST-845": "Passed",
         "RTEST-846": "Passed",
         "RTEST-847": "Passed",
-        "RTEST-848": "Unrun",
+        "RTEST-848": "Passed",
         "RTEST-849": "Passed",
         "RTEST-850": "Passed",
         "RTEST-851": "Passed",
@@ -17919,36 +17932,36 @@
         "RTEST-878": "Passed",
         "RTEST-879": "Passed",
         "RTEST-880": "Passed",
-        "RTEST-881": "Unrun",
+        "RTEST-881": "Passed",
         "RTEST-882": "Passed",
         "RTEST-883": "Passed",
-        "RTEST-884": "Unrun",
-        "RTEST-885": "Unrun",
-        "RTEST-886": "Unrun",
-        "RTEST-887": "Unrun",
-        "RTEST-888": "Unrun",
-        "RTEST-889": "Unrun",
-        "RTEST-890": "Unrun",
-        "RTEST-891": "Unrun",
-        "RTEST-892": "Unrun",
-        "RTEST-893": "Unrun",
-        "RTEST-894": "Unrun",
-        "RTEST-895": "Unrun",
-        "RTEST-896": "Unrun",
-        "RTEST-897": "Unrun",
-        "RTEST-898": "Unrun",
+        "RTEST-884": "Passed",
+        "RTEST-885": "Passed",
+        "RTEST-886": "Passed",
+        "RTEST-887": "Passed",
+        "RTEST-888": "Passed",
+        "RTEST-889": "Passed",
+        "RTEST-890": "Passed",
+        "RTEST-891": "Passed",
+        "RTEST-892": "Passed",
+        "RTEST-893": "Passed",
+        "RTEST-894": "Passed",
+        "RTEST-895": "Passed",
+        "RTEST-896": "Passed",
+        "RTEST-897": "Passed",
+        "RTEST-898": "Passed",
         "RTEST-901": "Passed",
         "RTEST-902": "Passed",
         "RTEST-903": "Passed",
         "RTEST-904": "Passed",
-        "RTEST-911": "Unrun",
-        "RTEST-912": "Unrun",
-        "RTEST-913": "Unrun",
-        "RTEST-914": "Unrun",
-        "RTEST-915": "Unrun",
-        "RTEST-916": "Unrun",
-        "RTEST-917": "Unrun",
-        "RTEST-918": "Unrun",
+        "RTEST-911": "Passed",
+        "RTEST-912": "Passed",
+        "RTEST-913": "Passed",
+        "RTEST-914": "Passed",
+        "RTEST-915": "Passed",
+        "RTEST-916": "Passed",
+        "RTEST-917": "Passed",
+        "RTEST-918": "Passed",
         "RTEST-919": "Passed",
         "RTEST-920": "Passed",
         "RTEST-930": "Passed",
@@ -17961,15 +17974,15 @@
         "RTEST-937": "Passed",
         "RTEST-938": "Passed",
         "RTEST-941": "Passed",
-        "RTEST-942": "Unrun",
+        "RTEST-942": "Passed",
         "RTEST-943": "Passed",
-        "RTEST-944": "Unrun",
+        "RTEST-944": "Passed",
         "RTEST-945": "Passed",
         "RTEST-946": "Passed",
         "RTEST-956": "Passed",
         "RTEST-957": "Passed",
-        "RTEST-958": "Unrun",
-        "RTEST-959": "Unrun",
+        "RTEST-958": "Passed",
+        "RTEST-959": "Passed",
         "RTEST-960": "Passed",
         "RTEST-961": "Passed",
         "RTEST-962": "Passed",
@@ -17978,8 +17991,8 @@
         "RTEST-965": "Passed",
         "RTEST-966": "Passed",
         "RTEST-967": "Passed",
-        "RTEST-968": "Unrun",
-        "RTEST-969": "Unrun",
+        "RTEST-968": "Passed",
+        "RTEST-969": "Passed",
         "RTEST-970": "Passed",
         "RTEST-971": "Passed",
         "RTEST-974": "Passed",
@@ -17987,12 +18000,12 @@
         "RTEST-981": "Passed",
         "RTEST-982": "Passed",
         "RTEST-983": "Passed",
-        "RTEST-984": "Unrun",
-        "RTEST-985": "Unrun",
-        "RTEST-986": "Unrun",
+        "RTEST-984": "Passed",
+        "RTEST-985": "Passed",
+        "RTEST-986": "Passed",
         "RTEST-988": "Passed",
         "RTEST-991": "Passed",
-        "RTEST-992": "Unrun",
+        "RTEST-992": "Passed",
         "RTEST-996": "Passed",
         "RTEST-997": "Passed",
         "RTEST-998": "Passed",
@@ -18014,16 +18027,16 @@
         "RTEST-1106": "Passed",
         "RTEST-1107": "Passed",
         "RTEST-1108": "Passed",
-        "RTEST-1109": "Unrun",
-        "RTEST-1113": "Unrun",
-        "RTEST-1114": "Unrun",
-        "RTEST-1115": "Unrun",
-        "RTEST-1116": "Unrun",
-        "RTEST-1117": "Unrun",
-        "RTEST-1118": "Unrun",
-        "RTEST-1119": "Unrun",
-        "RTEST-1120": "Unrun",
-        "RTEST-1121": "Unrun",
+        "RTEST-1109": "Passed",
+        "RTEST-1113": "Passed",
+        "RTEST-1114": "Passed",
+        "RTEST-1115": "Passed",
+        "RTEST-1116": "Passed",
+        "RTEST-1117": "Passed",
+        "RTEST-1118": "Passed",
+        "RTEST-1119": "Passed",
+        "RTEST-1120": "Passed",
+        "RTEST-1121": "Passed",
         "RTEST-1122": "Passed",
         "RTEST-1124": "Passed",
         "RTEST-1125": "Passed",
@@ -18036,39 +18049,39 @@
         "RTEST-1132": "Passed",
         "RTEST-1133": "Passed",
         "RTEST-1134": "Passed",
-        "RTEST-1135": "Unrun",
-        "RTEST-1136": "Unrun",
-        "RTEST-1137": "Unrun",
-        "RTEST-1138": "Unrun",
-        "RTEST-1139": "Unrun",
-        "RTEST-1140": "Unrun",
-        "RTEST-1141": "Unrun",
-        "RTEST-1142": "Unrun",
-        "RTEST-1143": "Unrun",
-        "RTEST-1144": "Unrun",
-        "RTEST-1145": "Unrun",
-        "RTEST-1146": "Unrun",
-        "RTEST-1147": "Unrun",
-        "RTEST-1148": "Unrun",
-        "RTEST-1149": "Unrun",
-        "RTEST-1150": "Unrun",
-        "RTEST-1151": "Unrun",
-        "RTEST-1152": "Unrun",
-        "RTEST-1153": "Unrun",
-        "RTEST-1154": "Unrun",
-        "RTEST-1158": "Unrun",
-        "RTEST-1159": "Unrun",
+        "RTEST-1135": "Passed",
+        "RTEST-1136": "Passed",
+        "RTEST-1137": "Passed",
+        "RTEST-1138": "Passed",
+        "RTEST-1139": "Passed",
+        "RTEST-1140": "Passed",
+        "RTEST-1141": "Passed",
+        "RTEST-1142": "Passed",
+        "RTEST-1143": "Passed",
+        "RTEST-1144": "Passed",
+        "RTEST-1145": "Passed",
+        "RTEST-1146": "Passed",
+        "RTEST-1147": "Passed",
+        "RTEST-1148": "Passed",
+        "RTEST-1149": "Passed",
+        "RTEST-1150": "Passed",
+        "RTEST-1151": "Passed",
+        "RTEST-1152": "Passed",
+        "RTEST-1153": "Passed",
+        "RTEST-1154": "Passed",
+        "RTEST-1158": "Passed",
+        "RTEST-1159": "Passed",
         "RTEST-1160": "Passed",
         "RTEST-1161": "Passed",
         "RTEST-1162": "Passed",
         "RTEST-1163": "Passed",
         "RTEST-1164": "Passed",
         "RTEST-1165": "Passed",
-        "RTEST-1166": "Unrun",
-        "RTEST-1167": "Unrun",
-        "RTEST-1168": "Unrun",
-        "RTEST-1169": "Unrun",
-        "RTEST-1170": "Unrun",
+        "RTEST-1166": "Passed",
+        "RTEST-1167": "Passed",
+        "RTEST-1168": "Passed",
+        "RTEST-1169": "Passed",
+        "RTEST-1170": "Passed",
         "RTEST-1171": "Passed",
         "RTEST-1172": "Passed",
         "RTEST-1173": "Passed",
@@ -18076,31 +18089,31 @@
         "RTEST-1175": "Passed",
         "RTEST-1176": "Passed",
         "RTEST-1177": "Passed",
-        "RTEST-1178": "Unrun",
+        "RTEST-1178": "Passed",
         "RTEST-1179": "Passed",
         "RTEST-1180": "Passed",
-        "RTEST-1181": "Unrun",
-        "RTEST-1182": "Unrun",
-        "RTEST-1183": "Unrun",
-        "RTEST-1184": "Unrun",
+        "RTEST-1181": "Passed",
+        "RTEST-1182": "Passed",
+        "RTEST-1183": "Passed",
+        "RTEST-1184": "Passed",
         "RTEST-1185": "Passed",
-        "RTEST-1186": "Unrun",
-        "RTEST-1187": "Unrun",
-        "RTEST-1188": "Unrun",
-        "RTEST-1189": "Unrun",
-        "RTEST-1190": "Unrun",
-        "RTEST-1191": "Unrun",
-        "RTEST-1192": "Unrun",
-        "RTEST-1193": "Unrun",
-        "RTEST-1194": "Unrun",
+        "RTEST-1186": "Passed",
+        "RTEST-1187": "Passed",
+        "RTEST-1188": "Passed",
+        "RTEST-1189": "Passed",
+        "RTEST-1190": "Passed",
+        "RTEST-1191": "Passed",
+        "RTEST-1192": "Passed",
+        "RTEST-1193": "Passed",
+        "RTEST-1194": "Passed",
         "RTEST-1195": "Passed",
         "RTEST-1196": "Passed",
         "RTEST-1197": "Passed",
-        "RTEST-1198": "Unrun",
-        "RTEST-1199": "Unrun",
-        "RTEST-1200": "Unrun",
-        "RTEST-1201": "Unrun",
-        "RTEST-1202": "Unrun",
+        "RTEST-1198": "Passed",
+        "RTEST-1199": "Passed",
+        "RTEST-1200": "Passed",
+        "RTEST-1201": "Passed",
+        "RTEST-1202": "Passed",
         "RTEST-1203": "Passed",
         "RTEST-1204": "Passed",
         "RTEST-1205": "Passed",
@@ -18110,11 +18123,11 @@
         "RTEST-1209": "Passed",
         "RTEST-1210": "Passed",
         "RTEST-1211": "Passed",
-        "RTEST-1212": "Unrun",
+        "RTEST-1212": "Passed",
         "RTEST-1213": "Passed",
         "RTEST-1214": "Passed",
-        "RTEST-1215": "Unrun",
-        "RTEST-1216": "Unrun",
+        "RTEST-1215": "Passed",
+        "RTEST-1216": "Passed",
         "RTEST-1217": "Passed",
         "RTEST-1218": "Passed",
         "RTEST-1221": "Passed",
@@ -18122,74 +18135,74 @@
         "RTEST-1223": "Passed",
         "RTEST-1224": "Passed",
         "RTEST-1225": "Passed",
-        "RTEST-1226": "Unrun",
-        "RTEST-1227": "Unrun",
-        "RTEST-1228": "Unrun",
-        "RTEST-1229": "Unrun",
-        "RTEST-1230": "Unrun",
-        "RTEST-1231": "Unrun",
-        "RTEST-1232": "Unrun",
-        "RTEST-1233": "Unrun",
-        "RTEST-1234": "Unrun",
-        "RTEST-1235": "Unrun",
-        "RTEST-1236": "Unrun",
-        "RTEST-1237": "Unrun",
-        "RTEST-1240": "Unrun",
+        "RTEST-1226": "Passed",
+        "RTEST-1227": "Passed",
+        "RTEST-1228": "Passed",
+        "RTEST-1229": "Passed",
+        "RTEST-1230": "Passed",
+        "RTEST-1231": "Passed",
+        "RTEST-1232": "Passed",
+        "RTEST-1233": "Passed",
+        "RTEST-1234": "Passed",
+        "RTEST-1235": "Passed",
+        "RTEST-1236": "Passed",
+        "RTEST-1237": "Passed",
+        "RTEST-1240": "Passed",
         "RTEST-1241": "Passed",
-        "RTEST-1246": "Unrun",
+        "RTEST-1246": "Passed",
         "RTEST-1247": "Passed",
         "RTEST-1248": "Passed",
-        "RTEST-1249": "Unrun",
-        "RTEST-1250": "Unrun",
+        "RTEST-1249": "Passed",
+        "RTEST-1250": "Passed",
         "RTEST-1253": "Passed",
         "RTEST-1254": "Passed",
         "RTEST-1255": "Passed",
-        "RTEST-1256": "Unrun",
-        "RTEST-1257": "Unrun",
-        "RTEST-1258": "Unrun",
-        "RTEST-1259": "Unrun",
+        "RTEST-1256": "Passed",
+        "RTEST-1257": "Passed",
+        "RTEST-1258": "Passed",
+        "RTEST-1259": "Passed",
         "RTEST-1260": "Passed",
         "RTEST-1263": "Passed",
-        "RTEST-1264": "Unrun",
-        "RTEST-1265": "Unrun",
-        "RTEST-1266": "Unrun",
-        "RTEST-1267": "Unrun",
-        "RTEST-1268": "Unrun",
-        "RTEST-1269": "Unrun",
-        "RTEST-1270": "Unrun",
-        "RTEST-1273": "Unrun",
-        "RTEST-1274": "Unrun",
-        "RTEST-1275": "Unrun",
-        "RTEST-1276": "Unrun",
-        "RTEST-1277": "Unrun",
-        "RTEST-1278": "Unrun",
-        "RTEST-1279": "Unrun",
-        "RTEST-1280": "Unrun",
+        "RTEST-1264": "Passed",
+        "RTEST-1265": "Passed",
+        "RTEST-1266": "Passed",
+        "RTEST-1267": "Passed",
+        "RTEST-1268": "Passed",
+        "RTEST-1269": "Passed",
+        "RTEST-1270": "Passed",
+        "RTEST-1273": "Passed",
+        "RTEST-1274": "Passed",
+        "RTEST-1275": "Passed",
+        "RTEST-1276": "Passed",
+        "RTEST-1277": "Passed",
+        "RTEST-1278": "Passed",
+        "RTEST-1279": "Passed",
+        "RTEST-1280": "Passed",
         "RTEST-1281": "Passed",
         "RTEST-1282": "Passed",
-        "RTEST-1283": "Unrun",
+        "RTEST-1283": "Passed",
         "RTEST-1284": "Passed",
         "RTEST-1285": "Passed",
-        "RTEST-1286": "Unrun",
-        "RTEST-1287": "Unrun",
-        "RTEST-1288": "Unrun",
-        "RTEST-1289": "Unrun",
+        "RTEST-1286": "Passed",
+        "RTEST-1287": "Passed",
+        "RTEST-1288": "Passed",
+        "RTEST-1289": "Passed",
         "RTEST-1290": "Passed",
-        "RTEST-1292": "Unrun",
-        "RTEST-1293": "Unrun",
-        "RTEST-1294": "Unrun",
-        "RTEST-1295": "Unrun",
-        "RTEST-1296": "Unrun",
-        "RTEST-1297": "Unrun",
-        "RTEST-1298": "Unrun",
-        "RTEST-1299": "Unrun",
-        "RTEST-1300": "Unrun",
-        "RTEST-1301": "Unrun",
-        "RTEST-1302": "Unrun",
+        "RTEST-1292": "Passed",
+        "RTEST-1293": "Passed",
+        "RTEST-1294": "Passed",
+        "RTEST-1295": "Passed",
+        "RTEST-1296": "Passed",
+        "RTEST-1297": "Passed",
+        "RTEST-1298": "Passed",
+        "RTEST-1299": "Passed",
+        "RTEST-1300": "Passed",
+        "RTEST-1301": "Passed",
+        "RTEST-1302": "Passed",
         "RTEST-1303": "Passed",
         "RTEST-1304": "Passed",
         "RTEST-1305": "Passed",
-        "RTEST-1307": "Unrun",
+        "RTEST-1307": "Passed",
         "RTEST-1308": "Passed"
       },
       "modules": {
@@ -18560,7 +18573,7 @@
         "RTEST-1308": "artifacts::retention::tests"
       },
       "inputs_sha256": "3c20c4c09ab8004dbb2d6f5042ff6894c25c195d16cc257b249428ab9ebd3665",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "fixture_node": {
       "runner": "node",
@@ -18596,17 +18609,18 @@
     },
     "subscription_recovery": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-899": "Unrun",
-        "RTEST-900": "Unrun"
+        "RTEST-899": "Passed",
+        "RTEST-900": "Passed"
       },
       "integration_target": "behaviour_session_future",
       "modules": {
         "RTEST-899": "resource_reply",
         "RTEST-900": "resource_reply"
       },
-      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "wait_python": {
       "runner": "unittest",
@@ -18626,28 +18640,29 @@
     },
     "live_peer_operations": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-954": "Unrun",
-        "RTEST-955": "Unrun"
+        "RTEST-954": "Passed",
+        "RTEST-955": "Passed"
       },
       "integration_target": "runtime_replace_cost",
       "modules": {
         "RTEST-954": "peer_operations",
         "RTEST-955": "peer_operations"
       },
-      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "private_continuation": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-972": "Unrun",
-        "RTEST-973": "Unrun",
-        "RTEST-1238": "Unrun",
-        "RTEST-1239": "Unrun",
-        "RTEST-1251": "Unrun",
-        "RTEST-1252": "Unrun"
+        "RTEST-972": "Failed",
+        "RTEST-973": "Failed",
+        "RTEST-1238": "Failed",
+        "RTEST-1239": "Failed",
+        "RTEST-1251": "Failed",
+        "RTEST-1252": "Failed"
       },
       "integration_target": "gate6_canonical_runtime",
       "modules": {
@@ -18658,7 +18673,8 @@
         "RTEST-1251": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement",
         "RTEST-1252": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation::publication_retirement"
       },
-      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "private_move": {
       "runner": "cargo",
@@ -18671,7 +18687,7 @@
         "RTEST-987": ""
       },
       "inputs_sha256": "eda0e0de7d92e150dc0e6c6f81de867fecd6c48fe43b1bd9d4fc8652d4d4fb03",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "invitation_controls": {
       "runner": "cargo",
@@ -18684,7 +18700,7 @@
         "RTEST-994": "controls"
       },
       "inputs_sha256": "85ce64cf23ca40840d728c73b117b1730e40efda9b321e5d3c1bf574282e1696",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "invitation_epochs": {
       "runner": "cargo",
@@ -18697,59 +18713,62 @@
         "RTEST-995": "epochs"
       },
       "inputs_sha256": "85ce64cf23ca40840d728c73b117b1730e40efda9b321e5d3c1bf574282e1696",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "provider_http": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1000": "Unrun",
-        "RTEST-1001": "Unrun"
+        "RTEST-1000": "Passed",
+        "RTEST-1001": "Passed"
       },
       "integration_target": "provider_flow",
       "modules": {
         "RTEST-1000": "canonical_provider_messages",
         "RTEST-1001": "canonical_provider_messages"
       },
-      "inputs_sha256": "8969fd8cf78458d0581e14eea34dea50166f467ec16f2ed05bfd611dc19cab4d"
+      "inputs_sha256": "8969fd8cf78458d0581e14eea34dea50166f467ec16f2ed05bfd611dc19cab4d",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "worker_recovery": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1002": "Unrun",
-        "RTEST-1003": "Unrun"
+        "RTEST-1002": "Passed",
+        "RTEST-1003": "Passed"
       },
       "integration_target": "gate6_voice_worker",
       "modules": {
         "RTEST-1002": "",
         "RTEST-1003": ""
       },
-      "inputs_sha256": "2669cbdb94dda43b7c188e7ea29927d647b587f3e2e009e8947e87b7106f4aeb"
+      "inputs_sha256": "2669cbdb94dda43b7c188e7ea29927d647b587f3e2e009e8947e87b7106f4aeb",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "mixed_http": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1004": "Unrun"
+        "RTEST-1004": "Failed"
       },
       "integration_target": "gate6_events",
       "modules": {
         "RTEST-1004": ""
       },
-      "inputs_sha256": "eda0e0de7d92e150dc0e6c6f81de867fecd6c48fe43b1bd9d4fc8652d4d4fb03"
+      "inputs_sha256": "eda0e0de7d92e150dc0e6c6f81de867fecd6c48fe43b1bd9d4fc8652d4d4fb03",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "interruption": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1009": "Unrun",
-        "RTEST-1010": "Unrun",
-        "RTEST-1011": "Unrun",
-        "RTEST-1012": "Unrun",
-        "RTEST-1013": "Unrun",
-        "RTEST-1014": "Unrun",
-        "RTEST-1015": "Unrun"
+        "RTEST-1009": "Passed",
+        "RTEST-1010": "Passed",
+        "RTEST-1011": "Passed",
+        "RTEST-1012": "Passed",
+        "RTEST-1013": "Passed",
+        "RTEST-1014": "Passed",
+        "RTEST-1015": "Passed"
       },
       "integration_target": "orchestration_qualification",
       "modules": {
@@ -18761,7 +18780,8 @@
         "RTEST-1014": "successive_interruption",
         "RTEST-1015": "successive_interruption::checkpoint"
       },
-      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "handoff_models": {
       "runner": "cargo",
@@ -18776,7 +18796,7 @@
         "RTEST-1018": ""
       },
       "inputs_sha256": "85ce64cf23ca40840d728c73b117b1730e40efda9b321e5d3c1bf574282e1696",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "sdk_epoch": {
       "runner": "node",
@@ -18791,36 +18811,36 @@
       "runner": "cargo",
       "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1024": "Unrun",
-        "RTEST-1025": "Unrun",
+        "RTEST-1024": "Passed",
+        "RTEST-1025": "Passed",
         "RTEST-1026": "Passed",
-        "RTEST-1027": "Unrun",
-        "RTEST-1028": "Unrun",
+        "RTEST-1027": "Passed",
+        "RTEST-1028": "Passed",
         "RTEST-1029": "Passed",
-        "RTEST-1030": "Unrun",
+        "RTEST-1030": "Passed",
         "RTEST-1031": "Passed",
         "RTEST-1032": "Passed",
         "RTEST-1033": "Passed",
         "RTEST-1034": "Passed",
-        "RTEST-1035": "Unrun",
-        "RTEST-1036": "Unrun",
+        "RTEST-1035": "Passed",
+        "RTEST-1036": "Passed",
         "RTEST-1037": "Passed",
         "RTEST-1038": "Passed",
         "RTEST-1039": "Passed",
         "RTEST-1040": "Passed",
-        "RTEST-1041": "Unrun",
+        "RTEST-1041": "Passed",
         "RTEST-1042": "Passed",
         "RTEST-1043": "Passed",
         "RTEST-1044": "Passed",
         "RTEST-1045": "Passed",
         "RTEST-1046": "Passed",
-        "RTEST-1047": "Unrun",
+        "RTEST-1047": "Passed",
         "RTEST-1048": "Passed",
-        "RTEST-1052": "Unrun",
+        "RTEST-1052": "Passed",
         "RTEST-1053": "Passed",
-        "RTEST-1054": "Unrun",
-        "RTEST-1055": "Unrun",
-        "RTEST-1056": "Unrun",
+        "RTEST-1054": "Passed",
+        "RTEST-1055": "Passed",
+        "RTEST-1056": "Passed",
         "RTEST-1057": "Passed",
         "RTEST-1058": "Passed",
         "RTEST-1059": "Passed",
@@ -18879,27 +18899,27 @@
         "RTEST-1079": "tasks::tests::media_custody"
       },
       "inputs_sha256": "2569d597ba0977bc47f1e3ff76044ad031deed2fa40131f802b191e226554f37",
-      "log_sha256": "0a358cdf4634707382a1df361f1fb38ec1a70fd706267100b9301bd7137fc40b"
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "sdk_profiles": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1067": "Unrun",
-        "RTEST-1068": "Unrun",
-        "RTEST-1069": "Unrun",
-        "RTEST-1070": "Unrun",
-        "RTEST-1071": "Unrun",
-        "RTEST-1072": "Unrun",
-        "RTEST-1073": "Unrun",
-        "RTEST-1074": "Unrun",
-        "RTEST-1075": "Unrun",
-        "RTEST-1076": "Unrun",
-        "RTEST-1077": "Unrun",
-        "RTEST-1081": "Unrun",
-        "RTEST-1155": "Unrun",
-        "RTEST-1156": "Unrun",
-        "RTEST-1157": "Unrun"
+        "RTEST-1067": "Passed",
+        "RTEST-1068": "Passed",
+        "RTEST-1069": "Passed",
+        "RTEST-1070": "Passed",
+        "RTEST-1071": "Passed",
+        "RTEST-1072": "Passed",
+        "RTEST-1073": "Passed",
+        "RTEST-1074": "Passed",
+        "RTEST-1075": "Passed",
+        "RTEST-1076": "Passed",
+        "RTEST-1077": "Passed",
+        "RTEST-1081": "Passed",
+        "RTEST-1155": "Passed",
+        "RTEST-1156": "Passed",
+        "RTEST-1157": "Passed"
       },
       "modules": {
         "RTEST-1067": "sdk_handles",
@@ -18919,19 +18939,20 @@
         "RTEST-1157": "sdk_handles::raw"
       },
       "integration_target": "gate6_canonical_runtime",
-      "inputs_sha256": "148a43fb7ebba34e32ee344d2a32c07d0ce27fb02b1b833e0e70e584caa779c3"
+      "inputs_sha256": "148a43fb7ebba34e32ee344d2a32c07d0ce27fb02b1b833e0e70e584caa779c3",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "wire_profiles": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1080": "Unrun",
-        "RTEST-1083": "Unrun",
-        "RTEST-1084": "Unrun",
-        "RTEST-1085": "Unrun",
-        "RTEST-1086": "Unrun",
-        "RTEST-1087": "Unrun",
-        "RTEST-1093": "Unrun"
+        "RTEST-1080": "Passed",
+        "RTEST-1083": "Passed",
+        "RTEST-1084": "Passed",
+        "RTEST-1085": "Passed",
+        "RTEST-1086": "Passed",
+        "RTEST-1087": "Passed",
+        "RTEST-1093": "Passed"
       },
       "modules": {
         "RTEST-1080": "canonical::tests::owned_signaling",
@@ -18942,7 +18963,8 @@
         "RTEST-1087": "canonical::tests::sdk_consultations",
         "RTEST-1093": "canonical_native::target::tests"
       },
-      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "browser_profiles": {
       "runner": "node",
@@ -18969,63 +18991,67 @@
     },
     "decision_concurrency": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1110": "Unrun"
+        "RTEST-1110": "Passed"
       },
       "integration_target": "behaviour_session_end",
       "modules": {
         "RTEST-1110": "public_contracts"
       },
-      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec"
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "activation_ownership": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1111": "Unrun",
-        "RTEST-1112": "Unrun"
+        "RTEST-1111": "Passed",
+        "RTEST-1112": "Passed"
       },
       "integration_target": "gate6_canonical_runtime",
       "modules": {
         "RTEST-1111": "canonical_native_connections::session_activation",
         "RTEST-1112": "canonical_native_connections::session_activation"
       },
-      "inputs_sha256": "85ce64cf23ca40840d728c73b117b1730e40efda9b321e5d3c1bf574282e1696"
+      "inputs_sha256": "85ce64cf23ca40840d728c73b117b1730e40efda9b321e5d3c1bf574282e1696",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "native_revocation": {
       "runner": "cargo",
-      "scope": "December 20 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1123": "Unrun"
+        "RTEST-1123": "Passed"
       },
       "modules": {
         "RTEST-1123": ""
       },
-      "inputs_sha256": "93c450fde1673c8d3eb95981d9f496c8996dc44d57957a1f13a4af8d31f10337"
+      "inputs_sha256": "93c450fde1673c8d3eb95981d9f496c8996dc44d57957a1f13a4af8d31f10337",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "sip_port": {
       "runner": "cargo",
       "integration_target": "behaviour_telephone",
       "cases": {
-        "RTEST-1051": "Unrun",
-        "RTEST-1291": "Unrun"
+        "RTEST-1051": "Passed",
+        "RTEST-1291": "Failed"
       },
       "modules": {
         "RTEST-1051": "telephone",
         "RTEST-1291": "telephone"
       },
-      "scope": "December 21 integrated sources awaiting verification",
-      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec"
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
+      "inputs_sha256": "11188d0aaff2063e5b9841b7c7ca01ddfaf91086010bf8b37df8e217f3f5cdec",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "operator_resync": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1242": "Unrun",
-        "RTEST-1243": "Unrun",
-        "RTEST-1244": "Unrun",
-        "RTEST-1245": "Unrun"
+        "RTEST-1242": "Passed",
+        "RTEST-1243": "Passed",
+        "RTEST-1244": "Passed",
+        "RTEST-1245": "Passed"
       },
       "integration_target": "voice_flow",
       "modules": {
@@ -19034,19 +19060,21 @@
         "RTEST-1244": "canonical_provider_voice",
         "RTEST-1245": "canonical_provider_voice"
       },
-      "inputs_sha256": "405915eddf7397dcb65f3ada506862488fa5ffb6ae8921e8df5f79d3f3259591"
+      "inputs_sha256": "405915eddf7397dcb65f3ada506862488fa5ffb6ae8921e8df5f79d3f3259591",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     },
     "private_preroll": {
       "runner": "cargo",
-      "scope": "December 21 integrated sources awaiting verification",
+      "scope": "Mac arm64, December 21 selection on the recorded inputs. Only the service unit test fixture changed after the integrated build. Reviewed crate sources outside that fixture were identical. Runner cargo",
       "cases": {
-        "RTEST-1306": "Unrun"
+        "RTEST-1306": "Failed"
       },
       "integration_target": "gate6_canonical_runtime",
       "modules": {
         "RTEST-1306": "canonical_native_connections::consultation::groups::replacement::activation::private_continuation"
       },
-      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2"
+      "inputs_sha256": "74b3753a40d9b675b2f961f13ffa82df9bcba4f5d9b15602bd6690af130ac1a2",
+      "log_sha256": "1ce08fc45063474db17f66febc968ee8ee1cf6a21463991aea78bcbcc06213de"
     }
   },
   "unchanged_inputs": {

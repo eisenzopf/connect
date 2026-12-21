@@ -43323,7 +43323,7 @@
     }
   },
   "independent_sdk54": {
-    "scope": "December 21 independent SDK and contract source review of the Mac arm64 worktree after 6ea7ae538. Checked 28 master items, 112 bindings of 28 methods, 1,187 call steps, and both directions of 2,032 assignments to 959 tests. Verified the contract fingerprints, YAML v3 model, SDK revision 7 and test assignment digest. Reviewed 13 new OPS-006 countertests, private packet custody, holder-specific release, cancellation and status authority. The current receipts cover 571 passes, including the 461 Store cases and the separate deletion race. I checked the log, input digests, success listings, source assertions and YAML path for both artifact decisions. The two approved items share 17 cases. Publication adds a deletion race and upload adds a delegated range. The corrected dispatcher fixture and crossed-revision countertest await the service run. Seven items remain blocked by failures at the previous server checkpoint while their new integrated results are pending. These decisions cover the assigned checks. External providers and full Gate 6 qualification remain separate.",
+    "scope": "Independent December 21 review of the 28 master items on Mac arm64 through 73432c6aa. I matched 112 bindings, 1,187 SDK call steps and 2,032 assignments to 959 distinct cases. I checked the source and log digests, test identities and results. The replacement service run repeated all 195 cases and added the crossed-revision case. Only the wire test fixture changed between the two reviewed builds. The other results come from the original integrated selection. Of 959 cases, 950 passed. Seven private audio failures occurred after source authorization and before the edge was authorized. The telephone restart and mixed-event cases passed alone and failed in the combined run. Sixteen items pass their assigned scope and twelve are blocked. These decisions exclude later private-route edits, the full Gate 6 matrix, external providers and deployment load qualification.",
     "items": {
       "ALIGN-004": {
         "refs": [
@@ -43500,9 +43500,9 @@
           "crates/connect-service/src/session_runtime/replace/telephone/handoff.rs",
           "contracts/connect-operations.md"
         ],
-        "finding": "Closure checks the original children and their pending work before acknowledging the parent. Replay applies earlier movement in journal order. A late release still needs the exact issued target and cannot satisfy a sibling’s End.",
-        "next": "Verify two restarts while a child lacks a release. Deliver a mismatched provider receipt and confirm that the parent stays unsettled.",
-        "verdict": "pending"
+        "finding": "All 35 assigned checks passed. The close owner resumed only an unissued child. Earlier issue evidence prevented a second release. A denied precommit left only the matching receipt to retry. Idle expiry used its own deadline and addressed append, and rollback published no close.",
+        "next": "Retain the two-restart, missing-slot and late provider release cases for changes to the close sequence.",
+        "verdict": "approved"
       },
       "ALIGN-008": {
         "refs": [
@@ -43700,9 +43700,9 @@
           "crates/connect-client/src/sdk/operation.rs",
           "crates/connect-client/src/sdk/operation_hints.rs"
         ],
-        "finding": "The End worker retains the original operation across a socket loss or authority contention. A termination grant and a status read use different generations. Extending a status read across a cut grants no power to end an unrelated connection.",
-        "next": "Check removal before and after the last authorization, plus a late physical release after the signed caller disconnects.",
-        "verdict": "pending"
+        "finding": "All 63 assigned checks passed. The signed and HTTP checks recovered the original End and a single event. Interrupted Core settlement completed without redispatch. Readmission did not transfer a prior member’s delivery, and revocation during a live cut fenced the sender.",
+        "next": "Keep the revocation and crash boundaries in the Session End release suite.",
+        "verdict": "approved"
       },
       "ALIGN-011": {
         "refs": [
@@ -44235,10 +44235,11 @@
           "crates/connect-service/src/canonical_media/owner_packets.rs",
           "crates/connect-service/src/session_runtime/replace_participant_control.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
-          "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs"
+          "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "finding": "Activation holds the original writer and attempt. A pending status read can survive a matching reconnect publication. The new packet check includes the private pair and held remote before readiness. The held remote has no selected port that could otherwise force retirement. The installed private ancestry lookup still needs a SQL audit. In the preceding build RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.",
-        "next": "Require current decoded private audio and evidence that each withdrawal reached its intended phase. Run the held-remote withdrawal case through the signed adapter, verify that no queued private packet survives, and identify every remaining installed read of legacy state.",
+        "finding": "149 of 157 passed. Public target revocation and both status-grant countertests passed. Private startup reached candidate and source authorization, then returned media-authority before an authorized edge was recorded. The candidate received no private audio. The telephone restart also returned forbidden in the integrated run. Open checks include RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251, RTEST-1252, RTEST-1291 and RTEST-1306.",
+        "next": "Recheck the original directed edge and full pair custody in the installed server, then require pre-Ready loss and both post-cut withdrawal phases. Repeat transfer and restart in the integrated lane.",
         "verdict": "blocked"
       },
       "ALIGN-012": {
@@ -44613,10 +44614,11 @@
           "crates/connect-service/src/canonical_media/owner_packets.rs",
           "crates/connect-service/src/session_runtime/replace_participant_control.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
-          "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs"
+          "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "finding": "Both the operation issuer and the original Session initiator remain bound through movement replay. A private candidate now depends on current custody of the full pair and the held remote. A failed metadata read is distinct from an affirmative credential withdrawal. Prior-generation fallback readers are still identified in the tracker. In the preceding build RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.",
-        "next": "Require current decoded private audio and evidence that each withdrawal reached its intended phase. Confirm the original private pair after restart and reject a revoked or substituted observer before duplex. Check SIP release attribution and the remaining historical reads.",
+        "finding": "133 of 141 passed. Recovery retained the original initiator after a different actor moved. Public target revocation produced a single stopped result. The private move still stopped before the candidate decoded audio, so the requested partner and held-remote revocations could not be observed at the intended phases. Telephone rejoin failed at restart. Open checks include RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251, RTEST-1252, RTEST-1291 and RTEST-1306.",
+        "next": "Keep the incumbent until duplex confirmation. Exercise the positive private move, refusal without public fallback and each withdrawal after the candidate can actually receive audio. Confirm restart under the original call identity.",
         "verdict": "blocked"
       },
       "ALIGN-051": {
@@ -44972,9 +44974,9 @@
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
           "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs"
         ],
-        "finding": "Target activation retains a separately authorized writer. Only eligible status reads can survive the publication that changed topology. Target commands, cancellation and replay keep their original fences. The private audio check vetoes a lost remote before the asynchronous watcher runs.",
-        "next": "Verify custody on both sides of readiness and adoption, including a stopped target, an old generation and a pre-mount refusal. Measure the installed path separately from standalone fixtures.",
-        "verdict": "pending"
+        "finding": "49 of 50 passed. The activation writer and generation checks passed, including refusal of stale cancellation authority. RTEST-1306 timed out waiting for its first private audio datagram before revoking the held remote. The packet-epoch veto therefore has no integrated behavior proof in this run.",
+        "next": "Establish the muted private route, observe the issued packet epoch, revoke the held remote, then require immediate invalidation before readiness and failure of the same original.",
+        "verdict": "blocked"
       },
       "ALIGN-013": {
         "refs": [
@@ -45172,9 +45174,9 @@
           "crates/connect-store/src/installation_ownership/native_work.rs",
           "crates/connect-service/src/canonical_media/route_enrollment.rs"
         ],
-        "finding": "The SDK distinguishes finite history, explicit read reports, subscriptions and closure. Subscription capture waits only for recorded contention and permits one fresh read of the same plan. Source enrollment and adapter preparation occur outside this retry.",
-        "next": "Exercise refusal and cancellation on both reads through the signed route. Confirm that neither cancellation nor an unmarked busy response triggers another adapter call.",
-        "verdict": "pending"
+        "finding": "All 32 assigned checks passed. The public route tests distinguish finite message history, explicit read and Conversation close. Signed and HTTP replays denied revoked credentials. Browser, Node and Python helper results agree with the Rust method bindings. Source capture preserved the deadline and acquired at most one fresh read after a recorded release.",
+        "next": "Keep the restored method cases and refusal paths across all four bindings when the shared SDK revision changes.",
+        "verdict": "approved"
       },
       "ALIGN-015": {
         "refs": [
@@ -45289,11 +45291,14 @@
           "crates/connect-store/src/transitions/native_streams/ice.rs",
           "contracts/sdk-gate-6-api.json",
           "orchestration/connect.yaml",
-          "contracts/connect-operations.md"
+          "contracts/connect-operations.md",
+          "sdk/tests/browser_webrtc_restart.test.mjs",
+          "sdk/tests/node_connections.test.mjs",
+          "sdk/tests/test_python_connections.py"
         ],
-        "finding": "The repair contract treats an explicit ICE restart as a new negotiation. Passive QUIC path changes retain the authenticated peer and do not allocate a replacement. The revised status grant does not provide repair or transport authority.",
-        "next": "Check passive migration on the native transport and an explicit browser restart with stale offers and a new generation.",
-        "verdict": "pending"
+        "finding": "All 44 assigned checks passed. The active ICE path required the original binding, witnessed state and deadline. Cancellation fenced a late answer. QUIC repair retained the authenticated peer and rejected an expired owner. The browser suite also checked reuse of the original peer and refusal of crossed generations.",
+        "next": "Qualify the physical browser profile separately. Include the historical Node and Python ICE decoder fixtures in release evidence. Those separately named checks are outside this assigned selection.",
+        "verdict": "approved"
       },
       "ALIGN-018": {
         "refs": [
@@ -45378,9 +45383,9 @@
           "crates/connect-service/src/session_runtime/membership_journal/projection.rs",
           "contracts/connect-operations.md"
         ],
-        "finding": "The invitation rule admits one present issuer at zero topology revision. Extending an existing invitation still depends on the prior decision, its current grant and matching participant epoch. An empty extension remains invalid.",
-        "next": "Confirm matching SDK and server identities and reject a delayed invitation for a replaced epoch.",
-        "verdict": "pending"
+        "finding": "All 10 assigned checks passed. A solo invitation preserved exactly one present issuer without granting an addressed participant acceptance. Extension waited for the preceding decision and rechecked revision and authority. After a decline the original solo state remained open, including after restart.",
+        "next": "Retain the zero-target, same-epoch reissue and delayed-extension cases for invitation changes.",
+        "verdict": "approved"
       },
       "ALIGN-019": {
         "refs": [
@@ -45872,10 +45877,11 @@
           "crates/connect-store/src/peer_authority/connection_media/consultation.rs",
           "scripts/runtime_validation_receipts.py",
           "crates/connect-server/tests/behaviour/connection_replace.rs",
-          "crates/connect-service/src/session_runtime/replace_command_wire_tests.rs"
+          "crates/connect-service/src/session_runtime/replace_command_wire_tests.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "finding": "The incumbent must stay until the new channel confirms duplex. RTEST-096 lost the SDK transport after readiness. RTEST-1009 lost the successor consultation transport and RTEST-1013 timed out after the first private seal was refused. RTEST-1012 passed. RTEST-138 and RTEST-139 failed while installing the runtime after reopen, before either dispatcher could verify replay or expiry. The corrected fixture now obtains the revision from the actual join and reopens before close. RTEST-1307 submits a different revision and requires the recovery catalog to reject it. This new check awaits execution. In the preceding build RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.",
-        "next": "Recheck both dispatchers against the real joined topology and reject a crossed revision. Verify the signed switch, private decoder input, post-cut revocation and all seven interruption cases on current sources.",
+        "finding": "191 of 199 passed. The signed device move, all seven interruption cases and matching and expired replay now pass. The corrected fixture reads the actual joined revision. A deliberately crossed revision is rejected. Seven private cases stopped during audio preparation before proving continuity, refusal or revocation. The integrated phone transfer failed while restarting the server. Open checks include RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251, RTEST-1252, RTEST-1291 and RTEST-1306.",
+        "next": "Restore authorized private audio without opening the public route. Verify duplex before incumbent retirement, the two post-cut withdrawal points and pre-Ready withdrawal. Recheck the phone call after restart in the same selection.",
         "verdict": "blocked"
       },
       "ALIGN-020": {
@@ -46301,10 +46307,12 @@
           "crates/connect-service/src/canonical_session_lifecycle/interests.rs",
           "crates/connect-service/src/peer_authority/operation_delivery.rs",
           "crates/connect-client/src/sdk/operation_hints.rs",
-          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs"
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs",
+          "crates/connect-service/src/canonical_media/owner_continuation.rs",
+          "crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/decoded_readiness.rs"
         ],
-        "finding": "The resident view supplies mixed journal positions. An exhausted packet reservation now records the claim release before any SQL. Releasing only its temporary database guard cannot wake a waiter. The status generation still depends on the same actor, scope, roster and epoch. In the preceding build RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.",
-        "next": "Require current decoded private audio and evidence that each withdrawal reached its intended phase. Verify zero reads in the saturated reservation case and current disclosure after release. Measure unrelated Session load, grant changes between pages and remaining installed Store reads.",
+        "finding": "190 of 194 passed. The observer test withheld a wake until a usable reservation was released and refused acquisition before any SQL. Status reads retained the matching audience and were withdrawn on a changed epoch. Four private tests received no decoder input and could not prove revocation after Core movement or after installation. Open checks include RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252.",
+        "next": "Require evidence of the original selected private edge and both late withdrawal phases. Retain the separate performance audit of installed Store reads.",
         "verdict": "blocked"
       },
       "ALIGN-021": {
@@ -46488,9 +46496,9 @@
           "orchestration/connect.yaml",
           "contracts/connect-operations.md"
         ],
-        "finding": "Current membership binds each participant command to the admitted room and original epoch. A historical appearance never restores the previous active recipient. The status path compares all original members, including roles, accepted capabilities and presence.",
-        "next": "Exercise share, removal and readmission through the server, then confirm that the original grant stays revoked after another restart.",
-        "verdict": "pending"
+        "finding": "All 38 assigned checks passed. Mounted changes recovered the exact membership epochs through journal writes. A later grant replaced stale participant information. Private message and receipt checks required the original appearance and current permission after membership changed.",
+        "next": "Preserve removal, readmission and revoked-share cases whenever membership projection or replay changes.",
+        "verdict": "approved"
       },
       "ALIGN-022": {
         "refs": [
@@ -46635,9 +46643,9 @@
           "crates/connect-store/src/events/device_inbox.rs",
           "contracts/connect-operations.md"
         ],
-        "finding": "Fanout takes the recipient set from the original admission. Rust resolves mixed event ranks with allocation gaps and carries the cursor through filtered items. A recipient missing from that audience cannot see a later delivery by reusing its identity.",
-        "next": "Verify provider and native delivery order with a filtered mixed page, a late discard and a retry of the original message.",
-        "verdict": "pending"
+        "finding": "All 35 assigned checks passed. Provider recovery rejected a substituted sender and an unaddressed principal. A new epoch could not claim an older reply. A failed late recipient rolled back the entire audience. Mounted history merged the addressing order and checked current grants before disclosure.",
+        "next": "Keep late discard, filtered mixed pages and provider reply attribution in the release suite.",
+        "verdict": "approved"
       },
       "ALIGN-023": {
         "refs": [
@@ -46785,9 +46793,9 @@
           "orchestration/connect.yaml",
           "contracts/connect-operations.md"
         ],
-        "finding": "A finite history read does not submit a receipt. Explicit read reporting binds the reader’s original membership appearance. A later delivery cannot downgrade an existing read, and a new appearance cannot inherit the previous disclosure.",
-        "next": "Confirm sender exclusion and a changed receipt preference between two installed SDK requests.",
-        "verdict": "pending"
+        "finding": "All 31 assigned checks passed. Installed receipts excluded the sender and unaddressed recipients. The SDK preference and membership checks distinguished explicit reporting from finite history. A revoked sender was omitted, a failed authority check aborted disclosure, and forged receipt replay was rejected.",
+        "next": "Retain preference changes, superseded delivery and replacement-epoch checks for both native and provider routes.",
+        "verdict": "approved"
       },
       "ALIGN-024": {
         "refs": [
@@ -47143,9 +47151,9 @@
           "crates/connect-store/src/runtime_membership/bindings.rs",
           "contracts/connect-operations.md"
         ],
-        "finding": "Task admission retains its initiating role and resource scope. A compensating End remains attributable when its route disappears. Capacity refusal precedes acceptance, while Record writes and retention have separate authority and recovery evidence.",
-        "next": "Verify the deployed Task and Record methods through concurrent requests, a lost route and restart after admission.",
-        "verdict": "pending"
+        "finding": "All 75 assigned checks passed. A revoked task grant could not replay an existing invocation into another effect. Charged delegated progress stayed with its receipt, and revoked task audio peers were closed. Private retention policy survived recovery and the Record checks enforced access and expiry.",
+        "next": "Continue to record statement counts, trigger work and VM steps separately from behavior qualification under carrier load.",
+        "verdict": "approved"
       },
       "ALIGN-027": {
         "refs": [
@@ -47284,9 +47292,9 @@
           "crates/connect-durable/src/movement.rs",
           "contracts/connect-operations.md"
         ],
-        "finding": "The signing key is bound to the original credential and current epoch. Registration, assignment and withdrawal still need their own commit evidence. A definite withdrawal closes the grant even when a later metadata read fails.",
-        "next": "Exercise revocation during blocked commit and live traffic. Account for bootstrap work, address writes and cold identity joins separately from runtime service.",
-        "verdict": "pending"
+        "finding": "All 79 assigned checks passed. Signed issuance and revocation kept the original private receipt. Failure of its append published no grant and consumed no capacity. Restart checked current signing authority and reverse assignment, and a fresh HTTP read refused a revoked witness.",
+        "next": "Retain immediate withdrawal and adapter-use tests. Measure bootstrap scans, historical joins and address writes separately in the storage audit.",
+        "verdict": "approved"
       },
       "ALIGN-028": {
         "refs": [
@@ -47459,11 +47467,12 @@
           "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs",
           "crates/connect-service/src/session_runtime/replace/telephone/call/worker.rs",
           "crates/connect-service/src/session_runtime/replace/telephone/handoff.rs",
-          "contracts/connect-operations.md"
+          "contracts/connect-operations.md",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "finding": "Assistant and telephone reconciliation require the original provider call. An adapter with no inbound push waits for startup, an explicit request or actual progress. A late release must identify its own issued resource.",
-        "next": "Verify assistant withdrawal, a late telephone callback and two real adapter restarts. Keep external provider qualification separate.",
-        "verdict": "pending"
+        "finding": "69 of 70 passed. The provider and assistant controls retained the original call and required explicit reconciliation where push was unavailable. In RTEST-1291 the integrated server refused startup after telephone transfer. The isolated run recorded the completed transfer, BYE and retired phone, but does not reproduce the full run.",
+        "next": "Reproduce startup with neighboring telephone cases and verify retained outcome, actual hangup and native rejoin in the combined selection.",
+        "verdict": "blocked"
       },
       "ALIGN-029": {
         "refs": [
@@ -47874,10 +47883,11 @@
           "crates/connect-service/src/canonical_consultation.rs",
           "crates/connect-store/src/transitions/native_consultations.rs",
           "crates/connect-store/src/peer_authority/connection_media/consultation.rs",
-          "scripts/runtime_validation_receipts.py"
+          "scripts/runtime_validation_receipts.py",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "finding": "Recovery folds committed movement before later Session facts and treats a released Ready as history. The previous interruption run passed RTEST-1012 but failed RTEST-1009 and RTEST-1013 before their intended recovery points. Unknown remains unresolved on the original deadline. The status tests alone do not establish either recovery case.",
-        "next": "Require current results for every interruption. Confirm explicit provider reconciliation and no resubmission of an unknown attempt. Distinguish refusal of the private seal from transport loss.",
+        "finding": "170 of 171 passed. All seven successive interruption cases passed, including restored consultation and both reconnect variants. RTEST-1291 returned forbidden on the integrated restart after telephone transfer, before the retained result and native rejoin could be confirmed. It passed alone.",
+        "next": "Recheck the installation owner and startup authority after transfer. Keep the isolated result as diagnostic evidence and require an integrated pass.",
         "verdict": "blocked"
       },
       "ALIGN-030": {
@@ -48006,9 +48016,9 @@
           "crates/connect-server/tests/support/sdk_handles/invitations.rs",
           "contracts/connect-operations.md"
         ],
-        "finding": "The Session owner serializes invitation extensions and decisions, then checks revision and authority against the winner. Each SDK participant is read from its own authenticated handle before counting physical readers.",
-        "next": "Race accept, reject and extension on the signed and HTTP routes. Verify the winning epoch and the losing command’s refusal.",
-        "verdict": "pending"
+        "finding": "All 31 assigned checks passed. The accept and cancel race kept one winner across restart. A stale SDK invitation hint gave no authority after withdrawal. A final observation rejected stale flow or directory evidence, and an additional invitation retained the original grant and revision requirements.",
+        "next": "Keep the simultaneous decisions, expired hints and multiple-device role checks on the public routes.",
+        "verdict": "approved"
       },
       "ALIGN-034": {
         "refs": [
@@ -48528,10 +48538,11 @@
           "crates/connect-service/src/canonical_media/owner_packets.rs",
           "crates/connect-service/src/session_runtime/replace_participant_control.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
-          "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs"
+          "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "finding": "The 28 SDK methods resolve to 112 Rust, Node, browser and Python bindings. The specialized browser evidence remains separate from the shared result. The new countertests check one fresh source read, cancellation, grant continuity and held-remote withdrawal. The SDK contract check verifies the seven handles but cannot qualify the live adapters. In the preceding build RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.",
-        "next": "Require current decoded private audio and evidence that each withdrawal reached its intended phase. Require fresh results for the assigned SDK, signed invitation, selection and private packet cases. Keep the full Gate 6 matrix separate from component results.",
+        "finding": "198 of 204 passed. All 28 methods still link to four SDK bindings. Typed results and the restored operations passed their assigned checks. The installed profile failed to establish private audio before the withdrawal scenarios, and telephone transfer refused server restart. Wrapper results cannot qualify those paths. Open checks include RTEST-1238, RTEST-1239, RTEST-1251, RTEST-1252, RTEST-1291 and RTEST-1306.",
+        "next": "Use the installed SDK route to prove real pre-Ready audio, withdrawal after movement and installation, then retained phone outcome and native rejoin under the combined run.",
         "verdict": "blocked"
       },
       "ALIGN-035": {
@@ -48725,9 +48736,9 @@
           "crates/connect-server/tests/support/sdk_handles/invitations.rs",
           "contracts/connect-operations.md"
         ],
-        "finding": "The reply validator checks the negotiated profile, correlation and response kind. Status notifications carry no result. The operation waiter performs a signed read and never treats a notification as an authoritative completion. Finite history and subscriptions retain distinct wire contracts.",
-        "next": "Verify positive and crossed replies for every bound transport. Confirm that an unsolicited status notice never substitutes for the correlated result.",
-        "verdict": "pending"
+        "finding": "21 of 22 passed. The isolated mixed-route check succeeded. In the integrated RTEST-1004 run, preparing public native audio timed out at gate6_events.rs before binding the private observation source. That run did not establish native and HTTP equivalence across observation and restart.",
+        "next": "Check the signed public offer, authority and readiness deadline under the same integrated load, then require the original snapshot, catch-up and private observation assertions.",
+        "verdict": "blocked"
       },
       "ALIGN-036": {
         "refs": [
@@ -48957,11 +48968,12 @@
           "crates/connect-service/src/canonical_session_lifecycle/interests.rs",
           "crates/connect-service/src/peer_authority/operation_delivery.rs",
           "crates/connect-client/src/sdk/operation.rs",
-          "crates/connect-client/src/sdk/operation_hints.rs"
+          "crates/connect-client/src/sdk/operation_hints.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "finding": "Only a committed local first slot can report empty history. A recovered slot replays movement in order. Publication preserves an authorized status read only for an unchanged audience and a matching grace or topology change. A skipped revision and a changed epoch retire the old grant.",
-        "next": "Check a combined library and server restart, a late release from an evicted slot and repeated denial of the original grant after a new epoch.",
-        "verdict": "pending"
+        "finding": "44 of 45 passed. Membership replay and publication tests preserved the original initiator and exact membership across the move. The installed phone-transfer restart in RTEST-1291 failed with forbidden before rejoin, despite a successful isolated run.",
+        "next": "Verify the same installation can rebuild the transferred topology and rejoin the native participants after a combined-suite restart.",
+        "verdict": "blocked"
       },
       "ALIGN-037": {
         "refs": [
@@ -49126,9 +49138,9 @@
           "crates/connect-store/src/installation_ownership/native_work.rs",
           "crates/connect-service/src/canonical_media/route_enrollment.rs"
         ],
-        "finding": "All 1,187 SDK call steps resolve to a containing function and link back to their SDK method. Each method has all four language bindings in the master. Selection retries preserve the signed request and typed refusal. The shared replacement outcome and browser-only evidence have separate validation.",
-        "next": "Confirm the live producer and four consumer paths for malformed, missing and contradictory fields, stopped video and cancellation during source capture.",
-        "verdict": "pending"
+        "finding": "All 70 assigned checks passed. The source index resolves 112 SDK bindings and 1,187 call steps in both directions. Rust, browser, Node and Python checks passed for command provenance, original observations and typed failures. Browser replacement checks rejected inconsistent stopped and active evidence.",
+        "next": "Keep command, generation, scope, correlated result and browser-only video checks bound to their supported profiles.",
+        "verdict": "approved"
       },
       "ALIGN-041": {
         "refs": [
@@ -49462,9 +49474,9 @@
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
           "crates/connect-service/src/canonical_media/established_native/private_rtp/movement.rs"
         ],
-        "finding": "Preparation correlates operation, transport, target and generation. Private preroll now checks both selected custody and the remote held outside the selected pair. A failed authority observation waits for a release, commit or real deadline. A definite withdrawal retires immediately.",
-        "next": "Run the held-remote revocation case and crossed readiness and delayed retirement cases on the declared profiles. Verify the exact original generation after handoff.",
-        "verdict": "pending"
+        "finding": "95 of 96 passed. Typed capture and refusal cases passed, including cancellation under contention. RTEST-1306 timed out before obtaining the first private packet. It never reached the intended held-remote withdrawal or proved a stale epoch is unusable.",
+        "next": "Obtain evidence of the exact prepared candidate and issued private packet epoch, then verify withdrawal fences it before any Ready can be signed.",
+        "verdict": "blocked"
       },
       "ALIGN-049": {
         "refs": [
@@ -49707,9 +49719,9 @@
           "crates/connect-store/src/peer_authority/connection_media/consultation.rs",
           "scripts/runtime_validation_receipts.py"
         ],
-        "finding": "An untargeted replacement or ordinary offer Get may retain a read grant when the audience is unchanged. Epoch-bound stream controls keep their existing observation scope. Cancellation, replay and allocation cannot use the status exception. The two focused status tests passed, while the last integrated RTEST-1009 and RTEST-1013 consultation waits failed.",
-        "next": "Check the signed issuer, restored operation and current scope on the new integrated build. Require both failed waits to reach their intended recovery states. Match any failed wake to its delivery or transport evidence.",
-        "verdict": "blocked"
+        "finding": "All 33 assigned checks passed. Current authorization still precedes conflict disclosure on signed and HTTP decisions. Mounted status and fresh misses issued no SQL in the assigned probe. Cancellation could not release an uncertain attempt. Changed epochs and skipped revisions fenced old status grants. Both formerly failing interruption waits passed.",
+        "next": "Keep the restored-issuer, wrong-target and lost-notification cases paired with authenticated replay whenever operation status changes.",
+        "verdict": "approved"
       },
       "ALIGN-050": {
         "refs": [
@@ -50001,9 +50013,9 @@
           "contracts/connect-operations.md",
           "crates/connect-store/src/packet_observation.rs"
         ],
-        "finding": "The owner reserves recipient and byte capacity before publication. A refused group releases its reservation. The new observer wake belongs to release of a usable slot. Releasing a transient SQL guard does not make an occupied slot available.",
-        "next": "Measure concurrent Task and Session writes, preempted permits and the exact release that makes capacity reusable.",
-        "verdict": "pending"
+        "finding": "All 27 assigned checks passed. The task and offer race preserved promised capacity through abort and restart. Concurrent writers could not both spend the last permit. The resident ledger matched reconstruction, and End preflight rejected growth that exceeded recipient or byte capacity before publication.",
+        "next": "Retain the oversized-room and long-identity limits. Measure full-scale delivery fanout before raising current caps.",
+        "verdict": "approved"
       },
       "ALIGN-052": {
         "refs": [
@@ -50416,16 +50428,17 @@
           "crates/connect-service/src/session_runtime/publications/history.rs",
           "crates/connect-service/src/session_runtime/publications/history_tests.rs",
           "crates/connect-service/src/session_runtime/publications/tests.rs",
-          "contracts/connect-operations.md"
+          "contracts/connect-operations.md",
+          "crates/connect-server/tests/gate6_events.rs"
         ],
-        "finding": "The mixed cursor orders ordinary and Session entries at a bounded high-water mark. Filtering superseded Ready observations advances the scan without applying a false movement. Replay checks subject, original, generation and terminal association before updating the topology.",
-        "next": "Verify mixed pages at cursor boundaries, reordering and invalid generation. Confirm one durable append remains within the two-write limit with trigger and VM-step evidence.",
-        "verdict": "pending"
+        "finding": "43 of 44 passed. Mixed ordering, history and cursor checks passed in their focused tests. RTEST-1004 timed out preparing public audio before its private source was bound, so the integrated native and HTTP history comparison did not finish. Its isolated pass leaves that failure open.",
+        "next": "Repeat with the same integrated workload, then compare the original high-water mark, private audiences and post-restart cursor on both interfaces.",
+        "verdict": "blocked"
       }
     }
   },
   "independent_runtime54": {
-    "scope": "Independent Rust runtime, storage and YAML review of 6ea7ae538 and the B54 working changes, including the corrected B55 service wire fixture. Reconciled 28 master items with 2,032 assignments across 959 checks. The current index records 571 passes and 388 pending. Verified the complete Mac arm64 Store evidence for both approved artifact findings including the focused retirement race. The earlier integrated blockers remain open. No builds or tests by this reviewer.",
+    "scope": "Independent Rust runtime, journal and YAML acceptance against the recorded Mac arm64 B54 inputs and B55 service fixture at 73432c6aa. Verified the input and log digests, all 2,032 forward and reverse assignments and individual outcomes for 959 distinct checks. Of these, 950 passed and nine failed. Only the B54 service unit binary was superseded. B55 passed all 195 originals plus the crossed-revision case. The isolated event and telephone passes do not replace the integrated failures. Approvals apply to the indexed scope. No reviewer-run product tests or builds.",
     "items": {
       "ALIGN-004": {
         "refs": [
@@ -50559,9 +50572,9 @@
           "crates/connect-store/src/runtime_membership/offer.rs",
           "crates/connect-service/src/canonical_session_lifecycle.rs"
         ],
-        "verdict": "pending",
-        "finding": "The ordered closure driver still waits for each original child End. A replacement advances topology and cannot pay a child release. The status-read continuity change applies to eligible connection observations, leaving explicit close and idle expiry under their separate YAML rules.",
-        "next": "Confirm recovery at the last unissued child, a delayed exact release and a failed join. Verify that idle expiry cannot close an occupied Conversation."
+        "verdict": "approved",
+        "finding": "35 of 35 assigned checks passed. The ordered close recovered only the unissued child. Joined children retried the missing receipt without dispatching again, and private End evidence could not substitute for a different outstanding child. The signed opening and idle rules kept explicit close separate from expiry.",
+        "next": "Accept the indexed close sequence. Retain the partial join, fresh authority and recovery cases on changes to the close driver."
       },
       "ALIGN-008": {
         "refs": [
@@ -50710,9 +50723,9 @@
           "crates/connect-store/src/runtime_membership/offer.rs",
           "crates/connect-service/src/canonical_session_lifecycle.rs"
         ],
-        "verdict": "pending",
-        "finding": "The End request remains bound to its issued subject, actor epoch and original digest. The new status read is separate from connection termination and cancellation. End continues to fence a pending SIP successor and retains responsibility for the original joined result.",
-        "next": "Match the withdrawal, before-issue and post-join restart receipts. Require no second End or late candidate publication after the epoch changes."
+        "verdict": "approved",
+        "finding": "63 of 63 assigned checks passed. Withdrawal before issue left no End permission. The issued original stayed fenced across restart and reader loss. Crossed attempts, changed audiences and late SIP candidates could not settle another owner’s result. In-flight revocation stopped the sender.",
+        "next": "Accept the indexed End behavior. Preserve the distinct issue, physical join and settlement boundaries on changes to worker ownership."
       },
       "ALIGN-011": {
         "refs": [
@@ -51087,11 +51100,14 @@
           "crates/connect-service/src/session_runtime/replace_participant_control.rs",
           "crates/connect-service/src/canonical_consultation.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
-          "contracts/private-consultation.md"
+          "contracts/private-consultation.md",
+          "crates/connect-server/tests/behaviour/telephone.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs",
+          "crates/connect-service/src/canonical_media/owner_routes.rs"
         ],
         "verdict": "blocked",
-        "finding": "B53 RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired without private decoder input. There is no successful integrated finish to measure in those cases. The earlier one-Session, one-recipient device trace recorded 508 VM steps across three commits with 2, 1 and 2 writes. Source capture adds no new append.",
-        "next": "Require B54 decoder input and terminal receipts for all six cases, plus RTEST-1306. Measure actual SQL, trigger work, VM steps and elapsed duration per append and for the complete operation."
+        "finding": "149 of 157 assigned checks passed. RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251, RTEST-1252, RTEST-1291 and RTEST-1306 failed in the integrated run. The signed offer trace through retirement recorded 7 appends and 12 writes. The HTTP-controlled signed device move recorded 10 appends, 12 writes, 1,470 VM steps and 157,726 µs to reply. Each measured append used at most two writes, with no trigger or outside-append writes. Seven private preparations failed before cutover. The integrated telephone restart also failed.",
+        "next": "Recover the private audio path and rerun the transfer restart in the integrated profile. Capture successful end-to-end measurements for those paths before extending the cost conclusion."
       },
       "ALIGN-012": {
         "refs": [
@@ -51346,11 +51362,14 @@
           "crates/connect-service/src/session_runtime/replace_participant_control.rs",
           "crates/connect-service/src/canonical_consultation.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
-          "contracts/private-consultation.md"
+          "contracts/private-consultation.md",
+          "crates/connect-server/tests/behaviour/telephone.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs",
+          "crates/connect-service/src/canonical_media/owner_routes.rs"
         ],
         "verdict": "blocked",
-        "finding": "Cold recovery interleaves completed movement and lifecycle facts from one snapshot. B53 RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 failed before decoded preroll. The four revocation cases never reached their intended release windows. The new held-remote epoch guard still needs integrated evidence.",
-        "next": "Require all six private cases plus pre-Ready withdrawal on the current build. Check both revocation boundaries, exact terminal receipt, single physical issue and no second settlement append."
+        "finding": "133 of 141 assigned checks passed. RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251, RTEST-1252, RTEST-1291 and RTEST-1306 failed in the integrated run. The same-writer movement replay, exact pending-release and mixed-order checks passed. Private activation reached an authorized source but failed the route check before preroll. No successful private settlement can be inferred from that refusal. The telephone restart also failed to start the recovered server.",
+        "next": "Confirm delivery to the intended private receiver, one original application and a single settlement across each revocation boundary. Require the integrated telephone recovery after the same cut."
       },
       "ALIGN-051": {
         "refs": [
@@ -51529,11 +51548,12 @@
           "crates/connect-service/src/session_runtime/replace_participant_control.rs",
           "crates/connect-service/src/canonical_consultation.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
-          "contracts/private-consultation.md"
+          "contracts/private-consultation.md",
+          "crates/connect-service/src/canonical_media/owner_routes.rs"
         ],
-        "verdict": "pending",
-        "finding": "The held private leg remains outside the media pair. Its loss now invalidates the existing audio and video preparation epoch through common_current. PendingOfferActivation still retains the issued Store proof. A status read cannot issue media or expose a protected payload.",
-        "next": "Require the real withheld-Ready case and post-cut revocations. Inspect protected references on restart and confirm that a crossed lease, an invalidated key and an orphaned object all fail closed."
+        "verdict": "blocked",
+        "finding": "49 of 50 assigned checks passed. RTEST-1306 failed in the integrated run. Protected reference, crossed-lease, rollback and stale-authority checks passed. RTEST-1306 timed out waiting for its first private media datagram after the route refused preroll. The test never reached key withdrawal, so it could not establish the required custody loss before Ready.",
+        "next": "Require successful private preroll on the exact issued packet epoch, then revoke the held credential without signing Ready. Confirm the epoch is unusable and only the original operation fails."
       },
       "ALIGN-013": {
         "refs": [
@@ -51664,9 +51684,9 @@
           "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs",
           "crates/connect-store/src/release_wait.rs"
         ],
-        "verdict": "pending",
-        "finding": "The shared event, close-status and receipt interfaces retain their declared result and error types. The new capture helper checks runtime, physical and operation lifetimes before and after both possible reads. A partial observer unlock cannot advance a blocked Session subscription.",
-        "next": "Match RTEST-1299 through RTEST-1303 to the new sources, then verify client-visible scope and replay for each supported SDK target. The internal capture tests alone do not qualify the wire."
+        "verdict": "approved",
+        "finding": "32 of 32 assigned checks passed. The installed close, event and message cases preserved scope, high-water and current-authorized disclosure on replay. Cancellation of the registered operation child stopped both the first and the fresh read before enrollment. Receiver metadata contention and a reserved observer released the intended waiter without repeating a media effect.",
+        "next": "Accept the assigned revision 6 method and restore cases. Keep the separate integrated observation failure under its own field and inbox findings."
       },
       "ALIGN-015": {
         "refs": [
@@ -51763,9 +51783,9 @@
           "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs",
           "crates/connect-store/src/release_wait.rs"
         ],
-        "verdict": "pending",
-        "finding": "The explicit ICE path still checks the issued offer, generation and prior SDP. The new source retry is confined to signed subscriptions and cannot create another ICE restart or turn passive repair into a journaled command.",
-        "next": "Verify the browser restart with stale and cancelled answers, and check that a passive reconnect preserves the original authority and adds no new attempt."
+        "verdict": "approved",
+        "finding": "44 of 44 assigned checks passed. Explicit ICE rollback, generation, cancellation and late confirmation checks passed. QUIC path repair retained the authenticated peer and refused an expired owner. Unsupported trickle delivery and crossed browser credentials were rejected. The signed source retry remains outside ICE dispatch.",
+        "next": "Accept the assigned ICE and passive repair cases. Preserve independent browser and passive-transport profiles when changing these adapters."
       },
       "ALIGN-018": {
         "refs": [
@@ -51831,9 +51851,9 @@
           "crates/connect-service/src/session_runtime/membership_journal/races.rs",
           "crates/connect-server/tests/support/sdk_handles/invitations.rs"
         ],
-        "verdict": "pending",
-        "finding": "A solo invitation opens one locally committed Session with its issuer. The opening proof is tied to that slot and cannot be inferred after recovery. The connection-status generation grants no new ability to invite, accept or start media.",
-        "next": "Match the installed invitation, empty reinvitation refusal and exact replay, then verify a later addressed participant joins the existing Session at its current revision."
+        "verdict": "approved",
+        "finding": "10 of 10 assigned checks passed. The installed client opened a solo Session with exactly the issuer. Replay retained that opening after subsequent invitations. Empty additions and stale decisions were rejected. A declined addition left the original solo Session intact and a lost task receipt rolled back its opening.",
+        "next": "Accept the indexed solo admission cases. Retain first-invitation and later-invitation counterexamples as separate paths."
       },
       "ALIGN-019": {
         "refs": [
@@ -52165,11 +52185,14 @@
           "crates/connect-server/tests/behaviour/connection_replace.rs",
           "crates/connect-service/src/session_runtime/replace_command_wire_tests.rs",
           "crates/connect-service/src/session_runtime/membership_journal/catalog.rs",
-          "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs"
+          "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs",
+          "crates/connect-server/tests/behaviour/telephone.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs",
+          "crates/connect-service/src/canonical_media/owner_routes.rs"
         ],
         "verdict": "blocked",
-        "finding": "B53 passed five of seven interruptions. RTEST-1009 and RTEST-1013 failed before interruption, RTEST-096 returned TransportUncertain after readiness and RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 lacked decoded private input. RTEST-138 and RTEST-139 failed during reopen. The corrected wire fixture uses the actual joined revision and recovers the cut before close. RTEST-1307 deliberately supplies the wrong revision and requires a catalogue rejection.",
-        "next": "Require current RTEST-138, RTEST-139 and RTEST-1307 from the service build. Check both transports after reopen and expiry, reject the crossed topology, and require the missing interruption, private audio and signed continuity results including RTEST-1306."
+        "finding": "191 of 199 assigned checks passed. RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251, RTEST-1252, RTEST-1291 and RTEST-1306 failed in the integrated run. All seven interruption checks passed, including the two previously unreached consultation points. The signed device switch, reopen and expiry dispatchers and crossed-revision rejection also passed. Seven private activation cases failed after source authorization and before edge authorization. The telephone restart returned forbidden when rebinding the server.",
+        "next": "Require all seven private routes to reach their intended checks with the held remote excluded, the incumbent active through duplex confirmation and one exact retirement. Require the integrated telephone restart as well."
       },
       "ALIGN-020": {
         "refs": [
@@ -52483,11 +52506,13 @@
           "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs",
           "crates/connect-store/src/peer_authority/connection_media/snapshot.rs",
           "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs",
-          "crates/connect-store/src/release_wait.rs"
+          "crates/connect-store/src/release_wait.rs",
+          "crates/connect-service/src/canonical_media/owner_continuation.rs",
+          "crates/connect-service/src/canonical_media/owner_routes.rs"
         ],
         "verdict": "blocked",
-        "finding": "RTEST-1304 and RTEST-1305 passed for scoped operation.get continuity and denial of stale or mutating access. B53 RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before decoder input. Those runs never reached the post-Core and post-install authority checks.",
-        "next": "Require all four integrated revocation results. Compare authorized warm HTTP and signed reads, denied access after withdrawal, and a separate cold history trace including fallback queries."
+        "finding": "190 of 194 assigned checks passed. RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 failed in the integrated run. The warm Ready and retired snapshots showed zero SELECTs, CTE reads, DML and triggers. RTEST-1304 and RTEST-1305 preserved eligible operation.get reads while invalidating changed epochs, skipped revisions and cancellation. Four private cases failed before the post-Core and post-install authority checks.",
+        "next": "Repeat partner and held-remote revocation after Core and after installation. Require denial of stale disclosure, exact physical retirement and no warm legacy query."
       },
       "ALIGN-021": {
         "refs": [
@@ -52609,9 +52634,9 @@
           "crates/connect-store/src/runtime_membership/offer.rs",
           "crates/connect-service/src/canonical_session_lifecycle.rs"
         ],
-        "verdict": "pending",
-        "finding": "Each Conversation change still derives the recipient roster from the current epoch. The Session status transfer compares actor, appearance, roles, active state and membership identity. Removing and readmitting an identity cannot revive the earlier read generation.",
-        "next": "Confirm independent consent and grants, dependent withdrawal and delayed release under a reused identity. Check visibility after restart with the old and new appearance."
+        "verdict": "approved",
+        "finding": "38 of 38 assigned checks passed. Installed membership replay recovered the original appearance. Independent consent and epoch checks survived targeted withdrawal. Removal fenced only the affected presence. Neither a receipt nor a stale roster granted membership, and the current roster and control receipt were read once per phase.",
+        "next": "Accept the assigned Conversation grant and withdrawal checks. Retain the readmitted identity and delayed-release counterexamples."
       },
       "ALIGN-022": {
         "refs": [
@@ -52703,9 +52728,9 @@
           "crates/connect-store/src/events/order.rs",
           "crates/connect-store/src/events/tests/mixed_order.rs"
         ],
-        "verdict": "pending",
-        "finding": "The installed message owner resolves delivery and cursor position from the original address and shared journal anchors. The changes to operation visibility and packet selection introduce no message recipient or historical share.",
-        "next": "Check one-item mixed pages across private send, provider delivery, rollback and restart. Verify an ignored sequence and a changed audience cannot expose a private reply."
+        "verdict": "approved",
+        "finding": "35 of 35 assigned checks passed. The provider fold rejected substituted senders, incorrect epochs and unaddressed principals. An admitted dispatch could not return to pending during recovery. Inbox pagination retained installation order and restricted operation metadata to the original device scope.",
+        "next": "Accept the indexed audience and mixed delivery cases. Keep the replay checks across provider, private message and device events."
       },
       "ALIGN-023": {
         "refs": [
@@ -52793,9 +52818,9 @@
           "crates/connect-server/src/providers.rs",
           "crates/connect-store/src/messages/journal/read.rs"
         ],
-        "verdict": "pending",
-        "finding": "Read progress remains tied to the original recipient and preference. The receipt fold filters the original delivery and the current appearance before grouping progress. The new read-only operation grant does not authorize receipt mutation.",
-        "next": "Check opt-in off and on, reordered delivery and a stale provider report. Require monotone progress and no read timestamp leakage to another audience."
+        "verdict": "approved",
+        "finding": "31 of 31 assigned checks passed. A stale report could not downgrade read progress or disclose the private read timestamp. The receipt fold rejected the wrong recipient, filtered revoked senders and required the correct lane and committed witness. Configured SDK receipts preserved the original scope.",
+        "next": "Accept the assigned recipient preference and monotonic receipt cases. Retain opt-in, stale provider and changed-authority checks together."
       },
       "ALIGN-024": {
         "refs": [
@@ -52867,8 +52892,8 @@
           "crates/connect-durable/src/movement.rs"
         ],
         "verdict": "approved",
-        "finding": "All 18 assigned Store cases passed. RTEST-1308 deletes the artifact while verification is held, on disk and in memory. Publication and reads fail, deletion remains authoritative and orphaned staging can be purged. The suite also refuses bad digests, stale authority and mismatched generations, checks current download access, preserves unavailable references and restores committed ranges.",
-        "next": "Accept the indexed TX-016 Store scope including the verified deletion race. Keep installed-server scale and backup-profile qualification separate."
+        "finding": "18 of 18 assigned checks passed. The focused deletion race in RTEST-1308 verified that a retired generation stays deleted while verification is held, on disk and in memory. Publication and reads failed and orphan staging was collectible. The other cases covered digest mismatch, current link access, expiry and recovery of committed ranges.",
+        "next": "Accept the indexed TX-016 Store scope. Keep installed-server transfer scale and backup-profile qualification separate."
       },
       "ALIGN-025": {
         "refs": [
@@ -52941,8 +52966,8 @@
           "crates/connect-store/src/tasks/tests/effect_recovery.rs"
         ],
         "verdict": "approved",
-        "finding": "All 18 assigned B54 Store cases passed. A linked chunk and identical direct replay returned one decision. Changed bytes, gaps, overlaps, stale proof and out-of-order or corrupted pieces failed. The begin, range and finish sequence recorded three distinct facts with one delivery and no range delivery, content or URL. RTEST-500 paired the delegated charge with its private range and exposed no bytes.",
-        "next": "Accept the indexed TX-017 Store scope. The row counts establish replay behavior. Keep full statement, trigger, VM step and elapsed measurements separate from logical fact counts."
+        "finding": "18 of 18 assigned checks passed. A linked chunk and its direct retry shared one receipt. Changed bytes, overlaps, gaps, stale proofs and out-of-order or corrupted pieces failed. Begin, range and finish recorded three distinct facts with one delivery, no range delivery and no URL or content. RTEST-500 paired the delegated charge with its private range.",
+        "next": "Accept the indexed TX-017 Store scope. Keep logical row counts distinct from statement and VM-step measurements."
       },
       "ALIGN-026": {
         "refs": [
@@ -53095,9 +53120,9 @@
           "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs",
           "crates/connect-service/src/canonical_runtime.rs"
         ],
-        "verdict": "pending",
-        "finding": "Task and Record mutations stage their own facts and guard external dispatch with reserved capacity. The original worker still holds a submitted End through reader loss. The new connection observation cannot issue work or settle a pending connector action.",
-        "next": "Revoke delegated access during a step. Match rollback, retry, caller loss and interrupted Record results to the original claim and verify that all promised capacity is released."
+        "verdict": "approved",
+        "finding": "75 of 75 assigned checks passed. Duplicate or skipped claims did not create another lease or move the inbox. A grant could not be reassigned and an installed revocation denied replay. The delegated range and task charge shared one commit. Submitted End work survived reader loss without losing its capacity owner.",
+        "next": "Accept the assigned Task and Record behavior. Preserve the original claim, delegated revocation, rollback and drain cases."
       },
       "ALIGN-027": {
         "refs": [
@@ -53253,9 +53278,9 @@
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
           "contracts/private-consultation.md"
         ],
-        "verdict": "pending",
-        "finding": "A busy lifetime observation defers its decision. A definitive negative retires the credential and an expired or revoked packet grant is unusable. The scoped activation exception still requires the exact reserved offer before reusing the connection name.",
-        "next": "Verify revocation during a grouped commit and while a device is active. Confirm immediate denial before the watcher runs, no new grant on replay and refusal of a fresh operation reusing the name."
+        "verdict": "approved",
+        "finding": "79 of 79 assigned checks passed. The installed issuer replayed one private decision and withdrawal retired its grant. Failed append published neither a credential nor a debit. The signing and device cases refused crossed approval, stale enrollment, changed credentials and reuse of a withdrawn endpoint.",
+        "next": "Accept the indexed credential and provisioning decisions. Keep live withdrawal and failed-commit probes independent of background lifetime hints."
       },
       "ALIGN-028": {
         "refs": [
@@ -53420,11 +53445,12 @@
           "crates/connect-service/src/session_runtime/replace_participant_control.rs",
           "crates/connect-service/src/canonical_consultation.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
-          "contracts/private-consultation.md"
+          "contracts/private-consultation.md",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "verdict": "pending",
-        "finding": "Provider discovery and reconciliation still wait on observed changes, the original lease or a real cutoff. The new private check consults only an actual held native origin when present. Telephone retirement and assistant cleanup still require their own signed terminal evidence.",
-        "next": "Match unresolved provider and assistant withdrawals across two reopens, plus a delayed SIP transfer. Require a single dial, positive teardown and no inferred cleanup from a missing route."
+        "verdict": "blocked",
+        "finding": "69 of 70 assigned checks passed. RTEST-1291 failed in the integrated run. The installed assistant, provider obligation and termination checks passed. In the integrated transfer case the server restart returned forbidden at replace_harness.rs:250 before the result, telephone teardown and native rejoin could be checked. An isolated pass does not settle that failure.",
+        "next": "Reproduce the integrated restart and identify why the recovered server refuses startup. Verify one telephone termination, the original result and fresh native joins without a second dial."
       },
       "ALIGN-029": {
         "refs": [
@@ -53707,11 +53733,13 @@
           "crates/connect-installation-conformance/tests/orchestration_qualification/handoff.rs",
           "crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs",
           "scripts/runtime_validation_receipts.py",
-          "crates/connect-service/src/canonical_consultation.rs"
+          "crates/connect-service/src/canonical_consultation.rs",
+          "crates/connect-server/tests/behaviour/telephone.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
         "verdict": "blocked",
-        "finding": "The same-reader recovery path folds committed movement and lifecycle facts into a new slot. B53 recovered fresh audio in RTEST-1012. RTEST-1009 and RTEST-1013 failed in initial consultation before the requested interruption points, so those recovery boundaries remain unverified.",
-        "next": "Require both missing interruption points on B54, signed and HTTP status under the original audience, and the same-writer eviction checks. Confirm one ordered repair and no restored physical grant."
+        "finding": "170 of 171 assigned checks passed. RTEST-1291 failed in the integrated run. The interruption suite passed all seven cases, including the previously missed consultation boundaries. Same-writer eviction replayed its committed cut without restoring physical authority. The integrated transfer restart still returned forbidden during server startup. The isolated result passed.",
+        "next": "Require integrated recovery of the transferred call, including the original journal result, terminated phone leg and newly authorized native connections."
       },
       "ALIGN-030": {
         "refs": [
@@ -53816,9 +53844,9 @@
           "crates/connect-store/src/runtime_membership/offer.rs",
           "crates/connect-service/src/canonical_session_lifecycle.rs"
         ],
-        "verdict": "pending",
-        "finding": "The invitation owner serializes additional invitations with decisions and checks authority again after a wait. The new observation generation preserves eligible status responses only. It cannot supply invitation acceptance, readiness or a second winning decision.",
-        "next": "Compare simultaneous accept, reject, cancellation and a later invitation on both transports. Confirm the same winning original, revision and recipient after restart."
+        "verdict": "approved",
+        "finding": "31 of 31 assigned checks passed. Accept and cancel retained one winning identity after restart. A failed task receipt rolled the Session back. Pending and grace states rejected roster changes. The installed invitation and non-initiator cases preserved original metadata, admission revision and the order of a later role change.",
+        "next": "Accept the assigned readiness and decision races. Keep the delayed invitation and restart cases with current-authority assertions."
       },
       "ALIGN-034": {
         "refs": [
@@ -54159,11 +54187,14 @@
           "crates/connect-service/src/canonical_consultation.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
           "contracts/private-consultation.md",
-          "crates/connect-server/tests/behaviour/connection_replace.rs"
+          "crates/connect-server/tests/behaviour/connection_replace.rs",
+          "crates/connect-server/tests/behaviour/telephone.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs",
+          "crates/connect-service/src/canonical_media/owner_routes.rs"
         ],
         "verdict": "blocked",
-        "finding": "The installed fixture has a real membership writer and physical owners. B53 RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 failed at private preroll with no decoded audio and the expected pause did not join. The new RTEST-1306 epoch probe depends on the same path. A weak root can also expire during normal cleanup.",
-        "next": "Require current results for post-Core and post-install partner and held-remote withdrawals and the pre-Ready case. Check signed and HTTP observations, physical route retirement, exact receipts and SDK behavior before qualification."
+        "finding": "198 of 204 assigned checks passed. RTEST-1238, RTEST-1239, RTEST-1251, RTEST-1252, RTEST-1291 and RTEST-1306 failed in the integrated run. The integrated server could not reach either post-Core or post-install private revocation window. The pre-Ready case timed out before it could revoke the held credential. The telephone transfer restart returned forbidden during server startup. Passing SDK and focused cases do not establish those six outcomes.",
+        "next": "Require the real server to reach all five private revocation boundaries and the integrated telephone restart. Validate the exact issuer, mutation result and physical joins through the SDK."
       },
       "ALIGN-035": {
         "refs": [
@@ -54254,11 +54285,12 @@
           "crates/connect-store/src/peer_authority/connection_media/session_offer/selection.rs",
           "crates/connect-store/src/peer_authority/connection_media/snapshot.rs",
           "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs",
-          "crates/connect-store/src/release_wait.rs"
+          "crates/connect-store/src/release_wait.rs",
+          "crates/connect-server/tests/gate6_events.rs"
         ],
-        "verdict": "pending",
-        "finding": "The resource exchange now checks the independent operation child, physical lifetime and runtime before and after staging. It preserves the signed preparation or exchanged resource as appropriate. A definitive preparation refusal has no result-disclosure authority.",
-        "next": "Cross expected reply kind, transport and endpoint. Require denial after a dropped envelope or withdrawn grant and confirm no protected result crosses a failed exchange."
+        "verdict": "blocked",
+        "finding": "21 of 22 assigned checks passed. RTEST-1004 failed in the integrated run. Signed profile and resource exchange checks passed. The integrated event test timed out at gate6_events.rs:262 while preparing native audio, before the observation source was bound. Its standalone pass does not verify the integrated native and HTTP envelope path.",
+        "next": "Recheck native audio preparation and the shared event scenario under the integrated profile. Require matching native and HTTP visibility, catch-up and restart boundaries."
       },
       "ALIGN-036": {
         "refs": [
@@ -54396,11 +54428,13 @@
           "crates/connect-store/src/runtime_membership/writer.rs",
           "crates/connect-store/src/runtime_membership/load.rs",
           "crates/connect-store/src/runtime_membership/offer.rs",
-          "crates/connect-service/src/canonical_session_lifecycle.rs"
+          "crates/connect-service/src/canonical_session_lifecycle.rs",
+          "crates/connect-server/tests/behaviour/telephone.rs",
+          "crates/connect-server/tests/behaviour/replace_harness.rs"
         ],
-        "verdict": "pending",
-        "finding": "The in-memory roster owns its status generation. It survives only an unchanged audience across a permitted active revision or grace change. Mutation, connection End, control and enrollment retain separate permissions. Both focused status tests passed, including cancellation and skipped-revision refusal.",
-        "next": "Verify membership rollback, current-boot eviction, stopped historical reconstruction and terminal withdrawal against the installed writer. Check that no old membership table is read to repair a missing grant."
+        "verdict": "blocked",
+        "finding": "44 of 45 assigned checks passed. RTEST-1291 failed in the integrated run. The installed membership, same-writer replay and guarded operation.get checks passed. The integrated transfer restart failed at server startup, so restoration of the transferred roster and later native membership remains unproven. The isolated pass is supplementary.",
+        "next": "Require the integrated transfer to reopen its journal without stale membership state, retire the phone and admit the native participants under their current appearances."
       },
       "ALIGN-037": {
         "refs": [
@@ -54519,9 +54553,9 @@
           "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs",
           "crates/connect-store/src/release_wait.rs"
         ],
-        "verdict": "pending",
-        "finding": "The typed delivery path still checks the complete Ready audience and redacts operation-only fields from unrelated recipients. The added cancellation counter-test covers all three stop sources during either successful capture. Structural field coverage and internal cancellation checks alone do not demonstrate an installed wire event.",
-        "next": "Match the complete live producer case to the field, SDK and problem-shape tests. Check omitted, malformed and foreign fields for every assigned browser, Python, TypeScript and Rust entry."
+        "verdict": "approved",
+        "finding": "70 of 70 assigned checks passed. Node, browser and Python descriptor cases enforced command and continuation provenance. The typed controls preserved scope and the browser invitation cases distinguished first issue from later revision. The delivery and cancellation checks rejected forged readiness and discarded cancelled source reads.",
+        "next": "Accept the assigned field-level checks. Keep the separate integrated native and HTTP observation scenario open under its actual mapped findings."
       },
       "ALIGN-041": {
         "refs": [
@@ -54717,11 +54751,12 @@
           "crates/connect-service/src/session_runtime/replace_participant_control.rs",
           "crates/connect-service/src/canonical_consultation.rs",
           "crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs",
-          "contracts/private-consultation.md"
+          "contracts/private-consultation.md",
+          "crates/connect-service/src/canonical_media/owner_routes.rs"
         ],
-        "verdict": "pending",
-        "finding": "The private packet gate now checks the held remote even though it has no selected port. The test keeps Ready unsigned, samples the exact preroll epoch, revokes the held credential and requires a failed original. A status token cannot supply a preparation marker or activate the controller.",
-        "next": "Require RTEST-1306 and the remaining installed transport cases. Reject delayed Ready after End, an unrelated controller and a stale membership epoch. Check the authorized pair alone can exchange audio."
+        "verdict": "blocked",
+        "finding": "95 of 96 assigned checks passed. RTEST-1306 failed in the integrated run. Signed preparation and capture checks passed. The new held-remote test reached candidate and source authorization but received no private RTP before timeout. Its first packet and subsequent withdrawal assertion were never reached.",
+        "next": "Verify muted preroll on the exact selected pair, withdraw the held remote before Ready and require a failed original with no public fallback or late activation."
       },
       "ALIGN-049": {
         "refs": [
@@ -54841,9 +54876,9 @@
           "scripts/runtime_validation_receipts.py",
           "crates/connect-service/src/canonical_consultation.rs"
         ],
-        "verdict": "blocked",
-        "finding": "The corrected cancellation counter-test covers both the first successful read and the single fresh read. The operation child can be cancelled while its signed parent remains live. Focused status checks also separate cancellation from operation.get. B53 still missed RTEST-1009 and RTEST-1013 before interruption.",
-        "next": "Verify the two missing signed consultation and restart cases plus the counter-test on B54. Compare HTTP and signed refusal, cancellation, stale scope and original result disclosure with a new credential and a withdrawn appearance."
+        "verdict": "approved",
+        "finding": "33 of 33 assigned checks passed. The previously missed consultation interruption boundaries now passed. The settled decision cases required current access before conflict disclosure. The operation.get generation survived eligible cuts but expired on audience or revision mismatch. Cancellation retained its independent guard and stopped both source capture paths.",
+        "next": "Accept the indexed status, cancellation and reconciliation decisions. Preserve the original identity on unresolved effects and recheck disposal of stale results."
       },
       "ALIGN-050": {
         "refs": [
@@ -55001,9 +55036,9 @@
           "crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs",
           "crates/connect-store/src/release_wait.rs"
         ],
-        "verdict": "pending",
-        "finding": "Reservation accounting remains in the installed runtime and the device index publishes only after COMMIT. The new observer reservation retry occurs before SQL or projection work. A release signal does not debit a durable permit or create a new attempt.",
-        "next": "Race task and Session writers at the last permit and fail COMMIT. Confirm receipt and delivery counts, charged capacity and lifetime visibility before retry and after recovery."
+        "verdict": "approved",
+        "finding": "27 of 27 assigned checks passed. The installed budget tests transferred capacity once and restored both rollback boundaries. Dropped application groups released receipt, delivery and byte debits. The task and Session writers shared limits, and route refusal released only its own reservation.",
+        "next": "Accept the assigned capacity and rollback cases. Keep original cutoffs, exhausted limits and abort-after-charge probes in the budget suite."
       },
       "ALIGN-052": {
         "refs": [
@@ -55194,11 +55229,12 @@
           "crates/connect-store/src/runtime_membership/writer.rs",
           "crates/connect-store/src/runtime_membership/load.rs",
           "crates/connect-store/src/runtime_membership/offer.rs",
-          "crates/connect-service/src/canonical_session_lifecycle.rs"
+          "crates/connect-service/src/canonical_session_lifecycle.rs",
+          "crates/connect-server/tests/gate6_events.rs"
         ],
-        "verdict": "pending",
-        "finding": "Membership, lifecycle and terminal movements still share an ordered reader. The device lifetime fold keeps committed addresses and the exact audience. Stable operation reads add no journal subject, foreign cursor or replay authority.",
-        "next": "Match scoped, stopped and same-writer eviction cases, then compare the mixed-subject cursor across recovery. Check malformed versions, missing deliveries, unknown siblings and an empty first lifetime page."
+        "verdict": "blocked",
+        "finding": "43 of 44 assigned checks passed. RTEST-1004 failed in the integrated run. The ordered mixed-subject fold, scoped history and post-eviction cases passed. The integrated native and HTTP event case timed out before it could bind its observation source. Its isolated pass leaves the integrated snapshot, catch-up and restart sequence unverified.",
+        "next": "Require the integrated run to complete native audio preparation and compare the authorized event cursor, private observations and restart projection across both transports."
       }
     }
   }
