@@ -388,6 +388,19 @@ impl TestStore {
         )
     }
 
+    /// An old offer may retain a Store after the server that issued it stops.
+    /// Borrow the installation as a server does so this cannot retain the lock.
+    pub(crate) fn create_for_restart(
+        path: &Path,
+    ) -> (Self, std::sync::Arc<connect_store::InstallationOwnership>) {
+        use connect_protocol::Limits;
+        use connect_store::{InstallationOwnership, Store};
+        drop(Store::initialize(path, Limits::default()).unwrap());
+        let installation = InstallationOwnership::acquire(path).unwrap();
+        let store = Store::open_with_ownership(path, Limits::default(), &installation).unwrap();
+        (Self::from_store(store), installation)
+    }
+
     fn from_store(store: connect_store::Store) -> Self {
         let store = std::sync::Arc::new(store);
         store.load_runtime_memberships().unwrap();

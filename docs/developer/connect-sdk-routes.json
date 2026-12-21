@@ -4825,7 +4825,7 @@
       {
         "layer": "service",
         "fn": "Runtime::start_attempt",
-        "ref": "crates/connect-service/src/canonical_native/attempt.rs:47",
+        "ref": "crates/connect-service/src/canonical_native/attempt.rs:60",
         "note": "Choose ordinary Session admission. Private preparations can use prepare_native_offer_with_peer."
       },
       {
@@ -5622,7 +5622,7 @@
       {
         "layer": "service",
         "fn": "Runtime::session_selection",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:89",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:113",
         "note": "Enter the Session-backed Connection worker for this signed command."
       },
       {
@@ -5676,7 +5676,7 @@
       {
         "layer": "service",
         "fn": "Selection::perform",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:210",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:241",
         "note": "Plan the receiver programme. Resource changes take Selection::exchange for signed preparation and renewed authority.",
         "branch_refs": [
           "crates/connect-service/src/canonical_native_streams/selection/resources.rs:6"
@@ -5685,7 +5685,7 @@
       {
         "layer": "service",
         "fn": "Selection::committing",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:202",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:233",
         "note": "Install the correlated observation before dispatch. Preserve the existing stream selection on failure."
       },
       {
@@ -5703,18 +5703,18 @@
       {
         "layer": "service",
         "fn": "Selection::perform",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:237",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:272",
         "note": "Direct branch calls subscribe_native_media for the planned programme. Exchanged resources use activate_with_held."
       },
       {
         "layer": "service",
         "fn": "Selection::finish",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:120",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:144",
         "note": "Read the committed projection under the selection guard. An observed empty selection differs from a missing observation.",
         "branch_refs": [
-          "crates/connect-service/src/canonical_native_streams/selection.rs:131",
-          "crates/connect-service/src/canonical_native_streams/selection.rs:169",
-          "crates/connect-service/src/canonical_native_streams/selection.rs:180"
+          "crates/connect-service/src/canonical_native_streams/selection.rs:155",
+          "crates/connect-service/src/canonical_native_streams/selection.rs:200",
+          "crates/connect-service/src/canonical_native_streams/selection.rs:211"
         ]
       },
       {
@@ -5846,7 +5846,7 @@
       {
         "layer": "service",
         "fn": "Runtime::session_selection",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:89",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:113",
         "note": "Enter the Session-backed Connection worker for this signed command."
       },
       {
@@ -5900,7 +5900,7 @@
       {
         "layer": "service",
         "fn": "Selection::perform",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:210",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:241",
         "note": "Plan the receiver programme. Resource changes take Selection::exchange for signed preparation and renewed authority.",
         "branch_refs": [
           "crates/connect-service/src/canonical_native_streams/selection/resources.rs:6"
@@ -5909,7 +5909,7 @@
       {
         "layer": "service",
         "fn": "Selection::committing",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:202",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:233",
         "note": "Install the correlated observation before dispatch. Preserve the existing stream selection on failure."
       },
       {
@@ -5927,18 +5927,18 @@
       {
         "layer": "service",
         "fn": "Selection::perform",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:237",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:272",
         "note": "Direct branch calls subscribe_native_media for the planned programme. Exchanged resources use activate_with_held."
       },
       {
         "layer": "service",
         "fn": "Selection::finish",
-        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:120",
+        "ref": "crates/connect-service/src/canonical_native_streams/selection.rs:144",
         "note": "Read the committed projection under the selection guard. An observed empty selection differs from a missing observation.",
         "branch_refs": [
-          "crates/connect-service/src/canonical_native_streams/selection.rs:131",
-          "crates/connect-service/src/canonical_native_streams/selection.rs:169",
-          "crates/connect-service/src/canonical_native_streams/selection.rs:180"
+          "crates/connect-service/src/canonical_native_streams/selection.rs:155",
+          "crates/connect-service/src/canonical_native_streams/selection.rs:200",
+          "crates/connect-service/src/canonical_native_streams/selection.rs:211"
         ]
       },
       {

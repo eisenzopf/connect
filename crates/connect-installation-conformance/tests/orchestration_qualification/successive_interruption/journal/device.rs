@@ -243,14 +243,12 @@ pub(super) fn read(tx: &Connection, connection: &str, fresh: bool) -> Option<Off
     assert_eq!(public["generation"], done["generation"]);
     assert_eq!(public["revision"], 1);
     let events = public["events"].as_array().unwrap();
-    assert_eq!(events.len(), ready.deliveries.len());
+    let mut projected = Vec::with_capacity(events.len());
     let mut own = 0;
     for item in events {
         let projection = &item[1];
         let recipient = item[0].as_i64().unwrap();
-        assert!(ready
-            .deliveries
-            .contains(&(recipient, projection["epoch"].as_i64().unwrap(), 2)));
+        projected.push((recipient, projection["epoch"].as_i64().unwrap(), 2));
         assert_eq!(projection["kind"], "connection_ready");
         let data: Value = serde_json::from_str(projection["data_json"].as_str().unwrap()).unwrap();
         assert_eq!(data["identity_id"], seed["issuer"]);
@@ -263,11 +261,16 @@ pub(super) fn read(tx: &Connection, connection: &str, fresh: bool) -> Option<Off
         assert_eq!(observed["state"], "ready");
         assert_eq!(observed["generation"], 1);
         assert_eq!(observed["stream_revision"], readiness["stream_revision"]);
+        assert!(data.get("record_id").is_none());
         if recipient == issued.address.1 {
             assert_eq!(data["operation_id"], operation);
             own += 1;
+        } else {
+            assert!(data.get("operation_id").is_none());
         }
     }
+    projected.sort_unstable();
+    assert_eq!(projected, ready.deliveries);
     assert_eq!(own, 1);
     if fresh {
         assert!(later.is_empty(), "fresh offer already retired");

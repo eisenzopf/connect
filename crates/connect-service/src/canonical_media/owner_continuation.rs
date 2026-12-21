@@ -77,7 +77,31 @@ impl Invocation {
     }
 
     pub(super) fn entry(&self, id: &ConnectionId) -> ControlResult<&Connection> {
-        self.root.incumbent(id).map(Arc::as_ref)
+        if let Ok(incumbent) = self.root.incumbent(id) {
+            return Ok(incumbent);
+        }
+        // Applying an audience checks the full scene, including the held
+        // remote. Only these two control phases may inspect that exact
+        // incarnation. It never becomes a member of the private programme.
+        if !matches!(self.phase, HeldPhase::Activate(_) | HeldPhase::Commit(_)) {
+            return Err(StreamControlError::Authority);
+        }
+        let held = self
+            .root
+            .private
+            .as_ref()
+            .and_then(|pair| pair.held_controller(id))
+            .ok_or(StreamControlError::Authority)?;
+        let runtime = self
+            .root
+            .runtime
+            .upgrade()
+            .ok_or(StreamControlError::Authority)?;
+        let current = self.root.member(&runtime, id)?;
+        if !Arc::ptr_eq(held, &current) {
+            return Err(StreamControlError::Authority);
+        }
+        Ok(held)
     }
 
     /// Pure scope check. This is also used while Core holds its final locks.
@@ -269,7 +293,9 @@ impl Held {
     fn receive(&self, source: &ConnectionId, medium: Medium) -> ControlResult<Box<MediaOwner>> {
         let root = &self.invocation.root;
         let runtime = root.current().map_err(denied)?;
-        if !matches!(medium, Medium::Audio | Medium::Video)
+        if !root.native_media_member(source)
+            || !root.native_media_member(&self.target)
+            || !matches!(medium, Medium::Audio | Medium::Video)
             || (medium == Medium::Video && root.video.is_none())
         {
             return Err(StreamControlError::Authority);

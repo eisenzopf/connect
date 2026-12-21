@@ -15244,7 +15244,13 @@
     "Regression/crates/connect-service/src/canonical_media/owner_retirement.rs#a_closed_session_only_permits_physical_cleanup_of_an_already_committed_move",
     "Regression/crates/connect-service/src/session_runtime/replace/tests/publication.rs#end_joins_only_the_issued_target_after_stopped_or_unobserved_publication",
     "Regression/crates/connect-service/src/session_runtime/replace/tests/telephone_handoff.rs#issued_sip_result_after_end_or_candidate_fence_releases_only_the_original_cut",
-    "Regression/crates/connect-service/src/session_runtime/membership_journal/races.rs#additional_invitation_waits_for_the_decision_then_checks_revision_and_authority"
+    "Regression/crates/connect-service/src/session_runtime/membership_journal/races.rs#additional_invitation_waits_for_the_decision_then_checks_revision_and_authority",
+    "Regression/crates/connect-service/src/canonical_native/attempt.rs#private_read_contention_never_refreshes_an_acquired_proof",
+    "Regression/crates/connect-service/src/canonical_webrtc/recovery.rs#private_commit_waits_for_the_exact_core_session_release",
+    "Regression/crates/connect-service/src/canonical_webrtc/recovery.rs#private_commit_cancellation_beats_a_simultaneous_core_release",
+    "Regression/crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs#private_activation_holds_original_writer_through_busy_lease_observation",
+    "Regression/crates/connect-store/src/connection_control/tests/native_wire/webrtc_continuation.rs#original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry",
+    "Regression/crates/connect-service/src/canonical_native_streams/selection.rs#resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry"
   ],
   "PCHECK": [
     "PreparationCheck/crates/connect-client/src/canonical/private_audio.rs#fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait(",

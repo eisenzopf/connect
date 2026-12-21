@@ -75,8 +75,8 @@ pub use connection_media::{
     NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
     NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
     NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
-    NativeSignalRead, NativeVideoRestoreRead, SessionRoleMediaRead, SipAudienceOrigin,
-    SipAudienceRead,
+    NativeSignalRead, NativeVideoRestoreRead, PendingOfferActivation, SessionRoleMediaRead,
+    SipAudienceOrigin, SipAudienceRead,
 };
 pub use native_data::NativeDataProjection;
 pub use native_streams::{NativeIceOrigin, NativeStreamProjection};

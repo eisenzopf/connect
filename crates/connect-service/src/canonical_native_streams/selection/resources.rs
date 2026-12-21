@@ -5,32 +5,40 @@ use super::*;
 impl Selection<'_> {
     pub(super) async fn exchange(
         &mut self,
-        a: Arc<AuthorizedEnvelope>,
         plan: NativeSubscriptionPlan,
         initial: Arc<StreamInvocation>,
     ) -> Result<NativeSubscriptionOutcome> {
+        let Disclosure::Original(a) = &self.disclosure else {
+            return Err(Error::forbidden());
+        };
         let staged = self
             .native
             .stage_native_subscription_resources(
                 &self.runtime.core,
                 &self.id,
-                &a,
+                a,
                 initial.clone(),
                 plan.clone(),
                 self.deadline,
             )
             .await
             .map_err(refused)?;
-        self.armed.check(self.runtime, &a, &self.physical)?;
+        self.armed.check(self.runtime, a, &self.physical)?;
         drop(initial);
-        let original = Arc::try_unwrap(a)
-            .map_err(|_| Error::new("conflict", "Subscription planning is still retained"))?;
-        self.disclosure = Disclosure::Preparing;
+        let Disclosure::Original(a) =
+            std::mem::replace(&mut self.disclosure, Disclosure::Preparing)
+        else {
+            return Err(Error::forbidden());
+        };
+        let original = Arc::try_unwrap(a).map_err(|a| {
+            self.disclosure = Disclosure::Original(a);
+            Error::new("conflict", "Subscription planning is still retained")
+        })?;
         let prepared = tokio::select! { biased;
             _ = self.runtime.stop.cancelled() => return Err(Error::forbidden()),
             _ = self.physical.lifetime.cancelled() => return Err(Error::forbidden()),
             _ = self.armed.stop.cancelled() => return Err(Error::forbidden()),
-            result = staged.prepare(original) => result.map_err(refused)?,
+            result = staged.prepare(original) => result.map_err(|e| self.disclosure.prepare_error(e))?,
         };
         let resource = prepared.authorized();
         self.disclosure = Disclosure::Exchanged(resource.clone());

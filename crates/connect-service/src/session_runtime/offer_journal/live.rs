@@ -152,6 +152,15 @@ impl Drop for Registered {
 }
 
 impl Registered {
+    pub(crate) fn cancellation_requested(&self) -> Result<bool> {
+        Ok(self
+            .inner
+            .state
+            .lock()
+            .map_err(|_| Error::storage())?
+            .cancel_requested)
+    }
+
     #[cfg(test)]
     pub(super) fn hold_state(&self) -> std::sync::MutexGuard<'_, OperationRecord> {
         self.inner.state.lock().unwrap()

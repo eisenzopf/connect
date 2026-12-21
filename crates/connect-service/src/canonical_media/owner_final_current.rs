@@ -184,6 +184,13 @@ impl<'a> Current<'a> {
                 && owner.connection.generation() == source.connection_generation
         })
     }
+
+    fn media_member(&self, id: &ConnectionId) -> bool {
+        match self.adapter {
+            Adapter::Native { invocation, .. } => invocation.root.native_media_member(id),
+            Adapter::Telephone { .. } => true,
+        }
+    }
 }
 impl ReplacementFinalCurrent for Current<'_> {
     fn peer_cut_publication(&self) -> ControlResult<Option<PeerCutPublication>> {
@@ -241,6 +248,7 @@ impl ReplacementFinalCurrent for Current<'_> {
     ) -> bool {
         self.current(attempt)
             && self.intent(intent)
+            && self.media_member(&source.connection)
             && self.owner_matches(source)
             && self
                 .resources
@@ -255,6 +263,7 @@ impl ReplacementFinalCurrent for Current<'_> {
     ) -> bool {
         self.current(attempt)
             && self.intent(intent)
+            && self.media_member(&source.connection)
             && (source.medium == Medium::Audio
                 || (source.medium == Medium::Video
                     && matches!(self.adapter,Adapter::Native{invocation,..} if if source.connection == invocation.root.candidate {

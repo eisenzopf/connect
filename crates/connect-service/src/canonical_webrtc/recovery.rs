@@ -79,11 +79,21 @@ where
         if Instant::now() >= deadline {
             return Err(expired);
         }
-        // Always join the attempt itself; a stop never detaches it.
-        let (result, mut wake) = attempt().await;
+        // The synchronous commit observes the live Core Session while the
+        // Store holds its write proof. A busy Session read arms Core's lock,
+        // not the Store's release listener. Capture it before constructing
+        // the ready future. Always join the attempt, even after a stop.
+        let (work, refused) = metadata_release::recording(&mut attempt);
+        let (result, mut wake) = work.await;
         match result {
-            Err(error) if error.code == "authority-busy" && wake.blocked() => {
-                if !park(&mut wake, stops, Some(deadline)).await {
+            Err(error)
+                if error.code == "authority-busy" && (wake.blocked() || !refused.is_empty()) =>
+            {
+                let released = tokio::select! { biased;
+                    ready = park(&mut wake, stops, Some(deadline)) => ready,
+                    _ = refused.released() => true,
+                };
+                if !released {
                     if stops.iter().any(|stop| stop.is_cancelled()) {
                         return Err(Error::forbidden());
                     }
@@ -236,6 +246,61 @@ mod tests {
                 .try_acquire_authority(&[scope(connect_store::AuthorityMode::Write)])
                 .map(drop)
         })
+    }
+
+    fn observe_session(
+        session: &metadata_release::ReleaseRwLock<()>,
+        calls: &Cell<usize>,
+    ) -> (Result<()>, NativeRecoveryWait) {
+        calls.set(calls.get() + 1);
+        recorded(|| {
+            session
+                .try_read()
+                .map(drop)
+                .map_err(|_| Error::new("authority-busy", "Managed Session observation is busy"))
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn private_commit_waits_for_the_exact_core_session_release() {
+        let session = metadata_release::ReleaseRwLock::new(());
+        let other = metadata_release::ReleaseRwLock::new(());
+        let held = session.write().unwrap();
+        let calls = Cell::new(0);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let work = retry(&[], deadline, expired(), || {
+            std::future::ready(observe_session(&session, &calls))
+        });
+        tokio::pin!(work);
+        assert!(futures_poll(work.as_mut()).await.is_pending());
+        drop(other.write().unwrap());
+        tokio::time::advance(Duration::from_secs(20)).await;
+        assert!(futures_poll(work.as_mut()).await.is_pending());
+        assert_eq!(calls.get(), 1);
+        let released = Instant::now();
+        drop(held);
+        work.await.unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(Instant::now(), released);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn private_commit_cancellation_beats_a_simultaneous_core_release() {
+        let session = metadata_release::ReleaseRwLock::new(());
+        let held = session.write().unwrap();
+        let calls = Cell::new(0);
+        let stop = CancellationToken::new();
+        let stops = [&stop];
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let work = retry(&stops, deadline, expired(), || {
+            std::future::ready(observe_session(&session, &calls))
+        });
+        tokio::pin!(work);
+        assert!(futures_poll(work.as_mut()).await.is_pending());
+        drop(held);
+        stop.cancel();
+        assert_eq!(work.await.unwrap_err().code, "forbidden");
+        assert_eq!(calls.get(), 1);
     }
 
     #[tokio::test(start_paused = true)]

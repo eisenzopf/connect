@@ -21,6 +21,7 @@ pub use credential_refresh::{
     NativeCredentialRefreshApplied, NativeCredentialRefreshAttempt, NativeCredentialRefreshPlan,
     NativeCredentialRefreshTarget,
 };
+pub use webrtc::PendingOfferActivation;
 mod assistant;
 pub(crate) use assistant::register_assistant_ready;
 pub use assistant::{

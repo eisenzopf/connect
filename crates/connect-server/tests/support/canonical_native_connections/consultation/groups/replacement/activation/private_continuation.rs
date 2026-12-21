@@ -311,6 +311,18 @@ async fn exercise(case: Case) {
     let prepared = status(&f, &key.id, &command.operation_id).await;
     assert_eq!(prepared.state, OperationState::Preparing);
     assert_eq!(prepared.record_id, record);
+    // All four controllers participate in the scene check. The held
+    // remote and an unrelated connection must never gain a private port.
+    let roles = |connection: &str| {
+        f.server
+            .service
+            .private_replacement_roles_for_test(record, connection)
+            .expect("original private move")
+    };
+    assert_eq!(roles(&public_core), (true, false));
+    assert_eq!(roles(&old_core), (false, true));
+    assert_eq!(roles(&partner_core), (false, true));
+    assert_eq!(roles("unrelated-controller"), (false, false));
     let media_deadline = f
         .server
         .service

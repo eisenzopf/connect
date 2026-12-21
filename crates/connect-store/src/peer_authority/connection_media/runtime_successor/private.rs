@@ -17,6 +17,7 @@ pub struct NativePrivateReplacement {
     predecessor_record: String,
     predecessor_capture: Option<String>,
     predecessor: Value,
+    held_native: Option<Value>,
     custody: RuntimeCredentialWitness,
     expires: i64,
 }
@@ -31,6 +32,18 @@ impl NativePrivateReplacement {
     }
     pub fn expires_at(&self) -> i64 {
         self.expires
+    }
+    /// This is the held observer of the consultation, never a selected
+    /// replacement source. A telephone leg has no native control identity.
+    pub fn held_native_runtime_id(&self) -> Option<&str> {
+        self.held_native.as_ref()?["runtime_connection_id"].as_str()
+    }
+    pub fn matches_held_native(&self, remote: &NativeMediaOrigin) -> bool {
+        self.custody_current()
+            && self
+                .held_native
+                .as_ref()
+                .is_some_and(|selected| selected == &returns::describe(remote))
     }
     /// Negative fence only. A live witness cannot select a private pair.
     pub fn custody_current(&self) -> bool {
@@ -92,7 +105,7 @@ impl Store {
         // Subscribe before revalidating the selected grant. A revocation
         // racing the read must invalidate these exact generations, even
         // when Core has already removed the incumbent from its own roster.
-        let selection_facts: Value =
+        let mut selection_facts: Value =
             serde_json::from_str(&pair.selection).map_err(|_| Error::storage())?;
         let mut dependencies = crate::peer_authority::credential_witness::Sources::default();
         dependencies.private_member(&returns::describe(retained))?;
@@ -154,6 +167,10 @@ impl Store {
             predecessor_record: source.offer_record_id().to_owned(),
             predecessor_capture: prior,
             predecessor,
+            held_native: selection_facts["remote"]
+                .get("source_kind")
+                .is_none()
+                .then(|| selection_facts["remote"].take()),
             custody,
             expires: current
                 .expires_at

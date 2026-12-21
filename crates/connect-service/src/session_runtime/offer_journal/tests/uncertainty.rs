@@ -199,18 +199,10 @@ fn unknown_is_not_reported_as_a_cancellation_or_as_an_interrupted_restart() {
         request: _,
         db,
         rt,
-        dir,
+        installation,
+        _dir,
     } = f;
-    world.release_view();
-    Arc::try_unwrap(db).ok().unwrap().close();
-    let db = Arc::new(
-        durable::Durable::open(
-            &dir.path().join("offers.sqlite"),
-            durable_open::test_config(2),
-        )
-        .unwrap(),
-    );
-    bind_recovery_writer(&world, &db);
+    let (world, db) = next_writer(world, db, Some(installation));
     let recover = || {
         rt.block_on(recover_unfinished(
             &db,

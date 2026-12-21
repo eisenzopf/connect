@@ -88,14 +88,15 @@ pub(super) struct Fixture {
     pub(super) request: Admission,
     pub(super) db: Arc<durable::Durable>,
     pub(super) rt: tokio::runtime::Runtime,
-    pub(super) dir: tempfile::TempDir,
+    pub(super) installation: Arc<connect_store::InstallationOwnership>,
+    pub(super) _dir: tempfile::TempDir,
 }
 
 impl Fixture {
     pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("offers.sqlite");
-        let world = TestStore::create(&path);
+        let (world, installation) = TestStore::create_for_restart(&path);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
@@ -108,7 +109,8 @@ impl Fixture {
             request,
             db,
             rt,
-            dir,
+            installation,
+            _dir: dir,
         }
     }
     pub(super) fn open(&self, name: &str) -> Open {

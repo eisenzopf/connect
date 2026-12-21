@@ -76,6 +76,12 @@ pub(super) fn require_participant(
 }
 
 impl NativeMove {
+    /// Only the candidate and its two incumbents can be addressed by the
+    /// native replacement's media plan. A held controller is not a port.
+    pub(super) fn native_media_member(&self, id: &ConnectionId) -> bool {
+        id == &self.candidate || self.incumbent(id).is_ok()
+    }
+
     /// The moved device or the person it is talking to.
     pub(super) fn incumbent(&self, id: &ConnectionId) -> ControlResult<&Arc<Connection>> {
         [&self.source, &self.retained]

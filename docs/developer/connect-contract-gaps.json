@@ -1532,7 +1532,7 @@
     "refs": [
       "contracts/gate6-transport-matrix.json:107",
       "docs/developer/session-runtime-migration-status.html:147",
-      "crates/connect-service/src/session_runtime/durable_open.rs:451",
+      "crates/connect-service/src/session_runtime/durable_open.rs:464",
       "crates/connect-service/src/session_runtime/offer_journal/tests.rs:40",
       "crates/connect-store/src/events/snapshots.rs:690",
       "crates/connect-store/src/audience.rs:55",

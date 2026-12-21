@@ -6,7 +6,7 @@ use crate::{
     session_runtime::{
         replace::audio::AudioOwner,
         replace_participant_control::{ControllerHost, RvoipParticipantControl, Staged},
-        replace_preparation::Pending,
+        replace_preparation::{Pending, Settled},
     },
 };
 use connect_media::replace::OwnerEvent;
@@ -81,17 +81,25 @@ impl NativeMove {
                 _ = tokio::time::sleep_until(until) => None,
                 result = &mut worker => Some(result),
             };
-            match outcome {
+            let (code, reason) = match outcome {
                 Some(Ok(result)) if live.complete(&result).await => return,
+                Some(Ok(Settled::Failed(reason))) => ("refused", Some(reason)),
+                Some(Ok(Settled::Proceed { .. })) => ("completion-refused", None),
+                Some(Err(_)) => ("worker-lost", None),
                 None => {
                     input.event(OwnerEvent::Deadline {
                         original: original.as_str().to_owned(),
                     });
                     let _ = worker.await;
+                    ("interrupted", None)
                 }
-                _ => {}
-            }
+            };
             if let (Some(plan), Some(owner)) = (weak.upgrade(), owner.upgrade()) {
+                if let Some(handle) = plan.prepared.get() {
+                    tracing::debug!(target: "connect_service::session_runtime::replacement",
+                        record = %handle.intent().operation_id, stage = "prepare-audio",
+                        code, ?reason, "Replacement preparation ended before cut");
+                }
                 plan.discard();
                 let _ = owner
                     .owner()

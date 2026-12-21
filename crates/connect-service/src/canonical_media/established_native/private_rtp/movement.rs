@@ -10,6 +10,9 @@ use rvoip_core::staged_streams::consultation::PrivateConsultationHandle;
 pub(in crate::canonical_media) struct PrivateMove {
     pub(in crate::canonical_media) grant: Arc<connect_store::NativePrivateReplacement>,
     pub(in crate::canonical_media) handle: PrivateConsultationHandle,
+    // Core observes every controller when applying an audience. This
+    // connection stays outside the selected private pair and its routes.
+    held_native: Option<Arc<Connection>>,
     group: Arc<PrivateGroup>,
 }
 
@@ -21,14 +24,34 @@ impl ProjectionEpoch for PrivateGroup {
 
 impl PrivateMove {
     pub(in crate::canonical_media) fn current(&self) -> bool {
-        self.group.projection_current() && self.grant.custody_current()
+        self.group.projection_current()
+            && self.grant.custody_current()
+            && self
+                .held_native
+                .as_ref()
+                .is_none_or(|entry| !entry.physical_retirement.peer_ended())
+    }
+
+    pub(in crate::canonical_media) fn held_controller(
+        &self,
+        id: &ConnectionId,
+    ) -> Option<&Arc<Connection>> {
+        self.held_native
+            .as_ref()
+            .filter(|entry| entry.origin.runtime_connection_id() == id.as_str())
     }
 
     pub(in crate::canonical_media) fn witness(&self) -> impl Fn() -> bool + Send + Sync + 'static {
         let selected = Arc::downgrade(&self.group);
         let grant = self.grant.clone();
+        let held = self
+            .held_native
+            .as_ref()
+            .map(|entry| entry.physical_retirement.clone());
         move || {
-            grant.custody_current() && selected.upgrade().is_some_and(|g| g.projection_current())
+            grant.custody_current()
+                && held.as_ref().is_none_or(|p| !p.peer_ended())
+                && selected.upgrade().is_some_and(|g| g.projection_current())
         }
     }
 
@@ -99,6 +122,20 @@ impl PrivateMove {
         if grant.consultation() != group.record {
             return Err(Error::forbidden());
         }
+        let held_native = grant
+            .held_native_runtime_id()
+            .map(|remote| {
+                let id = ConnectionId::from_string(remote);
+                let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
+                if group.members.contains_key(&id)
+                    || entry.physical_retirement.peer_ended()
+                    || !grant.matches_held_native(&entry.origin)
+                {
+                    return Err(Error::forbidden());
+                }
+                Ok(entry)
+            })
+            .transpose()?;
         // The selected ports and their host attachment epochs, never a
         // requested pair or a general permission to hear a participant.
         let binding = |entry: &Connection| {
@@ -184,6 +221,7 @@ impl PrivateMove {
             grant,
             group,
             handle,
+            held_native,
         }))
     }
     /// Core's single publication signal selects the new pair and retires

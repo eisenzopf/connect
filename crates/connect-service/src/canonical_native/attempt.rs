@@ -17,6 +17,19 @@ pub(crate) enum Decision {
     Issue(Attempt, Box<PreparedOffer>),
 }
 
+/// A refused read may release its metadata lock before the owner can
+/// park. Preserve the original proof even in that immediate retry.
+fn private_observation<P, T>(
+    held: &mut Option<P>,
+    acquire: impl FnOnce() -> Result<P>,
+    read: impl FnOnce(&P) -> Result<T>,
+) -> Result<T> {
+    if held.is_none() {
+        *held = Some(acquire()?);
+    }
+    read(held.as_ref().ok_or_else(Error::forbidden)?)
+}
+
 pub(super) fn ordinary(a: &AuthorizedEnvelope) -> bool {
     let payload = &a.envelope().original()["payload"];
     [
@@ -180,27 +193,104 @@ impl Attempt {
             Self::Private(l) => store.native_media_origin_with_peer(credential, proof, l),
         }
     }
-    pub(crate) fn resume(
+    /// One bounded authority interval across activation and its commit. A
+    /// private observation may park on a Store release, but once the proof
+    /// exists only its read may resume. Never acquire another proof for it.
+    pub(crate) async fn resume(
         &self,
-        store: &connect_store::Store,
+        runtime: &Runtime,
         credential: &str,
-        origin: &NativeMediaOrigin,
-        wait: &connect_store::AuthorityWait,
+        origin: &Arc<NativeMediaOrigin>,
+        until: Instant,
+        cancel: &CancellationToken,
+        lifetime: &CancellationToken,
     ) -> Result<(Option<Arc<PeerAuthorityGuard>>, Arc<NativeMediaRead>)> {
-        match self {
-            Self::Session(r) => {
-                let read = store.resume_session_offer(credential, &r.lease, wait)?;
-                if !read.session_activation_for(origin) {
-                    return Err(Error::forbidden());
-                }
-                Ok((None, Arc::new(read)))
+        use crate::canonical_webrtc::recovery;
+        let stops = [&runtime.stop, cancel, lifetime];
+        let wait =
+            connect_store::AuthorityWait::new(until.saturating_duration_since(Instant::now()));
+        let mut pending = None;
+        loop {
+            if stops.iter().any(|s| s.is_cancelled()) || Instant::now() >= until {
+                return Err(Error::forbidden());
             }
-            Self::Private(l) => {
-                let proof =
-                    store.resume_native_offer_activation_authority(credential, origin, l, wait)?;
-                let read = store.native_media_read_with_peer(origin, None, &proof)?;
-                Ok((Some(Arc::new(proof)), Arc::new(read)))
+            let store = runtime.media.store.clone();
+            let lease = self.clone();
+            let origin = origin.clone();
+            let credential = credential.to_owned();
+            let wait = wait.clone();
+            let signals = stops.map(Clone::clone);
+            // Join the original call even on cancellation. No worker that
+            // could still acquire the Write proof may be detached.
+            let (read, mut wake, held) = runtime
+                .owned_store_call(move || {
+                    if signals.iter().any(|s| s.is_cancelled()) || Instant::now() >= until {
+                        return Err(Error::forbidden());
+                    }
+                    let mut wake = connect_store::NativeRecoveryWait::default();
+                    let read = match lease {
+                        Self::Session(r) => {
+                            let read = store.resume_session_offer(&credential, &r.lease, &wait)?;
+                            if !read.session_activation_for(&origin) {
+                                return Err(Error::forbidden());
+                            }
+                            Ok((None, read))
+                        }
+                        Self::Private(l) => wake.recording(|| {
+                            private_observation(
+                                &mut pending,
+                                || store.begin_offer_activation(&credential, origin, l, &wait),
+                                |activation| {
+                                    activation
+                                        .observe(&store)
+                                        .map(|(proof, read)| (Some(proof), read))
+                                },
+                            )
+                        }),
+                    };
+                    Ok((read, wake, pending))
+                })
+                .await?;
+            if stops.iter().any(|s| s.is_cancelled()) || Instant::now() >= until {
+                return Err(Error::forbidden());
+            }
+            match read {
+                Err(error) if error.code == "authority-busy" && wake.blocked() => {
+                    if !recovery::park(&mut wake, &stops, Some(until)).await {
+                        return Err(if stops.iter().any(|s| s.is_cancelled()) {
+                            Error::forbidden()
+                        } else {
+                            error
+                        });
+                    }
+                    pending = held;
+                }
+                result => return result.map(|(proof, read)| (proof, Arc::new(read))),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_read_contention_never_refreshes_an_acquired_proof() {
+        let original = CancellationToken::new();
+        let mut held = None;
+        let busy: Result<()> = private_observation(
+            &mut held,
+            || Ok(original.clone()),
+            |_| Err(Error::new("authority-busy", "observation is busy")),
+        );
+        assert_eq!(busy.unwrap_err().code, "authority-busy");
+        original.cancel();
+        let observed = private_observation(
+            &mut held,
+            || panic!("an observed proof must not be renewed"),
+            |proof| Ok(proof.is_cancelled()),
+        );
+        assert!(observed.unwrap());
     }
 }

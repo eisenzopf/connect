@@ -54,6 +54,30 @@ mod refusal_codes {
     use super::*;
 
     #[test]
+    fn resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry() {
+        for error in [NativeOfferError::NotReady, NativeOfferError::Conflict] {
+            let mut disclosure = Disclosure::Preparing;
+            disclosure.prepare_error(error);
+            assert!(matches!(disclosure, Disclosure::BrokerRefusal));
+            assert!(matches!(
+                Disclosure::broker_outcome(false, false),
+                OfferOutcome::Refused
+            ));
+            assert!(matches!(
+                Disclosure::broker_outcome(true, false),
+                OfferOutcome::Cancelled
+            ));
+            assert!(matches!(
+                Disclosure::broker_outcome(false, true),
+                OfferOutcome::Expired
+            ));
+        }
+        let mut disclosure = Disclosure::Preparing;
+        disclosure.prepare_error(NativeOfferError::Cancelled);
+        assert!(matches!(disclosure, Disclosure::Preparing));
+    }
+
+    #[test]
     fn a_contended_installation_is_busy_and_never_forbidden() {
         let busy = refused(NativeOfferError::Dispatch(
             DispatchError::StorageUnavailable,
@@ -108,10 +132,10 @@ impl Runtime {
             attempted: false,
             formats: None,
             observation: None,
-            disclosure: Disclosure::Original,
+            disclosure: Disclosure::Original(a),
             deadline,
         };
-        let result = selection.perform(a).await;
+        let result = selection.perform().await;
         selection.finish(result).await
     }
 }
@@ -154,6 +178,13 @@ impl Selection<'_> {
                 tracing::debug!(code=%error.code,attempted=self.attempted,"Session subscription stopped");
                 let outcome = if self.attempted {
                     OfferOutcome::Unknown
+                } else if matches!(self.disclosure, Disclosure::BrokerRefusal) {
+                    Disclosure::broker_outcome(
+                        self.runtime.stop.is_cancelled()
+                            || self.physical.lifetime.is_cancelled()
+                            || self.armed.registered.cancellation_requested()?,
+                        Instant::now() >= self.deadline,
+                    )
                 } else {
                     self.armed.refused()
                 };
@@ -207,11 +238,14 @@ impl Selection<'_> {
         Ok(())
     }
 
-    async fn perform(&mut self, a: Arc<AuthorizedEnvelope>) -> Result<NativeSubscriptionOutcome> {
-        self.armed.check(self.runtime, &a, &self.physical)?;
+    async fn perform(&mut self) -> Result<NativeSubscriptionOutcome> {
+        let Disclosure::Original(a) = &self.disclosure else {
+            return Err(Error::forbidden());
+        };
+        self.armed.check(self.runtime, a, &self.physical)?;
         let plan = self
             .native
-            .plan_native_subscriptions(&self.runtime.core, &self.id, &a)
+            .plan_native_subscriptions(&self.runtime.core, &self.id, a)
             .map_err(refused)?;
         let invocation = self.runtime.media.selection_invocation(
             &self.runtime.core,
@@ -222,15 +256,16 @@ impl Selection<'_> {
             None,
         )?;
         crate::peer_authority::bind_native_stream_plan(
-            &a,
+            a,
             plan.media(),
             self.physical.binding.transport(),
         )?;
         if plan.changes_resources() {
-            return self.exchange(a, plan, invocation).await;
+            return self.exchange(plan, invocation).await;
         }
-        self.armed.check(self.runtime, &a, &self.physical)?;
+        self.armed.check(self.runtime, a, &self.physical)?;
         invocation.selection_current()?;
+        let a = a.clone();
         self.committing(&invocation)?;
         let result = self
             .native

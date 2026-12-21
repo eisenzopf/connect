@@ -164,54 +164,18 @@ impl Runtime {
             .prepare()
             .await
             .map_err(denied)?;
-        let store = self.media.store.clone();
-        let origin = entry.origin.clone();
         let lease = owned.lease.clone().ok_or_else(Error::forbidden)?;
-        let owner = lease.clone();
-        let credential_for_read = credential.to_owned();
-        let remaining = deadline
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_secs(2));
-        // Await this original bounded blocking acquisition; cancellation must
-        // not detach a task that could still return a live authority interval.
-        let until = deadline.min(Instant::now() + remaining);
-        let wait =
-            connect_store::AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let private = matches!(&owner, OfferAttempt::Private(_));
-        // No control effect has started and every failed proof/read is dropped
-        // inside its attempt. Each attempt is one whole blocking call that
-        // reuses the original wait, never renews it.
-        let observed = super::recovery::retry(
-            &[&self.stop, operation_stop, &physical.lifetime],
-            until,
-            Error::new(
-                "authority-busy",
-                "RTC original observation metadata is busy",
-            ),
-            || {
-                let (store, owner, credential, origin, wait) = (
-                    store.clone(),
-                    owner.clone(),
-                    credential_for_read.clone(),
-                    origin.clone(),
-                    wait.clone(),
-                );
-                let call = self.owned_store_call(move || {
-                    Ok(super::recovery::recorded(|| {
-                        owner.resume(&store, &credential, &origin, &wait)
-                    }))
-                });
-                async move {
-                    match call.await {
-                        Ok((observed, wake)) if private => (observed, wake),
-                        // Only a private attempt may be repeated.
-                        Ok((observed, _)) => (observed, Default::default()),
-                        Err(error) => (Err(error), Default::default()),
-                    }
-                }
-            },
-        )
-        .await;
+        let until = deadline.min(Instant::now() + Duration::from_secs(2));
+        let observed = lease
+            .resume(
+                self,
+                credential,
+                &entry.origin,
+                until,
+                operation_stop,
+                &physical.lifetime,
+            )
+            .await;
         let (proof, read) = observed.map_err(|error| {
             tracing::debug!(code=%error.code, "RTC initial authority observation refused");
             error

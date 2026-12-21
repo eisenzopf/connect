@@ -229,21 +229,17 @@ impl Runtime {
         // No signed/Store reader survived the network exchange. This fresh Write
         // proof spans the one current activation and its original durable commit.
         *stage = "authorize-activation";
-        let store = self.media.store.clone();
-        let origin = entry.origin.clone();
-        let original_attempt = lease.clone();
-        let credential_for_read = credential.to_owned();
         let until = deadline.min(Instant::now() + Duration::from_secs(2));
         let cancel = a.invocation_cancellation();
-        let wait =
-            connect_store::AuthorityWait::new(until.saturating_duration_since(Instant::now()));
-        let (activation_proof, current) = self
-            .owned_store_call(move || {
-                if Instant::now() >= until || cancel.is_cancelled() {
-                    return Err(Error::forbidden());
-                }
-                original_attempt.resume(&store, &credential_for_read, &origin, &wait)
-            })
+        let (activation_proof, current) = lease
+            .resume(
+                self,
+                credential,
+                &entry.origin,
+                until,
+                &cancel,
+                &physical.lifetime,
+            )
             .await?;
         if Instant::now() >= deadline
             || physical.lifetime.is_cancelled()
@@ -410,7 +406,7 @@ impl Runtime {
                 // Repeats only the same sealed observation, and only after
                 // the release of the lock that refused it.
                 recovery::retry(
-                    &[&a.invocation_cancellation()],
+                    &[&self.stop, &cancel, &evidence.physical.lifetime],
                     deadline,
                     Error::new("authority-busy", "Native offer completion did not settle"),
                     || {

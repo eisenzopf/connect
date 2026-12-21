@@ -46,6 +46,22 @@ impl crate::Service {
         Some(owners.iter().map(Arc::downgrade).collect())
     }
 
+    /// Observe the actual held-controller and media membership checks
+    /// independently of the selected pair in the consultation receipt.
+    pub fn private_replacement_roles_for_test(
+        &self,
+        record: &str,
+        connection: &str,
+    ) -> Option<(bool, bool)> {
+        let runtime = self.canonical_runtime.get()?;
+        let plan = runtime.replacer.get()?.native_plan(record)?;
+        let id = ConnectionId::from_string(connection);
+        Some((
+            plan.private.as_ref()?.held_controller(&id).is_some(),
+            plan.native_media_member(&id),
+        ))
+    }
+
     /// Observe only the original private move's monotonic media deadline.
     /// Neither the journal retention window nor a retry extends preparation.
     pub fn private_replacement_deadline_for_test(

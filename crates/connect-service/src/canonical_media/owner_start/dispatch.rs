@@ -124,6 +124,7 @@ impl Runtime {
                 None
             };
             let mut issued = None;
+            let mut stage = "start-checkpoint";
             let outcome = async {
                 let checkpoint = if root.native_setup() {
                     if root.watch.target_refused().is_cancelled() {
@@ -148,6 +149,7 @@ impl Runtime {
                 };
                 // Dropping the last envelope cancels its invocation, including
                 // `cancel`. Hold only its resource lease across the observation.
+                stage = "muted-start";
                 let (started, exchange) = tokio::select! { biased;
                     _ = root.watch.target_refused().cancelled() => Err(Error::forbidden()),
                     _ = root.cancel.cancelled() => Err(Error::forbidden()),
@@ -158,8 +160,10 @@ impl Runtime {
                     result = start.activate(self, &physical, command, &work, deadline, rtc.as_mut()) => result,
                 }?;
                 if let Some(generation) = checkpoint {
+                    stage = "confirm-start";
                     let ticket = issued.take().ok_or_else(Error::forbidden)?;
                     replacer.confirm_native_setup(ticket).await?;
+                    stage = "start-witness";
                     root.check_setup_generation(generation)?;
                     // The fresh activation proof has been released. Check
                     // the original admission's live witnesses and exact route
@@ -208,11 +212,15 @@ impl Runtime {
                 .finish_target_start(work, current, current)
                 .map_err(refused);
             let installed = outcome.and_then(|started| {
+                stage = "finish-start";
                 settle?;
                 root.started.set(started).map_err(|_| Error::forbidden())?;
+                stage = "begin-audio";
                 root.begin_audio(self, &physical)
             });
             if let Err(error) = installed {
+                tracing::debug!(target: "connect_service::session_runtime::replacement",
+                    %record, stage, code = %error.code, "Replacement target start refused");
                 root.discard();
                 let _ = replacer
                     .owner()

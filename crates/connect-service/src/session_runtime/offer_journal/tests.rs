@@ -49,6 +49,8 @@ fn setup(world: &TestStore) -> Admission {
 /// Component tests own a metered writer or deliberately restart it. Use that
 /// same writer for the real invite and join the owner before returning it.
 async fn setup_on_writer(world: &TestStore, db: &Arc<durable::Durable>) -> Admission {
+    // A snapshot needs the same installation order as its Session receipts.
+    world.store.bind_session_writer(db).unwrap();
     setup_with_reply(world, db, None).await
 }
 
@@ -139,12 +141,25 @@ pub(in crate::session_runtime) async fn setup_with_reply(
     offer
 }
 
-/// Match canonical startup before the first recovery close-out. A metered
-/// offer fixture installs a Session observer but leaves the Store writer
-/// unbound. Only the successor writer can resolve the saved room address.
-fn bind_recovery_writer(world: &TestStore, db: &Arc<durable::Durable>) {
+/// Retire the Store and its writer together before binding the successor.
+/// A server-owned installation can have outstanding handles to its borrowed
+/// Store. A reader-only restart instead releases the installation on reopen.
+fn next_writer(
+    world: TestStore,
+    previous: Arc<durable::Durable>,
+    installation: Option<Arc<connect_store::InstallationOwnership>>,
+) -> (TestStore, Arc<durable::Durable>) {
+    let epoch = previous.owner_epoch();
+    world.release_view();
+    Arc::try_unwrap(previous).ok().unwrap().close();
+    drop(installation);
+    let world = world.reopen();
+    let db = Arc::new(
+        durable::Durable::open(world.store.path(), durable_open::test_config(epoch + 1)).unwrap(),
+    );
+    assert_ne!(db.owner_epoch(), epoch);
     world.store.load_runtime_memberships().unwrap();
-    world.store.bind_session_writer(db).unwrap();
+    world.store.bind_session_writer(&db).unwrap();
     assert_eq!(
         world
             .store
@@ -153,6 +168,7 @@ fn bind_recovery_writer(world: &TestStore, db: &Arc<durable::Durable>) {
             .as_deref(),
         Some(world.conversation.as_str())
     );
+    (world, db)
 }
 
 /// A released observer cannot grant a post-restart cursor. Recover the
@@ -163,17 +179,7 @@ async fn restored_reader(
     expected_holds: Vec<connect_session_runtime::recovery::Rehold>,
 ) -> (TestStore, Arc<durable::Durable>) {
     use crate::session_runtime::{membership_journal, replace_wiring};
-    // A Store installation and the writer that mounted its operation
-    // names retire together. The reader restart must recover both from disk.
-    let epoch = previous.owner_epoch();
-    world.release_view();
-    Arc::try_unwrap(previous).ok().unwrap().close();
-    let world = world.reopen();
-    let db = Arc::new(
-        durable::Durable::open(world.store.path(), durable_open::test_config(epoch + 1)).unwrap(),
-    );
-    assert_ne!(db.owner_epoch(), epoch);
-    bind_recovery_writer(&world, &db);
+    let (world, db) = next_writer(world, previous, None);
     let recovered = recover_unfinished(
         &db,
         world.store.clone(),
@@ -432,7 +438,7 @@ fn admission_and_finish_are_atomic_and_a_replay_cannot_dispatch() {
 fn restart_closes_once_and_retry_preserves_the_original_scope() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");
-    let world = TestStore::create(&path);
+    let (world, installation) = TestStore::create_for_restart(&path);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -448,10 +454,7 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
     else {
         panic!()
     };
-    world.release_view();
-    Arc::try_unwrap(first).ok().unwrap().close();
-    let db = Arc::new(durable::Durable::open(&path, durable_open::test_config(2)).unwrap());
-    bind_recovery_writer(&world, &db);
+    let (world, db) = next_writer(world, first, Some(installation));
     let recover = || {
         rt.block_on(recover_unfinished(
             &db,

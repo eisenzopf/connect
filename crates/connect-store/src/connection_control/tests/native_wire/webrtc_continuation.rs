@@ -488,6 +488,52 @@ fn original_for_activation(
 }
 
 #[test]
+fn private_activation_holds_original_writer_through_busy_lease_observation() {
+    let (f, origin, attempt) = original_for_activation(EndpointTransport::Quic);
+    let attempt = Arc::new(attempt);
+    let pending = f
+        .store
+        .begin_offer_activation(
+            &f.keys[0],
+            origin.clone(),
+            attempt.clone(),
+            &AuthorityWait::new(Duration::from_secs(1)),
+        )
+        .unwrap();
+    let busy = f.store.connection().unwrap();
+    let mut wake = crate::NativeRecoveryWait::default();
+    let refused = wake.recording(|| pending.observe(&f.store));
+    assert_eq!(refused.err().unwrap().code, "authority-busy");
+    assert!(wake.blocked());
+    drop(busy);
+    // Contention did not open a gap in the Write interval.
+    assert_eq!(
+        f.store
+            .try_native_media_read(&origin, None)
+            .err()
+            .unwrap()
+            .code,
+        "authority-busy"
+    );
+    let (writer, read) = pending.observe(&f.store).unwrap();
+    drop(pending);
+    assert!(writer.current() && read.current());
+    assert_eq!(
+        read.target().runtime_connection_id,
+        attempt.runtime_connection_id()
+    );
+    assert!(writer.expires_at() <= attempt.expires_at());
+    drop((read, writer));
+    assert!(f
+        .store
+        .try_native_media_read(&origin, None)
+        .unwrap()
+        .current());
+    assert_eq!(f.count("native_offer_operations"), 1);
+    assert_eq!(f.count("operation_effects"), 1);
+}
+
+#[test]
 fn original_native_activation_takes_write_for_all_three_transports_without_new_attempt_or_expiry() {
     for transport in [
         EndpointTransport::Quic,

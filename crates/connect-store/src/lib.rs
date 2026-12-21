@@ -170,8 +170,8 @@ pub use peer_authority::{
     PeerAuthorityGuard, PeerAuthorityRequest, PeerCommand, PeerConnectionProjection,
     PeerConversationCommand, PeerDataCommand, PeerDeviceClaim, PeerOperationClaim,
     PeerReadReceiptCommand, PeerSessionProjection, PeerSubscriptionCommand, PeerSubscriptionRead,
-    PeerSubscriptionSource, PreparedOffer, SessionRoleMediaRead, SipAudienceOrigin,
-    SipAudienceRead,
+    PeerSubscriptionSource, PendingOfferActivation, PreparedOffer, SessionRoleMediaRead,
+    SipAudienceOrigin, SipAudienceRead,
 };
 pub use peer_authority::{
     ControlSlot, NativeSessionOwner, NativeSessionReservation, PreparedControl, RuntimeCandidate,

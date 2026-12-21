@@ -158,6 +158,15 @@ pub(crate) struct Staged {
     pub(crate) host: Arc<dyn ControllerHost>,
 }
 
+impl Staged {
+    /// Only stage names and bounded result codes. The original record joins
+    /// these control calls to the signed start, without logging peer material.
+    fn trace(&self, stage: &'static str, code: &'static str) {
+        tracing::debug!(target: "connect_service::session_runtime::replacement",
+            record = %self.handle.intent().operation_id, stage, code, "Replacement audio control");
+    }
+}
+
 /// A registered replace's Core handle, as another adapter uses it.
 #[derive(Clone)]
 pub(crate) struct CoreReplacement {
@@ -585,6 +594,7 @@ impl RvoipParticipantControl {
         let endpoint = Arc::new(endpoint);
         *lock(&entry.endpoint) = Some(endpoint.clone());
         self.watch_duplex(&entry, endpoint);
+        s.trace("endpoint", "prepared");
         Ok(())
     }
 
@@ -652,6 +662,7 @@ impl ParticipantControl for RvoipParticipantControl {
             s.core
                 .attach_staged_device_replacement_with_held(&s.handle, s.peer.clone(), &*held),
         ));
+        s.trace("attach", result.as_ref().err().map_or("attached", kind));
         match result {
             Ok(()) => Ok(()),
             Err(e) if busy(&e) => Err(self.on_release(&entry, refused)),
@@ -667,6 +678,7 @@ impl ParticipantControl for RvoipParticipantControl {
         let plan = s
             .core
             .plan_staged_device_replacement_muted_activation(&s.handle)
+            .inspect_err(|e| s.trace("plan", kind(e)))
             .map_err(|e| refusal(&e))?;
         let muted_only = plan.is_muted_endpoint_preparation();
         *lock(&entry.plan) = Some(plan);
@@ -694,6 +706,7 @@ impl ParticipantControl for RvoipParticipantControl {
             s.core
                 .activate_staged_device_replacement_with_held(&s.handle, planned, &*held),
         ));
+        s.trace("activate", result.as_ref().err().map_or("activated", kind));
         let handle = match result {
             Ok(handle) => handle,
             Err(e) if busy(&e) => {
@@ -727,6 +740,7 @@ impl ParticipantControl for RvoipParticipantControl {
         let s = &entry.staged;
         for id in activation.commit().connections() {
             if !s.host.observe_audience(id, activation.commit()) {
+                s.trace("audience", "refused");
                 return Err(LiveRefusal::Forbidden);
             }
         }
@@ -741,6 +755,7 @@ impl ParticipantControl for RvoipParticipantControl {
             match s
                 .core
                 .prepare_staged_device_replacement_audio_with_held(&s.handle, &*held)
+                .inspect_err(|e| s.trace("preroll", kind(e)))
             {
                 Ok(AudioReplacementPreparationAttempt::Prepared(prepared)) => Ok(Some(prepared)),
                 Ok(AudioReplacementPreparationAttempt::MetadataBusy { .. }) => Ok(None),
@@ -751,6 +766,7 @@ impl ParticipantControl for RvoipParticipantControl {
         let audio = Arc::new(audio);
         *lock(&entry.audio) = Some(audio.clone());
         self.watch_delivery(&entry, audio);
+        s.trace("preroll", "prepared");
         Ok(())
     }
 
