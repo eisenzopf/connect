@@ -100,6 +100,14 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
                             if let Some(confirmed) = publication {
                                 owner.publications.activate(sid, id, confirmed);
                             }
+                            if let Some(writer) = owner.membership.get() {
+                                if let Err(error) = writer.publish_replacement(&record) {
+                                    tracing::error!(?error, "Committed replacement could not advance Session membership");
+                                }
+                            }
+                            // Release this record even when local projection failed.
+                            // The signed finish is final. Its cut remains visible
+                            // here and is replayed on cold membership activation.
                             owner.publications.committed(sid, id);
                         } else {
                             owner.publications.discard(sid, id);

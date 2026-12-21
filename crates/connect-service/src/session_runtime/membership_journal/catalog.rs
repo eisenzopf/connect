@@ -248,6 +248,11 @@ impl Catalog {
                 ) {
                     let source = read.verify_movement(&entry)?;
                     catalog.check_movement(closes, &entry, source)?;
+                    if let Some(cut) = replacement::Cut::read(&entry, source)? {
+                        let key = (f.tenant_k, f.session_k.ok_or(Storage::Storage)?);
+                        let session = catalog.numeric.get(&key).ok_or(Storage::Storage)?;
+                        closes.replacement(session, &entry, cut.base)?;
+                    }
                     continue;
                 }
                 // The durable installation rebuilt and authenticated private

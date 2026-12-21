@@ -39,6 +39,54 @@ fn original_binding(record: &str, connection: &str) -> String {
     physical.clone()
 }
 
+// Capture the committed phases before client shutdown can retire a good
+// connection. This is a single failure diagnostic, never a retry or evidence
+// that substitutes for the original signed result.
+fn timeout_trace(db: &Connection, operation: &str, id: &str) -> rusqlite::Result<()> {
+    let mut q = db.prepare(
+        "SELECT o.seq,f.seq,f.kind,f.revision,
+           json_extract(json_extract(CAST(o.body AS TEXT),'$.change.Device.Accept.event.data_json'),'$.record_id'),
+           json_extract(json_extract(CAST(f.body AS TEXT),'$.change.Device.Result.event.data_json'),'$.state'),
+           json_extract(CAST(f.body AS TEXT),'$.change.Device.Public.generation')
+         FROM durable_journal_facts o JOIN durable_journal_facts f
+           ON f.original_seq=o.seq AND f.subject_kind=o.subject_kind AND f.subject_k=o.subject_k
+         WHERE o.subject_kind=13 AND o.kind=2 AND o.mutation_id=?1
+           AND json_extract(CAST(o.body AS TEXT),'$.change.Device.Accept.seed.connection')=?2
+         ORDER BY f.seq",
+    )?;
+    let mut rows = q.query([operation, id])?;
+    let mut phases = Vec::new();
+    let mut custody = None;
+    while let Some(row) = rows.next()? {
+        if let Some(record) = row.get::<_, Option<String>>(4)? {
+            custody = Some(
+                planner::observe()
+                    .counts(&record)
+                    .offer_custody
+                    .iter()
+                    .filter(|(connection, _)| connection == id)
+                    .count(),
+            );
+        }
+        let state = row.get::<_, Option<String>>(5)?.filter(|state| {
+            matches!(
+                state.as_str(),
+                "completed" | "failed" | "cancelled" | "unknown"
+            )
+        });
+        phases.push(json!({
+            "original":row.get::<_, i64>(0)?, "seq":row.get::<_, i64>(1)?,
+            "kind":row.get::<_, i64>(2)?, "revision":row.get::<_, i64>(3)?,
+            "state":state, "generation":row.get::<_, Option<i64>>(6)?
+        }));
+    }
+    eprintln!(
+        "reconnect-timeout {}",
+        json!({"phases":phases,"custody":custody})
+    );
+    Ok(())
+}
+
 async fn open(
     config: CanonicalClientConfig,
     room: &str,
@@ -95,13 +143,22 @@ async fn try_open(
             mutation(offer.clone()),
         )
         .await;
-    let receipt = match receipt {
-        Ok(operation) => operation.wait(options()).await,
-        Err(error) => Err(error),
+    let (stage, receipt) = match receipt {
+        Ok(operation) => ("operation.wait", operation.wait(options()).await),
+        Err(error) => ("offer_connection", Err(error)),
     };
     let receipt = match receipt {
         Ok(receipt) => receipt,
         Err(error) => {
+            if error.kind == sdk::ErrorKind::Deadline {
+                eprintln!(
+                    "reconnect-timeout stage={stage} observed={:?}",
+                    error.observation.as_ref().map(|s| (&s.state, s.revision))
+                );
+                if timeout_trace(db, &offer, &id).is_err() {
+                    eprintln!("reconnect-timeout phases unavailable");
+                }
+            }
             client.close(options()).await.unwrap();
             return Err(error);
         }

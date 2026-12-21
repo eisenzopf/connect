@@ -55,26 +55,39 @@ mod refusal_codes {
 
     #[test]
     fn resource_refusal_distinguishes_dropped_envelope_cancel_and_expiry() {
-        for error in [NativeOfferError::NotReady, NativeOfferError::Conflict] {
+        use OfferOutcome::{Cancelled, Expired, Refused};
+        for (error, expected, code) in [
+            (NativeOfferError::NotReady, Refused, "not-found"),
+            (NativeOfferError::Conflict, Refused, "conflict"),
+            (
+                NativeOfferError::Unsupported,
+                Refused,
+                "incompatible-capabilities",
+            ),
+            (NativeOfferError::Authority, Refused, "forbidden"),
+            (NativeOfferError::Deadline, Expired, "forbidden"),
+            (NativeOfferError::Cancelled, Cancelled, "forbidden"),
+        ] {
             let mut disclosure = Disclosure::Preparing;
-            disclosure.prepare_error(error);
-            assert!(matches!(disclosure, Disclosure::BrokerRefusal));
-            assert!(matches!(
-                Disclosure::broker_outcome(false, false),
-                OfferOutcome::Refused
-            ));
-            assert!(matches!(
-                Disclosure::broker_outcome(true, false),
-                OfferOutcome::Cancelled
-            ));
-            assert!(matches!(
-                Disclosure::broker_outcome(false, true),
-                OfferOutcome::Expired
-            ));
+            let failure = disclosure.prepare_error(error);
+            let Disclosure::PreparationFailed(observed) = disclosure else {
+                panic!("a failed exchange cannot disclose a reply")
+            };
+            assert_eq!(observed, expected);
+            if observed == Refused {
+                assert_eq!(failure.code, code);
+            }
+            assert_eq!(Disclosure::broker_outcome(observed, false, false), expected);
+            assert_eq!(Disclosure::broker_outcome(observed, true, false), Cancelled);
+            assert_eq!(
+                Disclosure::broker_outcome(observed, false, true),
+                if observed == Cancelled {
+                    Cancelled
+                } else {
+                    Expired
+                }
+            );
         }
-        let mut disclosure = Disclosure::Preparing;
-        disclosure.prepare_error(NativeOfferError::Cancelled);
-        assert!(matches!(disclosure, Disclosure::Preparing));
     }
 
     #[test]
@@ -178,8 +191,9 @@ impl Selection<'_> {
                 tracing::debug!(code=%error.code,attempted=self.attempted,"Session subscription stopped");
                 let outcome = if self.attempted {
                     OfferOutcome::Unknown
-                } else if matches!(self.disclosure, Disclosure::BrokerRefusal) {
+                } else if let Disclosure::PreparationFailed(observed) = &self.disclosure {
                     Disclosure::broker_outcome(
+                        *observed,
                         self.runtime.stop.is_cancelled()
                             || self.physical.lifetime.is_cancelled()
                             || self.armed.registered.cancellation_requested()?,

@@ -435,6 +435,22 @@ impl Durable {
             .accepted(owner, conversation, id, original)
     }
 
+    /// Read a bounded page of committed Session lifetimes for one original
+    /// appearance. Store owns the recovery cut and current authorization.
+    pub fn retired_device_offers(
+        &self,
+        recipient: &crate::device_ledger::Recipient,
+        room: i64,
+        conversation: &str,
+        previous: i64,
+        through: i64,
+    ) -> Result<crate::device_ledger::RetiredPage> {
+        self.published.sequence.ensure_current()?;
+        self.published
+            .devices
+            .retired(recipient, room, conversation, previous, through)
+    }
+
     /// Exposes no owner or operation data. This is only a veto for a
     /// preparation that might reuse an active or retired device name.
     pub fn device_name_taken(&self, id: &str) -> Result<bool> {

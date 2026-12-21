@@ -89,7 +89,7 @@ impl Ledger {
             return Err(BAD);
         }
         let mut prior = Prior {
-            acceptance: None,
+            publication: None,
             op,
             before: self.by_key.get(&op).cloned(),
             effect: None,
@@ -752,7 +752,7 @@ impl Ledger {
                     _ => {}
                 }
                 let prior = ledger.apply(entry.seq, f, change, installation)?;
-                if let Some(value) = prior.acceptance {
+                if let Some(value) = prior.publication {
                     ledger.devices.publish(value);
                 }
                 deliveries = deliveries

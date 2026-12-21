@@ -344,4 +344,9 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
         appends.writes
     );
     assert_eq!(other_writes, 0, "durable writes outside the journal");
+    assert_eq!(
+        report.sql.select, 0,
+        "warm offer, retirement or signed snapshot fell back to SQL {:?}",
+        report.all_shapes
+    );
 }

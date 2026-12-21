@@ -189,7 +189,32 @@ impl Publications {
         let (slot, cuts) = {
             let published = self.0.lock().map_err(|_| Error::storage())?;
             let Some(series) = published.sessions.get(sid) else {
-                return Ok(None);
+                // Only trust a missing first cut for the exact locally opened
+                // incarnation. Never hold the publication lock across a read
+                // of the membership view or the Session owner.
+                drop(published);
+                let Some(slot) = owner
+                    .membership
+                    .get()
+                    .and_then(|writer| writer.views.local_opening(key, cid, sid))
+                else {
+                    return Ok(None);
+                };
+                if !owner
+                    .read(slot, |s| {
+                        s.has_membership_owner() && s.conversation() == Some(cid)
+                    })
+                    .unwrap_or(false)
+                {
+                    return Ok(None);
+                }
+                // A first cut can stage between the two observations. Let its
+                // pending/committed state win over the earlier absence.
+                let published = self.0.lock().map_err(|_| Error::storage())?;
+                if published.sessions.contains_key(sid) {
+                    return Err(Error::new("unavailable", "Session publication changed"));
+                }
+                return Ok(Some(Vec::new()));
             };
             if series.key != key || series.conversation != cid {
                 return Err(Error::forbidden());
@@ -202,30 +227,39 @@ impl Publications {
             }
             (series.slot, series.cuts.clone())
         };
-        let observations = owner
-            .read(slot, |s| {
-                cuts.into_iter()
-                    .map(|mut cut| {
-                        let current = s.attachment(&cut.runtime).is_some_and(|a| {
-                            a.generation == cut.generation
-                                && a.membership_epoch == cut.target.membership_epoch
-                                && a.participant.as_str() == cut.target.participant_id
-                                && matches!(
-                                    a.state,
-                                    connect_session_runtime::AttachmentState::Active
-                                )
-                        }) && cut.origin.refresh(&mut cut.target);
-                        RuntimePublication {
-                            topology_revision: cut.topology,
-                            target: cut.target,
-                            current_identity: current.then(|| cut.identity.to_string()),
-                            claimed_candidate: cut.claimed_candidate,
-                        }
-                    })
-                    .collect()
-            })
-            .map_err(|_| Error::new("unavailable", "Session incarnation changed"))?;
-        Ok(Some(observations))
+        let observations = owner.read(slot, |s| {
+            cuts.into_iter()
+                .map(|mut cut| {
+                    let current = s.attachment(&cut.runtime).is_some_and(|a| {
+                        a.generation == cut.generation
+                            && a.membership_epoch == cut.target.membership_epoch
+                            && a.participant.as_str() == cut.target.participant_id
+                            && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+                    }) && cut.origin.refresh(&mut cut.target);
+                    RuntimePublication {
+                        topology_revision: cut.topology,
+                        target: cut.target,
+                        current_identity: current.then(|| cut.identity.to_string()),
+                        claimed_candidate: cut.claimed_candidate,
+                    }
+                })
+                .collect()
+        });
+        match observations {
+            Ok(observations) => Ok(Some(observations)),
+            Err(connect_session_runtime::RuntimeError::Stale) => {
+                // Only a proven lost incarnation can retire the physical
+                // observations. A newly staged cut or pending finish still
+                // fences the historical read, including across this race.
+                self.close(slot);
+                let published = self.0.lock().map_err(|_| Error::storage())?;
+                if published.sessions.contains_key(sid) {
+                    return Err(Error::new("unavailable", "Session publication changed"));
+                }
+                Ok(None)
+            }
+            Err(_) => Err(Error::new("unavailable", "Session incarnation changed")),
+        }
     }
 }
 

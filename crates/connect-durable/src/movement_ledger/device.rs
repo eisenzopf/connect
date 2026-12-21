@@ -6,7 +6,9 @@ use super::*;
 use crate::session_journal::SUBJECT_DEVICE;
 
 mod apply;
+mod lifetimes;
 mod recovery;
+pub use lifetimes::{RetiredOffer, RetiredPage};
 pub use recovery::PriorLifetime;
 
 /// The exact public disposition recorded for owner delivery.
@@ -239,7 +241,15 @@ pub fn is_admission(entry: &Entry) -> Result<bool> {
 pub(crate) struct Names(
     std::sync::RwLock<std::collections::HashSet<String>>,
     std::sync::RwLock<HashMap<String, Admission>>,
+    lifetimes::Index,
 );
+
+/// A validated fact is staged on its own undo step. Only recovery and the
+/// successful outer COMMIT publish it to off-worker readers.
+pub(super) enum Publication {
+    Acceptance(Admission),
+    Lifetime(lifetimes::Observation),
+}
 
 /// One immutable acceptance per original and admitted revision. Reaccepting
 /// after a proven interruption never changes an older event's audience.
@@ -260,16 +270,21 @@ impl Admission {
     }
 }
 impl Names {
-    pub(super) fn publish(&self, value: Admission) {
-        self.1
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(value.event.event_id.clone(), value);
+    pub(super) fn publish(&self, value: Publication) {
+        match value {
+            Publication::Acceptance(value) => {
+                self.1
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(value.event.event_id.clone(), value);
+            }
+            Publication::Lifetime(value) => self.2.publish(value),
+        }
     }
     pub(crate) fn committed(&self, undo: &mut [crate::worker::Undo]) {
         for step in undo {
             if let crate::worker::Undo::Move(prior) = step {
-                if let Some(value) = prior.acceptance.take() {
+                if let Some(value) = prior.publication.take() {
                     self.publish(value);
                 }
             }

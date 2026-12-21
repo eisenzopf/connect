@@ -37,7 +37,7 @@ mod stop_probe;
 mod telephone;
 pub(in crate::session_runtime::membership_journal) use receipt::Replay;
 
-pub(in crate::session_runtime::membership_journal) const SUBJECT_LIFECYCLE: i64 = 8;
+pub(in crate::session_runtime::membership_journal) use connect_durable::session_journal::SUBJECT_LIFECYCLE;
 pub(crate) type Hint = Arc<Published>;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

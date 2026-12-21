@@ -1697,7 +1697,8 @@ async fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_befo
             }
         })
         .unwrap();
-    owner
+    assert_eq!(revision, transfer.command.expected_revision + 1);
+    let outcome = owner
         .session_command(Request {
             operation_id: "sip-observer".into(),
             conversation_id: call.cid.clone(),
@@ -1711,6 +1712,10 @@ async fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_befo
         })
         .await
         .unwrap();
+    let connect_protocol::Outcome::SessionControl(role) = outcome else {
+        panic!("missing signed Session role response");
+    };
+    assert_eq!(role.session.topology_revision, revision + 1);
     assert_eq!(pause.sip_readers(REMOTE), Some((true, false)));
     host.revoke(&route.route_token).await;
     assert_eq!(pause.sip_readers(REMOTE), Some((false, false)));

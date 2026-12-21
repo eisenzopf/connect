@@ -23,6 +23,16 @@ VIEWS = {
 }
 
 
+def check_offer_history(reader):
+    """Resync discloses addressed lifetimes, while cursor paging reads the journal."""
+    if re.search(r'\b(?:SELECT|durable_journal_\w+|prepare(?:_cached)?|query(?:_\w+)?)\b|\baddressed\s*!', reader, re.I):
+        raise ValueError('SQL lookup in the offer snapshot reader')
+    if not all(marker in reader for marker in (
+            '.retired_device_offers(', 'bound.previous', 'device_inbox::authorized(',
+            'private_consultation::visible(')):
+        raise ValueError('Missing addressed lifetime or current offer authority check')
+
+
 def check_append_sql(writer):
     """Reject mutation clauses even when an UPSERT starts as a valid INSERT."""
     templates = re.findall(r'"INSERT INTO (durable_journal_\w+)', writer)
@@ -428,7 +438,7 @@ def verify():
                 raise ValueError(f'Invalid authority footprint for {table["table"]}')
         if db.execute('PRAGMA foreign_key_check').fetchone():
             raise ValueError('Invalid foreign key')
-        # Resolve the actual history reader against both Store and durable
+        # Resolve the actual cursor reader against both Store and durable
         # DDL. EXPLAIN compiles the statement without executing a query.
         durable = ROOT / 'crates/connect-durable'
         db.executescript((durable / 'migrations/013_session_journal.sql').read_text())
@@ -445,18 +455,24 @@ def verify():
         prefix = re.search(r'macro_rules! addressed\s*\{\s*\(\)\s*=>\s*\{\s*"(SELECT f\.seq,f\.subject_kind,[^"]+)"', addressed)
         if not prefix:
             raise ValueError('Missing original-address join for Session deliveries')
-        for file, name, arity in [('session_inbox.rs', 'DELIVERY_QUERY', 10),
-                                  ('publications/offers/history.rs', 'HISTORY', 4)]:
-            suffix = re.search(r'const '+name+r': &str = concat!\(\s*device_inbox::addressed!\(\),\s*"([^"]+)"\s*\);',
-                               (events / file).read_text())
-            if not suffix:
-                raise ValueError('Missing addressed Session event query '+name)
-            sql = prefix[1] + suffix[1]
-            params = (None,) * arity
-            db.execute('EXPLAIN ' + sql, params)
-            plan = [row[3] for row in db.execute('EXPLAIN QUERY PLAN '+sql, params)]
-            if not any('SEARCH d ' in step and 'journal_inbox' in step for step in plan):
-                raise ValueError('Missing recipient index seek for '+name)
+        suffix = re.search(r'const DELIVERY_QUERY: &str = concat!\(\s*device_inbox::addressed!\(\),\s*"([^"]+)"\s*\);',
+                           (events / 'session_inbox.rs').read_text())
+        if not suffix:
+            raise ValueError('Missing addressed Session event query DELIVERY_QUERY')
+        sql = prefix[1] + suffix[1]
+        params = (None,) * 10
+        db.execute('EXPLAIN ' + sql, params)
+        plan = [row[3] for row in db.execute('EXPLAIN QUERY PLAN '+sql, params)]
+        if not any('SEARCH d ' in step and 'journal_inbox' in step for step in plan):
+            raise ValueError('Missing recipient index seek for DELIVERY_QUERY')
+        history = (events / 'publications/offers/history.rs').read_text()
+        check_offer_history(history)
+        for injected in ('"SELECT f.seq FROM durable_journal_facts f"', 'c.prepare_cached(HISTORY)', 'device_inbox::addressed!()'):
+            try:
+                check_offer_history(history + '\n' + injected)
+            except ValueError:
+                continue
+            raise ValueError('Offer snapshot SQL prohibition not enforced')
         # Compile the mounted projection with exactly the registration arities.
         # Compiling SELECTs does not execute an authority lookup.
         authority = (STORE / 'src/provisioning/resources/authority.sql').read_text()

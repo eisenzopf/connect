@@ -12,7 +12,7 @@ impl Ledger {
         let op = OpKey(f.subject_k);
         let ids = self.ids.as_ref().ok_or(BAD)?;
         let mut prior = Prior {
-            acceptance: None,
+            publication: None,
             op,
             before: self.by_key.get(&op).cloned(),
             effect: None,
@@ -82,7 +82,8 @@ impl Ledger {
                     return Err(BAD);
                 }
                 expected.push(seed.owner(ids, &row, &event)?);
-                prior.acceptance = Some(Admission::new(&row, seq, *event)?);
+                prior.publication =
+                    Some(Publication::Acceptance(Admission::new(&row, seq, *event)?));
                 Original {
                     receipt: None,
                     row,
@@ -134,7 +135,11 @@ impl Ledger {
                         row.updated_at = f.occurred_ms;
                         row.finished_at = None;
                         expected.push(state.seed.owner(ids, row, &event)?);
-                        prior.acceptance = Some(Admission::new(row, original_seq, *event)?);
+                        prior.publication = Some(Publication::Acceptance(Admission::new(
+                            row,
+                            original_seq,
+                            *event,
+                        )?));
                     }
                     Change::Issue { effect } => {
                         let key = EffectKey(effect);
@@ -291,6 +296,14 @@ impl Ledger {
                         expected = state
                             .seed
                             .lifetime(ids, row, generation, revision, &events)?;
+                        prior.publication =
+                            Some(Publication::Lifetime(lifetimes::Observation::new(
+                                row,
+                                seq,
+                                &state.seed,
+                                generation,
+                                revision,
+                            )?));
                         state.public = Some((generation, revision));
                     }
                     _ => return Err(BAD),

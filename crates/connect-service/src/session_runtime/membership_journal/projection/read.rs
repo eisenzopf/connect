@@ -38,6 +38,55 @@ impl Appearance {
 }
 
 impl Views {
+    /// A physical replacement advances both public revisions. Its receipt
+    /// belongs to the movement subject. Never manufacture a membership
+    /// command or move the membership subject's sequence watermark.
+    pub(in crate::session_runtime::membership_journal) fn replace_attachment(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        sid: &str,
+        initiator: &str,
+        issuer: &Member,
+        base: u64,
+        updated_at: i64,
+    ) -> Result<(), Refusal> {
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let live = state
+            .sessions
+            .get_mut(&(directory.tenant_k, session_k))
+            .ok_or(Refusal::WrongScope)?;
+        if live.session.id != sid
+            || live.session.conversation_id != directory.conversation.as_str()
+            || live.conversation_k != directory.conversation_k
+            || live.initiator != initiator
+        {
+            return Err(Refusal::WrongScope);
+        }
+        if live.session.topology_revision != base {
+            return Err(Refusal::StaleRevision);
+        }
+        if terminal(&live.session.state) {
+            return Err(Refusal::Ended);
+        }
+        if !live
+            .participants
+            .get(&issuer.participant)
+            .is_some_and(|row| row.state == "present" && row.member.same_appearance(issuer))
+        {
+            return Err(Refusal::StaleEpoch);
+        }
+        let revision = live
+            .session
+            .revision
+            .checked_add(1)
+            .ok_or(Refusal::Capacity)?;
+        live.session.topology_revision = base.checked_add(1).ok_or(Refusal::Capacity)?;
+        live.session.revision = revision;
+        live.session.updated_at = updated_at;
+        Ok(())
+    }
+
     /// Metadata lookup for admission only. The caller must check current
     /// credential scope and obtain the protected result before replying.
     pub(crate) fn operation(&self, identity: &str, operation: &str) -> Option<OperationRecord> {

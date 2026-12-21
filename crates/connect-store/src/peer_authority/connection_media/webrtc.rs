@@ -87,7 +87,7 @@ impl Store {
     ) -> Result<PeerAuthorityGuard> {
         current_owner(self, origin)?;
         let transport = origin.intent.endpoint_transport()?;
-        if !matches!(&origin.attempt, NativeMediaAdmission::Offer(_))
+        if !origin.matches_original_offer(attempt)
             || (!mutation && transport != connect_protocol::provisioning::EndpointTransport::Webrtc)
             || !matches!(
                 transport,
@@ -96,9 +96,6 @@ impl Store {
                     | connect_protocol::provisioning::EndpointTransport::Webrtc
             )
             || origin.binding.credentials.last().map(String::as_str) != Some(credential)
-            || origin.offer_record_id() != attempt.record_id()
-            || origin.connection_id() != attempt.connection_id()
-            || origin.runtime_connection_id() != attempt.runtime_connection_id()
             || origin.generation() != attempt.generation()
             || origin.intent.operation_id != attempt.operation_id()
             || crate::now()

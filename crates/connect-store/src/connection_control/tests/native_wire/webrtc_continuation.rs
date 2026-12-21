@@ -490,6 +490,16 @@ fn original_for_activation(
 #[test]
 fn private_activation_holds_original_writer_through_busy_lease_observation() {
     let (f, origin, attempt) = original_for_activation(EndpointTransport::Quic);
+    let mut second = f.enrolled_request(0, "native");
+    let crate::PeerCommand::NativeConnectionOffer(next) = &mut second.command else {
+        panic!()
+    };
+    next.operation_id = "distinct-operation".into();
+    assert_eq!(next.connection_id, attempt.connection_id());
+    let collision = f
+        .store
+        .admit_session_offer_peer(&second, &AuthorityWait::new(Duration::from_secs(1)));
+    assert_eq!(collision.err().unwrap().code, "conflict");
     let attempt = Arc::new(attempt);
     let pending = f
         .store

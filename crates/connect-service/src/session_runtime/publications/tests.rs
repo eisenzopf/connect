@@ -122,6 +122,24 @@ async fn a_missing_physical_origin_cannot_be_replaced_by_a_matching_public_name(
 }
 
 #[tokio::test]
+async fn an_evicted_publication_stays_fenced_until_the_exact_finish() {
+    use connect_session_runtime::{ResolveFault, RuntimeError};
+    let (owner, slot, cut) = setup();
+    let key = session_key(Some("installation"), "session").unwrap();
+    let index = &owner.publications;
+    let snapshot = || index.live(&owner, 12, "room", "session");
+    assert!(index.stage(slot, 12, "room", "cut", cut));
+    owner.runtime.on_resolve_for_test(|_| ResolveFault::Evict);
+    assert_eq!(owner.resolve(&key), Err(RuntimeError::UnknownSession));
+    assert!(snapshot().is_err());
+    index.committed("session", "foreign");
+    assert!(snapshot().is_err());
+    index.committed("session", "cut");
+    assert!(snapshot().unwrap().is_none());
+    assert!(index.0.lock().unwrap().slots.is_empty());
+}
+
+#[tokio::test]
 async fn telephone_commit_needs_the_exact_record_and_cannot_revive_a_retired_route() {
     let (owner, slot, mut cut) = setup();
     cut.origin = Origin::Telephone(Weak::new());

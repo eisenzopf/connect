@@ -94,6 +94,9 @@ struct Appearance {
 
 #[derive(Clone)]
 struct Live {
+    // Only a committed local opening proves absence of a prior incarnation's
+    // cuts. Scratch recovery and projected history never grant this witness.
+    local_opening: Option<connect_session_runtime::SlotRef>,
     // A shared turn only for competing decisions on this exact Session.
     invitation_turn: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>>,
 
@@ -337,6 +340,49 @@ impl Views {
         self.commit_locked(&mut state, proposal, seq, stamp)
     }
 
+    pub(super) fn commit_live(
+        &self,
+        proposal: Proposal,
+        seq: i64,
+        stamp: &MembershipStamp,
+        slot: connect_session_runtime::SlotRef,
+    ) -> Result<(), Refusal> {
+        if !proposal.initial || self.restoring {
+            return self.commit(proposal, seq, stamp);
+        }
+        let key = proposal.key;
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let fresh = !state.sessions.contains_key(&key);
+        self.commit_locked(&mut state, proposal, seq, stamp)?;
+        if fresh {
+            state
+                .sessions
+                .get_mut(&key)
+                .ok_or(Refusal::Unavailable)?
+                .local_opening = Some(slot);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn local_opening(
+        &self,
+        conversation: i64,
+        cid: &str,
+        sid: &str,
+    ) -> Option<connect_session_runtime::SlotRef> {
+        let state = self.state.read().ok()?;
+        let key = (*state.names.get(sid)?)?;
+        let live = state.sessions.get(&key)?;
+        if live.conversation_k != conversation
+            || live.session.conversation_id != cid
+            || live.session.id != sid
+            || terminal(&live.session.state)
+        {
+            return None;
+        }
+        live.local_opening
+    }
+
     /// One projection writer holds the Session across both confirmed rows.
     pub(super) fn commit_consultation(
         &self,
@@ -416,6 +462,7 @@ impl Views {
             state.index(&proposal.session.id, key);
         }
         let live = state.sessions.entry(key).or_insert_with(|| Live {
+            local_opening: None,
             invitation_turn: Default::default(),
             codec_policy: None,
             retention: None,

@@ -177,7 +177,7 @@ impl Ledger {
             return Err(BAD);
         }
         let mut prior = Prior {
-            acceptance: None,
+            publication: None,
             op,
             before: self.by_key.get(&op).cloned(),
             effect: None,

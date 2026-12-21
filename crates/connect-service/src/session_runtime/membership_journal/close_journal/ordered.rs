@@ -324,6 +324,29 @@ impl Ordered {
         Ok(())
     }
 
+    /// A completed replacement changes the topology a later close reserves.
+    /// It cannot remove a participant or stand in for a Session end.
+    pub(in crate::session_runtime::membership_journal) fn replacement(
+        &mut self,
+        key: &SessionKey,
+        entry: &Entry,
+        base: u64,
+    ) -> ResultAtScan<()> {
+        let invalid = || Storage::Invalid("crossed replacement topology");
+        let f = &entry.fact;
+        let session = self
+            .rooms
+            .get_mut(&(f.tenant_k, f.conversation_k.ok_or_else(invalid)?))
+            .and_then(|r| r.sessions.get_mut(&key.session))
+            .ok_or_else(invalid)?;
+        if session.terminal || session.revision != base || entry.seq <= session.through {
+            return Err(invalid());
+        }
+        session.revision = base.checked_add(1).ok_or_else(invalid)?;
+        session.through = entry.seq;
+        Ok(())
+    }
+
     /// Run the same typed replay as ordinary activation. An unrecorded
     /// withdrawal needs a new cut, never a repair during this scan.
     pub(in crate::session_runtime::membership_journal) async fn recover_session(

@@ -515,17 +515,18 @@ pub(super) fn committed_start(applied: bool) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Interleave a second bounded subject cursor with the ordinary membership
+/// Interleave a bounded observation cursor with the ordinary membership
 /// replay so a later command sees the original activated Session revision.
 #[derive(Default)]
 pub(in crate::session_runtime::membership_journal) struct Replay {
     after: i64,
+    through: i64,
     exhausted: bool,
     buffered: std::collections::VecDeque<Entry>,
 }
 impl Replay {
     pub(in crate::session_runtime::membership_journal) fn through(&self) -> i64 {
-        self.after
+        self.through
     }
 
     pub(in crate::session_runtime::membership_journal) fn before(
@@ -542,9 +543,9 @@ impl Replay {
         loop {
             if self.buffered.is_empty() && !self.exhausted {
                 let rows = reader
-                    .session_subject(
+                    .session_observations(
                         directory.tenant_k,
-                        SUBJECT_LIFECYCLE,
+                        directory.conversation_k,
                         session_k,
                         self.after,
                         32,
@@ -557,6 +558,29 @@ impl Replay {
                 return Ok(());
             }
             let row = self.buffered.pop_front().ok_or(Refusal::Conflict)?;
+            if row.seq <= self.after {
+                return Err(Refusal::Conflict);
+            }
+            self.after = row.seq;
+            if row.fact.subject_kind == connect_durable::session_journal::SUBJECT_MOVEMENT {
+                let source = reader
+                    .verify_movement(&row)
+                    .map_err(|_| Refusal::Conflict)?;
+                if source.session_id != key.session.as_str()
+                    || source.conversation_id != directory.conversation.as_str()
+                {
+                    return Err(Refusal::WrongScope);
+                }
+                // A failed settlement advances the cursor only. The close
+                // watermark includes only applied lifecycle and topology facts.
+                if let Some(cut) =
+                    replacement::Cut::read(&row, source).map_err(|_| Refusal::Conflict)?
+                {
+                    cut.restore(directory, session_k, key, scratch, views)?;
+                    self.through = row.seq;
+                }
+                continue;
+            }
             let fact = row.fact;
             let event = Published::checked(
                 &fact,
@@ -565,11 +589,10 @@ impl Replay {
                 directory.conversation.as_str(),
             )?;
             let historical = event.session()?;
-            if row.seq <= self.after
-                || !directory
-                    .members
-                    .values()
-                    .any(|m| m.principal == fact.actor_k)
+            if !directory
+                .members
+                .values()
+                .any(|m| m.principal == fact.actor_k)
                 || event.members.iter().any(|m| {
                     !directory
                         .member(&m.identity)
@@ -578,7 +601,7 @@ impl Replay {
             {
                 return Err(Refusal::Conflict);
             }
-            self.after = row.seq;
+            self.through = row.seq;
             let sid = key.session.as_str();
             let slot = scratch.resolve(key).map_err(|_| Refusal::WrongScope)?;
             let base = scratch.read_membership(slot, |m| {

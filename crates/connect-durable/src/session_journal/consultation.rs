@@ -143,8 +143,6 @@ impl Tx<'_> {
         if std::mem::replace(&mut self.session_appended, true) {
             return self.poison(Error::Conflict("one Session journal batch per job"));
         }
-        #[cfg(feature = "fault-injection")]
-        self.arm_commit_fault(facts)?;
         match consultation_join_input(facts).and_then(|input| {
             let ids = self.live.moves.ids.as_ref().ok_or(Error::Storage)?;
             if !ids.verify_close_witness(self.installation, &input, witness) {

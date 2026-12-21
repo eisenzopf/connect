@@ -899,3 +899,34 @@ async fn a_deadline_that_passes_while_waiting_gives_deadline_and_records_nothing
     drop(held);
     first(&w, &d).await;
 }
+
+#[tokio::test]
+async fn local_opening_proves_only_the_original_room_and_never_recovered_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("opening.sqlite");
+    let w = writer(&path);
+    let d = room();
+    assert!(w.views.local_opening(11, "room", "call").is_none());
+    first(&w, &d).await;
+    let slot = w.views.local_opening(11, "room", "call").unwrap();
+    assert!(w
+        .runtime
+        .read(slot, |s| s.has_membership_owner()
+            && s.conversation() == Some("room"))
+        .unwrap());
+    for (key, room, session) in [
+        (12, "room", "call"),
+        (11, "other", "call"),
+        (11, "room", "other"),
+    ] {
+        assert!(w.views.local_opening(key, room, session).is_none());
+    }
+    drop(w);
+    let recovered = writer(&path);
+    recovered
+        .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert!(recovered.views.session("call").is_some());
+    assert!(recovered.views.local_opening(11, "room", "call").is_none());
+}

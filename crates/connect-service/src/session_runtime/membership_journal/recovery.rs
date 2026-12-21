@@ -148,7 +148,7 @@ impl Writer {
             .map(|(slot, _)| slot)
     }
 
-    /// The watermark covers both interleaved subjects. A close reservation
+    /// The watermark covers all interleaved subjects. A close reservation
     /// must be matched to this verified history, never just a live slot.
     pub(super) async fn recover_once(
         &self,

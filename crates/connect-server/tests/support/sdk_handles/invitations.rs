@@ -98,7 +98,11 @@ async fn public_sdk_incoming_invitations_keep_original_metadata_and_decide_witho
         let callee = connect(peer_config).await;
         let room = room(&caller, &f.peer.identity_id, "sdk-incoming-room").await;
         let from = target(&room, &f.client.identity_id).await;
-        let to = target(&room, &f.peer.identity_id).await;
+        // The signed peer enters the runtime on its first authorized
+        // command. Resolve the callee on its own transport before taking
+        // the two-peer baseline, reusing the existing participant lookup.
+        let callee_room = callee.conversation_by_id(room.id().clone());
+        let to = target(&callee_room, &f.peer.identity_id).await;
         assert_no_native_ownership(&f);
         let caps = json!({"audio":["g.711-mu"],"video":["vp8"],"screen":["vp8"],"data":["reliable-ordered"],"future":{"claimed_actor":"not a grant"}});
         let kinds = [

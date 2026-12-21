@@ -4,7 +4,10 @@ use super::{owner_cut::Prepared, owner_move::NativeMove, owner_turn::Publication
 use crate::{canonical_runtime::Runtime, session_runtime::SessionRuntime};
 use connect_protocol::{Error, Result};
 use connect_session_runtime::{AttachmentState, ConnectionId as AttachmentId, Session};
-use rvoip_core::relationships::BindingState;
+use rvoip_core::{
+    orchestrator::participant_control::ParticipantRuntimeEvent, relationships::BindingState,
+};
+use tokio::sync::broadcast;
 
 pub(super) struct Successor {
     pub(super) entry: Arc<Connection>,
@@ -120,6 +123,61 @@ fn transfer_custody(
         Err(error) => {
             remove_entry();
             Err(error)
+        }
+    }
+}
+
+/// Adapter removal can finish before Core processes ConnectionEnded. A
+/// roster hint can only trigger a fresh check of this pinned Session.
+async fn retired_from_roster(
+    target: &ConnectionId,
+    mut events: Option<broadcast::Receiver<ParticipantRuntimeEvent>>,
+    stop: &tokio_util::sync::CancellationToken,
+    deadline: tokio::time::Instant,
+    mut absent: impl FnMut() -> Option<bool>,
+) -> bool {
+    use broadcast::error::RecvError;
+    loop {
+        if stop.is_cancelled() || tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        let (observed, blocked) =
+            rvoip_core::staged_streams::metadata_release::recording(&mut absent);
+        match observed {
+            Some(true) => return true,
+            None => {
+                if crate::lock_release::released(blocked, &[stop], Some(deadline))
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            Some(false) => {
+                let Some(rx) = events.as_mut() else {
+                    return false;
+                };
+                loop {
+                    let event = tokio::select! { biased;
+                        _ = stop.cancelled() => return false,
+                        _ = tokio::time::sleep_until(deadline) => return false,
+                        event = rx.recv() => event,
+                    };
+                    match event {
+                        Ok(ParticipantRuntimeEvent::ConnectionEnded { connection, .. })
+                            if &connection == target =>
+                        {
+                            break
+                        }
+                        Ok(_) => continue,
+                        Err(RecvError::Lagged(_)) => break,
+                        Err(RecvError::Closed) => {
+                            events = None;
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -293,6 +351,9 @@ impl Successor {
         let Some(session) = runtime.core.session(&sid) else {
             return false;
         };
+        // Arm before either transport can publish its terminal callback.
+        // If already retired, the initial roster read observes that fact.
+        let retired = runtime.core.subscribe_participant_events(&sid).ok();
         if let Some(joined) = started
             .lifecycle
             .stop_rtc(&runtime.stop, root.deadline)
@@ -325,27 +386,15 @@ impl Successor {
                 }
             }
         }
-        loop {
-            let (absent, blocked) = rvoip_core::staged_streams::metadata_release::recording(|| {
-                session
-                    .try_read()
-                    .ok()
-                    .map(|s| !s.connections.contains_key(target))
-            });
-            match absent {
-                Some(true) => break,
-                Some(false) => return false,
-                None => {
-                    if crate::lock_release::released(blocked, &[&runtime.stop], Some(root.deadline))
-                        .await
-                        .is_err()
-                    {
-                        return false;
-                    }
-                }
-            }
-        }
-        if runtime.native_connection_live(target) {
+        if !retired_from_roster(target, retired, &runtime.stop, root.deadline, || {
+            session
+                .try_read()
+                .ok()
+                .map(|s| !s.connections.contains_key(target))
+        })
+        .await
+            || runtime.native_connection_live(target)
+        {
             return false;
         }
         if installed {
@@ -424,6 +473,65 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use tokio_util::sync::CancellationToken;
+
+    fn ended(id: &str) -> ParticipantRuntimeEvent {
+        ParticipantRuntimeEvent::ConnectionEnded {
+            participant: rvoip_core::ids::ParticipantId::from_string("participant"),
+            connection: ConnectionId::from_string(id),
+            revision: 4,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopped_target_needs_roster_absence_after_its_own_end() {
+        let (tx, rx) = broadcast::channel(8);
+        let target = ConnectionId::from_string("target");
+        let stop = CancellationToken::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        let checks = Cell::new(0);
+        let absent = Cell::new(false);
+        let join = retired_from_roster(&target, Some(rx), &stop, deadline, || {
+            checks.set(checks.get() + 1);
+            Some(absent.get())
+        });
+        tokio::pin!(join);
+        let mut pending = async || {
+            tokio::select! { biased;
+                result = &mut join => panic!("no confirmed absence: {result}"),
+                _ = tokio::task::yield_now() => {}
+            }
+        };
+        pending().await;
+        assert!(tx.send(ended("other")).is_ok());
+        tokio::time::advance(std::time::Duration::from_secs(10)).await;
+        pending().await;
+        assert_eq!(checks.get(), 1);
+        assert!(tx.send(ended("target")).is_ok());
+        pending().await;
+        assert_eq!(checks.get(), 2, "an event is not proof of retirement");
+        absent.set(true);
+        assert!(tx.send(ended("target")).is_ok());
+        assert!(join.await);
+        assert_eq!(checks.get(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stopped_target_with_no_roster_observation_fails_at_the_original_deadline() {
+        let (_tx, rx) = broadcast::channel(1);
+        let target = ConnectionId::from_string("target");
+        let stop = CancellationToken::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+        let checks = Cell::new(0);
+        assert!(
+            !retired_from_roster(&target, Some(rx), &stop, deadline, || {
+                checks.set(checks.get() + 1);
+                Some(false)
+            })
+            .await
+        );
+        assert_eq!(tokio::time::Instant::now(), deadline);
+        assert_eq!(checks.get(), 1);
+    }
 
     #[tokio::test]
     async fn a_full_control_queue_after_cut_keeps_the_original_staged_cleanup_owner() {

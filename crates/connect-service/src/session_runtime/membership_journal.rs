@@ -30,6 +30,8 @@ mod end_attempt;
 pub(crate) mod host;
 #[path = "membership_journal/projection.rs"]
 pub(crate) mod projection;
+#[path = "membership_journal/replacement.rs"]
+mod replacement;
 #[path = "membership_journal/routed.rs"]
 mod routed;
 #[path = "membership_journal/topology.rs"]
@@ -860,7 +862,7 @@ impl Writer {
                                 if let Some(task) = task {
                                     task.publish(seq).map_err(|_| Refusal::Unavailable)?;
                                 }
-                                views.commit(proposal, seq, &confirmed)?;
+                                views.commit_live(proposal, seq, &confirmed, slot)?;
                                 host.publish(&views, &directory, session_k)?;
                                 delivery.publish_end_departures(
                                     &body.request.session_id,

@@ -100,6 +100,8 @@ pub(crate) fn seed(c: &Connection, keys: &mut crate::keys::Keys) -> Result<()> {
 /// Explicit Conversation close. The subject key is the Conversation, never
 /// one of its owned Sessions (7) or a Session lifecycle observation (8).
 pub const SUBJECT_CONVERSATION_CLOSE: i64 = 6;
+/// A Session lifecycle observation. Replayed alongside completed movements.
+pub const SUBJECT_LIFECYCLE: i64 = 8;
 
 /// Decision evidence keeps the target operation key until a complete
 /// current-authority replay can be reconstructed independently.
@@ -932,8 +934,6 @@ impl Tx<'_> {
         if std::mem::replace(&mut self.session_appended, true) {
             return self.poison(Error::Conflict("one Session journal batch per job"));
         }
-        #[cfg(feature = "fault-injection")]
-        self.arm_commit_fault(facts)?;
         match consultation::standalone(facts)
             .and_then(|()| task_session_charge(self, facts))
             .and_then(|count| self.charge_task_events(count))
@@ -952,8 +952,6 @@ impl Tx<'_> {
         if std::mem::replace(&mut self.session_appended, true) {
             return self.poison(Error::Conflict("one Session journal batch per job"));
         }
-        #[cfg(feature = "fault-injection")]
-        self.arm_commit_fault(facts)?;
         if facts.iter().any(|f| {
             matches!(
                 f.subject_kind,
@@ -1053,6 +1051,10 @@ impl Tx<'_> {
     }
 
     pub(crate) fn write_batch(&mut self, facts: &[Fact]) -> Result<Vec<i64>> {
+        // Every Session append, including a deferred movement or device
+        // batch, must expose the same pre-COMMIT rollback point to tests.
+        #[cfg(feature = "fault-injection")]
+        self.arm_commit_fault(facts)?;
         // Large recovery jobs can flush a page inside the job closure,
         // before the worker reaches its final transaction check.
         if self.sql.is_autocommit() {
@@ -1428,6 +1430,38 @@ impl Reads<'_> {
         self.session_page(
             "WHERE f.tenant_k=?1 AND f.conversation_k=?2 AND f.seq>?3 ORDER BY f.seq LIMIT ?4",
             params![tenant_k, conversation_k, after, limit],
+            None,
+        )
+    }
+
+    /// Cold activation only. Lifecycle rows are keyed by Session but replacement
+    /// settlements are keyed by operation. Read both in journal order from the
+    /// membership replay snapshot, including settlements since this boot.
+    pub fn session_observations(
+        &self,
+        tenant_k: i64,
+        conversation_k: i64,
+        session_k: i64,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<Entry>> {
+        page(after, limit)?;
+        if tenant_k <= 0 || conversation_k <= 0 || session_k <= 0 {
+            return Err(Error::Invalid("Session observation scope"));
+        }
+        self.session_page(
+            "WHERE f.tenant_k=?1 AND f.conversation_k=?2 AND f.session_k=?3 AND f.seq>?4
+             AND (f.subject_kind=?5 OR (f.subject_kind=?6 AND f.kind=5 AND f.terminal=1))
+             ORDER BY f.seq LIMIT ?7",
+            params![
+                tenant_k,
+                conversation_k,
+                session_k,
+                after,
+                SUBJECT_LIFECYCLE,
+                SUBJECT_MOVEMENT,
+                limit
+            ],
             None,
         )
     }

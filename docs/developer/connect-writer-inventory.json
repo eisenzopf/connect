@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "f4cc5fc9737e4f0d197c1dd09542be4ddd540576d927e1a7921246bdd1db64ac"
   },
-  "modules": 1207,
+  "modules": 1209,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -314,15 +314,15 @@
           "symbol": "Tx<'_>::append_session_facts"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1006",
+          "source": "crates/connect-durable/src/session_journal.rs:1004",
           "symbol": "Tx<'_>::append_session_batch"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1055",
+          "source": "crates/connect-durable/src/session_journal.rs:1053",
           "symbol": "Tx<'_>::write_batch"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1094",
+          "source": "crates/connect-durable/src/session_journal.rs:1096",
           "symbol": "append"
         },
         {
@@ -378,7 +378,7 @@
           "symbol": "Transaction<'s, 'c>::commit"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:931",
+          "source": "crates/connect-durable/src/session_journal.rs:933",
           "symbol": "Tx<'_>::append_task_session"
         }
       ],
@@ -388,11 +388,11 @@
           "symbol": "Sequence::adopt"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1475",
+          "source": "crates/connect-durable/src/session_journal.rs:1509",
           "symbol": "Reads<'_>::session_recovery"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1362",
+          "source": "crates/connect-durable/src/session_journal.rs:1364",
           "symbol": "Reads<'_>::session_result"
         },
         {
@@ -416,7 +416,7 @@
           "symbol": "Limits::restore_deliveries"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1540",
+          "source": "crates/connect-durable/src/session_journal.rs:1574",
           "symbol": "application_recovery"
         },
         {
@@ -428,7 +428,7 @@
           "symbol": "visit_sources"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:802",
+          "source": "crates/connect-durable/src/session_journal.rs:804",
           "symbol": "task_session_charge"
         }
       ],
@@ -476,7 +476,7 @@
           "symbol": "host::Host::replay_close"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:381",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs:404",
           "symbol": "Ordered::restore"
         },
         {
@@ -515,7 +515,7 @@
           "symbol": "crate::canonical_runtime::Runtime::run_member_command"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal.rs:525",
+          "source": "crates/connect-service/src/session_runtime/membership_journal.rs:527",
           "symbol": "Writer::execute_ordered"
         },
         {
@@ -579,17 +579,17 @@
           "symbol": "Runtime::install_routed_adapter"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal.rs:535",
+          "source": "crates/connect-service/src/session_runtime/membership_journal.rs:537",
           "symbol": "Writer::execute_with_task"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:262",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:311",
           "symbol": "Views::session"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:43",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:92",
           "symbol": "Views::operation"
         },
         {
@@ -620,7 +620,7 @@
       "tables": [],
       "subject": {
         "kind": 7,
-        "source": "crates/connect-service/src/session_runtime/membership_journal.rs:52",
+        "source": "crates/connect-service/src/session_runtime/membership_journal.rs:54",
         "symbol": "SUBJECT_SESSION"
       }
     },
@@ -653,7 +653,7 @@
           "symbol": "Writer::restore_lifecycle"
         },
         {
-          "source": "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:270",
+          "source": "crates/connect-service/src/session_runtime/membership_journal/projection/read.rs:319",
           "symbol": "Views::project_lifecycle"
         },
         {
@@ -664,7 +664,7 @@
       "tables": [],
       "subject": {
         "kind": 8,
-        "source": "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:40",
+        "source": "crates/connect-durable/src/session_journal.rs:104",
         "symbol": "SUBJECT_LIFECYCLE"
       }
     },
@@ -700,7 +700,7 @@
       "tables": [],
       "subject": {
         "kind": 9,
-        "source": "crates/connect-durable/src/session_journal.rs:106",
+        "source": "crates/connect-durable/src/session_journal.rs:108",
         "symbol": "SUBJECT_DECISION"
       }
     },
@@ -728,7 +728,7 @@
           "symbol": "retire_legacy"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1026",
+          "source": "crates/connect-durable/src/session_journal.rs:1024",
           "symbol": "Tx<'_>::append_expiries"
         },
         {
@@ -750,7 +750,7 @@
           "symbol": "DurableBinding::expired"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:255",
+          "source": "crates/connect-durable/src/session_journal.rs:257",
           "symbol": "verify_expiry"
         },
         {
@@ -763,7 +763,7 @@
       ],
       "subject": {
         "kind": 10,
-        "source": "crates/connect-durable/src/session_journal.rs:196",
+        "source": "crates/connect-durable/src/session_journal.rs:198",
         "symbol": "SUBJECT_EXPIRY"
       }
     },
@@ -802,7 +802,7 @@
       "tables": [],
       "subject": {
         "kind": 11,
-        "source": "crates/connect-durable/src/session_journal.rs:199",
+        "source": "crates/connect-durable/src/session_journal.rs:201",
         "symbol": "SUBJECT_CODEC"
       }
     },
@@ -893,7 +893,7 @@
       "tables": [],
       "subject": {
         "kind": 12,
-        "source": "crates/connect-durable/src/session_journal.rs:108",
+        "source": "crates/connect-durable/src/session_journal.rs:110",
         "symbol": "SUBJECT_MOVEMENT"
       }
     },
@@ -1961,7 +1961,7 @@
       "tables": [],
       "subject": {
         "kind": 19,
-        "source": "crates/connect-durable/src/session_journal.rs:117",
+        "source": "crates/connect-durable/src/session_journal.rs:119",
         "symbol": "SUBJECT_DIRECTORY"
       }
     },
@@ -2120,7 +2120,7 @@
           "symbol": "Ledger::apply_device"
         },
         {
-          "source": "crates/connect-durable/src/movement_ledger/device.rs:161",
+          "source": "crates/connect-durable/src/movement_ledger/device.rs:163",
           "symbol": "projection"
         },
         {
@@ -2131,7 +2131,7 @@
       "tables": [],
       "subject": {
         "kind": 13,
-        "source": "crates/connect-durable/src/session_journal.rs:109",
+        "source": "crates/connect-durable/src/session_journal.rs:111",
         "symbol": "SUBJECT_DEVICE"
       }
     },
@@ -2177,7 +2177,7 @@
           "symbol": "Ledger::eligible"
         },
         {
-          "source": "crates/connect-durable/src/movement_ledger/device/apply.rs:336",
+          "source": "crates/connect-durable/src/movement_ledger/device/apply.rs:349",
           "symbol": "State::can_expire"
         },
         {
@@ -2200,7 +2200,7 @@
       "tables": [],
       "subject": {
         "kind": 14,
-        "source": "crates/connect-durable/src/session_journal.rs:111",
+        "source": "crates/connect-durable/src/session_journal.rs:113",
         "symbol": "SUBJECT_RETENTION"
       }
     },
@@ -2278,7 +2278,7 @@
       "tables": [],
       "subject": {
         "kind": 15,
-        "source": "crates/connect-durable/src/session_journal.rs:113",
+        "source": "crates/connect-durable/src/session_journal.rs:115",
         "symbol": "SUBJECT_SIGNAL"
       }
     },
@@ -2330,7 +2330,7 @@
       "tables": [],
       "subject": {
         "kind": 16,
-        "source": "crates/connect-durable/src/session_journal.rs:115",
+        "source": "crates/connect-durable/src/session_journal.rs:117",
         "symbol": "SUBJECT_RECEIPT"
       }
     },
@@ -2379,7 +2379,7 @@
       "tables": [],
       "subject": {
         "kind": 17,
-        "source": "crates/connect-durable/src/session_journal.rs:186",
+        "source": "crates/connect-durable/src/session_journal.rs:188",
         "symbol": "SUBJECT_TOPOLOGY_PROGRESS"
       }
     },
@@ -2433,7 +2433,7 @@
       "tables": [],
       "subject": {
         "kind": 18,
-        "source": "crates/connect-durable/src/session_journal.rs:188",
+        "source": "crates/connect-durable/src/session_journal.rs:190",
         "symbol": "SUBJECT_ICE"
       }
     },
@@ -2544,7 +2544,7 @@
       "tables": [],
       "subject": {
         "kind": 20,
-        "source": "crates/connect-durable/src/session_journal.rs:118",
+        "source": "crates/connect-durable/src/session_journal.rs:120",
         "symbol": "SUBJECT_INVITATION"
       }
     },
@@ -2620,7 +2620,7 @@
       "tables": [],
       "subject": {
         "kind": 21,
-        "source": "crates/connect-durable/src/session_journal.rs:119",
+        "source": "crates/connect-durable/src/session_journal.rs:121",
         "symbol": "SUBJECT_MESSAGE"
       }
     },
@@ -2674,7 +2674,7 @@
       "tables": [],
       "subject": {
         "kind": 22,
-        "source": "crates/connect-durable/src/session_journal.rs:120",
+        "source": "crates/connect-durable/src/session_journal.rs:122",
         "symbol": "SUBJECT_RECEIPT_STATE"
       }
     },
@@ -2726,7 +2726,7 @@
       "tables": [],
       "subject": {
         "kind": 23,
-        "source": "crates/connect-durable/src/session_journal.rs:189",
+        "source": "crates/connect-durable/src/session_journal.rs:191",
         "symbol": "SUBJECT_ARTIFACT"
       }
     },
@@ -2775,7 +2775,7 @@
       "tables": [],
       "subject": {
         "kind": 24,
-        "source": "crates/connect-durable/src/session_journal.rs:190",
+        "source": "crates/connect-durable/src/session_journal.rs:192",
         "symbol": "SUBJECT_ARTIFACT_RANGE"
       }
     },
@@ -2820,7 +2820,7 @@
       "tables": [],
       "subject": {
         "kind": 25,
-        "source": "crates/connect-durable/src/session_journal.rs:121",
+        "source": "crates/connect-durable/src/session_journal.rs:123",
         "symbol": "SUBJECT_WORK"
       }
     },
@@ -2960,7 +2960,7 @@
       "tables": [],
       "subject": {
         "kind": 26,
-        "source": "crates/connect-durable/src/session_journal.rs:182",
+        "source": "crates/connect-durable/src/session_journal.rs:184",
         "symbol": "SUBJECT_MEMBERSHIP"
       }
     },
@@ -3008,7 +3008,7 @@
       "tables": [],
       "subject": {
         "kind": 27,
-        "source": "crates/connect-durable/src/session_journal.rs:184",
+        "source": "crates/connect-durable/src/session_journal.rs:186",
         "symbol": "SUBJECT_ROLE_CHANGE"
       }
     },
@@ -3139,7 +3139,7 @@
       "tables": [],
       "subject": {
         "kind": 28,
-        "source": "crates/connect-durable/src/session_journal.rs:156",
+        "source": "crates/connect-durable/src/session_journal.rs:158",
         "symbol": "SUBJECT_PROVISIONING"
       }
     },
@@ -3193,7 +3193,7 @@
       "tables": [],
       "subject": {
         "kind": 29,
-        "source": "crates/connect-durable/src/session_journal.rs:157",
+        "source": "crates/connect-durable/src/session_journal.rs:159",
         "symbol": "SUBJECT_RECORD"
       }
     },
@@ -3239,7 +3239,7 @@
       "tables": [],
       "subject": {
         "kind": 30,
-        "source": "crates/connect-durable/src/session_journal.rs:183",
+        "source": "crates/connect-durable/src/session_journal.rs:185",
         "symbol": "SUBJECT_HISTORY_SOURCE"
       }
     },
@@ -3326,7 +3326,7 @@
       "tables": [],
       "subject": {
         "kind": 32,
-        "source": "crates/connect-durable/src/session_journal.rs:123",
+        "source": "crates/connect-durable/src/session_journal.rs:125",
         "symbol": "SUBJECT_TASK_EFFECT"
       }
     },
@@ -3365,14 +3365,14 @@
           "symbol": "Vault::check_files"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1623",
+          "source": "crates/connect-durable/src/session_journal.rs:1657",
           "symbol": "record_snapshot_page"
         }
       ],
       "tables": [],
       "subject": {
         "kind": 33,
-        "source": "crates/connect-durable/src/session_journal.rs:158",
+        "source": "crates/connect-durable/src/session_journal.rs:160",
         "symbol": "SUBJECT_RECORD_OBJECT"
       }
     },
@@ -3421,7 +3421,7 @@
       "tables": [],
       "subject": {
         "kind": 34,
-        "source": "crates/connect-durable/src/session_journal.rs:164",
+        "source": "crates/connect-durable/src/session_journal.rs:166",
         "symbol": "SUBJECT_NATIVE_ATTEMPT"
       }
     },
@@ -3481,7 +3481,7 @@
       "tables": [],
       "subject": {
         "kind": 35,
-        "source": "crates/connect-durable/src/session_journal.rs:124",
+        "source": "crates/connect-durable/src/session_journal.rs:126",
         "symbol": "SUBJECT_PROVIDER_JOB"
       }
     },
@@ -3527,7 +3527,7 @@
       "tables": [],
       "subject": {
         "kind": 36,
-        "source": "crates/connect-durable/src/session_journal.rs:125",
+        "source": "crates/connect-durable/src/session_journal.rs:127",
         "symbol": "SUBJECT_TASK_REPLY"
       }
     },
@@ -3589,7 +3589,7 @@
       "tables": [],
       "subject": {
         "kind": 37,
-        "source": "crates/connect-durable/src/session_journal.rs:159",
+        "source": "crates/connect-durable/src/session_journal.rs:161",
         "symbol": "SUBJECT_TASK_GRANT"
       }
     },
@@ -3641,7 +3641,7 @@
       "tables": [],
       "subject": {
         "kind": 38,
-        "source": "crates/connect-durable/src/session_journal.rs:161",
+        "source": "crates/connect-durable/src/session_journal.rs:163",
         "symbol": "SUBJECT_PROTECTED_PARENT"
       }
     },
@@ -3693,7 +3693,7 @@
       "tables": [],
       "subject": {
         "kind": 39,
-        "source": "crates/connect-durable/src/session_journal.rs:162",
+        "source": "crates/connect-durable/src/session_journal.rs:164",
         "symbol": "SUBJECT_PRIVATE_CONSULTATION"
       }
     },
@@ -3741,7 +3741,7 @@
       "tables": [],
       "subject": {
         "kind": 40,
-        "source": "crates/connect-durable/src/session_journal.rs:165",
+        "source": "crates/connect-durable/src/session_journal.rs:167",
         "symbol": "SUBJECT_NATIVE_CONTROL"
       }
     },
@@ -3795,7 +3795,7 @@
       "tables": [],
       "subject": {
         "kind": 41,
-        "source": "crates/connect-durable/src/session_journal.rs:167",
+        "source": "crates/connect-durable/src/session_journal.rs:169",
         "symbol": "SUBJECT_NATIVE_COMMAND"
       }
     },
@@ -3846,7 +3846,7 @@
       "tables": [],
       "subject": {
         "kind": 42,
-        "source": "crates/connect-durable/src/session_journal.rs:168",
+        "source": "crates/connect-durable/src/session_journal.rs:170",
         "symbol": "SUBJECT_PROVIDER_EFFECT"
       }
     },
@@ -3909,7 +3909,7 @@
       "tables": [],
       "subject": {
         "kind": 43,
-        "source": "crates/connect-durable/src/session_journal.rs:169",
+        "source": "crates/connect-durable/src/session_journal.rs:171",
         "symbol": "SUBJECT_CREDENTIAL_GRANT"
       }
     },
@@ -3947,7 +3947,7 @@
       "tables": [],
       "subject": {
         "kind": 44,
-        "source": "crates/connect-durable/src/session_journal.rs:170",
+        "source": "crates/connect-durable/src/session_journal.rs:172",
         "symbol": "SUBJECT_CONNECTION_PREPARATION"
       }
     },
@@ -3982,7 +3982,7 @@
       "tables": [],
       "subject": {
         "kind": 45,
-        "source": "crates/connect-durable/src/session_journal.rs:171",
+        "source": "crates/connect-durable/src/session_journal.rs:173",
         "symbol": "SUBJECT_RELEASE_CUSTODY"
       }
     },
@@ -4039,7 +4039,7 @@
       "tables": [],
       "subject": {
         "kind": 46,
-        "source": "crates/connect-durable/src/session_journal.rs:172",
+        "source": "crates/connect-durable/src/session_journal.rs:174",
         "symbol": "SUBJECT_ASSISTANT_LIFECYCLE"
       }
     },
@@ -4084,7 +4084,7 @@
       "tables": [],
       "subject": {
         "kind": 47,
-        "source": "crates/connect-durable/src/session_journal.rs:174",
+        "source": "crates/connect-durable/src/session_journal.rs:176",
         "symbol": "SUBJECT_NATIVE_DATA_WRITE"
       }
     },
@@ -4174,7 +4174,7 @@
       "tables": [],
       "subject": {
         "kind": 48,
-        "source": "crates/connect-durable/src/session_journal.rs:176",
+        "source": "crates/connect-durable/src/session_journal.rs:178",
         "symbol": "SUBJECT_INCOMING_CONTACT"
       }
     },
@@ -4312,7 +4312,7 @@
       "tables": [],
       "subject": {
         "kind": 49,
-        "source": "crates/connect-durable/src/session_journal.rs:178",
+        "source": "crates/connect-durable/src/session_journal.rs:180",
         "symbol": "SUBJECT_ROUTING"
       }
     },
@@ -4504,7 +4504,7 @@
       "tables": [],
       "subject": {
         "kind": 50,
-        "source": "crates/connect-durable/src/session_journal.rs:180",
+        "source": "crates/connect-durable/src/session_journal.rs:182",
         "symbol": "SUBJECT_TELEPHONE"
       }
     }
@@ -5182,26 +5182,20 @@
     },
     {
       "group": "WR-004",
-      "method": "append_session_batch",
-      "source": "crates/connect-durable/src/session_journal.rs:1000",
-      "symbol": "Tx<'_>::append_session_facts"
-    },
-    {
-      "group": "WR-004",
       "method": "write_batch",
-      "source": "crates/connect-durable/src/session_journal.rs:1023",
+      "source": "crates/connect-durable/src/session_journal.rs:1021",
       "symbol": "Tx<'_>::append_session_batch"
     },
     {
       "group": "WR-004",
       "method": "write_batch",
-      "source": "crates/connect-durable/src/session_journal.rs:1050",
+      "source": "crates/connect-durable/src/session_journal.rs:1048",
       "symbol": "Tx<'_>::append_expiries"
     },
     {
       "group": "WR-004",
       "method": "append",
-      "source": "crates/connect-durable/src/session_journal.rs:1079",
+      "source": "crates/connect-durable/src/session_journal.rs:1081",
       "symbol": "Tx<'_>::write_batch"
     },
     {
@@ -5213,7 +5207,13 @@
     {
       "group": "WR-004",
       "method": "append_session_batch",
-      "source": "crates/connect-durable/src/session_journal/consultation.rs:153",
+      "source": "crates/connect-durable/src/session_journal.rs:998",
+      "symbol": "Tx<'_>::append_session_facts"
+    },
+    {
+      "group": "WR-004",
+      "method": "append_session_batch",
+      "source": "crates/connect-durable/src/session_journal/consultation.rs:151",
       "symbol": "Tx<'_>::append_consultation_join"
     },
     {
@@ -11682,7 +11682,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-durable/src/session_journal.rs:1224",
+          "source": "crates/connect-durable/src/session_journal.rs:1226",
           "symbol": "append"
         }
       ],
@@ -11696,7 +11696,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-durable/src/session_journal.rs:1161",
+          "source": "crates/connect-durable/src/session_journal.rs:1163",
           "symbol": "append"
         }
       ],

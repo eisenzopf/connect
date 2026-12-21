@@ -93,12 +93,12 @@ fn outcome(
 
 #[test]
 fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoint() {
-    committed_outcome(false);
+    committed_outcome(false, false);
 }
 
 #[test]
 fn stopped_public_cut_restores_the_admitted_candidate_and_retirement_without_authority() {
-    committed_outcome(true);
+    committed_outcome(true, false);
 }
 
 fn stopped(body: &serde_json::Value) -> serde_json::Value {
@@ -113,7 +113,13 @@ fn stopped(body: &serde_json::Value) -> serde_json::Value {
     stopped
 }
 
-fn committed_outcome(retired: bool) {
+#[test]
+fn evicted_current_boot_replacement_replays_before_role_on_same_writer() {
+    committed_outcome(false, true);
+}
+
+fn committed_outcome(retired: bool, reactivate: bool) {
+    use connect_session_runtime::{ResolveFault, RuntimeError, SessionId, SessionKey};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -181,10 +187,82 @@ fn committed_outcome(retired: bool) {
     );
     note.body_json = "{}".into();
     let start = sink.spent();
-    sink.finish(&a, &finish, &[note]).unwrap();
+    let committed = sink.finish(&a, &finish, &[note]).unwrap();
     let end = sink.spent();
     println!("signed replacement finish with one compact journal delivery: statements={} control={} vm_steps={}",end.statements-start.statements,end.control_statements-start.control_statements,end.vm_steps-start.vm_steps);
+    // This fixture commits directly through the sink. Evict the live
+    // incarnation before asking for the historical projection, just as
+    // when the physical owner is no longer present.
+    let server = service.canonical_runtime.get().unwrap();
+    let writer = server.membership_writer().unwrap();
+    let directory = writer.delivery.directory(&sid).unwrap();
+    let key = SessionKey {
+        tenant: directory.tenant.clone(),
+        session: SessionId::new(&sid).unwrap(),
+    };
+    let previous = writer.runtime.resolve(&key).unwrap();
+    if reactivate {
+        writer.publish_replacement(&committed).unwrap();
+        assert_eq!(
+            writer.views.session(&sid).unwrap().topology_revision,
+            before + 1
+        );
+    }
+    let selected = key.clone();
+    let mut once = true;
+    writer.runtime.on_resolve_for_test(move |key| {
+        if key == &selected && std::mem::take(&mut once) {
+            ResolveFault::Evict
+        } else {
+            ResolveFault::Keep
+        }
+    });
+    assert_eq!(
+        writer.runtime.resolve(&key),
+        Err(RuntimeError::UnknownSession)
+    );
     assert_eq!(revision(&world), before + 1);
+    if reactivate {
+        use connect_protocol::session_control::{Action, Request};
+        let peer = world
+            .store
+            .membership_snapshot(&world.key, &world.conversation)
+            .unwrap()
+            .participants
+            .into_iter()
+            .find(|p| p.identity_id == scope.retained_identity)
+            .unwrap();
+        let request = Request {
+            operation_id: "role-after-eviction".into(),
+            conversation_id: world.conversation.clone(),
+            session_id: sid.clone(),
+            by_participant: None,
+            expected_revision: Some(before + 1),
+            action: Action::Role {
+                participant_id: peer.participant_id,
+                role: "observer".into(),
+            },
+        };
+        let Outcome::SessionControl(changed) = runtime
+            .block_on(service.execute(world.key.clone(), Operation::SessionControl { request }))
+            .unwrap()
+        else {
+            panic!("missing role receipt")
+        };
+        assert_eq!(changed.session.topology_revision, before + 2);
+        let current = writer.runtime.resolve(&key).unwrap();
+        assert_ne!(current, previous);
+        assert_eq!(
+            writer.runtime.read(current, |s| (
+                s.topology_revision(),
+                s.public_participants()
+            )),
+            Ok((before + 2, 0))
+        );
+        assert_eq!(revision(&world), before + 2);
+        return;
+    }
+    drop(directory);
     let row = test_stored(&d, &runtime, "move");
     let cid = world.conversation.clone();
     if retired {

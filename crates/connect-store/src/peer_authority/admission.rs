@@ -405,8 +405,12 @@ impl Store {
                 };
                 if let PeerCommand::NativeConnectionOffer(intent) = &request.command {
                     // Unswitched adapters still own their public preparations.
-                    // Test that namespace once, under the final Connection fence.
-                    if replacement.is_none()
+                    // Test that namespace under the final Connection fence for
+                    // a new command. An activation resumes its own reservation.
+                    // Only acquire_original_offer can enter this mode, with an
+                    // exact Store-issued origin and lease checked again on read.
+                    if !matches!(mode, PeerAdmissionMode::NativeOfferActivation)
+                        && replacement.is_none()
                         && connection_projection::Issuer::session_route(self, intent)?
                         && crate::connection_control::ledger_name_taken(tx, &intent.connection_id)?
                     {
