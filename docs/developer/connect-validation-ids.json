@@ -15295,7 +15295,9 @@
     "Regression/crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs#compound_projection_waits_for_the_exact_observer_reservation_before_any_sql",
     "Regression/crates/connect-store/src/peer_authority/tests/runtime_replacement.rs#status_read_survives_its_cut_and_grace_but_never_an_epoch_change",
     "Regression/crates/connect-store/src/peer_authority/tests/runtime_replacement.rs#status_read_does_not_preserve_cancellation_or_cross_a_skipped_revision",
-    "Regression/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs#production_held_remote_revocation_fences_private_preroll_before_ready"
+    "Regression/crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation.rs#production_held_remote_revocation_fences_private_preroll_before_ready",
+    "Regression/crates/connect-service/src/session_runtime/replace_command_wire_tests.rs#replacement_from_a_different_topology_refuses_startup",
+    "Regression/crates/connect-store/src/artifacts/retention/tests.rs#deletion_between_verification_and_publish_refuses_original_generation"
   ],
   "PCHECK": [
     "PreparationCheck/crates/connect-client/src/canonical/private_audio.rs#fn only_a_correlated_unsolicited_notice_can_advance_the_preparation_wait(",

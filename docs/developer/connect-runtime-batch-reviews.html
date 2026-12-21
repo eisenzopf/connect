@@ -17,13 +17,13 @@ h3{margin:0;font-size:1rem}strong{color:#865011}.blocked{color:#a73216}
 <a href="connect-runtime-batch-reviews.json">Review data</a></nav>
 <h1>Independent reviews of the 28 migration items</h1>
 <p>December 20 · The two independent reviewers checked all 28 items against the master index.
-The latest reviews found blockers on 3 items. Both reviewers approved 0 items.
-The remaining 25 need more evidence.
+The latest reviews found blockers on 7 items. Both reviewers approved 2 items.
+The remaining 19 need more evidence.
 Earlier rounds are retained for comparison. Reviewers from the first round later contributed code.
 Blocked means a concrete discrepancy was found. Pending means evidence or review remains outstanding.
 These findings describe the reviewed code. Use the active batch for current acceptance and regression results.</p>
-<p><b>independent_runtime54</b> · Independent Rust runtime, storage and YAML source review of 6ea7ae538 and the B54 working changes. Reconciled all 28 master findings in both directions with 2,030 assigned references and 957 distinct checks. Evaluated available B53 interruption and replacement logs and focused B54 status results. Current integrated server and private cases remain pending. No reviewer-run builds or behavioral acceptance. · 3 blocked · 25 pending · 0 approved</p>
-<p><b>independent_sdk54</b> · December 21 independent SDK and contract source review of the Mac arm64 worktree after 6ea7ae538. Checked 28 master items, 112 bindings of 28 methods, 1,187 call steps, and both directions of 2,030 assignments to 957 tests. Verified the contract fingerprints, YAML v3 model, SDK revision 7 and test assignment digest. Reviewed 13 new OPS-006 countertests, private packet custody, holder-specific release, cancellation and status authority. The two focused status tests passed. The preceding server run lost the signed replacement transport, and five of seven interruption cases passed. Current integrated evidence is pending. This review does not qualify external providers or the Gate 6 matrix. · 3 blocked · 25 pending · 0 approved</p>
+<p><b>independent_runtime54</b> · Independent Rust runtime, storage and YAML review of 6ea7ae538 and the B54 working changes, including the corrected B55 service wire fixture. Reconciled 28 master items with 2,032 assignments across 959 checks. The current index records 571 passes and 388 pending. Verified the complete Mac arm64 Store evidence for both approved artifact findings including the focused retirement race. The earlier integrated blockers remain open. No builds or tests by this reviewer. · 7 blocked · 19 pending · 2 approved</p>
+<p><b>independent_sdk54</b> · December 21 independent SDK and contract source review of the Mac arm64 worktree after 6ea7ae538. Checked 28 master items, 112 bindings of 28 methods, 1,187 call steps, and both directions of 2,032 assignments to 959 tests. Verified the contract fingerprints, YAML v3 model, SDK revision 7 and test assignment digest. Reviewed 13 new OPS-006 countertests, private packet custody, holder-specific release, cancellation and status authority. The current receipts cover 571 passes, including the 461 Store cases and the separate deletion race. I checked the log, input digests, success listings, source assertions and YAML path for both artifact decisions. The two approved items share 17 cases. Publication adds a deletion race and upload adds a delegated range. The corrected dispatcher fixture and crossed-revision countertest await the service run. Seven items remain blocked by failures at the previous server checkpoint while their new integrated results are pending. These decisions cover the assigned checks. External providers and full Gate 6 qualification remain separate. · 7 blocked · 19 pending · 2 approved</p>
 <p><b>independent_runtime52</b> · Independent Rust runtime, storage and YAML source review of 12679d1bb and the current activation, membership, disclosure, handoff, same-writer eviction and ordering changes. Checked the master index, forward and reverse assignments and source paths for 28 items, 1,939 assignments and 944 distinct tests. Reviewed available receipts only. Full current results and counter-checks remain required for acceptance. · 3 blocked · 25 pending · 0 approved</p>
 <p><b>independent_sdk52</b> · December 21 independent SDK and contract source review, Mac arm64. Compared the 28 active items with the master, migration status and validation index. Verified both directions for 112 bindings of 28 SDK methods, 1,187 call steps and 1,939 assignments to 944 distinct checks. Reviewed the working tree through the common rollback hook, addressed lifetimes, same-writer reactivation and matching-record publication fences after 12679d1bb. The earlier device rollback failure passed in a follow-up run. Final source-bound receipts are pending. This review does not qualify the full matrix or external providers. · 0 blocked · 28 pending · 0 approved</p>
 <p><b>independent_runtime44</b> · Independent Rust, YAML v3 and journal review of 28 active items against the contract master and linked validation index, December 20 on the Mac. Interim review of the integrated checkout after 07845b47f while local checks and private movement corrections were in flight. No product tests or matrix runs by this reviewer. · 7 blocked · 21 pending · 0 approved</p>
@@ -3075,7 +3075,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 </details></article>
 </div></details><a href="#top">All items</a></section>
 <section id="ALIGN-011"><h2><a href="connect-runtime-edit-plan.html#batch-ALIGN-011">ALIGN-011</a> · Native finish</h2><div class="grid">
-<article><h3>independent_runtime54 · <strong class="pending">pending</strong></h3><p>Source capture now drops partial reads before waiting on the rejecting holder. No extra append appears in the release or activation path. The prior single-Session, one-recipient trace showed 508 VM steps across three commits with 2, 1 and 2 writes. That trace does not measure the signed switch end to end.</p><p><b>Follow-up</b> Check each append, delivery, trigger, read, VM step count and elapsed duration. Include event-driven deferral, postcommit projection failure, and the integrated private preparation and signed replacement runs.</p><div class="refs">
+<article><h3>independent_runtime54 · <strong class="blocked">blocked</strong></h3><p>B53 RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired without private decoder input. There is no successful integrated finish to measure in those cases. The earlier one-Session, one-recipient device trace recorded 508 VM steps across three commits with 2, 1 and 2 writes. Source capture adds no new append.</p><p><b>Follow-up</b> Require B54 decoder input and terminal receipts for all six cases, plus RTEST-1306. Measure actual SQL, trigger work, VM steps and elapsed duration per append and for the complete operation.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-011" title="Two INSERTs do not bound a native finish">ALIGN-011</a>
 <a href="validation/storage.html#TX-005" title="Negotiate a connection">TX-005</a>
 <a href="validation/storage.html#TX-006" title="Control or renegotiate a connection">TX-006</a>
@@ -3448,7 +3448,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs">crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs</a>
 <a href="../../contracts/private-consultation.md">contracts/private-consultation.md</a>
 </details></article>
-<article><h3>independent_sdk54 · <strong class="pending">pending</strong></h3><p>Activation holds the original writer and attempt. A pending status read can survive a matching reconnect publication. The new packet check includes the private pair and held remote before readiness. The held remote has no selected port that could otherwise force retirement. The installed private ancestry lookup still needs a SQL audit.</p><p><b>Follow-up</b> Run the held-remote withdrawal case through the signed adapter, verify that no queued private packet survives, and identify every remaining installed read of legacy state.</p><div class="refs">
+<article><h3>independent_sdk54 · <strong class="blocked">blocked</strong></h3><p>Activation holds the original writer and attempt. A pending status read can survive a matching reconnect publication. The new packet check includes the private pair and held remote before readiness. The held remote has no selected port that could otherwise force retirement. The installed private ancestry lookup still needs a SQL audit. In the preceding build RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.</p><p><b>Follow-up</b> Require current decoded private audio and evidence that each withdrawal reached its intended phase. Run the held-remote withdrawal case through the signed adapter, verify that no queued private packet survives, and identify every remaining installed read of legacy state.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-011" title="Two INSERTs do not bound a native finish">ALIGN-011</a>
 <a href="validation/storage.html#TX-005" title="Negotiate a connection">TX-005</a>
 <a href="validation/storage.html#TX-006" title="Control or renegotiate a connection">TX-006</a>
@@ -6550,7 +6550,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 </details></article>
 </div></details><a href="#top">All items</a></section>
 <section id="ALIGN-012"><h2><a href="connect-runtime-edit-plan.html#batch-ALIGN-012">ALIGN-012</a> · Movement</h2><div class="grid">
-<article><h3>independent_runtime54 · <strong class="pending">pending</strong></h3><p>Recovery interleaves completed replacements with lifecycle facts from one ordered journal view. The private preparation epoch now checks the selected group, held physical owner and credential custody before queued delivery. No second physical attempt or auxiliary write was added to this check.</p><p><b>Follow-up</b> Match same-writer eviction and release results to their exact movement. Require private withdrawal before Ready, after Core and after installation with a single original receipt and unchanged journal budget.</p><div class="refs">
+<article><h3>independent_runtime54 · <strong class="blocked">blocked</strong></h3><p>Cold recovery interleaves completed movement and lifecycle facts from one snapshot. B53 RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 failed before decoded preroll. The four revocation cases never reached their intended release windows. The new held-remote epoch guard still needs integrated evidence.</p><p><b>Follow-up</b> Require all six private cases plus pre-Ready withdrawal on the current build. Check both revocation boundaries, exact terminal receipt, single physical issue and no second settlement append.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-012" title="Movement writes both journals plus mutable state">ALIGN-012</a>
 <a href="validation/storage.html#TX-010" title="Consult privately and return">TX-010</a>
 <a href="validation/storage.html#TX-011" title="Transfer responsibility">TX-011</a>
@@ -6803,7 +6803,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs">crates/connect-store/src/peer_authority/connection_media/runtime_successor/private.rs</a>
 <a href="../../contracts/private-consultation.md">contracts/private-consultation.md</a>
 </details></article>
-<article><h3>independent_sdk54 · <strong class="pending">pending</strong></h3><p>Both the operation issuer and the original Session initiator remain bound through movement replay. A private candidate now depends on current custody of the full pair and the held remote. A failed metadata read is distinct from an affirmative credential withdrawal. Prior-generation fallback readers are still identified in the tracker.</p><p><b>Follow-up</b> Confirm the original private pair after restart and reject a revoked or substituted observer before duplex. Check SIP release attribution and the remaining historical reads.</p><div class="refs">
+<article><h3>independent_sdk54 · <strong class="blocked">blocked</strong></h3><p>Both the operation issuer and the original Session initiator remain bound through movement replay. A private candidate now depends on current custody of the full pair and the held remote. A failed metadata read is distinct from an affirmative credential withdrawal. Prior-generation fallback readers are still identified in the tracker. In the preceding build RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.</p><p><b>Follow-up</b> Require current decoded private audio and evidence that each withdrawal reached its intended phase. Confirm the original private pair after restart and reject a revoked or substituted observer before duplex. Check SIP release attribution and the remaining historical reads.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-012" title="Movement writes both journals plus mutable state">ALIGN-012</a>
 <a href="validation/storage.html#TX-010" title="Consult privately and return">TX-010</a>
 <a href="validation/storage.html#TX-011" title="Transfer responsibility">TX-011</a>
@@ -14803,7 +14803,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 </details></article>
 </div></details><a href="#top">All items</a></section>
 <section id="ALIGN-019"><h2><a href="connect-runtime-edit-plan.html#batch-ALIGN-019">ALIGN-019</a> · Handoff</h2><div class="grid">
-<article><h3>independent_runtime54 · <strong class="blocked">blocked</strong></h3><p>B53 passed five of seven interruption cases including RTEST-1012. RTEST-1009 and RTEST-1013 failed during signed consultation before the requested failure points. RTEST-096 returned TransportUncertain after replacement readiness. The new pre-Ready audio epoch includes held-remote custody and the status read can survive an eligible cut.</p><p><b>Follow-up</b> Require the B54 signed device switch, both previously unreached interruption points and RTEST-1306. Confirm incumbent continuity until duplex, exact retired targets, both revocation windows and no duplicate handoff or cleanup.</p><div class="refs">
+<article><h3>independent_runtime54 · <strong class="blocked">blocked</strong></h3><p>B53 passed five of seven interruptions. RTEST-1009 and RTEST-1013 failed before interruption, RTEST-096 returned TransportUncertain after readiness and RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 lacked decoded private input. RTEST-138 and RTEST-139 failed during reopen. The corrected wire fixture uses the actual joined revision and recovers the cut before close. RTEST-1307 deliberately supplies the wrong revision and requires a catalogue rejection.</p><p><b>Follow-up</b> Require current RTEST-138, RTEST-139 and RTEST-1307 from the service build. Check both transports after reopen and expiry, reject the crossed topology, and require the missing interruption, private audio and signed continuity results including RTEST-1306.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-019" title="Handoff and consultation variants lack complete dispatch evidence">ALIGN-019</a>
 <a href="validation/storage.html#TX-010" title="Consult privately and return">TX-010</a>
 <a href="validation/storage.html#TX-011" title="Transfer responsibility">TX-011</a>
@@ -15060,6 +15060,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1304" title="status_read_survives_its_cut_and_grace_but_never_an_epoch_change">RTEST-1304</a>
 <a href="validation/proof.html#RTEST-1305" title="status_read_does_not_preserve_cancellation_or_cross_a_skipped_revision">RTEST-1305</a>
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
+<a href="validation/proof.html#RTEST-1307" title="replacement_from_a_different_topology_refuses_startup">RTEST-1307</a>
 </div><details><summary>Reviewed files</summary>
 <a href="../../crates/connect-store/src/transitions/native_handoffs.rs">crates/connect-store/src/transitions/native_handoffs.rs</a>
 <a href="../../crates/connect-service/src/canonical_handoff.rs">crates/connect-service/src/canonical_handoff.rs</a>
@@ -15128,8 +15129,11 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs">crates/connect-installation-conformance/tests/orchestration_qualification/successive_interruption.rs</a>
 <a href="../../scripts/runtime_validation_receipts.py">scripts/runtime_validation_receipts.py</a>
 <a href="../../crates/connect-server/tests/behaviour/connection_replace.rs">crates/connect-server/tests/behaviour/connection_replace.rs</a>
+<a href="../../crates/connect-service/src/session_runtime/replace_command_wire_tests.rs">crates/connect-service/src/session_runtime/replace_command_wire_tests.rs</a>
+<a href="../../crates/connect-service/src/session_runtime/membership_journal/catalog.rs">crates/connect-service/src/session_runtime/membership_journal/catalog.rs</a>
+<a href="../../crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs">crates/connect-service/src/session_runtime/membership_journal/close_journal/ordered.rs</a>
 </details></article>
-<article><h3>independent_sdk54 · <strong class="blocked">blocked</strong></h3><p>The incumbent stays until duplex confirmation. The new negative case revokes the held remote while the candidate is muted, then checks the issued packet epoch and original failure. On the preceding server build RTEST-096 lost the SDK transport after Ready. RTEST-1009 lost the successor consultation transport and RTEST-1013 timed out after the first private seal was refused. RTEST-1012 passed in that run. The two Store status tests do not establish integrated recovery.</p><p><b>Follow-up</b> Obtain current signed replacement and all seven interruption results. Check the held-remote case and match any refusal to the exact seal, delivery stage, operation and original deadline before accepting the cut.</p><div class="refs">
+<article><h3>independent_sdk54 · <strong class="blocked">blocked</strong></h3><p>The incumbent must stay until the new channel confirms duplex. RTEST-096 lost the SDK transport after readiness. RTEST-1009 lost the successor consultation transport and RTEST-1013 timed out after the first private seal was refused. RTEST-1012 passed. RTEST-138 and RTEST-139 failed while installing the runtime after reopen, before either dispatcher could verify replay or expiry. The corrected fixture now obtains the revision from the actual join and reopens before close. RTEST-1307 submits a different revision and requires the recovery catalog to reject it. This new check awaits execution. In the preceding build RTEST-972, RTEST-973, RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.</p><p><b>Follow-up</b> Recheck both dispatchers against the real joined topology and reject a crossed revision. Verify the signed switch, private decoder input, post-cut revocation and all seven interruption cases on current sources.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-019" title="Handoff and consultation variants lack complete dispatch evidence">ALIGN-019</a>
 <a href="validation/storage.html#TX-010" title="Consult privately and return">TX-010</a>
 <a href="validation/storage.html#TX-011" title="Transfer responsibility">TX-011</a>
@@ -15316,6 +15320,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/storage.html#TX-020" title="Read current state or operation status">TX-020</a>
 <a href="validation/wire.html#WIRE-061" title="operation.get">WIRE-061</a>
 <a href="validation/contracts.html#C009" title="connect-operations.md">C009</a>
+<a href="validation/proof.html#CHANGE-13" title="Reserve one scoped original and retain expiry evidence">CHANGE-13</a>
 <a href="validation/proof.html#RTEST-475" title="published_outcome_requires_the_original_issuer_digest_revision_and_state">RTEST-475</a>
 <a href="validation/proof.html#RTEST-477" title="leave_and_observe_cannot_trade_their_grant_or_prepared_plan">RTEST-477</a>
 <a href="validation/proof.html#RTEST-512" title="neither_replacement_phase_can_borrow_a_different_command_or_purpose">RTEST-512</a>
@@ -15514,6 +15519,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-1304" title="status_read_survives_its_cut_and_grace_but_never_an_epoch_change">RTEST-1304</a>
 <a href="validation/proof.html#RTEST-1305" title="status_read_does_not_preserve_cancellation_or_cross_a_skipped_revision">RTEST-1305</a>
 <a href="validation/proof.html#RTEST-1306" title="production_held_remote_revocation_fences_private_preroll_before_ready">RTEST-1306</a>
+<a href="validation/proof.html#RTEST-1307" title="replacement_from_a_different_topology_refuses_startup">RTEST-1307</a>
 </div><details><summary>Reviewed files</summary>
 <a href="../../crates/connect-installation-conformance/tests/orchestration_qualification/setup.rs">crates/connect-installation-conformance/tests/orchestration_qualification/setup.rs</a>
 <a href="../../crates/connect-installation-conformance/tests/orchestration_qualification/handoff.rs">crates/connect-installation-conformance/tests/orchestration_qualification/handoff.rs</a>
@@ -15615,6 +15621,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/peer_authority/connection_media/consultation.rs">crates/connect-store/src/peer_authority/connection_media/consultation.rs</a>
 <a href="../../scripts/runtime_validation_receipts.py">scripts/runtime_validation_receipts.py</a>
 <a href="../../crates/connect-server/tests/behaviour/connection_replace.rs">crates/connect-server/tests/behaviour/connection_replace.rs</a>
+<a href="../../crates/connect-service/src/session_runtime/replace_command_wire_tests.rs">crates/connect-service/src/session_runtime/replace_command_wire_tests.rs</a>
 </details></article>
 </div><details><summary>Earlier review rounds</summary><div class="grid">
 <article><h3>independent_runtime52 · <strong class="blocked">blocked</strong></h3><p>The held native remote remains outside the private route. Core roster retirement subscribes before End and checks actual absence after an event using the original deadline. An evicted observation is unavailable through a foreign finish and releasable after its own. The previous recorded-switch restart RTEST-1012 still timed out at the retained offer.</p><p><b>Follow-up</b> Confirm the new fence and reactivation checks on the current build. Verify incumbent continuity through failed and delayed readiness, private revocation, deadline behavior and the recorded-switch restart.</p><div class="refs">
@@ -18365,7 +18372,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 </details></article>
 </div></details><a href="#top">All items</a></section>
 <section id="ALIGN-020"><h2><a href="connect-runtime-edit-plan.html#batch-ALIGN-020">ALIGN-020</a> · Live authority</h2><div class="grid">
-<article><h3>independent_runtime54 · <strong class="pending">pending</strong></h3><p>The status generation is limited to authorized operation.get and checks the original audience. It can follow a single-step active cut or grace-only publication while cancellation and media retain separate guards. Focused RTEST-1304 and RTEST-1305 passed. The current-boot empty-history proof and addressed lifetime index remain distinct from cold history reads.</p><p><b>Follow-up</b> Verify two warm signed and HTTP reads, the SQL and trigger trace, and denial after withdrawal. Measure a recovered active Session separately and identify any fallback to durable_operations. Require the integrated offer and subscription results.</p><div class="refs">
+<article><h3>independent_runtime54 · <strong class="blocked">blocked</strong></h3><p>RTEST-1304 and RTEST-1305 passed for scoped operation.get continuity and denial of stale or mutating access. B53 RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before decoder input. Those runs never reached the post-Core and post-install authority checks.</p><p><b>Follow-up</b> Require all four integrated revocation results. Compare authorized warm HTTP and signed reads, denied access after withdrawal, and a separate cold history trace including fallback queries.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-020" title="Live authority reads still use SQLite">ALIGN-020</a>
 <a href="validation/storage.html#TX-020" title="Read current state or operation status">TX-020</a>
 <a href="validation/storage.html#TX-023" title="Provision, delegate or revoke authority">TX-023</a>
@@ -18677,7 +18684,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs">crates/connect-store/src/peer_authority/connection_media/snapshot/tests.rs</a>
 <a href="../../crates/connect-store/src/release_wait.rs">crates/connect-store/src/release_wait.rs</a>
 </details></article>
-<article><h3>independent_sdk54 · <strong class="pending">pending</strong></h3><p>The resident view supplies mixed journal positions. An exhausted packet reservation now records the claim release before any SQL. Releasing only its temporary database guard cannot wake a waiter. The status generation still depends on the same actor, scope, roster and epoch.</p><p><b>Follow-up</b> Verify zero reads in the saturated reservation case and current disclosure after release. Measure unrelated Session load, grant changes between pages and remaining installed Store reads.</p><div class="refs">
+<article><h3>independent_sdk54 · <strong class="blocked">blocked</strong></h3><p>The resident view supplies mixed journal positions. An exhausted packet reservation now records the claim release before any SQL. Releasing only its temporary database guard cannot wake a waiter. The status generation still depends on the same actor, scope, roster and epoch. In the preceding build RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.</p><p><b>Follow-up</b> Require current decoded private audio and evidence that each withdrawal reached its intended phase. Verify zero reads in the saturated reservation case and current disclosure after release. Measure unrelated Session load, grant changes between pages and remaining installed Store reads.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-020" title="Live authority reads still use SQLite">ALIGN-020</a>
 <a href="validation/storage.html#TX-020" title="Read current state or operation status">TX-020</a>
 <a href="validation/storage.html#TX-023" title="Provision, delegate or revoke authority">TX-023</a>
@@ -19098,6 +19105,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-service/src/canonical_session_lifecycle/interests.rs">crates/connect-service/src/canonical_session_lifecycle/interests.rs</a>
 <a href="../../crates/connect-service/src/peer_authority/operation_delivery.rs">crates/connect-service/src/peer_authority/operation_delivery.rs</a>
 <a href="../../crates/connect-client/src/sdk/operation_hints.rs">crates/connect-client/src/sdk/operation_hints.rs</a>
+<a href="../../crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs">crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs</a>
 </details></article>
 </div><details><summary>Earlier review rounds</summary><div class="grid">
 <article><h3>independent_runtime52 · <strong class="pending">pending</strong></h3><p>The old trace paid three reads on each of the Ready and retired HTTP snapshots. The new addressed lifetime index replaces the device scan. An exact local opening can prove an empty movement history after a second publication check. Recovered or unproven Sessions can still reach the journal and durable_operations through the cold visitor.</p><p><b>Follow-up</b> Require a new signed trace at both snapshots, including zero SELECTs, zero CTE reads and no trigger work on the warm path. Measure a recovered active Session separately and account for any recurring fallback to durable_operations.</p><div class="refs">
@@ -25441,7 +25449,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 </details></article>
 </div></details><a href="#top">All items</a></section>
 <section id="ALIGN-024"><h2><a href="connect-runtime-edit-plan.html#batch-ALIGN-024">ALIGN-024</a> · Artifact publication</h2><div class="grid">
-<article><h3>independent_runtime54 · <strong class="pending">pending</strong></h3><p>The artifact registry still authenticates a linked publication before applying it in memory. A content digest and retention decision select the generation. The new operation status path does not revive expired artifact grants.</p><p><b>Follow-up</b> Require bad-digest, concurrent retirement, authorized retained reference and substituted backup checks. Check rollback leaves no published object or independent pointer.</p><div class="refs">
+<article><h3>independent_runtime54 · <strong class="approved">approved</strong></h3><p>All 18 assigned Store cases passed. RTEST-1308 deletes the artifact while verification is held, on disk and in memory. Publication and reads fail, deletion remains authoritative and orphaned staging can be purged. The suite also refuses bad digests, stale authority and mismatched generations, checks current download access, preserves unavailable references and restores committed ranges.</p><p><b>Follow-up</b> Accept the indexed TX-016 Store scope including the verified deletion race. Keep installed-server scale and backup-profile qualification separate.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-024" title="Artifact publication and retirement">ALIGN-024</a>
 <a href="validation/storage.html#TX-016" title="Begin, publish or retire an artifact">TX-016</a>
 <a href="validation/code.html#RS-1365" title="verify_blob">RS-1365</a>
@@ -25488,6 +25496,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-817" title="a_finish_proof_binds_its_digest_revision_and_worker">RTEST-817</a>
 <a href="validation/proof.html#RTEST-818" title="a_wrong_offset_is_a_recorded_conflict_and_stages_no_bytes">RTEST-818</a>
 <a href="validation/proof.html#RTEST-956" title="mounted_application_misses_never_query_physical_operation_names">RTEST-956</a>
+<a href="validation/proof.html#RTEST-1308" title="deletion_between_verification_and_publish_refuses_original_generation">RTEST-1308</a>
 </div><details><summary>Reviewed files</summary>
 <a href="../../crates/connect-store/src/artifacts/journal.rs">crates/connect-store/src/artifacts/journal.rs</a>
 <a href="../../crates/connect-store/src/artifacts/rules.rs">crates/connect-store/src/artifacts/rules.rs</a>
@@ -25497,8 +25506,17 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-durable/src/session_journal.rs">crates/connect-durable/src/session_journal.rs</a>
 <a href="../../contracts/connect-operations.md">contracts/connect-operations.md</a>
 <a href="../../orchestration/connect.yaml">orchestration/connect.yaml</a>
+<a href="../../crates/connect-store/src/artifact_links.rs">crates/connect-store/src/artifact_links.rs</a>
+<a href="../../crates/connect-store/src/artifacts.rs">crates/connect-store/src/artifacts.rs</a>
+<a href="../../crates/connect-store/src/artifacts/read.rs">crates/connect-store/src/artifacts/read.rs</a>
+<a href="../../crates/connect-store/src/artifacts/retention.rs">crates/connect-store/src/artifacts/retention.rs</a>
+<a href="../../crates/connect-store/src/artifacts/verification.rs">crates/connect-store/src/artifacts/verification.rs</a>
+<a href="../../crates/connect-store/src/operations/mutations.rs">crates/connect-store/src/operations/mutations.rs</a>
+<a href="../../crates/connect-store/src/recovery.rs">crates/connect-store/src/recovery.rs</a>
+<a href="../../crates/connect-store/src/recovery/durable.rs">crates/connect-store/src/recovery/durable.rs</a>
+<a href="../../crates/connect-durable/src/movement.rs">crates/connect-durable/src/movement.rs</a>
 </details></article>
-<article><h3>independent_sdk54 · <strong class="pending">pending</strong></h3><p>Artifact publication uses the application contract outside the shared SDK methods. Its rules require preparation, verified bytes and the original eligible audience before publication. An operation identifier by itself offers no current read right.</p><p><b>Follow-up</b> Check a revoked reader, orphaned preparation and recovery between storage of bytes and publication.</p><div class="refs">
+<article><h3>independent_sdk54 · <strong class="approved">approved</strong></h3><p>All 18 assigned Store cases passed. RTEST-1308 deleted the artifact while verification was held in both memory and file modes. Publication and later reads failed, the tombstone remained, and the file run reclaimed both orphaned objects. The generated rules reject stale generations, missing witnesses and missing capacity. Revocation during verification prevented publication, held reads refused withdrawn access, and restart collected abandoned staging while preserving the active writer. Subject 23 publishes the Rust registry after commit. The range, replay and publication fixture found three distinct decisions, one delivery, no legacy artifact row and no leaked link or content.</p><p><b>Follow-up</b> Keep these cases as release regressions. Measure large file staging, retirement and backup through the installed server under the separate deployment qualification.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-024" title="Artifact publication and retirement">ALIGN-024</a>
 <a href="validation/storage.html#TX-016" title="Begin, publish or retire an artifact">TX-016</a>
 <a href="validation/wire.html#HTTP-001" title="GET /v1/conversations/{conversation_id}/artifacts/{artifact_id}">HTTP-001</a>
@@ -25565,12 +25583,24 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-817" title="a_finish_proof_binds_its_digest_revision_and_worker">RTEST-817</a>
 <a href="validation/proof.html#RTEST-818" title="a_wrong_offset_is_a_recorded_conflict_and_stages_no_bytes">RTEST-818</a>
 <a href="validation/proof.html#RTEST-956" title="mounted_application_misses_never_query_physical_operation_names">RTEST-956</a>
+<a href="validation/proof.html#RTEST-1308" title="deletion_between_verification_and_publish_refuses_original_generation">RTEST-1308</a>
 </div><details><summary>Reviewed files</summary>
 <a href="../../crates/connect-store/src/artifacts/command.rs">crates/connect-store/src/artifacts/command.rs</a>
 <a href="../../crates/connect-store/src/artifacts/journal.rs">crates/connect-store/src/artifacts/journal.rs</a>
 <a href="../../crates/connect-store/src/artifacts/rules.rs">crates/connect-store/src/artifacts/rules.rs</a>
 <a href="../../orchestration/connect.yaml">orchestration/connect.yaml</a>
 <a href="../../contracts/connect-operations.md">contracts/connect-operations.md</a>
+<a href="../../crates/connect-store/src/artifact_links.rs">crates/connect-store/src/artifact_links.rs</a>
+<a href="../../crates/connect-store/src/artifacts.rs">crates/connect-store/src/artifacts.rs</a>
+<a href="../../crates/connect-store/src/artifacts/read.rs">crates/connect-store/src/artifacts/read.rs</a>
+<a href="../../crates/connect-store/src/artifacts/retention.rs">crates/connect-store/src/artifacts/retention.rs</a>
+<a href="../../crates/connect-store/src/artifacts/retention/tests.rs">crates/connect-store/src/artifacts/retention/tests.rs</a>
+<a href="../../crates/connect-store/src/artifacts/verification.rs">crates/connect-store/src/artifacts/verification.rs</a>
+<a href="../../crates/connect-store/src/operations/mutations.rs">crates/connect-store/src/operations/mutations.rs</a>
+<a href="../../crates/connect-store/src/recovery.rs">crates/connect-store/src/recovery.rs</a>
+<a href="../../crates/connect-store/src/recovery/durable.rs">crates/connect-store/src/recovery/durable.rs</a>
+<a href="../../crates/connect-durable/src/movement.rs">crates/connect-durable/src/movement.rs</a>
+<a href="../../crates/connect-durable/src/session_journal.rs">crates/connect-durable/src/session_journal.rs</a>
 </details></article>
 </div><details><summary>Earlier review rounds</summary><div class="grid">
 <article><h3>independent_runtime52 · <strong class="pending">pending</strong></h3><p>Artifact disclosure starts from the installed registry. The journal decoder validates the protected decision before rebuilding publication and expiry state. The command groups linked application changes under the same write boundary.</p><p><b>Follow-up</b> Verify failed group commit leaves no visible publication. Reopen with a stale object generation and a revoked recipient, then confirm cleanup of unlinked content without deleting a reachable object.</p><div class="refs">
@@ -26243,7 +26273,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 </details></article>
 </div></details><a href="#top">All items</a></section>
 <section id="ALIGN-025"><h2><a href="connect-runtime-edit-plan.html#batch-ALIGN-025">ALIGN-025</a> · Upload offsets</h2><div class="grid">
-<article><h3>independent_runtime54 · <strong class="pending">pending</strong></h3><p>Range progress retains offset, digest and object generation under the upload owner. Repeating the same chunk addresses the same private decision. No operation-status or retry path adds a mutable SQL upload row or a second byte store.</p><p><b>Follow-up</b> Require direct and link retries, different bytes at the same offset, stale continuation and backup resume. Compare the final digest and the durable range budget.</p><div class="refs">
+<article><h3>independent_runtime54 · <strong class="approved">approved</strong></h3><p>All 18 assigned B54 Store cases passed. A linked chunk and identical direct replay returned one decision. Changed bytes, gaps, overlaps, stale proof and out-of-order or corrupted pieces failed. The begin, range and finish sequence recorded three distinct facts with one delivery and no range delivery, content or URL. RTEST-500 paired the delegated charge with its private range and exposed no bytes.</p><p><b>Follow-up</b> Accept the indexed TX-017 Store scope. The row counts establish replay behavior. Keep full statement, trigger, VM step and elapsed measurements separate from logical fact counts.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-025" title="Bulk upload stored as a mutable SQLite BLOB">ALIGN-025</a>
 <a href="validation/storage.html#TX-017" title="Transfer an artifact chunk">TX-017</a>
 <a href="validation/code.html#RS-017" title="apply">RS-017</a>
@@ -26290,6 +26320,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="validation/proof.html#RTEST-817" title="a_finish_proof_binds_its_digest_revision_and_worker">RTEST-817</a>
 <a href="validation/proof.html#RTEST-818" title="a_wrong_offset_is_a_recorded_conflict_and_stages_no_bytes">RTEST-818</a>
 <a href="validation/proof.html#RTEST-956" title="mounted_application_misses_never_query_physical_operation_names">RTEST-956</a>
+<a href="validation/proof.html#CHANGE-49" title="Private task events, effective grants and Record generations">CHANGE-49</a>
 </div><details><summary>Reviewed files</summary>
 <a href="../../crates/connect-store/src/artifacts/command.rs">crates/connect-store/src/artifacts/command.rs</a>
 <a href="../../crates/connect-store/src/artifacts/journal.rs">crates/connect-store/src/artifacts/journal.rs</a>
@@ -26299,8 +26330,18 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-durable/src/session_journal.rs">crates/connect-durable/src/session_journal.rs</a>
 <a href="../../contracts/connect-operations.md">contracts/connect-operations.md</a>
 <a href="../../orchestration/connect.yaml">orchestration/connect.yaml</a>
+<a href="../../crates/connect-store/src/artifact_links.rs">crates/connect-store/src/artifact_links.rs</a>
+<a href="../../crates/connect-store/src/artifacts.rs">crates/connect-store/src/artifacts.rs</a>
+<a href="../../crates/connect-store/src/artifacts/read.rs">crates/connect-store/src/artifacts/read.rs</a>
+<a href="../../crates/connect-store/src/artifacts/retention.rs">crates/connect-store/src/artifacts/retention.rs</a>
+<a href="../../crates/connect-store/src/artifacts/verification.rs">crates/connect-store/src/artifacts/verification.rs</a>
+<a href="../../crates/connect-store/src/operations/mutations.rs">crates/connect-store/src/operations/mutations.rs</a>
+<a href="../../crates/connect-store/src/recovery.rs">crates/connect-store/src/recovery.rs</a>
+<a href="../../crates/connect-store/src/recovery/durable.rs">crates/connect-store/src/recovery/durable.rs</a>
+<a href="../../crates/connect-durable/src/movement.rs">crates/connect-durable/src/movement.rs</a>
+<a href="../../crates/connect-store/src/tasks/tests/effect_recovery.rs">crates/connect-store/src/tasks/tests/effect_recovery.rs</a>
 </details></article>
-<article><h3>independent_sdk54 · <strong class="pending">pending</strong></h3><p>A range request binds the logical operation, offset and original generation. Recording accepted bytes and publishing verified content are separate state transitions. A replay cannot turn changed bytes into a successful continuation.</p><p><b>Follow-up</b> Verify overlap, exact replay, altered bytes, gaps and restart at the final accepted offset.</p><div class="refs">
+<article><h3>independent_sdk54 · <strong class="approved">approved</strong></h3><p>All 18 assigned Store cases passed. A linked range and its exact direct retry returned the same receipt. Changed content, overlap and gaps were refused without advancing the offset. Restore continued from the committed prefix and rejected a substituted piece. The delegated case joined subject 24 with its task receipt and excluded raw and encoded bytes from the journal. The grouped writer issues one facts insert and at most one delivery insert.</p><p><b>Follow-up</b> Retain the replay and corruption cases. Measure filesystem transfer and SQLite work independently in the installed server profile.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-025" title="Bulk upload stored as a mutable SQLite BLOB">ALIGN-025</a>
 <a href="validation/storage.html#TX-017" title="Transfer an artifact chunk">TX-017</a>
 <a href="validation/wire.html#HTTP-001" title="GET /v1/conversations/{conversation_id}/artifacts/{artifact_id}">HTTP-001</a>
@@ -26364,6 +26405,18 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../crates/connect-store/src/artifacts/rules.rs">crates/connect-store/src/artifacts/rules.rs</a>
 <a href="../../orchestration/connect.yaml">orchestration/connect.yaml</a>
 <a href="../../contracts/connect-operations.md">contracts/connect-operations.md</a>
+<a href="../../crates/connect-store/src/artifact_links.rs">crates/connect-store/src/artifact_links.rs</a>
+<a href="../../crates/connect-store/src/artifacts.rs">crates/connect-store/src/artifacts.rs</a>
+<a href="../../crates/connect-store/src/artifacts/read.rs">crates/connect-store/src/artifacts/read.rs</a>
+<a href="../../crates/connect-store/src/artifacts/retention.rs">crates/connect-store/src/artifacts/retention.rs</a>
+<a href="../../crates/connect-store/src/artifacts/retention/tests.rs">crates/connect-store/src/artifacts/retention/tests.rs</a>
+<a href="../../crates/connect-store/src/artifacts/verification.rs">crates/connect-store/src/artifacts/verification.rs</a>
+<a href="../../crates/connect-store/src/operations/mutations.rs">crates/connect-store/src/operations/mutations.rs</a>
+<a href="../../crates/connect-store/src/recovery.rs">crates/connect-store/src/recovery.rs</a>
+<a href="../../crates/connect-store/src/recovery/durable.rs">crates/connect-store/src/recovery/durable.rs</a>
+<a href="../../crates/connect-durable/src/movement.rs">crates/connect-durable/src/movement.rs</a>
+<a href="../../crates/connect-durable/src/session_journal.rs">crates/connect-durable/src/session_journal.rs</a>
+<a href="../../crates/connect-store/src/tasks/tests/effect_recovery.rs">crates/connect-store/src/tasks/tests/effect_recovery.rs</a>
 </details></article>
 </div><details><summary>Earlier review rounds</summary><div class="grid">
 <article><h3>independent_runtime52 · <strong class="pending">pending</strong></h3><p>Range decisions retain offset, digest and the generation of the staging object. The same artifact owner applies the private progress record and the later publication, keeping content out of mutable SQL upload rows.</p><p><b>Follow-up</b> Exercise a matching retry, changed bytes at the same offset, a partial overlap and restart before final publication. Verify receipt reuse and no additional writes for exact replay.</p><div class="refs">
@@ -35698,7 +35751,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 </details></article>
 </div></details><a href="#top">All items</a></section>
 <section id="ALIGN-034"><h2><a href="connect-runtime-edit-plan.html#batch-ALIGN-034">ALIGN-034</a> · SDK qualification</h2><div class="grid">
-<article><h3>independent_runtime54 · <strong class="pending">pending</strong></h3><p>The installed host fixture retains the original active runtime and writer. The new pre-Ready case checks real RTP and the exact packet epoch before and after revoking the held remote. Its weak owner can also disappear through watcher cleanup, so the epoch result alone cannot time the independent watcher.</p><p><b>Follow-up</b> Require all current public SDK, private activation, post-cut and post-install cases. Check B54 signed replacement separately from the earlier transport-uncertain outcome, and verify the same durable receipt after recovery.</p><div class="refs">
+<article><h3>independent_runtime54 · <strong class="blocked">blocked</strong></h3><p>The installed fixture has a real membership writer and physical owners. B53 RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 failed at private preroll with no decoded audio and the expected pause did not join. The new RTEST-1306 epoch probe depends on the same path. A weak root can also expire during normal cleanup.</p><p><b>Follow-up</b> Require current results for post-Core and post-install partner and held-remote withdrawals and the pre-Ready case. Check signed and HTTP observations, physical route retirement, exact receipts and SDK behavior before qualification.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-034" title="Server and SDK qualification is still open">ALIGN-034</a>
 <a href="validation/storage.html#TX-024" title="Authenticate, discover or service a connection">TX-024</a>
 <a href="validation/storage.html#TX-005" title="Negotiate a connection">TX-005</a>
@@ -36037,7 +36090,7 @@ These findings describe the reviewed code. Use the active batch for current acce
 <a href="../../contracts/private-consultation.md">contracts/private-consultation.md</a>
 <a href="../../crates/connect-server/tests/behaviour/connection_replace.rs">crates/connect-server/tests/behaviour/connection_replace.rs</a>
 </details></article>
-<article><h3>independent_sdk54 · <strong class="pending">pending</strong></h3><p>The 28 SDK methods resolve to 112 Rust, Node, browser and Python bindings. The specialized browser evidence remains separate from the shared result. The new countertests check one fresh source read, cancellation, grant continuity and held-remote withdrawal. The SDK contract check verifies the seven handles but cannot qualify the live adapters.</p><p><b>Follow-up</b> Require fresh results for the assigned SDK, signed invitation, selection and private packet cases. Keep the full Gate 6 matrix separate from component results.</p><div class="refs">
+<article><h3>independent_sdk54 · <strong class="blocked">blocked</strong></h3><p>The 28 SDK methods resolve to 112 Rust, Node, browser and Python bindings. The specialized browser evidence remains separate from the shared result. The new countertests check one fresh source read, cancellation, grant continuity and held-remote withdrawal. The SDK contract check verifies the seven handles but cannot qualify the live adapters. In the preceding build RTEST-1238, RTEST-1239, RTEST-1251 and RTEST-1252 expired before the private decoder received input. The post-cut withdrawal cases never reached their intended barrier.</p><p><b>Follow-up</b> Require current decoded private audio and evidence that each withdrawal reached its intended phase. Require fresh results for the assigned SDK, signed invitation, selection and private packet cases. Keep the full Gate 6 matrix separate from component results.</p><div class="refs">
 <a href="validation/proof.html#ALIGN-034" title="Server and SDK qualification is still open">ALIGN-034</a>
 <a href="validation/storage.html#TX-024" title="Authenticate, discover or service a connection">TX-024</a>
 <a href="validation/storage.html#TX-005" title="Negotiate a connection">TX-005</a>
