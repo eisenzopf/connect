@@ -234,8 +234,8 @@
     {
       "area": "Provider calls and jobs",
       "sources": [
-        "crates/connect-server/src/canonical_provider_voice.rs:973",
         "crates/connect-server/src/canonical_provider_voice.rs:1061",
+        "crates/connect-server/src/canonical_provider_voice.rs:1163",
         "crates/connect-server/src/voice.rs:228",
         "crates/connect-server/src/voice.rs:247"
       ],

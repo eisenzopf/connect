@@ -3813,11 +3813,11 @@
       "responsibility": "Seal the provider request before dispatch. Reconcile uncertain outcomes against the same resource and operation.",
       "owners": [
         {
-          "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:427",
+          "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:462",
           "symbol": "commit"
         },
         {
-          "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:605",
+          "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:640",
           "symbol": "issue"
         },
         {
@@ -3831,11 +3831,11 @@
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:321",
+          "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:345",
           "symbol": "recover"
         },
         {
-          "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:548",
+          "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:583",
           "symbol": "pending"
         },
         {
@@ -6002,7 +6002,7 @@
     {
       "group": "WR-058",
       "method": "append_application",
-      "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:470",
+      "source": "crates/connect-store/src/transitions/provider_sessions/journal.rs:505",
       "symbol": "commit"
     },
     {
@@ -9856,12 +9856,12 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/consultation_source.rs:189",
+          "source": "crates/connect-store/src/transitions/consultation_source.rs:203",
           "symbol": "Store::fail_native_consultation_initialization"
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/transitions/consultation_source.rs:240",
+          "source": "crates/connect-store/src/transitions/consultation_source.rs:254",
           "symbol": "Store::fail_native_consultation_preflight"
         },
         {
@@ -10566,7 +10566,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-store/src/transitions/provider_sessions/mod.rs:482",
+          "source": "crates/connect-store/src/transitions/provider_sessions/mod.rs:501",
           "symbol": "Store::prepare_provider_session_voice"
         },
         {

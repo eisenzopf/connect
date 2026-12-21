@@ -115,7 +115,11 @@ impl Successor {
 impl Direction {
     fn authorized(&self) -> bool {
         chrono::Utc::now() < self.expires
-            && self.private.as_ref().is_none_or(|p| p.permits_program())
+            && self.private.as_ref().is_none_or(|p| {
+                p.permits_program()
+                    && matches!(&self.successor, Successor::Native { origin, .. }
+                    if origin.private_custody_current())
+            })
             && self
                 .source_role
                 .as_ref()
@@ -344,6 +348,19 @@ impl Routes {
 
 #[cfg(feature = "test-support")]
 impl Routes {
+    pub(super) fn private_directions(&self, target: &str, peer: &str) -> Option<(bool, bool)> {
+        let slots = self.0.snapshot().ok()?;
+        let route = slots.visible()?;
+        let inbound = &route.epoch.audio;
+        let outbound = &route.send.get()?.audio;
+        (inbound.to.as_str() == target
+            && inbound.from.as_str() == peer
+            && outbound.from == inbound.to
+            && outbound.to == inbound.from
+            && Arc::ptr_eq(inbound.private.as_ref()?, outbound.private.as_ref()?))
+        .then(|| (inbound.current(), outbound.current()))
+    }
+
     pub(super) fn pending_private_pair(
         &self,
         target: &str,

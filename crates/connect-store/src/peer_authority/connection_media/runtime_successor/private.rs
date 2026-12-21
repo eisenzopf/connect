@@ -17,6 +17,7 @@ pub struct NativePrivateReplacement {
     predecessor_record: String,
     predecessor_capture: Option<String>,
     predecessor: Value,
+    custody: RuntimeCredentialWitness,
     expires: i64,
 }
 
@@ -31,6 +32,15 @@ impl NativePrivateReplacement {
     pub fn expires_at(&self) -> i64 {
         self.expires
     }
+    /// Negative fence only. A live witness cannot select a private pair.
+    pub fn custody_current(&self) -> bool {
+        self.custody.current()
+    }
+    /// Latched notification for the pending owner, never a media grant.
+    /// The caller also observes the original absolute expiry.
+    pub async fn custody_invalidated(&self) {
+        self.custody.invalidated().await;
+    }
     pub(super) fn matches(
         &self,
         owner: &Arc<InstallationOwnership>,
@@ -42,7 +52,7 @@ impl NativePrivateReplacement {
             && self.retained == retained
             && self.predecessor_record == previous.offer_record_id()
             && self.predecessor == returns::describe(previous)
-            && self.expires > crate::now()
+            && self.custody_current()
     }
 
     fn capture(&self, target: &NativeMediaOrigin) -> Value {
@@ -79,8 +89,21 @@ impl Store {
         }
         let c = self.connection()?;
         let pair = links::applied_lifetime(&c, record, true)?.ok_or_else(Error::forbidden)?;
+        // Subscribe before revalidating the selected grant. A revocation
+        // racing the read must invalidate these exact generations, even
+        // when Core has already removed the incumbent from its own roster.
+        let selection_facts: Value =
+            serde_json::from_str(&pair.selection).map_err(|_| Error::storage())?;
+        let mut dependencies = crate::peer_authority::credential_witness::Sources::default();
+        dependencies.private_member(&returns::describe(retained))?;
+        dependencies.private_held_remote(&selection_facts["remote"])?;
+        let mut custody = dependencies
+            .pin(&owner, source.expires_at.min(retained.expires_at))?
+            .ok_or_else(Error::forbidden)?;
         let current = active::current_installed(self, &c, record)?.ok_or_else(Error::forbidden)?;
-        if pair.restored
+        custody.limit_expiry(current.expires_at);
+        if !custody.current()
+            || pair.restored
             || pair.runtime != self.runtime_epoch()
             || !seal.binds_pair(&pair.selection, &pair.audience)
             || !seal.selected_pair(&pair.primary, Some(retained.connection_id()))
@@ -131,6 +154,7 @@ impl Store {
             predecessor_record: source.offer_record_id().to_owned(),
             predecessor_capture: prior,
             predecessor,
+            custody,
             expires: current
                 .expires_at
                 .min(source.expires_at)
@@ -140,6 +164,12 @@ impl Store {
 }
 
 impl NativeMediaOrigin {
+    /// A private packet may never survive withdrawal of the original
+    /// partner or held remote. Ordinary media uses its own authority.
+    pub fn private_custody_current(&self) -> bool {
+        matches!(&self.attempt, NativeMediaAdmission::Runtime(runtime)
+            if runtime.private.as_ref().is_some_and(|grant| grant.custody_current()))
+    }
     /// Only for the authenticated movement fact. This is withheld from the
     /// public operation result. The proof is matched again after COMMIT.
     pub fn private_successor_capture(&self) -> Option<Value> {

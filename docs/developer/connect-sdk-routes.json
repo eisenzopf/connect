@@ -955,7 +955,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:496",
+        "ref": "crates/connect-server/src/canonical.rs:501",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -1535,7 +1535,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:496",
+        "ref": "crates/connect-server/src/canonical.rs:501",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2061,7 +2061,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:496",
+        "ref": "crates/connect-server/src/canonical.rs:501",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2587,7 +2587,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:496",
+        "ref": "crates/connect-server/src/canonical.rs:501",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -3714,7 +3714,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:496",
+        "ref": "crates/connect-server/src/canonical.rs:501",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -4272,7 +4272,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:496",
+        "ref": "crates/connect-server/src/canonical.rs:501",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -5269,7 +5269,7 @@
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:156",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:226",
         "note": "Run the native completion job for the issued plan."
       },
       {
@@ -5290,15 +5290,15 @@
         "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:78",
         "note": "Register the observation before the physical cut. Publish only a confirmed move, then retire the incumbent.",
         "branch_refs": [
-          "crates/connect-service/src/canonical_media/owner_execution.rs:94",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:124",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:142"
+          "crates/connect-service/src/canonical_media/owner_execution.rs:97",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:149",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:199"
         ]
       },
       {
         "layer": "service",
         "fn": "Replacer::published",
-        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:347",
+        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:390",
         "note": "Completion::run supplies the sealed observation for the matching attempt."
       },
       {

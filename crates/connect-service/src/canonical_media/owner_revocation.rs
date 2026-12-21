@@ -131,6 +131,7 @@ impl NativeMove {
         let weak = Arc::downgrade(self);
         let controller = self.controller.clone();
         let membership = self.membership.clone();
+        let private = self.private.as_ref().map(|p| p.grant.clone());
         let endpoint = self.endpoint.clone();
         let allocated = self.watch.allocation.clone();
         let done = self.watch.done.clone();
@@ -149,12 +150,28 @@ impl NativeMove {
                 };
                 target_loss(withdrawn(&target.grant), target.physical, target.removed).await
             };
+            let private_loss = async {
+                let Some(held) = private else {
+                    return std::future::pending::<()>().await;
+                };
+                let remaining = held
+                    .expires_at()
+                    .saturating_mul(1000)
+                    .saturating_sub(chrono::Utc::now().timestamp_millis());
+                if remaining > 0 && held.custody_current() {
+                    tokio::select! {
+                        _ = held.custody_invalidated() => {}
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)) => {}
+                    }
+                }
+            };
             let loss = tokio::select! {
                 biased;
                 _ = done.cancelled() => return,
                 _ = cancel.cancelled() => return,
                 _ = withdrawn(&controller) => Loss::Withdrawn,
                 _ = membership.invalidated() => Loss::Withdrawn,
+                _ = private_loss => Loss::Withdrawn,
                 _ = endpoint.invalidated() => Loss::Withdrawn,
                 _ = candidate.cancelled() => Loss::Refused,
                 loss = target => loss,

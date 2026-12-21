@@ -17,6 +17,7 @@ mod dispatch;
 mod effects;
 pub(crate) mod observation;
 mod operations;
+pub(crate) use operations::ProjectionResult;
 mod retention;
 mod settlement;
 mod snapshot;

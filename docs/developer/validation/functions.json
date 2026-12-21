@@ -4915,20 +4915,20 @@
   }
  },
  "crates/connect-server/src/canonical.rs": {
-  "sha256": "45f4a6837a963fa98ba2c211db8e86e04ef4d23bbabc248175731c2b645def24",
+  "sha256": "caee5429bdd9a64dd8b152555e1fd74671e30b8c7aca97a4618bef44f7bcee74",
   "sites": {
-   "327": [
+   "332": [
     [
-     327,
-     866,
+     332,
+     871,
      "RunningCanonicalServer::start_inner"
     ],
     []
    ],
-   "496": [
+   "501": [
     [
-     327,
-     866,
+     332,
+     871,
      "RunningCanonicalServer::start_inner"
     ],
     [
@@ -4937,6 +4937,59 @@
      "with_physical_handlers",
      "CanonicalProfile::new"
     ]
+   ]
+  }
+ },
+ "crates/connect-server/src/canonical_provider_voice.rs": {
+  "sha256": "0886b23bf5151f2dc152b074bf4d65cd0c6965adebf50a430763114b28cacc3b",
+  "sites": {
+   "319": [
+    [
+     319,
+     331,
+     "Worker::request_reconciliation"
+    ],
+    []
+   ],
+   "809": [
+    [
+     809,
+     823,
+     "cleanup"
+    ],
+    []
+   ],
+   "825": [
+    [
+     825,
+     903,
+     "finish_end"
+    ],
+    []
+   ],
+   "905": [
+    [
+     905,
+     954,
+     "observe_end"
+    ],
+    []
+   ],
+   "989": [
+    [
+     989,
+     1144,
+     "run"
+    ],
+    []
+   ],
+   "1146": [
+    [
+     1146,
+     1239,
+     "scan_loop"
+    ],
+    []
    ]
   }
  },
@@ -4991,6 +5044,19 @@
      205,
      265,
      "serve_stream"
+    ],
+    []
+   ]
+  }
+ },
+ "crates/connect-server/src/media_ingress.rs": {
+  "sha256": "47f56bf7784adca9e5af9aa2a2f4ec8601168d0fe1d3e981b084f2ecdd5ffd37",
+  "sites": {
+   "160": [
+    [
+     160,
+     180,
+     "RoutedWork::join_pending"
     ],
     []
    ]
@@ -6400,6 +6466,19 @@
    ]
   }
  },
+ "crates/connect-service/src/canonical_media/owner_adoption.rs": {
+  "sha256": "2c36ea7abe91a379ecf71c2895026d6a644bae2117a3516e039b59b05d5d960d",
+  "sites": {
+   "228": [
+    [
+     228,
+     326,
+     "Successor::stopped_after_loss"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-service/src/canonical_media/owner_allocation.rs": {
   "sha256": "e1153165d2d0d5d02fc2b57e4907f7827bfbeb122ed9c58a0b95f8a9c7a71b7e",
   "sites": {
@@ -6414,12 +6493,12 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_execution.rs": {
-  "sha256": "adcd7827397d721ed0c3c76f007615c0b1b99484328d481a866657e207411e88",
+  "sha256": "78bf4959da184770699dbce10a298c45489a91bae8f035dc74b6017716f3710a",
   "sites": {
    "46": [
     [
      46,
-     152,
+     222,
      "Completion::run"
     ],
     []
@@ -6427,25 +6506,25 @@
    "78": [
     [
      46,
-     152,
+     222,
      "Completion::run"
     ],
     [
      "commit"
     ]
    ],
-   "94": [
+   "97": [
     [
      46,
-     152,
+     222,
      "Completion::run"
     ],
     []
    ],
-   "124": [
+   "149": [
     [
      46,
-     152,
+     222,
      "Completion::run"
     ],
     [
@@ -6453,18 +6532,20 @@
      "video.publish_release"
     ]
    ],
-   "142": [
+   "199": [
     [
      46,
-     152,
+     222,
      "Completion::run"
     ],
-    []
-   ],
-   "156": [
     [
-     156,
-     170,
+     "self.owner.stopped_publication"
+    ]
+   ],
+   "226": [
+    [
+     226,
+     240,
      "NativeMove::dispatch_cut"
     ],
     []
@@ -6514,7 +6595,7 @@
   }
  },
  "crates/connect-service/src/canonical_media/owner_revocation.rs": {
-  "sha256": "2b2ea9b345ab61093248eae214205b5235cd9959e83d8a0e23fd4f1e7d1f59f2",
+  "sha256": "796066d0a167afeab3214100ba6a1992426b49eff40398539a01f1a1bfc77fe3",
   "sites": {
    "106": [
     [
@@ -6527,7 +6608,7 @@
    "126": [
     [
      126,
-     194,
+     211,
      "NativeMove::watch_authority"
     ],
     []
@@ -10987,21 +11068,37 @@
   }
  },
  "crates/connect-service/src/session_runtime/replace/operations.rs": {
-  "sha256": "07355c994128ffac98d517f2304e0760e891bde72794a15615508cca4cc5ea98",
+  "sha256": "d924e9948ee6716d1498ffe8f7622949ecb217c36485bb01fbdabee71c7e4d1f",
   "sites": {
-   "92": [
+   "29": [
     [
-     92,
-     119,
+     29,
+     49,
+     "Replacer<S, M>::stopped_publication"
+    ],
+    []
+   ],
+   "135": [
+    [
+     135,
+     162,
      "Replacer<S, M>::still_observed"
     ],
     []
    ],
-   "347": [
+   "390": [
     [
-     347,
-     378,
+     390,
+     399,
      "Replacer<S, M>::published"
+    ],
+    []
+   ],
+   "401": [
+    [
+     401,
+     444,
+     "Replacer<S, M>::publish_while_current"
     ],
     []
    ]
@@ -12619,7 +12716,7 @@
   }
  },
  "crates/connect-store/src/connection_control/private_consultation.rs": {
-  "sha256": "dabe8731e34939c5b17bf0f363cf62157e5addb12807f989f312bb6c71b1229d",
+  "sha256": "723e9b69d4c429b1400a836bc1d3de6dfb562b307bcb83034bd35209dedbb399",
   "sites": {
    "38": [
     [
@@ -16086,6 +16183,19 @@
    ]
   }
  },
+ "crates/connect-store/src/runtime_membership/bindings.rs": {
+  "sha256": "42500e247df104407cbbef5704e4aa0596e9c09ab922dce6675caf438d0e9f12",
+  "sites": {
+   "165": [
+    [
+     165,
+     185,
+     "Index::reserve_route"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-store/src/runtime_membership/controller.rs": {
   "sha256": "73d259c30f8e331fce3fa3c9d7d5cc8bf44f6f7b78349a8c5f33c2e02633d46c",
   "sites": {
@@ -17700,6 +17810,19 @@
    ]
   }
  },
+ "crates/connect-store/src/transitions/consultation_source.rs": {
+  "sha256": "0564e595aa051342fc4a54fb609e90ee9e37173f92f224cc118accef7dfd1d3d",
+  "sites": {
+   "72": [
+    [
+     72,
+     116,
+     "NativeConsultationOrigin::require_row"
+    ],
+    []
+   ]
+  }
+ },
  "crates/connect-store/src/transitions/consultation_source/join.rs": {
   "sha256": "1e46ef61baa3827803eb26a7b3bddbd0e3886518eb2e04ac46b170d6b6872036",
   "sites": {
@@ -18461,12 +18584,20 @@
   }
  },
  "crates/connect-store/src/transitions/provider_sessions/journal.rs": {
-  "sha256": "1c60d1ef00908bb37186bf52cd5555c03e8adb5143a035fa8c06e81fab5ae4f6",
+  "sha256": "07f20844df219d23d49becb40a7686b4e01cd00b3860d95d8a18fa0a560f8c89",
   "sites": {
-   "321": [
+   "164": [
     [
-     321,
-     425,
+     164,
+     172,
+     "Index::admission_snapshot"
+    ],
+    []
+   ],
+   "345": [
+    [
+     345,
+     460,
      "recover"
     ],
     []

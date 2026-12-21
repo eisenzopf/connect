@@ -264,6 +264,11 @@ pub struct RunningCanonicalServer {
     pub service: Arc<Service>,
 }
 impl RunningCanonicalServer {
+    /// Protected operator access to the installed voice reconciliation owner.
+    pub fn provider_voice_worker(&self) -> Option<&crate::canonical_provider_voice::Worker> {
+        self.provider_voice.as_ref()
+    }
+
     /// Fixture observation only; startup and actual media use the production host.
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_webrtc_host(&self) -> Option<Arc<crate::canonical_webrtc::SignalingHost>> {

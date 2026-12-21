@@ -16,7 +16,7 @@ impl NativeMove {
         &self,
         publication: &Publication,
         origin: &NativeMediaOrigin,
-    ) -> Result<String> {
+    ) -> Result<serde_json::Value> {
         let outcome = &publication.observed;
         let media = &outcome.media;
         let actual = media
@@ -154,7 +154,7 @@ impl NativeMove {
                     serde_json::to_value(bridge).map_err(|_| Error::storage())?;
             }
         }
-        Ok(result.to_string())
+        Ok(result)
     }
 }
 

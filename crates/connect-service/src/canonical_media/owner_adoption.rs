@@ -113,8 +113,7 @@ impl Successor {
         runtime: &Runtime,
         root: &NativeMove,
         publication: &Publication,
-    ) -> Result<String> {
-        let observation = root.observation(publication, &self.entry.origin)?;
+    ) -> Result<()> {
         if let Some(private) = &root.private {
             let next = publication
                 .handle
@@ -145,7 +144,11 @@ impl Successor {
             }
         }
         let entry = &self.entry;
-        if entry.origin.runtime_successor_current() != Some(true)
+        if root
+            .private
+            .as_ref()
+            .is_some_and(|p| !p.grant.custody_current())
+            || entry.origin.runtime_successor_current() != Some(true)
             || entry.physical_retirement.peer_ended()
             || !runtime.native_connection_live(&root.candidate)
             || !runtime.native_connection_live(&publication.observed.retained)
@@ -203,7 +206,123 @@ impl Successor {
                 return Err(error);
             }
         }
-        Ok(observation)
+        Ok(())
+    }
+
+    /// The Session checks the installed private credentials and physical
+    /// cancellation tokens at the same point that consumes the issued cut.
+    /// Nothing here may lock an adapter, call Core or acquire fresh authority.
+    pub(super) fn private_custody_current(&self, root: &NativeMove) -> bool {
+        root.private.as_ref().is_none_or(|pair| {
+            pair.grant.custody_current()
+                && self.entry.origin.runtime_successor_current() == Some(true)
+                && !self.entry.physical_retirement.peer_ended()
+                && !root.retained.physical_retirement.peer_ended()
+        })
+    }
+
+    /// Core has already switched the exact pair. A lost private dependency
+    /// fences both directions but can never by itself prove retirement.
+    /// Join only this unpublished target and check the actual Core roster
+    /// and adapter routes before committing a historical stopped result.
+    pub(super) async fn stopped_after_loss(
+        &self,
+        runtime: &Runtime,
+        root: &NativeMove,
+        publication: &Publication,
+        installed: bool,
+    ) -> bool {
+        let target = &root.candidate;
+        let Some(started) = root.started.get() else {
+            return false;
+        };
+        if root.private.is_none()
+            || (self.private_custody_current(root)
+                && runtime.native_connection_live(target)
+                && runtime.native_connection_live(&publication.observed.retained))
+        {
+            return false;
+        }
+        if &publication.observed.admitted != target
+            || self.entry.origin.runtime_connection_id() != target.as_str()
+            || self.entry.owner_attachment.get().is_some()
+        {
+            return false;
+        }
+        // Only one of these registries owns this incarnation. Installation
+        // transfers custody from Start to the connection, never to an ID.
+        let owned = if installed {
+            runtime
+                .media
+                .entry(target)
+                .is_ok_and(|entry| Arc::ptr_eq(&entry, &self.entry))
+        } else {
+            runtime
+                .media
+                .staged_targets
+                .get(target)
+                .is_ok_and(|entry| entry.is_some_and(|s| Arc::ptr_eq(&s, &started.start)))
+        };
+        if !owned {
+            return false;
+        }
+        let sid = SessionId::from_string(self.entry.origin.session_id());
+        let Some(session) = runtime.core.session(&sid) else {
+            return false;
+        };
+        let removed = runtime
+            .native_adapters()
+            .into_iter()
+            .find_map(|adapter| adapter.route_removal(target));
+        if runtime.native_connection_live(target) {
+            let _ = runtime
+                .core
+                .end_connection(target.clone(), rvoip_core::adapter::EndReason::Normal)
+                .await;
+        }
+        if runtime.native_connection_live(target) {
+            let Some(released) = removed else {
+                return false;
+            };
+            tokio::select! {
+                _ = runtime.stop.cancelled() => return false,
+                _ = tokio::time::sleep_until(root.deadline) => return false,
+                _ = released => {}
+            }
+        }
+        loop {
+            let (absent, blocked) = rvoip_core::staged_streams::metadata_release::recording(|| {
+                session
+                    .try_read()
+                    .ok()
+                    .map(|s| !s.connections.contains_key(target))
+            });
+            match absent {
+                Some(true) => break,
+                Some(false) => return false,
+                None => {
+                    if crate::lock_release::released(blocked, &[&runtime.stop], Some(root.deadline))
+                        .await
+                        .is_err()
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        if runtime.native_connection_live(target) {
+            return false;
+        }
+        if installed {
+            // No public attachment exists yet. Retire the exact registry
+            // entry and its pending authority without detaching a successor
+            // belonging to another move or issuing another physical End.
+            runtime.media.remove_incarnation(target, &self.entry);
+        } else {
+            started.start.unregister();
+            runtime.media.remove_private_rtp_member(target);
+        }
+        true
     }
 
     /// Under the owning shard. No SQL, Core callbacks or transport calls.

@@ -927,7 +927,9 @@
         "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:542",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:229",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:233",
-        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:241"
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:241",
+        "crates/connect-server/src/media_ingress.rs:160",
+        "crates/connect-store/src/runtime_membership/bindings.rs:165"
       ]
     },
     "offer": {
@@ -957,7 +959,7 @@
         "crates/connect-durable/src/operations.rs:336",
         "crates/connect-durable/src/session_journal.rs:273",
         "crates/connect-store/src/operations/namespace.rs:29",
-        "crates/connect-service/src/session_runtime/replace/operations.rs:92",
+        "crates/connect-service/src/session_runtime/replace/operations.rs:135",
         "crates/connect-service/src/session_runtime/offer_journal/live.rs:70",
         "crates/connect-session-runtime/src/directory.rs:347",
         "crates/connect-service/src/session_runtime/replace_audio.rs:83",
@@ -1552,7 +1554,7 @@
         "crates/connect-service/src/session_runtime/replace_submit.rs:521",
         "crates/connect-service/src/session_runtime/replace_submit.rs:458",
         "crates/connect-durable/src/originals.rs:103",
-        "crates/connect-service/src/session_runtime/replace/operations.rs:92",
+        "crates/connect-service/src/session_runtime/replace/operations.rs:135",
         "crates/connect-service/src/session_runtime/offer_journal/live.rs:70",
         "crates/connect-session-runtime/src/directory.rs:347",
         "crates/connect-store/src/protected_sdp.rs:239",
@@ -1580,9 +1582,9 @@
         "crates/connect-service/src/session_runtime/replace/dispatch.rs:91",
         "crates/connect-service/src/session_runtime/replace/dispatch.rs:26",
         "crates/connect-service/src/session_runtime/replace/settlement.rs:19",
-        "crates/connect-service/src/session_runtime/replace/operations.rs:347",
+        "crates/connect-service/src/session_runtime/replace/operations.rs:390",
         "crates/connect-service/src/canonical_media/owner_execution.rs:46",
-        "crates/connect-service/src/canonical_media/owner_execution.rs:156",
+        "crates/connect-service/src/canonical_media/owner_execution.rs:226",
         "crates/connect-service/src/canonical_media/owner_turn.rs:100",
         "crates/connect-service/src/session_runtime/offer_journal/observation.rs:205",
         "crates/connect-service/src/session_runtime/offer_journal/observation.rs:220",
@@ -1737,7 +1739,10 @@
         "crates/connect-service/src/canonical_runtime.rs:892",
         "crates/connect-service/src/canonical_runtime.rs:846",
         "crates/connect-service/src/session_runtime/durable_binding/finish.rs:72",
-        "crates/connect-server/tests/runtime_replace_cost.rs:130"
+        "crates/connect-server/tests/runtime_replace_cost.rs:130",
+        "crates/connect-service/src/canonical_media/owner_adoption.rs:228",
+        "crates/connect-service/src/session_runtime/replace/operations.rs:29",
+        "crates/connect-service/src/session_runtime/replace/operations.rs:401"
       ],
       "status": "conflict"
     },
@@ -1805,7 +1810,8 @@
         "crates/connect-store/src/transitions/private_execution/control.rs:457",
         "crates/connect-store/src/transitions/private_execution/control.rs:469",
         "crates/connect-store/src/transitions/native_consultations.rs:373",
-        "crates/connect-store/src/transitions/native_consultations.rs:385"
+        "crates/connect-store/src/transitions/native_consultations.rs:385",
+        "crates/connect-store/src/transitions/consultation_source.rs:72"
       ],
       "status": "conflict"
     },
@@ -2198,7 +2204,7 @@
         "crates/connect-durable/src/session_journal.rs:211",
         "crates/connect-durable/src/session_journal.rs:1026",
         "crates/connect-durable/src/session_journal.rs:255",
-        "crates/connect-service/src/session_runtime/replace/operations.rs:92",
+        "crates/connect-service/src/session_runtime/replace/operations.rs:135",
         "crates/connect-service/src/session_runtime/offer_journal/live.rs:70",
         "crates/connect-session-runtime/src/directory.rs:347",
         "crates/connect-service/src/canonical_session_codecs/aggregate.rs:119",
@@ -2909,7 +2915,7 @@
         "contracts/connect-uctp.md:36",
         "contracts/connect-uctp.md:405",
         "crates/connect-client/src/canonical.rs:197",
-        "crates/connect-server/src/canonical.rs:327",
+        "crates/connect-server/src/canonical.rs:332",
         "crates/connect-store/src/peer_credentials.rs:58",
         "crates/connect-service/src/session_runtime/replace_audio.rs:83",
         "crates/connect-service/src/session_runtime/replace_adapter.rs:256",
@@ -3044,7 +3050,18 @@
         "crates/connect-store/src/sip_legs/tests.rs:172",
         "crates/connect-store/src/sip_legs/tests.rs:198",
         "crates/connect-store/src/sip_legs/tests.rs:236",
-        "crates/connect-store/src/sip_legs/tests.rs:282"
+        "crates/connect-store/src/sip_legs/tests.rs:282",
+        "contracts/connectors/profile-v1.md:161",
+        "contracts/connect-control-v1.md:170",
+        "crates/connect-server/src/canonical_provider_voice.rs:319",
+        "crates/connect-server/src/canonical_provider_voice.rs:809",
+        "crates/connect-server/src/canonical_provider_voice.rs:989",
+        "crates/connect-server/src/canonical_provider_voice.rs:1146",
+        "crates/connect-server/src/canonical_provider_voice.rs:825",
+        "crates/connect-server/src/canonical_provider_voice.rs:905",
+        "crates/connect-store/src/transitions/provider_sessions/journal.rs:164",
+        "crates/connect-store/src/runtime_membership/bindings.rs:165",
+        "crates/connect-server/src/media_ingress.rs:160"
       ],
       "status": "partial"
     },
@@ -3265,7 +3282,16 @@
         "crates/connect-store/src/operations/application/history.rs:88",
         "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:546",
         "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:580",
-        "crates/connect-store/src/messages/journal/providers.rs:395"
+        "crates/connect-store/src/messages/journal/providers.rs:395",
+        "contracts/connectors/profile-v1.md:161",
+        "contracts/connect-control-v1.md:170",
+        "crates/connect-server/src/canonical_provider_voice.rs:319",
+        "crates/connect-server/src/canonical_provider_voice.rs:809",
+        "crates/connect-server/src/canonical_provider_voice.rs:989",
+        "crates/connect-server/src/canonical_provider_voice.rs:1146",
+        "crates/connect-server/src/canonical_provider_voice.rs:825",
+        "crates/connect-server/src/canonical_provider_voice.rs:905",
+        "crates/connect-server/src/media_ingress.rs:160"
       ]
     }
   },

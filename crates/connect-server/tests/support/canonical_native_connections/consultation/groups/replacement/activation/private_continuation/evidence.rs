@@ -152,7 +152,12 @@ pub(super) fn assert_private_ancestry(
 
 // One original move, one irreversible Core attempt, and only after release
 // its single owner-addressed terminal settlement. Preparation has no Ready.
-pub(super) fn movement(f: &Fixture, command: &TransitionCommand, parent: &str, done: bool) {
+pub(super) fn movement(
+    f: &Fixture,
+    command: &TransitionCommand,
+    parent: &str,
+    done: bool,
+) -> Value {
     let db = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -162,12 +167,16 @@ pub(super) fn movement(f: &Fixture, command: &TransitionCommand, parent: &str, d
         .prepare(
             "SELECT a.digest,a.body,i.seq,s.seq,s.body,
                 (SELECT count(*) FROM durable_journal_deliveries d WHERE d.seq=s.seq
-                 AND d.recipient_k=a.actor_k AND d.membership_epoch>0 AND d.projection=1)
+                 AND d.recipient_k=a.actor_k AND d.membership_epoch>0 AND d.projection=1),
+                i.body,
+                (SELECT count(*) FROM durable_journal_deliveries d
+                  JOIN durable_journal_facts x ON x.seq=d.seq WHERE x.original_seq=a.seq)
          FROM durable_journal_facts a
          JOIN durable_journal_facts i ON i.original_seq=a.seq AND i.kind=4 AND i.seq=i.attempt_seq
           AND i.tenant_k=a.tenant_k AND i.actor_k=a.actor_k AND i.subject_k=a.subject_k
          LEFT JOIN durable_journal_facts s ON s.original_seq=a.seq AND s.terminal=1
           AND s.kind=5 AND s.attempt_seq=i.seq AND s.seq>i.seq
+          AND s.actor_k=a.actor_k AND s.tenant_k=a.tenant_k AND s.subject_k=a.subject_k
          WHERE a.mutation_id=?1 AND a.seq=a.original_seq AND a.subject_kind=12 AND a.kind=2
            AND NOT EXISTS(SELECT 1 FROM durable_journal_facts x WHERE x.original_seq=a.seq
              AND (x.subject_kind<>12 OR x.subject_k<>a.subject_k
@@ -201,8 +210,27 @@ pub(super) fn movement(f: &Fixture, command: &TransitionCommand, parent: &str, d
     assert_eq!(grant["retained_connection_id"], *retained_connid);
     assert_eq!(r.get::<_, Option<i64>>(3).unwrap().is_some(), done);
     assert_eq!(r.get::<_, i64>(5).unwrap(), i64::from(done));
-    if done {
+    // Movement effect IDs are internal to the ledger. Exactly one Issue,
+    // exactly its terminal attempt, and no second attempt or compensation.
+    let issued: Value = serde_json::from_slice(&r.get::<_, Vec<u8>>(6).unwrap()).unwrap();
+    assert!(issued["change"]["Issue"]["effect"]
+        .as_i64()
+        .is_some_and(|v| v > 0));
+    assert_eq!(r.get::<_, i64>(7).unwrap(), i64::from(done));
+    let result = if done {
         let terminal: Value = serde_json::from_slice(&r.get::<_, Vec<u8>>(4).unwrap()).unwrap();
+        let finish = &terminal["change"]["Finish"];
+        let projection = &finish["projection"];
+        assert_eq!(projection["kind"], "operation_updated");
+        assert_eq!(projection["conversation_id"], command.conversation_id);
+        assert_eq!(projection["epoch"], grant["actor_epoch"]);
+        let data = parse(&projection["data_json"]);
+        assert_eq!(data["command_type"], "connection.replace");
+        assert_eq!(data["operation_id"], command.operation_id);
+        assert_eq!(data["state"], "completed");
+        assert_eq!(data["connection_id"], grant["source_connection_id"]);
+        assert_eq!(finish["state"], "Succeeded");
+        assert!(finish["code"].is_null());
         let bytes: Vec<u8> =
             serde_json::from_value(terminal["change"]["Finish"]["payload"].clone()).unwrap();
         let receipt: Value = serde_json::from_slice(&bytes).unwrap();
@@ -215,11 +243,22 @@ pub(super) fn movement(f: &Fixture, command: &TransitionCommand, parent: &str, d
             json!({"scope":"private-consultation","original_operation":parent})
         );
         assert_eq!(receipt["generation"], 2);
-    }
+        let proof = &receipt["native_activation"];
+        assert_eq!(proof["operation_record_id"], data["record_id"]);
+        assert_eq!(proof["operation_id"], command.operation_id);
+        assert_eq!(proof["source_connection_id"], grant["source_connection_id"]);
+        assert_eq!(proof["target_connection_id"], receipt["connection_id"]);
+        assert_eq!(proof["target_generation"], receipt["generation"]);
+        assert_eq!(receipt["retained_connection_ids"], json!([retained_connid]));
+        receipt
+    } else {
+        Value::Null
+    };
     assert!(
         rows.next().unwrap().is_none(),
         "more than one original or cut"
     );
+    result
 }
 
 pub(super) struct Wake {

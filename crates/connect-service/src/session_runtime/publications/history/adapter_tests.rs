@@ -68,6 +68,39 @@ pub(super) fn verify(
         corrupt["private_successor"][key] = value;
         assert!(read(&private, &corrupt).is_err(), "{key}");
     }
+    // An exact private admission may have been retired before it ever
+    // acquired a public owner. It can restore only historical metadata.
+    let mut stopped = receipt.clone();
+    stopped["activation_state"] = json!("stopped");
+    stopped["retired_connection_ids"] = json!(["old", "conn-target"]);
+    stopped["readiness"] = Value::Null;
+    stopped["physical_readiness"] =
+        json!({"streams":["voice"], "stream_revision":4, "participant_revision":2});
+    let history = read(&private, &stopped).unwrap();
+    assert!(history.current_identity.is_none());
+    assert_eq!(history.target.state, "stopped");
+    assert_eq!(history.target.generation, 2);
+    assert!(read(row, &stopped).is_err());
+    let mut missing = stopped.clone();
+    missing.as_object_mut().unwrap().remove("readiness");
+    assert!(read(&private, &missing).is_err());
+    for (field, value) in [
+        ("activation_state", json!("ready")),
+        ("admitted_connection_ids", json!(["old"])),
+        ("retired_connection_ids", json!(["old"])),
+        ("retired_connection_ids", json!(["old", "conn-retained"])),
+        ("readiness", json!({"streams":["voice"]})),
+        ("physical_readiness", Value::Null),
+        (
+            "physical_readiness",
+            json!({"streams":["voice"],"stream_revision":5,"participant_revision":2}),
+        ),
+        ("private_successor", Value::Null),
+    ] {
+        let mut forged = stopped.clone();
+        forged[field] = value;
+        assert!(read(&private, &forged).is_err(), "{field}");
+    }
     scope(&mut changed).transport = None;
     assert!(
         read(&changed, &proof).is_err(),

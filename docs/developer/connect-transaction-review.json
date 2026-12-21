@@ -2102,7 +2102,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:496",
+            "crates/connect-server/src/canonical.rs:501",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -2354,7 +2354,7 @@
           ]
         }
       ],
-      "route_sha256": "ad9b9d6121a767698f3a7590e4bf421f5193abd8b8d8010a15a2a8dbb061deaf"
+      "route_sha256": "4ebf410c227226d7432fd85285bfe343b830b05407001add3499a474f6f71743"
     },
     "session.accept": {
       "stages": [
@@ -2414,7 +2414,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:496",
+            "crates/connect-server/src/canonical.rs:501",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -2676,7 +2676,7 @@
           ]
         }
       ],
-      "route_sha256": "87f190dcd7607fc4ac54e855b689d9b8915a9ad2a9abef9bfdfec7f0fcd1d83a"
+      "route_sha256": "6cb3f133e6b5c3e370695e1b33cc48f05add77f3b86242865fa004b5e8052f11"
     },
     "session.reject": {
       "stages": [
@@ -2736,7 +2736,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:496",
+            "crates/connect-server/src/canonical.rs:501",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -3008,7 +3008,7 @@
           ]
         }
       ],
-      "route_sha256": "5f92d6b22006d879c635fd048da07257ff52ae6f776068d38ad6a033ef18c03d"
+      "route_sha256": "c352871400325f02e2f6f437ec0db7b5bbd8dc50910b43340a54a154c7e7ea48"
     },
     "session.cancel": {
       "stages": [
@@ -3068,7 +3068,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:496",
+            "crates/connect-server/src/canonical.rs:501",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -3318,7 +3318,7 @@
           ]
         }
       ],
-      "route_sha256": "0f94a8a0d58da25f7d414afb84ad6e593ffec4c7e3faab41b6faeef0043fbd92"
+      "route_sha256": "a307d4902ad49313a795635d6c71eec50a9b477d69af0b8ace9186394ed7e5cb"
     },
     "session.consult": {
       "stages": [
@@ -3777,7 +3777,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:496",
+            "crates/connect-server/src/canonical.rs:501",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "f64b76cc1c09907eafb90b3268200b68eacb9a0d36a494af95db7df74f0da004"
+      "route_sha256": "d554bf170ed0b4acacb7664f6577921b0bd9f4c482337d2379c05d855e9a661a"
     },
     "session.end": {
       "stages": [
@@ -4101,7 +4101,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:496",
+            "crates/connect-server/src/canonical.rs:501",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "f3b00715c20c9f24423082002e79c8a9927807f60934f9400f944c47ec0821d6"
+      "route_sha256": "8990f70948aae4d9438693489d591a75be50721726f544fd37ba33bbbc8f68da"
     },
     "connection.offer": {
       "stages": [
@@ -4766,10 +4766,10 @@
           "why": "The native completion job returns a sealed observation to the original owner. This is a callback after the cut, not a second dispatch.",
           "guard": "A stale observation cannot advance a newer attempt. Withhold success if publication is uncertain or successor installation fails.",
           "refs": [
-            "crates/connect-service/src/canonical_media/owner_execution.rs:156",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:226",
             "crates/connect-service/src/canonical_media/owner_execution.rs:80",
-            "crates/connect-service/src/canonical_media/owner_execution.rs:94",
-            "crates/connect-service/src/session_runtime/replace/operations.rs:368",
+            "crates/connect-service/src/canonical_media/owner_execution.rs:97",
+            "crates/connect-service/src/session_runtime/replace/operations.rs:423",
             "crates/connect-session-runtime/src/session/cut.rs:187"
           ]
         },
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "e261fdb9c5a7f2e281ea78bb89c4467d05e5237caab4ac52942b87f7831cb35b"
+      "route_sha256": "7aa9e80d46f76cec5808e229b16f9e2c332bfb76728471b4a4847e7fde2e54a7"
     },
     "connection.end": {
       "stages": [

@@ -51,8 +51,7 @@ impl Shutdown {
             telephone: None,
         })
     }
-    // Only this explicit connector composition owns the operator signal.
-    // Canonical listeners and unrelated CLI commands retain their own signals.
+    // Install the operator signal only when a telephone worker is present.
     pub(crate) fn for_server(server: &RunningServer) -> Result<Self> {
         let shutdown = Self::install()?;
         #[cfg(unix)]
@@ -133,6 +132,12 @@ pub async fn run_canonical(server: crate::canonical::RunningCanonicalServer) -> 
         let mut shutdown = Shutdown::install()?;
         #[cfg(unix)]
         let mut reload=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+        #[cfg(unix)]
+        if server.provider_voice_worker().is_some() {
+            shutdown.telephone = Some(tokio::signal::unix::signal(
+                tokio::signal::unix::SignalKind::user_defined1(),
+            )?);
+        }
         println!("ready transport=quic alpn={} profile=connect/2 address={} schema={}",
             std::str::from_utf8(rvoip_uctp::v2::RAW_QUIC_ALPN).unwrap_or("invalid"), server.address, connect_store::SCHEMA_VERSION);
         if let Some(path) = server.ephemeral_operator_config() {
@@ -151,6 +156,19 @@ pub async fn run_canonical(server: crate::canonical::RunningCanonicalServer) -> 
                 _=shutdown.interrupt.recv()=>break,
                 _=shutdown.terminate.recv()=>break,
                 _=server.service.readiness.failed()=>break,
+                Some(()) = async {
+                    match shutdown.telephone.as_mut() {
+                        Some(signal) => signal.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some(worker) = server.provider_voice_worker() {
+                        match worker.request_reconciliation() {
+                            Ok(count) => tracing::info!(profiles=count, "Requested provider voice reconciliation"),
+                            Err(_) => tracing::warn!("Provider voice reconciliation is unavailable"),
+                        }
+                    }
+                }
                 _=reload.recv()=>match server.reload_tls_certificates().await {
                     Ok(result)=>println!("tls_reload revision={} changed={}",result.revision,result.changed),
                     Err(error)=>tracing::warn!(reason=%error,"TLS reload refused; last valid identity retained"),

@@ -15,6 +15,25 @@ enum Case {
     PausedReplacement,
     RevokedPartnerAfterCommit,
     RevokedRemoteAfterCommit,
+    RevokedPartnerAfterInstall,
+    RevokedRemoteAfterInstall,
+}
+
+impl Case {
+    fn after_install(self) -> bool {
+        matches!(
+            self,
+            Self::RevokedPartnerAfterInstall | Self::RevokedRemoteAfterInstall
+        )
+    }
+
+    fn revokes(self) -> bool {
+        self.after_install()
+            || matches!(
+                self,
+                Self::RevokedPartnerAfterCommit | Self::RevokedRemoteAfterCommit
+            )
+    }
 }
 
 #[tokio::test]
@@ -33,13 +52,14 @@ async fn production_paused_private_replacement_refusal_never_falls_back_to_publi
 }
 
 async fn exercise(case: Case) {
+    let (running, (), source_config) = codecs::setup_with_host_and_source(|_| ()).await;
     let codecs::Running {
         f,
         mut clients,
         cid,
         sh,
         th,
-    } = codecs::setup().await;
+    } = running;
     let room = clients[1]
         .list_conversations(Default::default())
         .await
@@ -85,6 +105,7 @@ async fn exercise(case: Case) {
             th,
         ),
     ];
+    peers[0].config = Some(source_config);
     // Movement needs a committed public start. Exercise both physical
     // directions with the original sender clocks before adding a private leg.
     probe(&mut peers, 0, &[1], "public-before-private-in").await;
@@ -207,10 +228,7 @@ async fn exercise(case: Case) {
         target_scope,
     );
     let endpoint = endpoint_of(&f, &target.device_id);
-    let old_owners = if matches!(
-        case,
-        Case::RevokedPartnerAfterCommit | Case::RevokedRemoteAfterCommit
-    ) {
+    let old_owners = if case.revokes() {
         publication_retirement::observe(
             &f,
             &old_core,
@@ -351,10 +369,14 @@ async fn exercise(case: Case) {
             .target_generation(),
         2
     );
-    let pause = if matches!(
-        case,
-        Case::PausedReplacement | Case::RevokedPartnerAfterCommit | Case::RevokedRemoteAfterCommit
-    ) {
+    let pause = if case.after_install() {
+        Some(
+            f.server
+                .service
+                .pause_canonical_replacement_ordinary_promotion_for_test(&prepared.record_id)
+                .unwrap(),
+        )
+    } else if matches!(case, Case::PausedReplacement) || case.revokes() {
         Some(
             f.server
                 .service
@@ -375,10 +397,7 @@ async fn exercise(case: Case) {
         sequence: 1,
         live: true,
     });
-    if matches!(
-        case,
-        Case::RevokedPartnerAfterCommit | Case::RevokedRemoteAfterCommit
-    ) {
+    if case.revokes() {
         publication_retirement::finish(
             f,
             peers,
@@ -390,6 +409,7 @@ async fn exercise(case: Case) {
             candidate,
             old_core,
             partner_core,
+            public_core,
             cutoff,
             pause.unwrap(),
             old_owners,

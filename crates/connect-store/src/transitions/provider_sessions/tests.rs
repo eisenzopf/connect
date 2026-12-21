@@ -2653,3 +2653,33 @@ fn provider_lifetime_latches_relevant_authority_and_projection_before_first_poll
         assert!(f.store.provider_session_voice_current(&o, false).is_err());
     }
 }
+
+#[test]
+fn mounted_provider_snapshot_retains_one_original_and_counts_one_live_reservation() {
+    let f = Fixture::incoming();
+    let original = f.origin();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let index = &owner.session_writer.get().unwrap().voice;
+    let row = index.admission_snapshot(&original.id).unwrap();
+    assert_eq!((row.total, row.active), (1, 1));
+    assert!(row.historical.is_none());
+    let exact = row.saved.unwrap();
+    exact.exact(&original).unwrap();
+    let mut changed = original.clone();
+    changed.policy.timeout_seconds += 1;
+    assert!(exact.exact(&changed).is_err());
+    let absent = index.admission_snapshot("not-a-call").unwrap();
+    assert!(absent.saved.is_none() && absent.historical.is_none());
+    assert_eq!((absent.total, absent.active), (1, 1));
+    let replay = f
+        .store
+        .prepare_provider_session_voice(
+            &f.keys[0],
+            f.request.clone(),
+            &f.parts[1],
+            f.policy.clone(),
+        )
+        .unwrap();
+    exact.exact(&replay).unwrap();
+    assert_eq!(index.admission_snapshot(&original.id).unwrap().total, 1);
+}

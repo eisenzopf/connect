@@ -136,7 +136,9 @@ impl Store {
             action,
         };
         let caps = serde_json::json!({"audio":["opus","g.711-mu","g.711-a"]});
-        self.run_routed_session_command(
+        let owner = self.require_runtime_owner()?;
+        owner.memberships.reserve_route(&sid, route_credential_id)?;
+        if let Err(error) = self.run_routed_session_command(
             route_credential_id,
             command(
                 "route-invite",
@@ -147,18 +149,41 @@ impl Store {
                     capabilities: caps.clone(),
                 },
             ),
-        )?;
-        self.require_runtime_owner()?
-            .memberships
-            .register_route(&sid, route_credential_id)?;
-        if let Err(error) = self.run_routed_session_command(
-            &assistant.credential_id,
-            command("route-accept", Action::Accept { capabilities: caps }),
         ) {
-            let _ = self.end_routed_inbound_session(&sid, "route-accept-refused");
+            if !matches!(
+                error.code.as_str(),
+                "storage-unavailable" | "reconciliation-required" | "uncertain"
+            ) {
+                owner.memberships.refused_route(&sid)?;
+            }
             return Err(error);
         }
-        let session = get(&*self.connection()?, conversation_id, &sid)?;
+        let admitted = self
+            .run_routed_session_command(
+                &assistant.credential_id,
+                command("route-accept", Action::Accept { capabilities: caps }),
+            )
+            .and_then(|_| {
+                let session = self
+                    .require_runtime_owner()?
+                    .memberships
+                    .routed_session(&sid)?;
+                if session.conversation_id != conversation_id
+                    || !matches!(session.state.as_str(), "accepted" | "ready" | "active")
+                {
+                    return Err(Error::forbidden());
+                }
+                Ok(session)
+            });
+        let session = match admitted {
+            Ok(session) => session,
+            Err(error) => {
+                // There may be no physical binding. The registered route stays
+                // owned until terminal publication, even if rollback is refused.
+                self.end_routed_inbound_session(&sid, "route-accept-refused")?;
+                return Err(error);
+            }
+        };
         Ok(RoutedInboundSession {
             session,
             credential_id: actor.credential_id,
@@ -171,42 +196,20 @@ impl Store {
             return Err(invalid("A routed session end reason is required"));
         }
         let owner = self.require_runtime_owner()?;
+        if let Some((credential, original)) = owner.memberships.routed_end(session_id, reason)? {
+            self.run_routed_session_command(&credential, original)?;
+        }
         let current = owner.memberships.routed_session(session_id)?;
-        if matches!(
+        if !matches!(
             current.state.as_str(),
             "ended" | "rejected" | "cancelled" | "failed"
         ) {
-            return Ok(current);
+            return Err(Error::new(
+                "authority-busy",
+                "Routed Session End has not settled",
+            ));
         }
-        let credential = owner.memberships.route_credential(session_id)?;
-        let action = if current.state == "invited" {
-            Action::Cancel {
-                reason_code: 0,
-                reason: reason.into(),
-            }
-        } else {
-            Action::End {
-                reason_code: 0,
-                reason: reason.into(),
-            }
-        };
-        let revision = owner
-            .memberships
-            .projected(&current.conversation_id, session_id)?
-            .session
-            .topology_revision;
-        self.run_routed_session_command(
-            &credential,
-            Request {
-                operation_id: format!("route-end-{session_id}"),
-                conversation_id: current.conversation_id,
-                session_id: session_id.into(),
-                by_participant: None,
-                expected_revision: Some(revision),
-                action,
-            },
-        )?;
-        owner.memberships.routed_session(session_id)
+        Ok(current)
     }
 
     /// Revalidate the authenticated credential before exposing a durable

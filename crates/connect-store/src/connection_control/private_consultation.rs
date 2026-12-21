@@ -468,7 +468,7 @@ pub(crate) fn registered_current(
             expires_at: active.expires_at,
         });
     }
-    let origin = NativeConsultationOrigin::from_private_leg(
+    let (origin, actor, mut scopes) = NativeConsultationOrigin::from_private_leg(
         store,
         c,
         record.into(),
@@ -476,7 +476,6 @@ pub(crate) fn registered_current(
         digest,
         runtime,
     )?;
-    let (actor, mut scopes) = origin.require(store, c)?;
     let mut expires_at = actor.expires_at.min(origin.request().expires_at);
     // A private signal needs actual captured application, not preparation or a
     // future route. Before sealing it still needs current original execution.

@@ -31,6 +31,15 @@ fn bind(runtime: Weak<Runtime>, ids: durable::IdCodec, store: &connect_store::St
     )
 }
 
+// Earlier Ready receipts legitimately omitted this field. A stopped
+// outcome must explicitly disclaim current readiness.
+fn explicitly_null<'de, D: serde::Deserializer<'de>>(
+    reader: D,
+) -> std::result::Result<bool, D::Error> {
+    use serde::Deserialize;
+    Ok(serde_json::Value::deserialize(reader)?.is_null())
+}
+
 #[derive(serde::Deserialize)]
 struct Receipt {
     activation_state: String,
@@ -43,7 +52,11 @@ struct Receipt {
     endpoint_id: String,
     device_id: String,
     admitted_connection_ids: [String; 1],
-    retired_connection_ids: [String; 1],
+    retired_connection_ids: Vec<String>,
+    #[serde(default, rename = "readiness", deserialize_with = "explicitly_null")]
+    readiness_is_null: bool,
+    #[serde(default)]
+    physical_readiness: serde_json::Value,
     retained_connection_ids: [String; 1],
     native_activation: NativeActivationBoundary,
     private_successor: Option<serde_json::Value>,
@@ -62,10 +75,30 @@ pub(super) fn decode(
     let receipt: Receipt = serde_json::from_slice(record.outcome.as_deref().ok_or_else(invalid)?)
         .map_err(|_| invalid())?;
     let proof = &receipt.native_activation;
+    let retirement = match receipt.retired_connection_ids.as_slice() {
+        [old] => old == &receipt.replaces && receipt.activation_state == "ready",
+        [old, target] => {
+            old == &receipt.replaces
+                && target == &receipt.connection_id
+                && old != target
+                && receipt.activation_state == "stopped"
+                && scope.private_consultation.is_some()
+                && receipt.readiness_is_null
+                && receipt.physical_readiness["stream_revision"].as_u64()
+                    == Some(proof.stream_revision)
+                && receipt.physical_readiness["participant_revision"]
+                    .as_u64()
+                    .is_some_and(|v| v > 0)
+                && receipt.physical_readiness["streams"]
+                    .as_array()
+                    .is_some_and(|v| !v.is_empty())
+        }
+        _ => false,
+    };
     if source.conversation_id != cid
         || source.session_id != sid
         || source.expected_revision.and_then(|r| r.checked_add(1)) != Some(receipt.session_revision)
-        || receipt.activation_state != "ready"
+        || !retirement
         || receipt.generation <= 1
         || receipt.endpoint_id.is_empty()
         || receipt.device_id.is_empty()
@@ -77,7 +110,6 @@ pub(super) fn decode(
             .as_ref()
             .is_some_and(|id| *id != receipt.connection_id)
         || receipt.admitted_connection_ids[0] != receipt.connection_id
-        || receipt.retired_connection_ids[0] != receipt.replaces
         || receipt.retained_connection_ids[0] != scope.retained_connection_id
         || proof.operation_record_id != record_id
         || proof.operation_id.as_bytes() != record.operation_id

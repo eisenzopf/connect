@@ -30,18 +30,20 @@ impl NativeConsultationOrigin {
         credential: String,
         digest: String,
         runtime: String,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Actor, Vec<crate::AuthorityScope>)> {
         let owner = store.require_runtime_owner()?;
+        // This is an authorization input, never a public operation page.
+        let row = rows::unlisted(c, &record)?;
         let origin = Self {
-            request: rows::request(&rows::by_record(c, &record)?)?,
+            request: rows::request(&row)?,
             owner: Arc::downgrade(&owner),
             record,
             credential,
             digest,
             runtime,
         };
-        origin.require(store, c)?;
-        Ok(origin)
+        let (actor, scopes) = origin.require_row(store, c, None, &row)?;
+        Ok((origin, actor, scopes))
     }
     pub fn record_id(&self) -> &str {
         &self.record
@@ -63,6 +65,17 @@ impl NativeConsultationOrigin {
         c: &Connection,
         join: Option<u64>,
     ) -> Result<(Actor, Vec<crate::AuthorityScope>)> {
+        let row = rows::unlisted(c, &self.record)?;
+        self.require_row(store, c, join, &row)
+    }
+
+    fn require_row(
+        &self,
+        store: &Store,
+        c: &Connection,
+        join: Option<u64>,
+        row: &rows::Saved,
+    ) -> Result<(Actor, Vec<crate::AuthorityScope>)> {
         let owner = store.require_runtime_owner()?;
         if self.runtime != store.runtime_epoch()
             || !self
@@ -75,16 +88,17 @@ impl NativeConsultationOrigin {
         }
         let actor = actor_from_connection(c, &self.credential)?;
         actor.require("session.consult")?;
-        let row = rows::by_record(c, &self.record)?;
-        if !matches!(
-            row.record.state,
-            OperationState::Accepted | OperationState::Preparing | OperationState::Ready
-        ) || row.digest != self.digest
-            || rows::request(&row)? != self.request
+        if row.record.record_id != self.record
+            || !matches!(
+                row.record.state,
+                OperationState::Accepted | OperationState::Preparing | OperationState::Ready
+            )
+            || row.digest != self.digest
+            || rows::request(row)? != self.request
         {
             return Err(Error::forbidden());
         }
-        authority::execution_at_revision(c, &actor, &row, store, join)?;
+        authority::execution_at_revision(c, &actor, row, store, join)?;
         let mut scopes = vec![
             crate::AuthorityScope::identity(&actor.identity_id, crate::AuthorityMode::Read)?,
             crate::AuthorityScope::conversation(

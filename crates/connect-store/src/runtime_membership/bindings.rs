@@ -1,7 +1,17 @@
 //! A socket is an observation owned by this process. Physical identities,
 //! accepted epochs and the one-video-binding rule never live in SQLite.
 use super::*;
-use connect_protocol::Session as RoutedSession;
+use connect_protocol::{
+    session_control::{Action, Request},
+    Session as RoutedSession,
+};
+
+// One route owns one logical termination. Its issuer and command are immutable
+// once selected. They are inputs to normal command admission, never a grant.
+struct Route {
+    credential: String,
+    end: Option<Box<Request>>,
+}
 
 struct Binding {
     sid: String,
@@ -12,7 +22,7 @@ struct Binding {
 #[derive(Default)]
 pub(super) struct Bindings {
     sockets: HashMap<String, Binding>,
-    routes: HashMap<String, String>,
+    routes: HashMap<String, Route>,
     #[cfg(feature = "test-support")]
     observations: Option<tokio::sync::watch::Sender<SocketObservations>>,
 }
@@ -72,10 +82,13 @@ impl Bindings {
         self.sockets.retain(|_, b| b.sid != sid);
         #[cfg(feature = "test-support")]
         self.observe_removals();
-        self.routes.remove(sid);
+        // A withdrawn roster or a physical disconnect is not a terminal receipt.
     }
 
     pub(super) fn reconcile(&mut self, next: &Session) {
+        if terminal(&next.view.session.state) {
+            self.routes.remove(next.id.as_ref());
+        }
         if !next.attachable() {
             if next.view.session.state != "invited" {
                 self.retire(&next.id);
@@ -147,30 +160,76 @@ impl Index {
             .routed(entries.bindings.connected(sid)))
     }
 
-    pub(crate) fn register_route(&self, sid: &str, credential: &str) -> Result<()> {
+    /// Reserve the shutdown obligation before the invitation can commit.
+    /// This reserves capacity only. The Session owner still decides admission.
+    pub(crate) fn reserve_route(&self, sid: &str, credential: &str) -> Result<()> {
         let index = self.0.get().ok_or_else(Error::forbidden)?;
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
-        let live = entries.attached(sid)?;
-        if !live.attachable() && live.view.session.state != "invited" {
+        if entries.sessions.contains_key(sid)
+            || entries.suspended.contains_key(sid)
+            || entries.bindings.routes.contains_key(sid)
+        {
             return Err(Error::forbidden());
         }
-        entries
-            .bindings
-            .routes
-            .insert(sid.into(), credential.into());
+        if entries.bindings.routes.len() as u64 >= index.limits.sessions {
+            return Err(load::capacity());
+        }
+        entries.bindings.routes.insert(
+            sid.into(),
+            Route {
+                credential: credential.into(),
+                end: None,
+            },
+        );
         Ok(())
     }
 
-    pub(crate) fn route_credential(&self, sid: &str) -> Result<String> {
+    /// The synchronous command owner returned a refusal. A suspended or
+    /// already-published invitation is still owned, even without a socket.
+    pub(crate) fn refused_route(&self, sid: &str) -> Result<()> {
         let index = self.0.get().ok_or_else(Error::forbidden)?;
-        let entries = index.directory.read().map_err(|_| Error::storage())?;
-        entries.attached(sid)?;
-        entries
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        if !entries.sessions.contains_key(sid) && !entries.suspended.contains_key(sid) {
+            entries.bindings.routes.remove(sid);
+        }
+        Ok(())
+    }
+
+    // Select the action and revision under the same directory turn. Release
+    // the lock before the command owner revalidates the original credential.
+    pub(crate) fn routed_end(&self, sid: &str, reason: &str) -> Result<Option<(String, Request)>> {
+        let index = self.0.get().ok_or_else(Error::forbidden)?;
+        let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        let view = entries.attached(sid)?.view.clone();
+        if terminal(&view.session.state) {
+            return Ok(None);
+        }
+        let route = entries
             .bindings
             .routes
-            .get(sid)
-            .cloned()
-            .ok_or_else(Error::forbidden)
+            .get_mut(sid)
+            .ok_or_else(Error::forbidden)?;
+        let request = route.end.get_or_insert_with(|| {
+            Box::new(Request {
+                operation_id: format!("route-end-{sid}"),
+                conversation_id: view.session.conversation_id.clone(),
+                session_id: sid.into(),
+                by_participant: None,
+                expected_revision: Some(view.session.topology_revision),
+                action: if view.session.state == "invited" {
+                    Action::Cancel {
+                        reason_code: 0,
+                        reason: reason.into(),
+                    }
+                } else {
+                    Action::End {
+                        reason_code: 0,
+                        reason: reason.into(),
+                    }
+                },
+            })
+        });
+        Ok(Some((route.credential.clone(), request.as_ref().clone())))
     }
 
     /// A writer can suspend a live projection while applying an observation.
@@ -279,4 +338,61 @@ impl Index {
             .ok()
             .map(|s| s.routed(entries.bindings.connected(&binding.sid))))
     }
+}
+
+fn terminal(state: &str) -> bool {
+    matches!(state, "ended" | "rejected" | "cancelled" | "failed")
+}
+
+impl Store {
+    /// A vanished socket, revoked issuer or unavailable roster proves nothing
+    /// about settlement. Only a confirmed terminal Session clears an End.
+    #[doc(hidden)]
+    pub fn routed_inbound_terminal(&self, sid: &str) -> Result<bool> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let entries = index.directory.read().map_err(|_| Error::storage())?;
+        Ok(terminal(&entries.attached(sid)?.view.session.state))
+    }
+
+    /// Called after the listener has joined all admission and End workers.
+    /// Includes refused admission rollback, which has no physical binding.
+    #[doc(hidden)]
+    pub fn require_routed_inbound_drain(&self) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
+        let entries = index.directory.read().map_err(|_| Error::storage())?;
+        if !entries.bindings.routes.is_empty() {
+            return Err(Error::new(
+                "incomplete-drain",
+                "Routed Sessions remain unsettled",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn route_capacity_is_reserved_before_admission_and_a_refusal_releases_only_its_own_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut limits = connect_protocol::Limits::default();
+    limits.sessions = 1;
+    let store = Store::initialize(&dir.path().join("reserved.sqlite3"), limits).unwrap();
+    store.load_runtime_memberships().unwrap();
+    let owner = store.require_runtime_owner().unwrap();
+    owner.memberships.reserve_route("first", "issuer").unwrap();
+    assert!(owner
+        .memberships
+        .reserve_route("first", "replacement")
+        .is_err());
+    assert!(owner.memberships.reserve_route("second", "other").is_err());
+    owner.memberships.refused_route("second").unwrap();
+    assert_eq!(
+        store.require_routed_inbound_drain().unwrap_err().code,
+        "incomplete-drain"
+    );
+    owner.memberships.refused_route("first").unwrap();
+    store.require_routed_inbound_drain().unwrap();
+    owner.memberships.reserve_route("second", "other").unwrap();
+    owner.memberships.refused_route("second").unwrap();
 }

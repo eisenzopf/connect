@@ -16,11 +16,13 @@ pub(crate) use history::install;
 #[derive(Clone)]
 enum Origin {
     Native(Weak<NativeMediaOrigin>),
+    Retired,
     Telephone(Weak<Line>),
 }
 impl Origin {
     fn refresh(&self, target: &mut ConnectionState) -> bool {
         match self {
+            Self::Retired => false,
             Self::Native(origin) => {
                 let Some(revision) = origin.upgrade().and_then(|o| o.successor_stream_revision())
                 else {
@@ -200,6 +202,81 @@ impl Publications {
 }
 
 impl SessionRuntime {
+    /// Record a historical admission and retirement without publishing a
+    /// public owner, stream reader or successor activation capability.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn project_stopped_successor(
+        &self,
+        slot: SlotRef,
+        s: &Session,
+        runtime: &ConnectionId,
+        old: &PeerConnectionProjection,
+        moved: &PeerConnectionProjection,
+        origin: &NativeMediaOrigin,
+        stream_revision: u64,
+    ) -> bool {
+        let c = &moved.connection;
+        let p = &old.connection;
+        let v = &moved.session;
+        let Some(a) = s.attachment(runtime) else {
+            return false;
+        };
+        if !matches!(a.state, connect_session_runtime::AttachmentState::Retired)
+            || a.participant.as_str() != c.participant_id
+            || a.membership_epoch != c.membership_epoch
+            || s.conversation() != Some(c.conversation_id.as_str())
+            || s.topology_revision() != v.session.topology_revision
+            || runtime.as_str() != moved.runtime_connection_id
+            || origin.runtime_connection_id() != runtime.as_str()
+            || origin.connection_id() != c.connection_id
+            || origin.session_id() != c.session_id
+            || origin.generation() != c.generation
+            || !origin.runtime_successor_endpoint(
+                &v.actor.identity_id,
+                &c.endpoint_id,
+                &moved.device_id,
+            )
+            || origin.runtime_claimed_candidate()
+            || c.connection_id == p.connection_id
+            || c.session_id != p.session_id
+            || c.conversation_id != p.conversation_id
+            || c.participant_id != p.participant_id
+            || c.membership_epoch != p.membership_epoch
+            || p.generation.checked_add(1) != Some(c.generation)
+            || c.revision != 2
+            || !(1..=9_007_199_254_740_991).contains(&stream_revision)
+        {
+            return false;
+        }
+        self.publications.stage(
+            slot,
+            v.conversation_k,
+            &c.conversation_id,
+            origin.offer_record_id(),
+            Observation {
+                topology: s.topology_revision(),
+                target: ConnectionState {
+                    connection_id: c.connection_id.clone(),
+                    session_id: c.session_id.clone(),
+                    participant_id: c.participant_id.clone(),
+                    membership_epoch: c.membership_epoch,
+                    endpoint_id: c.endpoint_id.clone(),
+                    device_id: moved.device_id.clone(),
+                    generation: c.generation,
+                    revision: c.revision,
+                    stream_revision: Some(stream_revision),
+                    state: "stopped".into(),
+                    replaces: Some(p.connection_id.clone()),
+                },
+                runtime: runtime.clone(),
+                generation: a.generation,
+                identity: v.actor.identity_id.as_str().into(),
+                origin: Origin::Retired,
+                claimed_candidate: false,
+            },
+        )
+    }
+
     /// Called under the publishing shard after the observed activation has
     /// acquired this exact public ID and origin. No lookups leave memory.
     pub(crate) fn project_publication(

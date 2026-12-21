@@ -5,6 +5,47 @@ use rvoip_core::{ids::ConversationId, staged_streams::MediaParticipantSource};
 use tokio_util::sync::CancellationToken;
 
 impl crate::Service {
+    /// Borrow the four owners of the paused, already committed Core move.
+    /// A later request for the same participant cannot satisfy this probe.
+    pub fn private_replacement_owners_for_test(
+        &self,
+        pause: &ReplacementProjectionPause,
+        record: &str,
+        parent: &str,
+    ) -> Option<Vec<std::sync::Weak<dyn std::any::Any + Send + Sync>>> {
+        let runtime = self.canonical_runtime.get()?;
+        let plan = runtime.replacer.get()?.native_plan(record)?;
+        let successor = pause.pause.successor.get()?.upgrade()?;
+        let prepared = plan.prepared.get()?.clone();
+        let started = plan.started.get()?.clone();
+        if pause.pause.left.is_cancelled()
+            || plan.private_consultation()? != parent
+            || plan.candidate.as_str() != successor.origin.runtime_connection_id()
+            || !prepared.is_committed()
+            || started.start.record != record
+            || successor.origin.offer_record_id() != record
+            || !Arc::ptr_eq(&started.start.routes, &successor.routes)
+        {
+            return None;
+        }
+        // Check the actual owner at the requested interleaving. A pause
+        // at the earlier point cannot satisfy the after-install test.
+        let entries = runtime.media.entries.snapshot().ok()?;
+        let installed = entries.get(&plan.candidate);
+        let staged = runtime.media.staged_targets.get(&plan.candidate).ok()?;
+        let correct = if pause.pause.after_capture {
+            installed.is_some_and(|e| Arc::ptr_eq(e, &successor)) && staged.is_none()
+        } else {
+            installed.is_none() && staged.is_some_and(|s| Arc::ptr_eq(&s, &started.start))
+        };
+        if !correct || successor.owner_attachment.get().is_some() {
+            return None;
+        }
+        let owners: Vec<Arc<dyn std::any::Any + Send + Sync>> =
+            vec![plan, prepared, started, successor];
+        Some(owners.iter().map(Arc::downgrade).collect())
+    }
+
     /// Observe only the original private move's monotonic media deadline.
     /// Neither the journal retention window nor a retry extends preparation.
     pub fn private_replacement_deadline_for_test(
@@ -165,6 +206,18 @@ impl ReplacementProjectionPause {
         let target = entry.origin.runtime_connection_id();
         let granted = entry.routes.pending_private_pair(target, runtime_peer)?;
         Ok((target.to_owned(), granted))
+    }
+
+    /// Inspect the same private programme in both directions, including
+    /// after an independent signing key has been withdrawn.
+    pub fn private_directions(&self, record: &str, peer: &str) -> Option<(bool, bool)> {
+        let entry = self.pause.successor.get()?.upgrade()?;
+        if self.pause.left.is_cancelled() || entry.origin.offer_record_id() != record {
+            return None;
+        }
+        entry
+            .routes
+            .private_directions(entry.origin.runtime_connection_id(), peer)
     }
 
     fn muted(&self) -> &MutedActivation {
@@ -359,11 +412,12 @@ impl Policy {
         &self,
         record: &str,
         entry: &Arc<Connection>,
+        installed: bool,
         deadline: tokio::time::Instant,
         stop: &CancellationToken,
     ) {
         let _ = self
-            .await_pause_for_test(record, false, deadline, stop, None, Some(entry))
+            .await_pause_for_test(record, installed, deadline, stop, None, Some(entry))
             .await;
     }
 

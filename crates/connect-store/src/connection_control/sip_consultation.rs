@@ -96,7 +96,7 @@ impl SipConsultationReservation {
         admitted: bool,
     ) -> Result<Self> {
         let (record,credential,digest,runtime,policy):(String,String,String,String,String)=c.query_row("SELECT operation_record_id,credential_id,original_digest,runtime_epoch,policy_json FROM issued_sip_consultation_reservations WHERE connection_id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
-        let origin = NativeConsultationOrigin::from_private_leg(
+        let (origin, _, _) = NativeConsultationOrigin::from_private_leg(
             store, c, record, credential, digest, runtime,
         )?;
         let policy = serde_json::from_str(&policy).map_err(|_| Error::storage())?;

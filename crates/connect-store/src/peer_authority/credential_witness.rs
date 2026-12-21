@@ -171,6 +171,57 @@ impl Sources {
         self.add("signed-credential", &actor.credential_id);
         self.add("signed-principal", &actor.identity_id);
     }
+    /// The two surviving dependencies of a closed consultation. Only
+    /// revocations matter here. The primary's retirement is the cut itself.
+    pub(super) fn private_member(&mut self, selected: &serde_json::Value) -> Result<()> {
+        for (kind, field) in [
+            ("credential", "credential_id"),
+            ("signing-key", "key_id"),
+            ("device", "device_id"),
+            ("endpoint", "endpoint_id"),
+        ] {
+            let id = selected[field]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(Error::forbidden)?;
+            self.add(kind, id);
+        }
+        Ok(())
+    }
+    /// A held public SIP call has no native signing key. Preserve the
+    /// validated endpoint and route authorities, including the original
+    /// endpoint credential only for an initially dialled SIP leg.
+    pub(super) fn private_held_remote(&mut self, selected: &serde_json::Value) -> Result<()> {
+        if selected.get("source_kind").is_none() {
+            return self.private_member(selected);
+        }
+        use crate::peer_authority::SipSnapshot;
+        match serde_json::from_value::<SipSnapshot>(selected.clone())
+            .map_err(|_| Error::forbidden())?
+        {
+            SipSnapshot::PrivateInitialSip { .. } => return Err(Error::forbidden()),
+            SipSnapshot::InitialSip {
+                endpoint_credential_id,
+                ..
+            } => {
+                self.add("credential", &endpoint_credential_id);
+            }
+            SipSnapshot::EstablishedSip { .. } => {}
+        }
+        let field = |key: &str| {
+            selected[key]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(Error::forbidden)
+        };
+        self.0
+            .insert(Key::telephone_credential(field("route_credential_id")?));
+        self.add("identity", field("route_owner_id")?);
+        self.add("identity", field("identity_id")?);
+        self.add("device", field("device_id")?);
+        self.add("endpoint", field("endpoint_id")?);
+        Ok(())
+    }
     fn add(&mut self, relation: &str, id: &str) {
         self.0.insert(Key::new(relation, id, None));
     }
@@ -381,4 +432,54 @@ pub(crate) fn provider_changes(
         return Err(Error::forbidden());
     }
     Ok(async move { pins.invalidated().await })
+}
+
+#[cfg(test)]
+mod private_custody_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_original_public_sip_authorities_can_fence_a_held_remote() {
+        let mut leg = json!({
+            "source_kind":"initial-sip", "record_id":"dial", "connection_id":"phone",
+            "runtime_connection_id":"physical", "sip_call_id":"call", "generation":1,
+            "participant_id":"member", "membership_epoch":1, "identity_id":"listener",
+            "endpoint_id":"endpoint", "endpoint_revision":1, "device_id":"device",
+            "route_credential_id":"route", "route_owner_id":"gateway",
+            "physical_expires_at":987, "endpoint_credential_id":"destination"
+        });
+        let mut initial = Sources::default();
+        initial.private_held_remote(&leg).unwrap();
+        assert_eq!(
+            initial.0,
+            BTreeSet::from([
+                Key::new("identity", "listener", None),
+                Key::new("identity", "gateway", None),
+                Key::new("credential", "destination", None),
+                Key::new("endpoint", "endpoint", None),
+                Key::new("device", "device", None),
+                Key::telephone_credential("route"),
+            ])
+        );
+        leg["source_kind"] = json!("private-initial-sip");
+        leg["consultation_record_id"] = json!("private");
+        assert!(Sources::default().private_held_remote(&leg).is_err());
+        leg["source_kind"] = json!("established-sip");
+        leg.as_object_mut()
+            .unwrap()
+            .remove("consultation_record_id");
+        assert!(Sources::default().private_held_remote(&leg).is_err());
+        leg.as_object_mut()
+            .unwrap()
+            .remove("endpoint_credential_id");
+        let mut established = Sources::default();
+        established.private_held_remote(&leg).unwrap();
+        initial
+            .0
+            .remove(&Key::new("credential", "destination", None));
+        assert_eq!(initial.0, established.0);
+        leg.as_object_mut().unwrap().remove("route_credential_id");
+        assert!(Sources::default().private_held_remote(&leg).is_err());
+    }
 }

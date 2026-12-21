@@ -21,15 +21,14 @@ impl ProjectionEpoch for PrivateGroup {
 
 impl PrivateMove {
     pub(in crate::canonical_media) fn current(&self) -> bool {
-        self.group.projection_current() && chrono::Utc::now().timestamp() < self.grant.expires_at()
+        self.group.projection_current() && self.grant.custody_current()
     }
 
     pub(in crate::canonical_media) fn witness(&self) -> impl Fn() -> bool + Send + Sync + 'static {
         let selected = Arc::downgrade(&self.group);
-        let until = self.grant.expires_at();
+        let grant = self.grant.clone();
         move || {
-            chrono::Utc::now().timestamp() < until
-                && selected.upgrade().is_some_and(|g| g.projection_current())
+            grant.custody_current() && selected.upgrade().is_some_and(|g| g.projection_current())
         }
     }
 

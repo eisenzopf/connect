@@ -136,6 +136,9 @@ struct Calls {
     resources: BTreeMap<Resource, String>,
     historical: BTreeMap<Resource, BTreeSet<String>>,
     historical_ids: BTreeMap<String, Vec<String>>,
+    // Immutable pre-journal identities are loaded once with their capacity.
+    // They may prevent a conflicting admission but supply no current grant.
+    originals: BTreeMap<String, HistoricalOrigin>,
     retained: u64,
     active: u64,
     rooms: BTreeMap<String, BTreeSet<String>>,
@@ -147,6 +150,27 @@ struct Calls {
 }
 #[derive(Default)]
 pub(crate) struct Index(RwLock<Calls>);
+
+pub(super) type HistoricalOrigin = (String, String, String, i64);
+
+pub(super) struct AdmissionSnapshot {
+    pub(super) saved: Option<Arc<Call>>,
+    pub(super) historical: Option<HistoricalOrigin>,
+    pub(super) total: u64,
+    pub(super) active: u64,
+}
+
+impl Index {
+    pub(super) fn admission_snapshot(&self, id: &str) -> Result<AdmissionSnapshot> {
+        let state = self.0.read().map_err(err)?;
+        Ok(AdmissionSnapshot {
+            saved: state.by_id.get(id).cloned(),
+            historical: state.originals.get(id).cloned(),
+            total: state.retained.saturating_add(state.by_id.len() as u64),
+            active: state.active.saturating_add(state.pending.len() as u64),
+        })
+    }
+}
 
 impl Index {
     pub(crate) fn take_sms_links(&self) -> Result<BTreeMap<i64, ([u8; 32], String, i64)>> {
@@ -331,7 +355,8 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
         .prepare(
             "SELECT json_extract(policy_json,'$.provider'),
         json_extract(policy_json,'$.route_reference'), json_extract(source_json,'$.route_owner_id'),
-        provider_id, closed_at IS NULL, id, json_extract(source_json,'$.request.conversation_id')
+        provider_id, closed_at IS NULL, id, json_extract(source_json,'$.request.conversation_id'),
+        caller_credential_id, source_json, policy_json, expires_at
         FROM main.provider_session_voice",
         )
         .map_err(err)?;
@@ -343,6 +368,16 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
             .entry(row.get(6).map_err(err)?)
             .or_default()
             .push(row.get(5).map_err(err)?);
+        let legacy_id: String = row.get(5).map_err(err)?;
+        let original = (
+            row.get(7).map_err(err)?,
+            row.get(8).map_err(err)?,
+            row.get(9).map_err(err)?,
+            row.get(10).map_err(err)?,
+        );
+        if rows.originals.insert(legacy_id, original).is_some() {
+            return Err(Error::storage());
+        }
         rows.retained += 1;
         rows.active += u64::from(row.get::<_, bool>(4).map_err(err)?);
         if let Some(id) = row.get::<_, Option<String>>(3).map_err(err)? {

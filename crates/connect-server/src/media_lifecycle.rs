@@ -348,7 +348,7 @@ impl MediaLifecycle {
                     _ = handle_event => {}
                 }
             }
-            let admission = state.route_work.settle(&store).await;
+            let admission = state.route_work.join_pending(&store).await;
             // Revisit cancellations and any releases missed during lag. Keep
             // the rest of the shutdown budget for Vapi, bridges and bindings.
             let _ = tokio::time::timeout(
@@ -357,33 +357,40 @@ impl MediaLifecycle {
             )
             .await;
             // A cutoff in drain_pending can interrupt an original routed End.
-            let retirement = state.route_work.settle(&store).await;
+            let retirement = state.route_work.join_pending(&store).await;
             let unresolved = state.cleanup.remaining();
             let vapi_shutdown = state.vapi.shutdown().await;
             for (_, bridge) in state.video_bridges.drain() {
                 bridge.shutdown().await;
             }
+            let mut socket_failure = None;
             for (connection_id, session_id) in state.sessions {
-                let result = if state.routed_connections.contains(&connection_id) {
-                    state
+                if let Err(error) = store.unbind_session_connection(connection_id.as_str()) {
+                    tracing::warn!(code = error.code, "could not retire media socket");
+                    socket_failure = Some(error);
+                }
+                if state.routed_connections.contains(&connection_id) {
+                    if let Err(error) = state
                         .route_work
                         .end(&store, &session_id, "server-shutdown")
                         .await
-                } else {
-                    store
-                        .unbind_session_connection(connection_id.as_str())
-                        .map(|_| ())
-                };
-                if let Err(error) = result {
-                    tracing::warn!(
-                        code = error.code,
-                        %session_id,
-                        "could not persist media shutdown"
-                    );
+                    {
+                        tracing::error!(
+                            code = error.code,
+                            "Routed Session shutdown remains unsettled"
+                        );
+                    }
                 }
             }
+            // All original work has now had its chance to finish. Report both
+            // completed refusals and routes whose rollback never produced a binding.
+            state.route_work.require_settlement(&store)?;
+            store.require_routed_inbound_drain()?;
             admission?;
             retirement?;
+            if let Some(error) = socket_failure {
+                return Err(error.into());
+            }
             anyhow::ensure!(
                 unresolved == 0,
                 "{unresolved} media cleanup obligations remain unresolved"

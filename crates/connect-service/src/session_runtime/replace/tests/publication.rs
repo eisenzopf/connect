@@ -1,6 +1,95 @@
 use super::*;
 
 #[tokio::test]
+async fn a_lost_private_projection_preserves_the_issued_cut_until_the_exact_target_stops() {
+    use connect_session_runtime::AttachmentState;
+    let r = rig();
+    let operation = "lost-private-projection";
+    r.replacer
+        .submit(r.slot, &grant(), submit(operation, 60_000))
+        .unwrap();
+    prepared(&r, operation).await;
+    let plan = ready_and_cut(&r, operation).await;
+    let (send, mut notices) = tokio::sync::mpsc::channel(2);
+    *r.sink.notices.lock().unwrap() = Some(send);
+    assert_eq!(
+        r.replacer.publish_while_current(
+            r.slot,
+            &plan.attempt,
+            r#"{"activation_state":"ready"}"#.into(),
+            || false,
+            |_| panic!("lost custody cannot project a Ready successor"),
+        ),
+        ProjectionResult::CustodyLost
+    );
+    let stopped = r#"{"activation_state":"stopped","readiness":null}"#;
+    let mut stale = plan.clone();
+    stale.attempt.sequence += 1;
+    for (attempt, target) in [(&stale, "phone"), (&plan, "bob")] {
+        assert!(!r.replacer.stopped_publication(
+            r.slot,
+            attempt,
+            &c(target),
+            stopped.into(),
+            |_| panic!("foreign retirement reached projection")
+        ));
+    }
+    let owner = r.replacer.owner();
+    owner
+        .read(r.slot, |s| {
+            assert!(s.owns_cut(&plan));
+            assert_eq!(s.work().publications, 0);
+            assert!(matches!(&s.attachment(&c("phone")).unwrap().state,
+            AttachmentState::Candidate(id) if id == &plan.attempt.original));
+        })
+        .unwrap();
+    assert_eq!(r.sink.writes().finishes, 0);
+    assert!(notices.try_recv().is_err());
+    assert!(r
+        .replacer
+        .stopped_publication(r.slot, &plan, &c("phone"), stopped.into(), |s| {
+            assert_eq!(s.work().publications, 1);
+            for id in ["laptop", "phone"] {
+                assert!(matches!(
+                    s.attachment(&c(id)).unwrap().state,
+                    AttachmentState::Retired
+                ));
+            }
+            assert!(s.attachment(&c("bob")).unwrap().sends);
+            assert!(s
+                .edges()
+                .all(|e| e.source != c("phone") && e.receiver != c("phone")));
+            true
+        }));
+    let (_, state) = tokio::time::timeout(Duration::from_secs(2), notices.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state,
+        connect_protocol::transitions::OperationState::Completed
+    );
+    let record = finished(&r, operation).unwrap();
+    assert_eq!(
+        record.outcome,
+        Some(Finish::Completed {
+            result_json: stopped.into()
+        })
+    );
+    assert_eq!(record.attempts.len(), 1);
+    assert!(!r.replacer.stopped_publication(
+        r.slot,
+        &plan,
+        &c("phone"),
+        stopped.into(),
+        |_| panic!("the original cannot be retired a second time")
+    ));
+    assert_eq!(r.sink.writes().finishes, 1);
+    assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
+    r.stop.cancel();
+}
+
+#[tokio::test]
 async fn a_lost_installation_fences_only_the_published_candidate_and_never_resends() {
     let r = rig();
     r.replacer

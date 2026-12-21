@@ -882,7 +882,7 @@
     "contracts/connectors/contribution-kit-v2.md": "5eab195268f1dbc38a7b789272ced9d1a7babf7514a3b4385965514e6fbb86e8",
     "contracts/connectors/host-context-v1.md": "5843fb02d0311b08f9ef739221cc9d913d66f33ff530d4a2aec90a35bc9e97cf",
     "contracts/connectors/live-fixture-v1.md": "6adf674cdda4f92c4ac020dbd487d61af890bcab312b731c14382b5c2d1223d7",
-    "contracts/connectors/profile-v1.md": "b59e58b6d2450b60412c6c1f1b57e61e8cb74174394929e02a79bac8ef352962",
+    "contracts/connectors/profile-v1.md": "0cc7164f396d995fbaff47aa004e93bab70ba9aa66933fdfb0b7f4d7b8540d0b",
     "contracts/connectors/profile-v2.md": "c9a1b320489953a0aefef7d52f32321d7e07b52fa66f50161052503d047c5057",
     "contracts/contact-pairing-v1.md": "9b24dc03575b6d992a673b9d6c2a6565e77a3ef750b6d3522389a091b7ed1be4",
     "contracts/device-replacement.md": "aa4f9f1d75d2491f4f11087081fa92cf20edee4b9e4f90d987d5cdd188175a1a",
@@ -1035,7 +1035,7 @@
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "batch_checks_sha256": "79d46663234620d601bd02e2ee33e66c697c4c25dc3f38f320c7f1e5f2bf9cad",
+  "batch_checks_sha256": "41252d977be44b8f1c36c91c130d516f524a56f18125246ef8806355127e92b6",
   "journal_sha256": "e95089f6c5cd46f07c81bfd5e5ea9d35df925a57b655ac67847199f9b3fb5f86",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {

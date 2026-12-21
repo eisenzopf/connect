@@ -894,7 +894,7 @@ def verify(rows):
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':285,'Wire':70,'SQL table':168,
                    'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':237,'Historical rule':19,'Artifact':170,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':168}.items():
+                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':169}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 
