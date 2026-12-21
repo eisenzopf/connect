@@ -187,7 +187,14 @@ pub(crate) fn require_unconsumed(
     runtime: &str,
     record: &str,
 ) -> Result<()> {
-    let handed_off = match occupancy::consumed(c, runtime, session, record)? {
+    if consumed(c, session, runtime, record)? {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
+pub(crate) fn consumed(c: &Connection, session: &str, runtime: &str, record: &str) -> Result<bool> {
+    Ok(match occupancy::consumed(c, runtime, session, record)? {
         Lookup::Mounted(value) => value,
         Lookup::Historical => c.query_row(
             "SELECT EXISTS(SELECT 1 FROM issued_native_handoffs n
@@ -196,11 +203,7 @@ pub(crate) fn require_unconsumed(
               AND e.state='confirmed' WHERE n.applied_json IS NOT NULL
               AND json_extract(o.intent_json,'$.payload_extensions.consultation_record_id')=?1)",
             [record], |r| r.get(0)).map_err(err)?,
-    };
-    if handed_off {
-        return Err(Error::forbidden());
-    }
-    Ok(())
+    })
 }
 
 pub(crate) fn registration(

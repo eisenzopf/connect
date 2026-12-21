@@ -15,7 +15,7 @@ mod write;
 use crate::{canonical_runtime::Runtime, Service};
 use connect_protocol::{Error, Result};
 use connect_store::TelephoneReplacementPolicy;
-use rvoip_core::adapter::ConnectionAdapter;
+use rvoip_core::adapter::{ConnectionAdapter, DeviceReplacementSupport};
 use rvoip_sip::{SipAdapter, SipOriginateContext};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -90,7 +90,7 @@ impl Service {
                 ));
             }
         }
-        if !adapter.supports_device_replacement_preparation()
+        if !adapter.supports_observed_device_replacement()
             || !adapter.lifecycle_capabilities().authoritative_liveness
             || !adapter.lifecycle_capabilities().staged_outbound_activation
         {

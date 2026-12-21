@@ -13,7 +13,7 @@ use rvoip_core::{
     },
     stream_lifecycle::ReadyMediaBinding,
 };
-use std::sync::OnceLock;
+use std::sync::{atomic::Ordering, OnceLock};
 
 #[derive(Default)]
 pub(super) struct Routes(Published<Slots>);
@@ -87,6 +87,7 @@ enum Successor {
     Native {
         physical: crate::back_reference::BackRef<crate::canonical_runtime::Physical>,
         origin: Arc<NativeMediaOrigin>,
+        private_membership: Option<Arc<connect_store::RuntimeControllerMembership>>,
     },
     Telephone(crate::back_reference::BackRef<owner_telephone::line::Line>),
 }
@@ -98,7 +99,9 @@ impl Successor {
         role: Option<&connect_store::RuntimeTelephoneRole>,
     ) -> bool {
         match self {
-            Self::Native { physical, origin } => {
+            Self::Native {
+                physical, origin, ..
+            } => {
                 role.is_none()
                     && origin.runtime_successor_current() == Some(true)
                     && physical
@@ -132,18 +135,39 @@ impl Direction {
 
     fn retained_current(&self) -> bool {
         self.retained.upgrade().is_some_and(|remote| {
-            !remote.physical_retirement.peer_ended()
-                && remote
-                    .origin
-                    .runtime_successor_current()
-                    .unwrap_or_else(|| {
-                        remote.lifetime.snapshot().is_ok_and(|lifetime| {
-                            lifetime
-                                .as_ref()
-                                .as_ref()
-                                .is_some_and(|lease| lease.observe_original(&remote.origin).is_ok())
-                        })
+            if remote.physical_retirement.peer_ended() {
+                return false;
+            }
+            if self.private.is_some() {
+                // The sealed private pair already pins both credentials,
+                // endpoints, expiry and cut. Its retained role and presence
+                // must survive an unrelated signaling Writer withdrawing
+                // the Registry's temporary Presence reader.
+                let Successor::Native {
+                    private_membership: Some(membership),
+                    ..
+                } = &self.successor
+                else {
+                    return false;
+                };
+                return !remote.private_audio_retired.load(Ordering::Acquire)
+                    && remote.origin.session_offer_live() != Some(false)
+                    && membership.private_retained_current(
+                        &remote.origin,
+                        self.from.as_str() == remote.origin.runtime_connection_id(),
+                    );
+            }
+            remote
+                .origin
+                .runtime_successor_current()
+                .unwrap_or_else(|| {
+                    remote.lifetime.snapshot().is_ok_and(|lifetime| {
+                        lifetime
+                            .as_ref()
+                            .as_ref()
+                            .is_some_and(|lease| lease.observe_original(&remote.origin).is_ok())
                     })
+                })
         })
     }
 

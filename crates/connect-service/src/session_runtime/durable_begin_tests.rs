@@ -32,8 +32,8 @@ fn effect(f: &Fixture, key: durable::EffectKey) -> Option<durable::EffectRecord>
 #[test]
 fn rollback_cannot_transfer_a_reused_effect_key_to_another_operation() {
     let f = fixture();
-    let a = accept(&f.sink, "lost-a");
-    let b = accept(&f.sink, "other-b");
+    let a = prepared_native(&f, "lost-a");
+    let b = prepared_native(&f, "other-b");
     let abandoned = takeover("lost-a");
     let key = rollback(&f, &a, &abandoned);
     assert!(effect(&f, key).is_none());
@@ -68,7 +68,7 @@ fn rollback_cannot_transfer_a_reused_effect_key_to_another_operation() {
 #[test]
 fn a_rolled_back_retry_keeps_the_previous_attempt_for_settlement_only() {
     let f = fixture();
-    let a = accept(&f.sink, "rollover");
+    let a = prepared_native(&f, "rollover");
     let first = takeover("rollover");
     f.sink.begin_external(&a, &first).unwrap();
     let before = f

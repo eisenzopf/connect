@@ -36,7 +36,7 @@ impl JournalWriter for FailSecond {
     }
 }
 
-/// Record every conversation lookup in one recovery. Each is one SELECT.
+/// Record every Rust conversation-directory lookup in one recovery.
 struct CountLookups {
     store: Arc<Store>,
     conversations: Mutex<Vec<i64>>,
@@ -109,6 +109,7 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
     {
         let durable = open(&path, 1);
         world.provision_owner(&durable, &runtime);
+        world.install_history(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
             world.store.clone(),
@@ -129,6 +130,7 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
             expected.push((operation, accepted.record_id));
         }
     }
+    let world = world.reopen();
     let durable = open(&path, 2);
     world.install_history(&durable, &runtime);
     let fault = Arc::new(FailSecond {
@@ -163,18 +165,15 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
         .iter()
         .all(|row| row.status() == Ok(durable::Status::Interrupted)));
     assert_eq!(facts(&world, &start), expected);
-    // Two open-row scans and one conversation lookup per projection batch.
-    // Each batch also resolves its recipient, from the journaled identity
-    // binding in memory. The writer coalesces all 129 outcomes into one
-    // bounded fact INSERT and one delivery INSERT. No per-row UPDATE or
-    // trigger work.
+    // The owner already has both collections and both address indexes.
+    // Coalesce all 129 facts and their deliveries into one bounded append.
     assert_eq!(
         *counted.conversations.lock().unwrap(),
         [world.conversation_k; 2]
     );
     const { assert!(BATCH < durable::session_journal::MAX_FACTS) };
     assert_eq!(cost.control_statements, 2);
-    assert_eq!(cost.data_statements(), 2 + 2 + 2, "{cost:?}");
+    assert_eq!(cost.data_statements(), 2, "{cost:?}");
     eprintln!("recovery batch ({} close-outs): {cost:?}", BATCH + 1);
     let again = runtime
         .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
@@ -198,6 +197,7 @@ fn a_closeout_refuses_until_the_room_owner_is_bound_then_closes() {
     let expected = {
         let durable = open(&path, 1);
         world.provision_owner(&durable, &runtime);
+        world.install_history(&durable, &runtime);
         let sink = DurableBinding::new(
             durable.clone(),
             world.store.clone(),
@@ -214,6 +214,7 @@ fn a_closeout_refuses_until_the_room_owner_is_bound_then_closes() {
         );
         vec![("unbound".to_owned(), accepted.record_id)]
     };
+    let world = world.reopen();
     let durable = open(&path, 2);
     assert_eq!(
         runtime.block_on(recover_unfinished(&durable, world.store.clone(), now_ms())),

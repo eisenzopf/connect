@@ -1,14 +1,64 @@
 # Connect • Top-down validation plan
 
-[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **December 16, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
+[Runtime and journal edit plan](connect-runtime-edit-plan.html) · **December 21, 2026 · Approved design and implementation checkpoints.** [Master validation index](connect-top-down-validation.html) · [Start with the 21 actions](connect-contract-master.html#actions) · [SDK transactions by method](#sdk-transactions) · [Interactive SDK routes](connect-contract-master.html#sdk) · [27 transaction groups](connect-contract-master.html#checkpoints) · [53 tracked findings](connect-contract-master.html#gaps) · [Checkpoint CSV](connect-journal-checkpoints.csv)
 
 The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L172), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 7](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
 
-**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 249 chart rows include 230 current selectors and 19 historical rules. 53 of 53 findings have source corrections. 0 await source changes. 4 batch items await sign-off, including 2 P1s. Read the [current results](connect-runtime-edit-plan.html#sqlite-cutover) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
+**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 256 chart rows include 237 current selectors and 19 historical rules. 53 of 53 findings have source corrections. Both reviewers approved all 28 batch items, including 5 P1s. Read the [current results](connect-runtime-edit-plan.html#active-batch) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
 
 **Storage target.** Rust owns live state, grants, capacity, indexes, receipts and in-flight work. SQLite persists one immutable fact batch and, only for addressed events, one batch of recipient rows. No additional writes to domain, operation, outcome, effect, quota or lookup tables. Recovery and history may read the journal. Protected bytes and secrets have their own custody and IO costs. A direct reply alone does not require a delivery row.
 
 **Review order.** Work from the public promise to the contract, YAML v3, server and SDK. Each finding below appears at its earliest review point. Resolve that decision before accepting changes downstream. A reference is evidence of scope. Qualification requires the selected rule, actual handler, durable facts, reconstructed state and observed client behavior on the same case.
+
+## Installed movement and recovery · December 21
+
+The [contract master](connect-contract-master.html) and [active batch](connect-runtime-edit-plan.html#active-batch) link the current implementation to each finding. Use [JRN-066](validation/storage.html#JRN-066) for a signed device switch and [JRN-067](validation/storage.html#JRN-067) for a telephone transfer. Both preserve the previous route until the new route confirms duplex media. A subsequent drain, hangup or retirement has its own boundary.
+
+| One successful path | Appends | Fact INSERTs | Delivery INSERTs | Recovery obligation |
+| --- | ---: | ---: | ---: | --- |
+| Native or WebRTC device through movement settlement | 9 | 9 | 1 | Recover each issued effect, the selected target, the exact retired predecessor and the advanced Session revision. |
+| Telephone transfer through movement settlement | 4 | 4 | 1 | Preserve the SIP dial and device cut as separate attempts. Settle both in one addressed batch. |
+
+The [movement fold](../../crates/connect-durable/src/movement_ledger/fold.rs) replays facts in order. The [telephone reducer](../../crates/connect-durable/src/movement_ledger/telephone.rs) binds the SIP dialog and the device attempt. The [Session projection](../../crates/connect-service/src/session_runtime/membership_journal/replacement.rs) restores the committed change before reconnect workers start. A deferred lifecycle observation resumes at its required topology revision. A pending or uncertain effect cannot establish a successful switch. The counts above describe the path design. [Whole-command observations](connect-runtime-edit-plan.html#current-server-sql) include separate work after movement settlement.
+
+### HTTP error alignment · ALIGN-037
+
+[ALIGN-037](connect-runtime-batch-reviews.html#ALIGN-037) passed its original named tests while the generated application HTTP error schema still omitted three status codes. The [Rust codec](../../crates/connect-protocol/src/canonical_http.rs) is the source for these responses. The [application reference](../../contracts/openapi-application-http.json) now uses the same problem schema as the [canonical reference](../../contracts/openapi-canonical-http.json).
+
+| Status | Category | Example reason |
+| --- | --- | --- |
+| [500](validation/contracts.html#C124-2970) | [internal](validation/contracts.html#C124-2988) | internal_error |
+| [502](validation/contracts.html#C124-2983) | [provider](validation/contracts.html#C124-2987) | upstream_failed |
+| [504](validation/contracts.html#C124-2985) | [timeout](validation/contracts.html#C124-2986) | deadline_exceeded |
+
+The master checker now compares the two schemas, checks the generation inputs against source files and reconstructs the endpoint inventory. Its negative controls remove a status, a category and each set of input digests. The source inventory found references for all 29 explicit HTTP methods at 28 declarations. The schema runner passed 586 checks across 69 dispatch cases and 237 schemas. Neither check qualifies external endpoints.
+
+### What the current checks cover
+
+The [master validation index](connect-top-down-validation.html) connects the [28 findings](connect-runtime-edit-plan.html#active-batch) to 1,053 distinct regression references. The 2,581 finding-to-test links include shared checks. The counts below are named references in that batch. Full component invocations exercise additional cases.
+
+| Area | Distinct references |
+| --- | ---: |
+| Store | 489 |
+| Service | 257 |
+| Server | 141 |
+| Rust client | 45 |
+| Durable | 31 |
+| Session runtime | 18 |
+| Installation conformance | 7 |
+| Orchestration | 2 |
+| Node and browser | 56 |
+| Python | 7 |
+
+- The [admission test](../../crates/connect-durable/tests/movement_ledger.rs) rejects a source-less mounted replacement both with and without a Session key. A valid request can reuse the original afterward.
+- The [lifecycle tests](../../crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/receipt/tests/native.rs) compare an earlier committed Ready receipt folded after a cut with the journal order. Only the matching predecessor and membership epoch retire. This test controls callback order directly.
+- The [telephone restart](../../crates/connect-server/tests/behaviour/telephone.rs) restored the advanced topology revision and a completed result in 12 consecutive repeats. All six inspected files contained Admit, Dial, Issue, DialAnswer and Finish in order. The last two facts share one terminal append. The old operation, outcome and external-effect tables had zero rows.
+- The [recovery fixture](../../crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs) forced the final batch to fail, confirmed rollback and retried 129 close-outs. The retry took two data statements, two transaction controls and 15,778 SQLite VM steps. The [malformed-result](../../crates/connect-service/src/session_runtime/durable_result_tests.rs) and [unscoped-operation](../../crates/connect-service/src/session_runtime/durable_journal_payload_tests.rs) fixtures close the raw writer and install a history reader. They retain the Store identity directory and require a valid, complete cursor page.
+- The [public](../../crates/connect-server/tests/behaviour/replacement_stop.rs) and [private](../../crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/activation/private_continuation/publication_retirement.rs) revocation checks wait for publication only when a read reports transient authority unavailability. They retain the original deadline, cursor and generation assertions.
+
+For repeatable local checks, run `python3 scripts/check-runtime-edit-plan.py --batch CHANGE-52 CHANGE-56` to generate the grouped selections for those two changes. The [change manifest](connect-runtime-change-review.json) retains the reviewed sources, test identities and result digests. The [review register](connect-runtime-batch-reviews.html) records independent judgments for each finding.
+
+Five additional performance probes were skipped. They cover two page-density measurements, cold operation lookup at ten million rows, ten thousand accept and finish pairs, and work at 100,000 resident Sessions. The strict master still reports 27 transaction groups, 12 wire claims and 121 orchestration cases without full evidence. The [migration tracker](session-runtime-migration-status.html#workstreams) retains the separate rollout requirements.
 
 ## Previous implementation evidence through 05d46ee87
 

@@ -155,7 +155,9 @@ impl Runtime {
             .get(&record)
             .cloned();
         if let Some(receipt) = saved {
-            return self.settle_consultation_return(receipt).await;
+            return self
+                .settle_consultation_return(receipt, ReturnCapture::Retained)
+                .await;
         }
         let origin = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
@@ -336,7 +338,19 @@ impl Runtime {
                         )
                     },
                 ))
-                .await?;
+                .await
+                .inspect_err(|error| {
+                    // Restrict tracing to known categories. Refusals can contain
+                    // details about the original audience and its credentials.
+                    let reason = match error.message.as_str() {
+                        "Native return stream revision changed" => "stream-revision",
+                        "Native return departures differ from the original context" => "departures",
+                        "Native return receiver and source sets differ" => "receivers",
+                        _ => "reservation",
+                    };
+                    tracing::debug!(target:"connect_service::canonical_consultation",stage="return-reserve",code=%error.code, reason,
+                        "Native return reservation refused");
+                })?;
             match reservation {
                 connect_store::NativeConsultationReturnPreparation::Deferred(error) => {
                     tracing::debug!(target:"connect_service::canonical_consultation",stage="return-prepare",code=%error.code,
@@ -404,7 +418,11 @@ impl Runtime {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(origin.record_id().into(), receipt.clone());
-        let carry_failed = !self.carry_audio_audience_commit(handle.commit(), &invocation);
+        let capture = if self.carry_audio_audience_commit(handle.commit(), &invocation) {
+            ReturnCapture::Carried
+        } else {
+            ReturnCapture::ConfirmationLost
+        };
         drop(invocation);
         #[cfg(feature = "test-support")]
         self.media
@@ -415,30 +433,21 @@ impl Runtime {
                 &self.stop,
             )
             .await?;
-        retry_metadata(&self.media.store, &self.stop, || {
-            let store = self.media.store.clone();
-            let receipt = receipt.clone();
-            self.owned_store_call(move || store.record_native_consultation_return_applied(&receipt))
-        })
-        .await?;
-        if carry_failed {
-            return Err(Error::new(
-                "native-confirmation-lost",
-                "Native return confirmation could not follow the actual audience commit",
-            ));
-        }
-        self.settle_consultation_return(receipt).await
+        self.settle_consultation_return(receipt, capture).await
     }
     async fn settle_consultation_return(
         &self,
         receipt: Arc<connect_store::NativeConsultationReturnApplied>,
+        capture: ReturnCapture,
     ) -> Result<()> {
-        retry_metadata(&self.media.store, &self.stop, || {
+        // A retained receipt may have been saved before its first recording
+        // succeeded. Both paths record here, then retry only retirement.
+        let recording = retry_metadata(&self.media.store, &self.stop, || {
             let store = self.media.store.clone();
             let receipt = receipt.clone();
             self.owned_store_call(move || store.record_native_consultation_return_applied(&receipt))
-        })
-        .await?;
+        });
+        capture.record(recording, &self.stop).await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut events = MovementWait::new(&self.media.store);
         loop {
@@ -473,6 +482,33 @@ impl Runtime {
             }
             tokio::select! {biased; _=self.stop.cancelled()=>return Err(Error::forbidden()),_=tokio::time::sleep_until(deadline)=>return Err(Error::new("reconciliation-required","Native private retirement is not yet observed")), _=events.changed(contention)=>{}}
         }
+    }
+}
+
+enum ReturnCapture {
+    Carried,
+    ConfirmationLost,
+    Retained,
+}
+
+impl ReturnCapture {
+    async fn record<T>(
+        self,
+        recording: impl std::future::Future<Output = Result<T>>,
+        stop: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        // Preserve the actual Core outcome even if confirmation was lost.
+        recording.await?;
+        if matches!(self, Self::ConfirmationLost) {
+            return Err(Error::new(
+                "native-confirmation-lost",
+                "Native return confirmation could not follow the actual audience commit",
+            ));
+        }
+        if stop.is_cancelled() {
+            return Err(Error::forbidden());
+        }
+        Ok(())
     }
 }
 
@@ -548,6 +584,31 @@ where
 mod return_recording_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[tokio::test]
+    async fn fresh_and_retained_returns_record_once_before_retirement() {
+        use ReturnCapture::{Carried, ConfirmationLost, Retained};
+        for (capture, stopped, expected) in [
+            (Carried, false, None),
+            (Retained, false, None),
+            (ConfirmationLost, false, Some("native-confirmation-lost")),
+            (Carried, true, Some("forbidden")),
+            (ConfirmationLost, true, Some("native-confirmation-lost")),
+        ] {
+            let stop = tokio_util::sync::CancellationToken::new();
+            let mut calls = 0;
+            let recording = async {
+                calls += 1;
+                if stopped {
+                    stop.cancel();
+                }
+                Ok(())
+            };
+            let result = capture.record(recording, &stop).await;
+            assert_eq!(calls, 1);
+            assert_eq!(result.as_ref().err().map(|e| e.code.as_str()), expected);
+        }
+    }
+
     #[tokio::test]
     async fn original_return_capture_stays_owned_through_temporary_recording_pressure() {
         struct Original(Arc<AtomicUsize>);

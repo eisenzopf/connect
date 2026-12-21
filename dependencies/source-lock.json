@@ -4190,6 +4190,30 @@
       "path": "patches/rvoip/connect-test-subscription-validation.patch",
       "sha256": "b84a11d498ea9c90102ed8a662b2e7e1d56ab279f4215eb0e4e9e6ff9e3d00e2",
       "source": "Specify the set type in the Core subscription membership assertion so the upstream test harness can compile with the pinned toolchain. Test code only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-route-wakes.patch",
+      "sha256": "e18da584b90dd69244d4c1b775ede0ddeda8651dc495050885744b2bf1cf44ad",
+      "source": "Observe exact route retirement, peer loss, allocation and shutdown for one pending device change. Keep the original deadline and remove the periodic liveness scan."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-route-observer.patch",
+      "sha256": "8b991357347052f206ec630a80834345fa5269c6db4be7b39f07b32bdc6f0504",
+      "source": "Require a typed route-loss observer before advertising or allocating device replacement. Verify missing-observer refusal without consuming a reservation."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-cut-retirement.patch",
+      "sha256": "b87ba0411f4a1cba8783c86b08bfdc36d4ae9e63cac9590c6f53bcf4ff8b1e8e",
+      "source": "Fence the candidate once publication can have taken effect. Retain exact teardown ownership through uncertain publication and keep original retirement once-only."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-terminal-slot.patch",
+      "sha256": "9a56afc4bc37fc9c22ff834ac310ae508662f76824f4fe07de5a9d7848b4c642",
+      "source": "Release the last temporary reservation on terminal cleanup after a partial cut, check actual adapter absence and join released test slots before asserting capacity."
     }
   ]
 }

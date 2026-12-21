@@ -91,6 +91,11 @@ pub(super) struct Live {
     ended_event: Option<Hint>,
     appearances: BTreeMap<String, Hint>,
     lineage: BTreeMap<String, Lineage>,
+    // A committed Ready receipt can still be awaiting its in-memory fold
+    // when a later movement projects. Keep only those overlapping cuts.
+    cuts_during_receipt: Option<Vec<(String, String, u64)>>,
+    /// A real event observed a physical cut ahead of its durable projection.
+    deferred_topology: Option<u64>,
     // Translate physical predecessor references to public Connection IDs.
     public_connections: HashMap<String, String>,
     retention: Option<connect_protocol::record_retention::Policy>,
@@ -102,6 +107,19 @@ pub(super) struct Live {
 }
 
 impl Live {
+    /// The movement itself proves the old connection retired. Preserve
+    /// its lineage for history and never infer a Ready successor from it.
+    fn retire_predecessor(&mut self, source: &str, participant: &str, epoch: u64) {
+        if let Some(row) = self.lineage.get_mut(source) {
+            if row.participant_id == participant
+                && row.membership_epoch == epoch
+                && row.state == "ready"
+            {
+                row.state = "retired".into();
+            }
+        }
+    }
+
     pub(super) fn remember(&mut self, event: &Published) {
         // Also wake for internal lineage receipts that have no wire audience.
         // The reader takes the receipt fence before inspecting the publication.
@@ -164,6 +182,21 @@ struct Queue {
 }
 
 impl Queue {
+    fn resume_topology(&mut self, sid: &str, revision: u64, wake: &Notify) {
+        let Some(live) = self.sessions.get_mut(sid) else {
+            return;
+        };
+        if !live.terminal
+            && live
+                .deferred_topology
+                .is_some_and(|needed| needed <= revision)
+        {
+            live.deferred_topology = None;
+            self.dirty(sid);
+            wake.notify_one();
+        }
+    }
+
     fn unschedule(&mut self, sid: &str) {
         if let Some(at) = self.by_session.remove(sid) {
             self.deadlines.remove(&(at, sid.into()));
@@ -310,6 +343,39 @@ impl DeliveryIndex {
         q.dirty(sid);
         events.wake.notify_one();
     }
+    /// The owner has applied a physical cut. Any earlier observation must
+    /// finish before its settlement or be discarded by the existing commit
+    /// guard. A fresh snapshot requires the new projected topology revision.
+    pub(crate) fn invalidate_before_cut_receipt(&self, sid: &str) {
+        if let Some(events) = self.events.get() {
+            if let Some(live) = events.lock().sessions.get_mut(sid) {
+                live.generation += 1;
+            }
+        }
+    }
+
+    pub(in crate::session_runtime::membership_journal) fn project_cut(
+        &self,
+        sid: &str,
+        source: &str,
+        participant: &str,
+        epoch: u64,
+        revision: u64,
+    ) {
+        let Some(events) = self.events.get() else {
+            return;
+        };
+        let mut queue = events.lock();
+        let Some(live) = queue.sessions.get_mut(sid) else {
+            return;
+        };
+        live.retire_predecessor(source, participant, epoch);
+        if let Some(cuts) = &mut live.cuts_during_receipt {
+            cuts.push((source.into(), participant.into(), epoch));
+        }
+        queue.resume_topology(sid, revision, &events.wake);
+    }
+
     pub(crate) fn signal(&self, sid: &str) {
         if let Some(events) = self.events.get() {
             let mut queue = events.lock();
@@ -715,6 +781,12 @@ impl DeliveryIndex {
 
 #[cfg(feature = "test-support")]
 impl crate::Service {
+    /// Arm before an SDK read. Only a transient busy result may wait on this
+    /// hint and reissue the same read under fresh authority and its original deadline.
+    pub fn journal_change_for_test(&self) -> impl std::future::Future<Output = ()> + '_ {
+        self.changed.notified()
+    }
+
     /// Inspect one installed owner after the confirmed lineage covers every
     /// physical observation. Never consume the lifecycle worker's wake.
     pub async fn session_activation_for_test(

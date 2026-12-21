@@ -7,6 +7,9 @@ pub(crate) struct Sources {
     pub(super) endpoints: BTreeMap<String, u64>,
     additional_readers: Vec<crate::AuthorityScope>,
     pub(super) session_incarnation: Option<String>,
+    // Only a private return carries a selection. Bind the same checked
+    // physical slots inside this admission transaction.
+    pub(super) returning: Option<Box<super::native_returns::Target>>,
 }
 impl Sources {
     pub(crate) fn from_session_owner(
@@ -21,6 +24,7 @@ impl Sources {
             endpoints,
             additional_readers: Vec::new(),
             session_incarnation: Some(incarnation.to_owned()),
+            returning: None,
         }
     }
 }
@@ -251,6 +255,16 @@ pub(super) fn admission(
     r: &TransitionRequest,
     store: &Store,
 ) -> Result<Sources> {
+    current_admission(c, actor, r, store, None)
+}
+
+fn current_admission(
+    c: &Connection,
+    actor: &Actor,
+    r: &TransitionRequest,
+    store: &Store,
+    prior: Option<&native_control::Admission>,
+) -> Result<Sources> {
     crate::audience::require_original(
         c,
         actor,
@@ -286,7 +300,7 @@ pub(super) fn admission(
         return Err(Error::forbidden());
     }
     if matches!(r.intent, TransitionIntent::ConsultReturn { .. }) {
-        return return_admission(c, actor, r, store);
+        return return_admission(c, actor, r, store, prior);
     }
     let mut sources = Sources {
         members: BTreeMap::new(),
@@ -294,6 +308,7 @@ pub(super) fn admission(
         endpoints: BTreeMap::new(),
         additional_readers: vec![],
         session_incarnation: None,
+        returning: None,
     };
     for id in [&actor.identity_id, &owner] {
         let m = match &room {
@@ -705,8 +720,9 @@ pub(super) fn execution_at_revision(
         }
         request.expected_revision = revision;
     }
-    let current = admission(c, actor, &request, store)?;
-    if let Some(a) = native_control::admission(c, &row.record.record_id)? {
+    let prior = native_control::admission(c, &row.record.record_id)?;
+    let current = current_admission(c, actor, &request, store, prior.as_deref())?;
+    if let Some(a) = prior {
         if a.members
             .iter()
             .any(|(k, v)| current.members.get(k) != Some(v))
@@ -797,6 +813,7 @@ fn return_admission(
     actor: &Actor,
     r: &TransitionRequest,
     store: &Store,
+    prior: Option<&native_control::Admission>,
 ) -> Result<Sources> {
     let TransitionIntent::ConsultReturn {
         consultation_record_id,
@@ -819,21 +836,41 @@ fn return_admission(
         endpoints: BTreeMap::new(),
         additional_readers: vec![],
         session_incarnation: None,
+        returning: None,
     };
     let own = crate::audience::member(c, &actor.identity_id, &r.conversation_id, true)?;
-    for row in crate::authority_facts::all(c, "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM handoff_members WHERE operation_record_id=?1", rusqlite::params![consultation_record_id], |v| {
-            Ok((
-                v.get::<_, String>(0)?,
-                v.get::<_, String>(1)?,
-                v.get::<_, u64>(2)?,
-            ))
-        })?
-    {
-        let (pid, identity, epoch) = row;
-        if !actor.permits_recipient(&identity) {
+    let mut moved_primary = false;
+    if let Some(admitted) = crate::runtime_membership::topology::attempts::control::admission(
+        c,
+        consultation_record_id,
+    )? {
+        if admitted.runtime != store.runtime_epoch()
+            || admitted
+                .members
+                .values()
+                .any(|(identity, _)| !actor.permits_recipient(identity))
+        {
             return Err(Error::forbidden());
         }
-        sources.members.insert(pid, (identity, epoch));
+        moved_primary = target.mounted_native()
+            && admitted
+                .connection
+                .as_deref()
+                .is_some_and(|original| original != target.primary);
+        sources.members.clone_from(&admitted.members);
+    } else {
+        let members = crate::authority_facts::all(
+            c,
+            "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM handoff_members WHERE operation_record_id=?1",
+            rusqlite::params![consultation_record_id],
+            |v| Ok((v.get::<_, String>(0)?, v.get::<_, String>(1)?, v.get::<_, u64>(2)?)),
+        )?;
+        for (pid, identity, epoch) in members {
+            if !actor.permits_recipient(&identity) {
+                return Err(Error::forbidden());
+            }
+            sources.members.insert(pid, (identity, epoch));
+        }
     }
     if sources.members.get(&own.participant_id)
         != Some(&(actor.identity_id.clone(), own.membership_epoch))
@@ -854,6 +891,17 @@ fn return_admission(
     {
         return Err(Error::forbidden());
     }
+    let same_return = |a: &native_control::Admission| -> Result<()> {
+        let issued = a.returning.as_ref().ok_or_else(Error::forbidden)?;
+        if a.runtime != store.runtime_epoch()
+            || issued.target.source != target.source
+            || issued.target.context != crate::provisioning::canonical_json(&target.selection)?
+            || issued.target.audience != crate::provisioning::canonical_json(&target.audience)?
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    };
     // Each captured slot's identity is compared with these members below.
     let primary_owner = original
         .iter()
@@ -875,8 +923,36 @@ fn return_admission(
             .as_str()
             .ok_or_else(Error::storage)?;
         let held = if slot.get("source_kind").is_none() {
-            if crate::peer_authority::held_port_ended(c, &r.session_id, id, port)? {
-                // This public connection ended with its owner's record.
+            let ended = if moved_primary && id == target.primary {
+                crate::peer_authority::SessionOffers::private_departure(
+                    c,
+                    &r.session_id,
+                    consultation_record_id,
+                    slot,
+                )?
+                .ok_or_else(Error::forbidden)?
+            } else {
+                crate::peer_authority::held_port_ended(c, &r.session_id, id, port)?
+            };
+            if ended {
+                // A Session lease can retire between admission and restore.
+                // Keep the admitted endpoint fence for the exact signed
+                // primary or held remote without reviving its media grant.
+                if let Some(a) = prior.filter(|_| id == target.primary || id == target.remote) {
+                    same_return(a)?;
+                    let participant = slot["participant_id"].as_str().ok_or_else(Error::storage)?;
+                    let endpoint = slot["endpoint_id"].as_str().ok_or_else(Error::storage)?;
+                    let (identity, epoch) =
+                        a.members.get(participant).ok_or_else(Error::forbidden)?;
+                    if slot["membership_epoch"] != *epoch
+                        || a.connections.get(id) != Some(&generation)
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    if a.endpoints.contains_key(endpoint) {
+                        add_endpoint(c, endpoint, identity, &mut sources)?;
+                    }
+                }
                 sources.connections.insert(id.into(), generation);
                 continue;
             }
@@ -904,6 +980,57 @@ fn return_admission(
             add_endpoint(c, live.endpoint(), &identity, &mut sources)?;
             sources.connections.insert(id.into(), generation);
             continue;
+        }
+        if slot.get("source_kind").is_none() {
+            if let Some((state, prepared)) =
+                native_command::captured_preparation(c, r, store.runtime_epoch(), slot)?
+            {
+                let v = &prepared.value;
+                let identity = &prepared.owner;
+                if !sources
+                    .members
+                    .get(&v.participant_id)
+                    .is_some_and(|(owner, epoch)| owner == identity && *epoch == v.membership_epoch)
+                    || slot["endpoint_id"] != v.endpoint_id
+                {
+                    return Err(Error::forbidden());
+                }
+                let checked_generation = match state {
+                    native_command::CapturedPort::Live => {
+                        let member =
+                            crate::audience::member(c, identity, &r.conversation_id, true)?;
+                        if member.participant_id != v.participant_id
+                            || member.membership_epoch != v.membership_epoch
+                        {
+                            return Err(Error::forbidden());
+                        }
+                        add_endpoint(c, &v.endpoint_id, identity, &mut sources)?;
+                        generation
+                    }
+                    native_command::CapturedPort::Retired => {
+                        let terminal = generation.checked_add(1).ok_or_else(Error::forbidden)?;
+                        // The return names the original physical port. A departure
+                        // after admission can satisfy that same binding only with
+                        // its signed N+1 tombstone and the unchanged captured pair.
+                        if let Some(a) = prior.filter(|a| {
+                            (id == target.primary || id == target.remote)
+                                && a.connections.get(id) == Some(&generation)
+                        }) {
+                            same_return(a)?;
+                            // Preserve the original endpoint revision check. This
+                            // grants no live slot, media read or replacement.
+                            if a.endpoints.contains_key(&v.endpoint_id) {
+                                add_endpoint(c, &v.endpoint_id, identity, &mut sources)?;
+                            }
+                            generation
+                        } else {
+                            terminal
+                        }
+                    }
+                };
+                sources.connections.insert(id.into(), checked_generation);
+                continue;
+            }
         }
         let current:Option<(String,String,u64,String,u64,String,Option<String>)>=c.query_row("SELECT participant_id,identity_id,membership_epoch,endpoint_id,generation,state,observed_runtime_id FROM current_native_connections WHERE id=?1 AND session_id=?2",params![id,r.session_id],|v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?))).optional().map_err(|_|Error::storage())?;
         let (pid, identity, epoch, endpoint, current_generation, state, runtime) =
@@ -961,5 +1088,6 @@ fn return_admission(
         }
         sources.connections.insert(id.into(), current_generation);
     }
+    sources.returning = Some(Box::new(target));
     Ok(sources)
 }

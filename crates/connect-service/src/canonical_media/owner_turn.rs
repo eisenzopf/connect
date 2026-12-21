@@ -25,6 +25,7 @@ pub(crate) struct Publication {
     pub(super) pair: Pair,
     pub(super) observed: AudioDeviceReplacementOutcome,
     pub(super) handle: AudioDeviceReplacementHandle,
+    pub(super) private_before: Option<std::collections::BTreeMap<ConnectionId, u64>>,
 }
 
 pub(crate) enum Outcome {
@@ -223,6 +224,14 @@ impl Prepared {
                         pair,
                         observed: outcome,
                         handle,
+                        // Keep the same plan's immutable pre-cut observations.
+                        // Cleanup can close either physical receiver before recording.
+                        private_before: root.private.as_ref().map(|_| {
+                            plan.media()
+                                .audience()
+                                .expected_receiver_revisions()
+                                .clone()
+                        }),
                     })),
                     post,
                 ),

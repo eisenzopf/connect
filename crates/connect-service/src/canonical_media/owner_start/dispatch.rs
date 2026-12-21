@@ -1,7 +1,7 @@
 //! One signed start admission for both native and WebRTC transports.
 //! Retain the original worker until all of its RTC resources have joined.
 use super::*;
-use connect_durable::movement_ledger::Step;
+use connect_durable::{movement_ledger::Step, ReplacementTransport};
 
 impl Runtime {
     pub(crate) async fn session_target_worker(
@@ -115,7 +115,7 @@ impl Runtime {
                 ));
             }
             let cancel = command.invocation_cancellation();
-            // Replay never receives StartWork. For new native work, finish
+            // Replay never receives StartWork. For new device work, finish
             // recording the observation before giving the readiness gate
             // to the owner. Never infer a cut result from a missing reply.
             let _observation = if root.native_setup() {
@@ -168,6 +168,22 @@ impl Runtime {
                     // The fresh activation proof has been released. Check
                     // the original admission's live witnesses and exact route
                     // after the writer wait, without another admission.
+                    // An SDP answer alone cannot certify the device. Require
+                    // the activation and lifetime of the exact reserved adapter.
+                    let observed = start.activation.get().and_then(|activation| {
+                        let transport = match (
+                            activation.as_ref(),
+                            &started.lifecycle,
+                            &allocated.webrtc,
+                            rtc.as_ref(),
+                        ) {
+                            (Activation::Native(_), Lifecycle::Native(_), None, None) => ReplacementTransport::Native,
+                            (Activation::WebRtc(_), Lifecycle::WebRtc(_), Some(_), Some(custody))
+                                if custody.answered && !started.lifecycle.closing() => ReplacementTransport::Webrtc,
+                            _ => return None,
+                        };
+                        Some((transport, activation.confirmed_generation()?))
+                    });
                     if !replacer
                         .native_plan(&record)
                         .is_some_and(|p| Arc::ptr_eq(&p, &root))
@@ -176,10 +192,10 @@ impl Runtime {
                             Weak::ptr_eq(&allocated.peer, &Arc::downgrade(peer))
                         })
                         || start.pending.binding().connection() != &root.candidate
-                        || !matches!(
-                            start.activation.get().map(Arc::as_ref),
-                            Some(Activation::Native(media))
-                                if media.confirmed_generation() == Some(start.pending.generation())
+                        || !NativeMove::confirms_physical_start(
+                            &root.endpoint.transport,
+                            start.pending.generation(),
+                            observed,
                         )
                         || started.controller.revision() != 2
                         || !self.native_connection_live(&root.candidate)

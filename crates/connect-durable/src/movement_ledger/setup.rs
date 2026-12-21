@@ -38,6 +38,10 @@ pub(super) enum SetupState {
     Confirmed(Box<Setup>),
     // Consumes the Start attempt without ever authorizing the device cut.
     CancelledStart,
+    // The dial and the cut are independent external effects. A single
+    // terminal batch contains both answers when the cut was issued.
+    Dial(EffectKey),
+    DialAnswer(EffectState, i64),
 }
 
 impl Original {
@@ -62,7 +66,10 @@ impl Original {
             .as_ref()
             .and_then(|s| s.replacement())
             .ok_or(Error::Storage)?;
-        if self.row.state != OperationState::Accepted
+        if !matches!(
+            scope.transport,
+            Some(ReplacementTransport::Native | ReplacementTransport::Webrtc)
+        ) || self.row.state != OperationState::Accepted
             || self.active.is_some()
             || self.pending().is_some()
             || setup.generation == 0

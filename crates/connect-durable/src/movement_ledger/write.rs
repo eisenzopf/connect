@@ -184,11 +184,7 @@ impl Tx<'_> {
         let op = handle.op();
         self.live.moves.require_current(handle)?;
         let before = self.live.moves.by_key.get(&op).ok_or(Error::NotFound)?;
-        if before.cancelled_start()
-            || intent.provider != Provider::DeviceSignal
-            || intent.provider_ref.is_some()
-            || self.movement.completed.contains_key(&op)
-        {
+        if before.cancelled_start() || self.movement.completed.contains_key(&op) {
             return Err(Error::Conflict("unmatched movement attempt"));
         }
         let seq = before.seq;
@@ -196,7 +192,31 @@ impl Tx<'_> {
         if before.device.is_some() && before.active.is_some() {
             return Err(Error::Conflict("device attempt already issued"));
         }
-        if let Some(old) = before.active {
+        let telephone = before.telephone();
+        let change =
+            match (telephone, intent.provider, intent.provider_ref) {
+                (true, Provider::SipReplace, Some(call_id)) if before.active.is_none() => {
+                    check::id(call_id, "telephone Call-ID")?;
+                    Change::Dial {
+                        effect: next,
+                        call_id: call_id.to_owned(),
+                    }
+                }
+                (true, Provider::DeviceSignal, None)
+                    if before.dial().is_some_and(|key| {
+                        before.active == Some(key)
+                            && !self.movement.settlements.contains_key(&key)
+                            && !self.movement.facts.iter().any(|f| {
+                                f.subject_k == op.get() && f.subject_kind == SUBJECT_MOVEMENT
+                            })
+                    }) =>
+                {
+                    Change::Issue { effect: next }
+                }
+                (false, Provider::DeviceSignal, None) => Change::Issue { effect: next },
+                _ => return Err(Error::Conflict("unmatched movement attempt")),
+            };
+        if let Some(old) = before.active.filter(|_| !telephone) {
             if self.movement.settlements.remove(&old) != Some(EffectState::Failed) {
                 return self.poison(Error::Conflict("movement attempt still outstanding"));
             }
@@ -215,10 +235,11 @@ impl Tx<'_> {
         let current = self.live.moves.by_key.get(&op).ok_or(Error::Storage)?;
         let revision = current.row.revision + u64::from(!handle.committing);
         let fact = current.fact(now_ms(), revision, Phase::Attempt { original_seq: seq })?;
-        self.stage_move(fact, Change::Issue { effect: next })?;
+        self.stage_move(fact, change)?;
         self.keys.effect = next;
         handle.issuance = self.issue();
-        handle.device_signal = Some(EffectKey(next));
+        handle.device_signal =
+            (intent.provider == Provider::DeviceSignal).then_some(EffectKey(next));
         if let Some(device) = &handle.device {
             self.offer_changes
                 .push(crate::offer_dispatch::Change::Begin(
@@ -260,11 +281,13 @@ impl Tx<'_> {
             );
         }
         self.movement.settlements.insert(key, state);
-        self.offer_changes.push(crate::offer_dispatch::Change::End(
-            row.op,
-            key,
-            state == EffectState::Confirmed,
-        ));
+        if row.provider == Provider::DeviceSignal {
+            self.offer_changes.push(crate::offer_dispatch::Change::End(
+                row.op,
+                key,
+                state == EffectState::Confirmed,
+            ));
+        }
         Ok(row)
     }
 
@@ -358,11 +381,7 @@ impl Tx<'_> {
             let original_seq = current.seq;
             let phase = if let Some(key) = current.active {
                 let attempt_seq = self.live.moves.attempts.get(&key).ok_or(Error::Storage)?.0;
-                let expected = match row.state {
-                    OperationState::Succeeded => EffectState::Confirmed,
-                    OperationState::Unknown => EffectState::Unknown,
-                    _ => EffectState::Failed,
-                };
+                let expected = telephone::disposition(row.state);
                 if self.movement.settlements.remove(&key) != Some(expected) {
                     return Err(Error::Conflict("unconfirmed movement outcome"));
                 }
@@ -413,6 +432,8 @@ impl Tx<'_> {
                 self.device_public(op, None)?;
                 continue;
             }
+            let dial =
+                current.dial_answer(&self.live.moves, &mut self.movement.settlements, &row)?;
             let projection = projection.ok_or(Error::Invalid("missing movement delivery"))?;
             let mut fact = current.fact(row.updated_at, row.revision, phase)?;
             fact.deliveries.push(Delivery {
@@ -430,8 +451,11 @@ impl Tx<'_> {
                 let bound = serde_json::to_vec(&change)
                     .map_err(|_| Error::Storage)?
                     .len()
-                    + 384;
-                if self.movement.facts.len() >= crate::session_journal::MAX_FACTS
+                    + 384
+                    + usize::from(dial.is_some()) * 512;
+                // The dial answer and its cut stay in the same bounded append.
+                if self.movement.facts.len() + usize::from(dial.is_some())
+                    >= crate::session_journal::MAX_FACTS
                     || bytes + bound > check::MAX_BODY
                 {
                     let batch = self.movement.take_page();
@@ -439,6 +463,9 @@ impl Tx<'_> {
                     bytes = 0;
                 }
                 bytes += bound;
+            }
+            if let Some((dial_fact, answer)) = dial {
+                self.stage_move(dial_fact, answer)?;
             }
             self.stage_move(fact, change)?;
         }

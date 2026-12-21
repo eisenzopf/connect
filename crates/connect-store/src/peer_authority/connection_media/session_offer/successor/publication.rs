@@ -1,6 +1,7 @@
 //! The public grant belongs to the target on the committed original.
 //! No field in the mutable service snapshot can confer that grant.
 use super::*;
+use crate::runtime_membership::topology::attempts::media;
 use connect_durable::{ReplacementTransport, SuccessorPublication};
 use connect_protocol::{
     provisioning::EndpointTransport,
@@ -23,6 +24,7 @@ struct Receipt {
     retired_connection_ids: [String; 1],
     native_activation: NativeActivationBoundary,
     private_successor: Option<serde_json::Value>,
+    private_receiver_revisions: Option<std::collections::BTreeMap<String, (u64, u64)>>,
 }
 
 impl Successor {
@@ -136,7 +138,29 @@ impl NativeMediaOrigin {
             .ok_or_else(Error::forbidden)?;
         let receipt = runtime.activated.check(&writer, proof, self)?;
         let active = &runtime.activated.active;
-        owner.session_offers.publish(self, || {
+        // Validate the entire signed cut before publishing any part of it.
+        // Hold the projection lock across the Session registry change so a
+        // rejected successor can never advance a surviving receiver.
+        let (mut streams, updates) = match (&runtime.private, &receipt.private_receiver_revisions) {
+            (None, None) => (None, vec![]),
+            (Some(pair), Some(actual)) if pair.receivers.len() == actual.len() => {
+                let index = media::directory(&owner)?
+                    .write()
+                    .map_err(|_| Error::storage())?;
+                let mut updates = Vec::new();
+                for receiver in &pair.receivers {
+                    if let Some(change) = receiver.prepare(&index, actual)? {
+                        updates.push(change);
+                    }
+                }
+                (Some(index), updates)
+            }
+            _ => return Err(Error::forbidden()),
+        };
+        let private = receipt
+            .private_successor
+            .map(|capture| (receipt.session_revision, capture));
+        owner.session_offers.publish(self, private, || {
             if !owner.current()
                 || !active.current()
                 || active.phase.load(Ordering::Acquire) != PENDING
@@ -169,8 +193,22 @@ impl NativeMediaOrigin {
                 .phase
                 .compare_exchange(PENDING, READY, Ordering::AcqRel, Ordering::Acquire)
                 .map_err(|_| Error::forbidden())?;
+            if let Some(index) = streams.as_mut() {
+                for (_, next) in &updates {
+                    index.insert(next.connection.clone(), next.clone());
+                }
+            }
             Ok(())
         })?;
+        drop(streams);
+        for (from, next) in updates {
+            owner.session_offers.audience_applied(
+                self.session_id(),
+                &next.connection,
+                from,
+                from + 1,
+            );
+        }
         active.phase_changed.notify(usize::MAX);
         Ok(())
     }

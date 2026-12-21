@@ -1,5 +1,6 @@
 """Check regression references and, when supplied, their private execution logs."""
 import hashlib
+import json
 import re
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
@@ -228,6 +229,31 @@ def log_result(run, key, ref, log):
         for block in blocks:
             if not prefix.match(block):
                 continue
+            # The paused audio observer writes one JSON snapshot directly to
+            # stderr during drop. Accept a split verdict only when libtest's
+            # named --show-output list independently confirms that same case.
+            if target == 'gate6_canonical_runtime' and 'G6_PAUSED_AUDIO_DIAGNOSTIC ' in block:
+                marker = 'test ' + name + ' ... G6_PAUSED_AUDIO_DIAGNOSTIC '
+                if marker in block:
+                    parts = re.findall(r'^' + re.escape(marker) +
+                                       r'([^\n]+)\n(ok|FAILED)\n(?=test |\n|\Z)', block, re.M)
+                    launches = re.findall(r'^test ' + re.escape(name) + r' \.\.\.', block, re.M)
+                    if len(parts) != 1 or block.count(marker) != 1 or len(launches) != 1:
+                        return 'Unrun'
+                    raw, status = parts[0]
+                    try:
+                        snapshot = json.loads(raw)
+                    except ValueError:
+                        return 'Unrun'
+                    if not isinstance(snapshot, dict) or not isinstance(snapshot.get('armed'), bool):
+                        return 'Unrun'
+                    lists = re.findall(r'^(successes|failures):\n((?:    [^\n]+\n)+)', block, re.M)
+                    matches = [label for label, names in lists for entry in names.splitlines()
+                               if entry == '    ' + name]
+                    if matches != ['successes' if status == 'ok' else 'failures']:
+                        return 'Unrun'
+                    hits.append(status)
+                    continue
             split = list(start.finditer(block))
             if not split:
                 hits.extend(pattern.findall(block))

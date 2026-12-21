@@ -24,13 +24,36 @@ impl Scene {
     }
 
     fn with_scope(scope: Scope) -> Self {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-        use ring::signature::{Ed25519KeyPair, KeyPair};
         let (f, controller, endpoint, command, origins) = fixture_with_sources();
         let source = origins[0].clone();
         let retained = origins[1].clone();
+        Self::from_parts(
+            f,
+            source,
+            retained,
+            scope,
+            (controller, endpoint, command.operation_id),
+            1,
+        )
+    }
+
+    fn from_parts(
+        f: Fixture,
+        source: Arc<NativeMediaOrigin>,
+        retained: Arc<NativeMediaOrigin>,
+        scope: Scope,
+        (controller, endpoint, operation): (String, String, String),
+        retained_actor: usize,
+    ) -> Self {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let key = format!("target-signing-key-{}", source.generation());
         let owner = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
-        let other = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+        let other = f
+            .store
+            .revalidate(&f.keys[retained_actor])
+            .unwrap()
+            .identity_id;
         // The fixture provisions the owner's real durable keys; use them.
         let durable_keys = f.store.identity_durable_keys(&owner).unwrap().keys.unwrap();
         let target = f.store.issue(&owner, scope, crate::now() + 600).unwrap();
@@ -46,11 +69,11 @@ impl Scene {
             .execute_provisioning(
                 &f.admin,
                 ProvisioningCommand::SigningKey {
-                    operation_id: "successor-key".into(),
+                    operation_id: format!("successor-key-{}", source.generation()),
                     identity_id: owner.clone(),
                     credential_id: target.id.clone(),
                     device_id: generation.device.clone(),
-                    key_id: "target-signing-key".into(),
+                    key_id: key.clone(),
                     algorithm: SigningAlgorithm::EdDSA,
                     public_key: URL_SAFE_NO_PAD.encode(pair.public_key().as_ref()),
                     not_before: crate::now() - 1,
@@ -63,7 +86,7 @@ impl Scene {
             tenant: generation.tenant.clone(),
             owner: owner.clone(),
             durable_keys,
-            operation: command.operation_id,
+            operation,
             record: "operation-record".into(),
             conversation: f.cid.clone(),
             session: source.session_id().into(),
@@ -109,7 +132,7 @@ impl Scene {
                 kind: generation.device_kind.clone(),
                 platform: generation.device_platform.clone(),
             },
-            key_id: "target-signing-key".into(),
+            key_id: key,
             algorithm: "EdDSA".into(),
             command: crate::PeerCommand::NativeConnectionOffer(intent),
         };
@@ -139,6 +162,39 @@ impl Scene {
         let admin = self.f.store.revalidate(&self.f.admin).unwrap();
         self.f.store.revoke(&admin, id).unwrap();
     }
+}
+
+/// Install a private target using the same signed publication and authority
+/// checks as public successors. The retained leg belongs to fixture member 2.
+pub(super) async fn private(
+    f: Fixture,
+    source: Arc<NativeMediaOrigin>,
+    retained: Arc<NativeMediaOrigin>,
+    seal: &crate::NativePrivateConsultationSeal,
+    parent: &str,
+) -> (Fixture, Arc<NativeMediaOrigin>, PeerAuthorityRequest) {
+    let controller = key(&f);
+    let name = if source.runtime_successor_current().is_none() {
+        "replacement"
+    } else {
+        "replacement-2"
+    };
+    let endpoint = endpoint(&f, vec!["audio".into()], name);
+    let operation = format!("replace-private-{}", source.generation());
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("stream.subscribe".into());
+    let mut s = Scene::from_parts(
+        f,
+        source,
+        retained,
+        scope,
+        (controller, endpoint, operation),
+        2,
+    );
+    s.original.target.as_mut().unwrap().runtime_connection_id =
+        format!("{CORE}-{}", s.connection.generation);
+    let origin = publication::confirm_private(&mut s, seal, parent).await;
+    (s.f, origin, s.request)
 }
 
 #[test]

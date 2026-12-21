@@ -21,18 +21,25 @@ pub(crate) fn bind_return(
     r: &TransitionRequest,
     actor: &crate::Actor,
     p: &Progress,
+    checked: Option<&crate::transitions::native_returns::Target>,
 ) -> Result<Option<Return>> {
     let TransitionIntent::ConsultReturn {
         consultation_record_id,
-        ..
+        retained_connid,
     } = &r.intent
     else {
         return Ok(None);
     };
-    let context = crate::transitions::native_returns::target(c, store, consultation_record_id)?;
-    if context.conversation != r.conversation_id
+    let context = checked.ok_or_else(Error::forbidden)?;
+    if consultation_record_id != &context.source
+        || context.conversation != r.conversation_id
         || context.session != r.session_id
         || r.connection_id.as_ref() != Some(&context.primary)
+        || retained_connid != &context.remote
+        || actor.identity_id != p.issuer
+        || p.command != "session.consult.return"
+        || p.session != context.session
+        || p.conversation != context.conversation
     {
         return Err(Error::forbidden());
     }
@@ -41,35 +48,41 @@ pub(crate) fn bind_return(
         context: crate::provisioning::canonical_json(&context.selection)?,
         audience: crate::provisioning::canonical_json(&context.audience)?,
     };
-    // The candidate is not a database row. Supply only the exact original
-    // being admitted, preserving the same media lineage checks as the
-    // historical adapter without publishing uncommitted authority.
-    let sql = concat!(
-        "WITH operations(record_id,command_type,state,digest,owner_id,connection_id,conversation_id,session_id)
-        AS (SELECT ?1,'session.consult.return','accepted',?5,?8,?9,?10,?11) ",
-        include_str!("return.sql")
-    );
-    let valid: bool = c
-        .query_row(
-            sql,
-            params![
-                p.record,
-                target.source,
-                actor.credential_id,
-                store.runtime_epoch(),
-                p.original_digest,
-                target.context,
-                target.audience,
-                p.issuer,
-                context.primary,
-                p.conversation,
-                p.session
-            ],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    if !valid {
-        return Err(Error::forbidden());
+    // Only a target resolved from the signed control, applied private pair
+    // and current Rust slot can be mounted_native. The immutable selection
+    // used by return_admission is exactly what this writer will sign.
+    if !context.mounted_native() {
+        // Standalone originals and SIP candidates retain their physical checks.
+        // The candidate is not a database row. Supply only the exact original
+        // being admitted, preserving the same media lineage checks as the
+        // historical adapter without publishing uncommitted authority.
+        let sql = concat!(
+            "WITH operations(record_id,command_type,state,digest,owner_id,connection_id,conversation_id,session_id)
+            AS (SELECT ?1,'session.consult.return','accepted',?5,?8,?9,?10,?11) ",
+            include_str!("return.sql")
+        );
+        let valid: bool = c
+            .query_row(
+                sql,
+                params![
+                    p.record,
+                    target.source,
+                    actor.credential_id,
+                    store.runtime_epoch(),
+                    p.original_digest,
+                    target.context,
+                    target.audience,
+                    p.issuer,
+                    context.primary,
+                    p.conversation,
+                    p.session
+                ],
+                |r| r.get(0),
+            )
+            .map_err(err)?;
+        if !valid {
+            return Err(Error::forbidden());
+        }
     }
     store
         .authority_writer_boundary
@@ -77,6 +90,94 @@ pub(crate) fn bind_return(
     Ok(Some(Return {
         target,
         credential: actor.credential_id.clone(),
+    }))
+}
+
+/// The immutable target and the one committed worker generation. The
+/// issuing transaction's staged result is not custody for another action.
+pub(crate) struct IssuedReturn {
+    pub target: Arc<Target>,
+    pub candidate: String,
+    pub(in crate::transitions) credential: String,
+    pub(in crate::transitions) runtime: String,
+    pub(in crate::transitions) digest: String,
+    pub(in crate::transitions) plan: Option<Arc<Plan>>,
+    pub(in crate::transitions) started: bool,
+    pub(in crate::transitions) applied: Option<Arc<String>>,
+}
+impl IssuedReturn {
+    pub(in crate::transitions) fn matches(
+        &self,
+        attempt: &str,
+        effect: &str,
+        digest: &str,
+        runtime: &str,
+    ) -> bool {
+        self.runtime == runtime
+            && self
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.attempt == attempt && p.effect == effect && p.digest == digest)
+    }
+}
+
+/// Choose the reader by the signed return original. Missing worker or
+/// candidate evidence on an installed original must never try historical SQL.
+pub(crate) fn issued_return(c: &Connection, id: &str) -> Result<Option<IssuedReturn>> {
+    let Some(parent) = control::parent(c, id)? else {
+        return Ok(None);
+    };
+    let signed = parent
+        .admission
+        .returning
+        .as_ref()
+        .ok_or_else(Error::forbidden)?;
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let state = writer.private_executions.0.read().map_err(err)?;
+    let a = state.records.get(id).ok_or_else(Error::forbidden)?;
+    let target = a.target.as_ref().ok_or_else(Error::forbidden)?;
+    let original = state
+        .records
+        .get(&target.source)
+        .ok_or_else(Error::forbidden)?;
+    let (origin, issued, leg) = state
+        .links
+        .binding(&target.source)
+        .ok_or_else(Error::forbidden)?;
+    if !owner.current()
+        || !a.origin.restore
+        || a.origin.id != id
+        || a.origin != origin_for(&parent)
+        || a.runtime != parent.admission.runtime
+        || a.credential != signed.credential
+        || target.source != signed.target.source
+        || target.context != signed.target.context
+        || target.audience != signed.target.audience
+        || original.origin != *origin
+        || origin.restore
+        || origin.id != target.source
+        || origin.session != a.origin.session
+        || (origin.tenant, origin.room) != (a.origin.tenant, a.origin.room)
+        || !original.started
+        || original.applied.is_none()
+        || original.runtime != a.runtime
+        || issued != a.runtime
+        || leg.audience != target.audience
+        || (a.started && state.returning.get(&target.source) != Some(&a.origin.id))
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(IssuedReturn {
+        target: target.clone(),
+        candidate: leg.connection.clone(),
+        credential: a.credential.clone(),
+        runtime: a.runtime.clone(),
+        digest: a.origin.hash.clone(),
+        plan: a.plan.clone(),
+        started: a.started,
+        applied: a.applied.clone(),
     }))
 }
 

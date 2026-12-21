@@ -955,7 +955,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:501",
+        "ref": "crates/connect-server/src/canonical.rs:511",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -1535,7 +1535,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:501",
+        "ref": "crates/connect-server/src/canonical.rs:511",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2061,7 +2061,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:501",
+        "ref": "crates/connect-server/src/canonical.rs:511",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -2587,7 +2587,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:501",
+        "ref": "crates/connect-server/src/canonical.rs:511",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -3320,7 +3320,7 @@
       {
         "layer": "store",
         "fn": "Store::prepare_native_consultation_return_with_wait",
-        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:270",
+        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:310",
         "note": "Reserve a return against the named consultation."
       },
       {
@@ -3332,25 +3332,25 @@
       {
         "layer": "store",
         "fn": "Store::try_begin_native_consultation_return_with_wait",
-        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:462",
+        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:548",
         "note": "Check and mark the original return attempt."
       },
       {
         "layer": "service",
         "fn": "Runtime::apply_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:370",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:384",
         "note": "Call Core change_staged_audio_audience_with_held. An ambiguous result enters reconciliation."
       },
       {
         "layer": "service",
         "fn": "Runtime::settle_consultation_return",
-        "ref": "crates/connect-service/src/canonical_consultation_return.rs:432",
+        "ref": "crates/connect-service/src/canonical_consultation_return.rs:438",
         "note": "Record the applied witness, then request completion."
       },
       {
         "layer": "store",
         "fn": "Store::complete_native_consultation_return",
-        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:922",
+        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:1082",
         "note": "Stage the confirmed change in the same Store transaction as the operation result."
       },
       {
@@ -3433,7 +3433,7 @@
       {
         "layer": "store",
         "fn": "Store::complete_native_consultation_return",
-        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:936",
+        "ref": "crates/connect-store/src/transitions/native_returns/custody.rs:1096",
         "note": "Return the correlated result after the pending movement commits. The commit callback resolves the Session stamp."
       },
       {
@@ -3714,7 +3714,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:501",
+        "ref": "crates/connect-server/src/canonical.rs:511",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -4272,7 +4272,7 @@
       {
         "layer": "service",
         "fn": "RunningCanonicalServer::start_inner",
-        "ref": "crates/connect-server/src/canonical.rs:501",
+        "ref": "crates/connect-server/src/canonical.rs:511",
         "note": "Server setup binds the verified peer profile and CanonicalHandler. This is the transport boundary."
       },
       {
@@ -4867,7 +4867,7 @@
       {
         "layer": "durable",
         "fn": "Tx::begin_effect_kept",
-        "ref": "crates/connect-durable/src/external_effects.rs:114",
+        "ref": "crates/connect-durable/src/external_effects.rs:115",
         "note": "Commit a private device issue before the physical call. Never reissue an uncertain effect."
       },
       {
@@ -4909,13 +4909,13 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:588",
+        "ref": "crates/connect-durable/src/operations.rs:551",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
         "layer": "durable",
         "fn": "Tx::settle_effect",
-        "ref": "crates/connect-durable/src/external_effects.rs:209",
+        "ref": "crates/connect-durable/src/external_effects.rs:211",
         "note": "Correlate the issued device effect with this result or keep the attempt unknown."
       },
       {
@@ -4939,7 +4939,7 @@
       {
         "layer": "durable",
         "fn": "Tx::flush_moves",
-        "ref": "crates/connect-durable/src/movement_ledger/write.rs:337",
+        "ref": "crates/connect-durable/src/movement_ledger/write.rs:360",
         "note": "Fold the exact attempt, owner result and any registered lifetime event in one writer job."
       },
       {
@@ -4949,7 +4949,7 @@
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
-    "gap": "Installed Session offers, controls and native replacement now stage operations and addressed results in Rust. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each non-native transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
+    "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
     "managed": "crates/connect-client/src/sdk/helper/connection.rs:156"
   },
   "connection.update": {
@@ -5053,7 +5053,7 @@
       {
         "layer": "durable",
         "fn": "Tx::begin_effect_kept",
-        "ref": "crates/connect-durable/src/external_effects.rs:114",
+        "ref": "crates/connect-durable/src/external_effects.rs:115",
         "note": "Commit a private device issue before the physical call. Never reissue an uncertain effect."
       },
       {
@@ -5107,13 +5107,13 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:588",
+        "ref": "crates/connect-durable/src/operations.rs:551",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
         "layer": "durable",
         "fn": "Tx::settle_effect",
-        "ref": "crates/connect-durable/src/external_effects.rs:209",
+        "ref": "crates/connect-durable/src/external_effects.rs:211",
         "note": "Correlate the issued device effect with this result or keep the attempt unknown."
       },
       {
@@ -5137,7 +5137,7 @@
       {
         "layer": "durable",
         "fn": "Tx::flush_moves",
-        "ref": "crates/connect-durable/src/movement_ledger/write.rs:337",
+        "ref": "crates/connect-durable/src/movement_ledger/write.rs:360",
         "note": "Fold the exact attempt, owner result and any registered lifetime event in one writer job."
       },
       {
@@ -5147,7 +5147,7 @@
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
-    "gap": "Installed Session offers, controls and native replacement now stage operations and addressed results in Rust. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each non-native transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
+    "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
     "managed": "crates/connect-client/src/sdk/helper/connection.rs:173"
   },
   "connection.replace": {
@@ -5234,19 +5234,19 @@
         "layer": "service",
         "fn": "DurableBinding::issue_reservation",
         "ref": "crates/connect-service/src/session_runtime/durable_admission.rs:49",
-        "note": "A new reservation calls accept_with_source. Existing issuance is resolved under the same key."
+        "note": "Resolve the original ID first. Bind a new reservation to the installed Rust conversation directory before committing it."
       },
       {
         "layer": "durable",
         "fn": "Tx::accept_with_source",
-        "ref": "crates/connect-durable/src/operations.rs:336",
-        "note": "The installed native adapter routes the scoped original and reserve to the Rust movement owner. Other transports still require migration."
+        "ref": "crates/connect-durable/src/operations.rs:299",
+        "note": "Native, WebRTC and telephone adapters reserve the same scoped original in the Rust movement owner. Each accepted operation has one admission fact."
       },
       {
         "layer": "service",
         "fn": "SessionRuntime::runnable",
         "ref": "crates/connect-service/src/session_runtime.rs:592",
-        "note": "Resume on target events. Prepare, allocation and start each require a private committed attempt and a correlated observation before exposing that milestone."
+        "note": "Resume on target events. Signed devices confirm preparation, allocation and muted start separately. For a telephone, record the private SIP Call-ID before the INVITE."
       },
       {
         "layer": "runtime",
@@ -5258,19 +5258,19 @@
         "layer": "service",
         "fn": "ReplaceCarriers::cut",
         "ref": "crates/connect-service/src/session_runtime/replace/dispatch.rs:26",
-        "note": "Managed adapters own their begin. Other providers use begin_external directly."
+        "note": "Managed adapters own their attempts. The telephone path issues a separate device cut against the current dial. A duplicate dial cannot grant another attempt."
       },
       {
         "layer": "service",
         "fn": "ServiceMedia::cut",
         "ref": "crates/connect-service/src/session_runtime/replace_adapter.rs:307",
-        "note": "Check telephone delivery first. A prepared native move receives dispatch_cut."
+        "note": "Dispatch the telephone cut to its SIP owner or the prepared native or WebRTC plan to the signed device adapter."
       },
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
         "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:212",
-        "note": "Run the native completion job for the issued plan."
+        "note": "Run the signed device completion job for the issued plan. A telephone retains its own settlement ticket."
       },
       {
         "layer": "service",
@@ -5281,8 +5281,8 @@
       {
         "layer": "durable",
         "fn": "Tx::begin_effect_kept",
-        "ref": "crates/connect-durable/src/external_effects.rs:114",
-        "note": "Issue the exact takeover attempt against confirmed private resources. Do not advance the original for a stale handle."
+        "ref": "crates/connect-durable/src/external_effects.rs:115",
+        "note": "Commit the exact device attempt. Require the matching SIP dial for a telephone or confirmed Start for a signed device. A stale handle cannot advance the original."
       },
       {
         "layer": "service",
@@ -5311,25 +5311,25 @@
         "layer": "service",
         "fn": "ReplaceCarriers::finish",
         "ref": "crates/connect-service/src/session_runtime/replace/settlement.rs:19",
-        "note": "Settle the exact accepted original through finish_published."
+        "note": "Invalidate obsolete lifecycle snapshots before a completed cut. Retire the original connection in the matching appearance. Wake only observers waiting for this topology revision."
       },
       {
         "layer": "service",
         "fn": "DurableBinding::commit_finish",
         "ref": "crates/connect-service/src/session_runtime/durable_binding/finish.rs:6",
-        "note": "Bind the observed result, exact attempt and owner delivery in the same job."
+        "note": "Bind the observed result, exact attempts and issuer delivery in the same job."
       },
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:588",
+        "ref": "crates/connect-durable/src/operations.rs:551",
         "note": "Stage the result in Rust. Reject a superseded device signal even if the operation revision matches."
       },
       {
         "layer": "service",
         "fn": "DurableBinding::commit_finish",
         "ref": "crates/connect-service/src/session_runtime/durable_binding/finish.rs:58",
-        "note": "Settle only the correlated attempt. Require the exact committed job before handing the successor to the media owner."
+        "note": "Settle only correlated attempts. A completed phone transfer requires both INVITE and cut witnesses. Only the exact confirmed native or WebRTC job can publish a live device successor."
       },
       {
         "layer": "service",
@@ -5341,13 +5341,13 @@
         "layer": "durable",
         "fn": "Tx::append_transition_journal",
         "ref": "crates/connect-durable/src/transition.rs:107",
-        "note": "Charge the reserved delivery. Seal the installed native projection against its operation, participant and epoch."
+        "note": "Charge the reserved delivery and seal the movement projection against the operation, participant and epoch on all three transports."
       },
       {
         "layer": "durable",
         "fn": "Tx::flush_moves",
-        "ref": "crates/connect-durable/src/movement_ledger/write.rs:337",
-        "note": "Join the frozen delivery to the correlated outcome before the job can commit."
+        "ref": "crates/connect-durable/src/movement_ledger/write.rs:360",
+        "note": "Join the frozen delivery and correlated outcome. For a phone transfer, the dial answer and cut settlement share one append with one terminal projection."
       },
       {
         "layer": "durable",
@@ -5356,7 +5356,7 @@
         "note": "Write immutable facts and any addressed deliveries in at most two INSERTs. Roll back both on conflict."
       }
     ],
-    "gap": "Installed Session offers, controls and native replacement now stage operations and addressed results in Rust. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each non-native transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
+    "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
     "managed": "crates/connect-client/src/sdk/helper/movement.rs:73"
   },
   "connection.end": {
@@ -5460,7 +5460,7 @@
       {
         "layer": "durable",
         "fn": "Tx::begin_effect_kept",
-        "ref": "crates/connect-durable/src/external_effects.rs:114",
+        "ref": "crates/connect-durable/src/external_effects.rs:115",
         "note": "Commit a private device issue before the physical call. Never reissue an uncertain effect."
       },
       {
@@ -5520,13 +5520,13 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:588",
+        "ref": "crates/connect-durable/src/operations.rs:551",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
         "layer": "durable",
         "fn": "Tx::settle_effect",
-        "ref": "crates/connect-durable/src/external_effects.rs:209",
+        "ref": "crates/connect-durable/src/external_effects.rs:211",
         "note": "Correlate the issued device effect with this result or keep the attempt unknown."
       },
       {
@@ -5550,7 +5550,7 @@
       {
         "layer": "durable",
         "fn": "Tx::flush_moves",
-        "ref": "crates/connect-durable/src/movement_ledger/write.rs:337",
+        "ref": "crates/connect-durable/src/movement_ledger/write.rs:360",
         "note": "Fold the exact attempt, owner result and any registered lifetime event in one writer job."
       },
       {
@@ -5560,7 +5560,7 @@
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
-    "gap": "Installed Session offers, controls and native replacement now stage operations and addressed results in Rust. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each non-native transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
+    "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
     "managed": "crates/connect-client/src/sdk/helper/connection.rs:186"
   },
   "stream.subscribe": {
@@ -5670,7 +5670,7 @@
       {
         "layer": "durable",
         "fn": "Tx::begin_effect_kept",
-        "ref": "crates/connect-durable/src/external_effects.rs:114",
+        "ref": "crates/connect-durable/src/external_effects.rs:115",
         "note": "Commit a private device issue before the physical call. Never reissue an uncertain effect."
       },
       {
@@ -5744,13 +5744,13 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:588",
+        "ref": "crates/connect-durable/src/operations.rs:551",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
         "layer": "durable",
         "fn": "Tx::settle_effect",
-        "ref": "crates/connect-durable/src/external_effects.rs:209",
+        "ref": "crates/connect-durable/src/external_effects.rs:211",
         "note": "Correlate the issued device effect with this result or keep the attempt unknown."
       },
       {
@@ -5774,7 +5774,7 @@
       {
         "layer": "durable",
         "fn": "Tx::flush_moves",
-        "ref": "crates/connect-durable/src/movement_ledger/write.rs:337",
+        "ref": "crates/connect-durable/src/movement_ledger/write.rs:360",
         "note": "Fold the exact attempt, owner result and any registered lifetime event in one writer job."
       },
       {
@@ -5784,7 +5784,7 @@
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
-    "gap": "Installed Session offers, controls and native replacement now stage operations and addressed results in Rust. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each non-native transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
+    "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
     "managed": "crates/connect-client/src/sdk/helper/connection.rs:199"
   },
   "stream.unsubscribe": {
@@ -5894,7 +5894,7 @@
       {
         "layer": "durable",
         "fn": "Tx::begin_effect_kept",
-        "ref": "crates/connect-durable/src/external_effects.rs:114",
+        "ref": "crates/connect-durable/src/external_effects.rs:115",
         "note": "Commit a private device issue before the physical call. Never reissue an uncertain effect."
       },
       {
@@ -5968,13 +5968,13 @@
       {
         "layer": "durable",
         "fn": "Tx::finish_kept",
-        "ref": "crates/connect-durable/src/operations.rs:588",
+        "ref": "crates/connect-durable/src/operations.rs:551",
         "note": "Validate the exact device attempt. Stage only its observed disposition in Rust."
       },
       {
         "layer": "durable",
         "fn": "Tx::settle_effect",
-        "ref": "crates/connect-durable/src/external_effects.rs:209",
+        "ref": "crates/connect-durable/src/external_effects.rs:211",
         "note": "Correlate the issued device effect with this result or keep the attempt unknown."
       },
       {
@@ -5998,7 +5998,7 @@
       {
         "layer": "durable",
         "fn": "Tx::flush_moves",
-        "ref": "crates/connect-durable/src/movement_ledger/write.rs:337",
+        "ref": "crates/connect-durable/src/movement_ledger/write.rs:360",
         "note": "Fold the exact attempt, owner result and any registered lifetime event in one writer job."
       },
       {
@@ -6008,7 +6008,7 @@
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
-    "gap": "Installed Session offers, controls and native replacement now stage operations and addressed results in Rust. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each non-native transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
+    "gap": "Installed Session offers and controls stage operations and addressed results in Rust. Native, WebRTC and telephone replacements share the movement journal. An offer records acceptance, issue and outcome separately. Registered Ready adds a public fact in the outcome append. Test the full request, later retirement and each transport independently. Park an uncertain reservation until a newer commit or an authorized duplicate. The pending finish retains one settlement ticket and never dispatches media again.",
     "managed": "crates/connect-client/src/sdk/helper/connection.rs:216"
   },
   "operation.status": {

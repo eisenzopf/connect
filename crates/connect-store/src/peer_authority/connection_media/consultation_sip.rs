@@ -252,23 +252,15 @@ impl Store {
             scopes.extend(needed);
             expiry = expiry.min(until);
         }
-        let mut q=c.prepare("SELECT p.runtime_connection_id FROM issued_initial_telephone_operations p JOIN issued_initial_telephone_answers a ON a.operation_record_id=p.operation_record_id JOIN private_execution_operations o ON o.record_id=p.operation_record_id JOIN current_native_connections v ON v.id=o.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND p.attempt_runtime=?3 AND v.observed_runtime_id=?3 AND v.generation=1 AND v.state IN ('ready','active') AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL").map_err(|_|Error::storage())?;
-        let mut expected = q
-            .query_map(params![conversation, session, store.runtime_epoch()], |r| {
-                r.get::<_, String>(0)
-            })
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .map_err(|_| Error::storage())?;
-        let mut q=c.prepare("SELECT n.candidate_runtime_id FROM telephone_connection_lifetimes l JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=l.operation_record_id JOIN current_native_connections v ON v.id=l.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND l.runtime_epoch=?3 AND v.observed_runtime_id=?3 AND v.generation=l.generation AND v.state IN ('ready','active') AND l.retired=0 AND o.state='completed'").map_err(|_|Error::storage())?;
-        let established = q
-            .query_map(params![conversation, session, store.runtime_epoch()], |r| {
-                r.get::<_, String>(0)
-            })
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<BTreeSet<_>>>()
-            .map_err(|_| Error::storage())?;
-        expected.extend(established);
+        let expected = match crate::transitions::private_execution::sip::installed_roster(
+            c,
+            conversation,
+            session,
+            store.runtime_epoch(),
+        )? {
+            Some(ports) => ports,
+            None => historical_roster(c, conversation, session, store.runtime_epoch())?,
+        };
         if actual != expected {
             return Err(Error::new(
                 "authority-unavailable",
@@ -278,6 +270,33 @@ impl Store {
         Ok((scopes, expiry))
     }
 }
+
+fn historical_roster(
+    c: &Connection,
+    conversation: &str,
+    session: &str,
+    runtime: &str,
+) -> Result<BTreeSet<String>> {
+    let mut q=c.prepare("SELECT p.runtime_connection_id FROM issued_initial_telephone_operations p JOIN issued_initial_telephone_answers a ON a.operation_record_id=p.operation_record_id JOIN private_execution_operations o ON o.record_id=p.operation_record_id JOIN current_native_connections v ON v.id=o.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND p.attempt_runtime=?3 AND v.observed_runtime_id=?3 AND v.generation=1 AND v.state IN ('ready','active') AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL").map_err(|_|Error::storage())?;
+    let mut expected = q
+        .query_map(params![conversation, session, runtime], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|_| Error::storage())?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()
+        .map_err(|_| Error::storage())?;
+    let mut q=c.prepare("SELECT n.candidate_runtime_id FROM telephone_connection_lifetimes l JOIN native_replacements n ON n.operation_record_id=l.operation_record_id JOIN private_execution_operations o ON o.record_id=l.operation_record_id JOIN current_native_connections v ON v.id=l.connection_id WHERE o.conversation_id=?1 AND o.session_id=?2 AND l.runtime_epoch=?3 AND v.observed_runtime_id=?3 AND v.generation=l.generation AND v.state IN ('ready','active') AND l.retired=0 AND o.state='completed'").map_err(|_|Error::storage())?;
+    let established = q
+        .query_map(params![conversation, session, runtime], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|_| Error::storage())?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()
+        .map_err(|_| Error::storage())?;
+    expected.extend(established);
+    Ok(expected)
+}
+
 pub(super) fn return_reads(
     store: &Store,
     c: &Connection,

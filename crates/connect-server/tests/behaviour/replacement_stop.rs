@@ -128,23 +128,34 @@ async fn stopped(started: bool, stop: Stop) {
     );
     let snapshot = || connect_store::Store::inspect_snapshot(host.server().store.path()).unwrap();
     let before = snapshot();
-    if let Some(loss) = &departure {
-        call.remote.client.close();
-        timeout(Duration::from_secs(8), loss.pending())
-            .await
-            .expect("retained route loss never queued the real departure writer");
-        assert!(held.current());
-        assert_eq!(probe.pending(record, started).await, pending);
-        assert_eq!(probe.effects(), ["prepare"]);
-    }
-    if started {
-        // Return through the production Completion guard, after recording
-        // DeviceSignal but before Core has been called.
-        probe.refuse_send();
+    let observe_stop = async {
+        if let Some(loss) = &departure {
+            call.remote.client.close();
+            timeout(Duration::from_secs(8), loss.pending())
+                .await
+                .expect("retained route loss never queued the real departure writer");
+            assert!(held.current());
+            assert_eq!(probe.pending(record, started).await, pending);
+            assert_eq!(probe.effects(), ["prepare"]);
+        }
+        if started {
+            // Return through the production Completion guard, after recording
+            // DeviceSignal but before Core has been called.
+            probe.refuse_send();
+        } else {
+            // No Start or takeover. A real target transport loss drives the
+            // allocation watch and the owner's preparation refusal.
+            target.client.close();
+        }
+    };
+    if !started && departure.is_some() {
+        // Loss of the retained route can itself stop preparation. Capture
+        // the queued writer and close the target before either loss settles.
+        service
+            .while_native_refusal_held_for_test(record, observe_stop)
+            .await;
     } else {
-        // No Start or takeover. A real target transport loss drives the
-        // allocation watch and the owner's preparation refusal.
-        target.client.close();
+        observe_stop.await;
     }
     if let Some(loss) = departure {
         // No fault is armed. Prove the actual replacement finish committed
@@ -252,6 +263,54 @@ async fn public_target_revoked_after_install_before_projection_replays_one_stopp
     stopped_after_public_cut(true).await;
 }
 
+// A stopped cut can settle while the last-route receipt still owns the
+// snapshot fence. Arm before reading so even a release during the signed
+// round trip wakes us. A missing Connection or any other error must fail.
+async fn stopped_connection_state(
+    host: &Host,
+    reader: &connect_client::canonical::CanonicalClientConfig,
+    cid: &str,
+    id: &str,
+) -> (String, u64) {
+    let client = sdk::Client::connect(reader.clone(), TENANT.parse().unwrap())
+        .await
+        .unwrap();
+    let connection = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SESSION.parse().unwrap())
+        .connection_by_id(id.parse().unwrap());
+    let mut options = request_options();
+    let cutoff = tokio::time::Instant::now() + options.timeout;
+    let result = tokio::time::timeout_at(cutoff, async {
+        loop {
+            let changed = host.server().service.journal_change_for_test();
+            options.timeout = cutoff.saturating_duration_since(tokio::time::Instant::now());
+            match connection.refresh(options.clone()).await {
+                Err(error)
+                    if error.kind == sdk::ErrorKind::Application
+                        && error.certainty == sdk::Certainty::ReadOnly
+                        && error.operation.is_none()
+                        && error.observation.is_none()
+                        && error.problem.as_ref().is_some_and(|problem| {
+                            problem.code == 503
+                                && problem.category == "authorization"
+                                && problem.reason == "authority_unavailable"
+                        }) =>
+                {
+                    changed.await;
+                }
+                result => break result,
+            }
+        }
+    })
+    .await;
+    client.close(request_options()).await.unwrap();
+    let state = result
+        .expect("stopped move snapshot did not become available by the original deadline")
+        .expect("signed Connection refresh after a stopped move");
+    (state.state, state.generation)
+}
+
 async fn stopped_after_public_cut(installed: bool) {
     use serde_json::{json, Value};
 
@@ -331,12 +390,12 @@ async fn stopped_after_public_cut(installed: bool) {
     assert_eq!(physical["streams"], json!(["replacement-voice"]));
     assert_eq!(physical["stream_revision"], proof["stream_revision"]);
     assert_eq!(
-        connection_state(&reader, &call.cid, &candidate).await,
-        Some(("retired".into(), 3))
+        stopped_connection_state(&host, &reader, &call.cid, &candidate).await,
+        ("retired".into(), 3)
     );
     assert_eq!(
-        connection_state(&reader, &call.cid, REMOTE).await,
-        Some(("ready".into(), 1))
+        stopped_connection_state(&host, &reader, &call.cid, REMOTE).await,
+        ("ready".into(), 1)
     );
 
     let token = controller.token.clone();

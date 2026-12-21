@@ -27,7 +27,9 @@ pub(crate) mod floor;
 pub(crate) mod links;
 pub(crate) mod provider;
 pub(crate) mod sip;
-pub(crate) use control::{bind_return, hydrate, physical, prepare_parent, Physical, Return};
+pub(crate) use control::{
+    bind_return, hydrate, issued_return, physical, prepare_parent, IssuedReturn, Physical, Return,
+};
 mod readers;
 mod streams;
 use crate::runtime_membership::topology::attempts::media;
@@ -769,17 +771,22 @@ fn stage_inner(
                     "Native consultation already attempted",
                 ));
             }
+            // A signed consultation could not have a return before the
+            // installed writer. State::next arbitrates its single Begin,
+            // including on replay. Imported roots still need the old proof.
             if let Some(t) = previous.as_ref().and_then(|a| a.target.as_ref()) {
-                let spent: bool = c
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM main.native_consultation_returns
+                if control::original(c, &t.source)?.is_none() {
+                    let spent: bool = c
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM main.native_consultation_returns
                     WHERE consultation_record_id=?1 AND started=1)",
-                        [&t.source],
-                        |r| r.get(0),
-                    )
-                    .map_err(err)?;
-                if spent {
-                    return Err(Error::forbidden());
+                            [&t.source],
+                            |r| r.get(0),
+                        )
+                        .map_err(err)?;
+                    if spent {
+                        return Err(Error::forbidden());
+                    }
                 }
             }
         }

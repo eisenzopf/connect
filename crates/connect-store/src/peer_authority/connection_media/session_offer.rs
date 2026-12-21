@@ -278,7 +278,7 @@ impl SessionOfferLease {
             .filter(|v| *v > 0)
             .ok_or_else(Error::storage)?;
         let owner = self.origin.owner.upgrade().ok_or_else(Error::forbidden)?;
-        owner.session_offers.publish(&self.origin, || {
+        owner.session_offers.publish(&self.origin, None, || {
             if !self.current() {
                 return Err(Error::forbidden());
             }

@@ -190,13 +190,13 @@
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:70",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:194",
         "crates/connect-service/src/session_runtime/offer_journal.rs:260",
-        "crates/connect-durable/src/operations.rs:292",
-        "crates/connect-durable/src/external_effects.rs:172",
-        "crates/connect-durable/src/external_effects.rs:181",
-        "crates/connect-durable/src/operations.rs:795",
-        "crates/connect-durable/src/operations.rs:649",
-        "crates/connect-durable/src/operations.rs:312",
-        "crates/connect-durable/src/external_effects.rs:231",
+        "crates/connect-durable/src/operations.rs:255",
+        "crates/connect-durable/src/external_effects.rs:173",
+        "crates/connect-durable/src/external_effects.rs:182",
+        "crates/connect-durable/src/operations.rs:758",
+        "crates/connect-durable/src/operations.rs:612",
+        "crates/connect-durable/src/operations.rs:275",
+        "crates/connect-durable/src/external_effects.rs:233",
         "crates/connect-durable/src/transition.rs:107",
         "crates/connect-store/src/runtime_journal.rs:184",
         "crates/connect-store/src/journal_append.rs:206",
@@ -248,16 +248,16 @@
         "crates/connect-service/src/canonical_native_streams/control/chart.rs:65",
         "crates/connect-service/src/session_runtime/offer_journal.rs:211",
         "crates/connect-service/src/session_runtime/offer_journal.rs:260",
-        "crates/connect-durable/src/operations.rs:292",
-        "crates/connect-durable/src/external_effects.rs:172",
-        "crates/connect-durable/src/external_effects.rs:181",
-        "crates/connect-durable/src/operations.rs:795",
+        "crates/connect-durable/src/operations.rs:255",
+        "crates/connect-durable/src/external_effects.rs:173",
+        "crates/connect-durable/src/external_effects.rs:182",
+        "crates/connect-durable/src/operations.rs:758",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:42",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:70",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:194",
-        "crates/connect-durable/src/operations.rs:649",
-        "crates/connect-durable/src/operations.rs:312",
-        "crates/connect-durable/src/external_effects.rs:231",
+        "crates/connect-durable/src/operations.rs:612",
+        "crates/connect-durable/src/operations.rs:275",
+        "crates/connect-durable/src/external_effects.rs:233",
         "crates/connect-durable/src/transition.rs:107",
         "crates/connect-store/src/runtime_journal.rs:184",
         "crates/connect-store/src/journal_append.rs:206",
@@ -348,16 +348,16 @@
         "crates/connect-service/src/canonical_native_streams/selection.rs:256",
         "crates/connect-service/src/session_runtime/offer_journal.rs:211",
         "crates/connect-service/src/session_runtime/offer_journal.rs:260",
-        "crates/connect-durable/src/operations.rs:292",
-        "crates/connect-durable/src/external_effects.rs:172",
-        "crates/connect-durable/src/external_effects.rs:181",
-        "crates/connect-durable/src/operations.rs:795",
+        "crates/connect-durable/src/operations.rs:255",
+        "crates/connect-durable/src/external_effects.rs:173",
+        "crates/connect-durable/src/external_effects.rs:182",
+        "crates/connect-durable/src/operations.rs:758",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:42",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:70",
         "crates/connect-service/src/session_runtime/offer_journal/finish.rs:194",
-        "crates/connect-durable/src/operations.rs:649",
-        "crates/connect-durable/src/operations.rs:312",
-        "crates/connect-durable/src/external_effects.rs:231",
+        "crates/connect-durable/src/operations.rs:612",
+        "crates/connect-durable/src/operations.rs:275",
+        "crates/connect-durable/src/external_effects.rs:233",
         "crates/connect-durable/src/transition.rs:107",
         "crates/connect-store/src/runtime_journal.rs:184",
         "crates/connect-store/src/journal_append.rs:206",
@@ -411,19 +411,19 @@
         "crates/connect-service/src/session_runtime/durable_mapping.rs:186",
         "crates/connect-service/src/session_runtime/durable_journal.rs:97",
         "crates/connect-service/src/session_runtime/replace_finish.rs:103",
-        "crates/connect-durable/src/operations.rs:649",
-        "crates/connect-durable/src/operations.rs:312",
-        "crates/connect-durable/src/external_effects.rs:231",
+        "crates/connect-durable/src/operations.rs:612",
+        "crates/connect-durable/src/operations.rs:275",
+        "crates/connect-durable/src/external_effects.rs:233",
         "crates/connect-durable/src/transition.rs:107",
         "crates/connect-store/src/runtime_journal.rs:184",
         "crates/connect-store/src/journal_append.rs:206",
         "crates/connect-store/src/journal_append/bound.rs:53",
-        "crates/connect-service/src/session_runtime/durable_admission.rs:70",
+        "crates/connect-service/src/session_runtime/durable_admission.rs:71",
         "crates/connect-service/src/session_runtime/durable_begin.rs:207",
         "crates/connect-service/src/session_runtime/durable_binding/finish.rs:58",
-        "crates/connect-durable/src/operations.rs:292",
-        "crates/connect-durable/src/external_effects.rs:172",
-        "crates/connect-durable/src/operations.rs:795",
+        "crates/connect-durable/src/operations.rs:255",
+        "crates/connect-durable/src/external_effects.rs:173",
+        "crates/connect-durable/src/operations.rs:758",
         "crates/connect-service/src/session_runtime/durable_open.rs:164",
         "crates/connect-durable/src/transition_capacity.rs:215",
         "crates/connect-durable/src/transition_capacity.rs:221",
@@ -467,9 +467,9 @@
         "crates/connect-store/src/transitions/native_consultations.rs:367",
         "crates/connect-store/src/transitions/native_consultations.rs:378",
         "crates/connect-store/src/transitions/native_consultations.rs:379",
-        "crates/connect-store/src/transitions/native_returns/custody.rs:922",
-        "crates/connect-store/src/transitions/native_returns/custody.rs:931",
-        "crates/connect-store/src/transitions/native_returns/custody.rs:936"
+        "crates/connect-store/src/transitions/native_returns/custody.rs:1082",
+        "crates/connect-store/src/transitions/native_returns/custody.rs:1091",
+        "crates/connect-store/src/transitions/native_returns/custody.rs:1096"
       ],
       "authority": {
         "model": "Participant hand off · private consultation and return",
@@ -2102,7 +2102,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:501",
+            "crates/connect-server/src/canonical.rs:511",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -2354,7 +2354,7 @@
           ]
         }
       ],
-      "route_sha256": "2e7436277713e4cbe01bab0dea985b38a565d80afb47282745c4f54f138705eb"
+      "route_sha256": "db3e75920f7d43fdedd3f8b0c58d44cb90b3e641b4c2e3cf68f804ef901b381b"
     },
     "session.accept": {
       "stages": [
@@ -2414,7 +2414,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:501",
+            "crates/connect-server/src/canonical.rs:511",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -2676,7 +2676,7 @@
           ]
         }
       ],
-      "route_sha256": "23fc5e31954eb7ecbd83a8c14da8698d402f2130a8114ac8994d245390961af2"
+      "route_sha256": "d7513105b9786e32a44405be6e8910dca2a1a956f1b614ccfa9c823c58938567"
     },
     "session.reject": {
       "stages": [
@@ -2736,7 +2736,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:501",
+            "crates/connect-server/src/canonical.rs:511",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -3008,7 +3008,7 @@
           ]
         }
       ],
-      "route_sha256": "52efa4614a8c7643c5f64dfc1eea890e6931d05fe87f2f27c44c8fc07b9337b7"
+      "route_sha256": "0c69fa78021f53f655f457049393d1617ebaf6fca24851ceac17ddb093d5e836"
     },
     "session.cancel": {
       "stages": [
@@ -3068,7 +3068,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:501",
+            "crates/connect-server/src/canonical.rs:511",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -3318,7 +3318,7 @@
           ]
         }
       ],
-      "route_sha256": "4cbe5df523e19f88056ef18fbd6670f88f3e5a093865d7adc5af636958e6c616"
+      "route_sha256": "11a8aaf39d508678034abe5893682b41606dd8f00a59a474d74be89a5d77688f"
     },
     "session.consult": {
       "stages": [
@@ -3532,11 +3532,11 @@
           "guard": "Refuse a foreign parent. Metadata deferrals cannot extend the deadline. An ambiguous restoration stays unresolved.",
           "refs": [
             "crates/connect-service/src/canonical_consultation_return.rs:151",
-            "crates/connect-service/src/canonical_consultation_return.rs:173",
+            "crates/connect-service/src/canonical_consultation_return.rs:175",
             "crates/connect-service/src/canonical_consultation_return.rs:63",
-            "crates/connect-store/src/transitions/native_returns/custody.rs:462",
-            "crates/connect-service/src/canonical_consultation_return.rs:370",
-            "crates/connect-service/src/canonical_consultation_return.rs:432"
+            "crates/connect-store/src/transitions/native_returns/custody.rs:548",
+            "crates/connect-service/src/canonical_consultation_return.rs:384",
+            "crates/connect-service/src/canonical_consultation_return.rs:438"
           ]
         },
         {
@@ -3584,7 +3584,7 @@
           ]
         }
       ],
-      "route_sha256": "d8e9ee4760b40899e862e5d13843ece11950a829519d0fb4c3b476add8c53347"
+      "route_sha256": "a4704a206c624c220f4fa204723666677498b78eb06c901f9681acff3962c499"
     },
     "session.handoff": {
       "stages": [
@@ -3777,7 +3777,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:501",
+            "crates/connect-server/src/canonical.rs:511",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -4041,7 +4041,7 @@
           ]
         }
       ],
-      "route_sha256": "e78f3876bb929506bdf8a179e020e980b0e609bdf5c224a47a84080328d74d40"
+      "route_sha256": "5dc56d11561410bfda89891389b6a63cfb0c0300041783fb5131a09220eef3ac"
     },
     "session.end": {
       "stages": [
@@ -4101,7 +4101,7 @@
           "why": "Count listener and peer profile installation once at server startup. The running listener receives each exchange.",
           "guard": "The established listener must still authenticate the signed peer before dispatch.",
           "refs": [
-            "crates/connect-server/src/canonical.rs:501",
+            "crates/connect-server/src/canonical.rs:511",
             "crates/connect-service/src/peer_authority.rs:501"
           ]
         },
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "d9690d4836098b689a12c23e6528dab3fde5a0b8f030290053cf05c298e556de"
+      "route_sha256": "6c55a52a128cf00a4b321d9823b81efb40c53f55785544de4603d91afeae5419"
     },
     "connection.offer": {
       "stages": [
@@ -4450,7 +4450,7 @@
           "guard": "An answer without current readiness evidence cannot complete the offer. Closing an uncertain attempt cannot establish readiness.",
           "refs": [
             "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:93",
-            "crates/connect-durable/src/external_effects.rs:114",
+            "crates/connect-durable/src/external_effects.rs:115",
             "crates/connect-session-runtime/src/session/offers.rs:57",
             "crates/connect-session-runtime/src/session/offers.rs:149",
             "crates/connect-session-runtime/src/session/offers.rs:158",
@@ -4478,7 +4478,7 @@
           "why": "Batch the approved outcome and recipient evidence in the same ordered append. Require confirmation before publishing.",
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
-            "crates/connect-durable/src/movement_ledger/write.rs:337",
+            "crates/connect-durable/src/movement_ledger/write.rs:360",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
             "crates/connect-durable/src/session_journal.rs:1096"
           ]
@@ -4506,7 +4506,7 @@
           ]
         }
       ],
-      "route_sha256": "29f6405460203daf130ae158fbfe0bbfaea227fc7e2061bbc28ad2d90257af82"
+      "route_sha256": "0f67cb70eed7d7961cd60c2a741579edec1f05eb927928cc375914d0b145849c"
     },
     "connection.update": {
       "stages": [
@@ -4571,7 +4571,7 @@
             "crates/connect-service/src/canonical_native_streams/control.rs:296",
             "crates/connect-service/src/canonical_native_streams/control.rs:390",
             "crates/connect-service/src/canonical_native_streams/control.rs:402",
-            "crates/connect-durable/src/operations.rs:336"
+            "crates/connect-durable/src/operations.rs:299"
           ]
         },
         {
@@ -4632,7 +4632,7 @@
           "why": "Batch the approved outcome and recipient evidence in the same ordered append. Require confirmation before publishing.",
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
-            "crates/connect-durable/src/movement_ledger/write.rs:337",
+            "crates/connect-durable/src/movement_ledger/write.rs:360",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
             "crates/connect-durable/src/session_journal.rs:1096"
           ]
@@ -4655,11 +4655,11 @@
           "guard": "Interrupt before and after dispatch. Recover the existing attempt and prohibit a second physical submission on an uncertain result.",
           "refs": [
             "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:93",
-            "crates/connect-durable/src/external_effects.rs:114"
+            "crates/connect-durable/src/external_effects.rs:115"
           ]
         }
       ],
-      "route_sha256": "04eab9e6bf66dad621cf0ef83c923e6dd8a6405638e687a1be9ddaddd648340e"
+      "route_sha256": "9251ab5674b291c1bbe111e3d9d48ed19bf66ecf1b3d010c16e90a303b2e04b7"
     },
     "connection.replace": {
       "stages": [
@@ -4718,7 +4718,7 @@
             "crates/connect-service/src/canonical_transitions.rs:225",
             "crates/connect-service/src/canonical_transitions.rs:230",
             "crates/connect-service/src/session_runtime/replace/dispatch.rs:107",
-            "crates/connect-durable/src/operations.rs:336"
+            "crates/connect-durable/src/operations.rs:299"
           ]
         },
         {
@@ -4739,9 +4739,9 @@
           "why": "The target can observe each of the three setup results. Commit issue before invoking Core, then record the private confirmation. Keep decoder observations in memory.",
           "guard": "A changed topology or revoked authority before the cut must stop the original, even after the caller has received acceptance.",
           "refs": [
-            "crates/connect-durable/src/movement_ledger/setup.rs:102",
+            "crates/connect-durable/src/movement_ledger/setup.rs:109",
             "crates/connect-service/src/session_runtime/replace_setup.rs:9",
-            "crates/connect-durable/src/movement_ledger/setup.rs:155",
+            "crates/connect-durable/src/movement_ledger/setup.rs:162",
             "crates/connect-service/src/canonical_media/owner_start/dispatch.rs:33"
           ]
         },
@@ -4757,7 +4757,7 @@
             "crates/connect-service/src/session_runtime/replace_adapter.rs:311",
             "crates/connect-service/src/session_runtime/replace_adapter.rs:320",
             "crates/connect-service/src/session_runtime/replace_adapter.rs:10",
-            "crates/connect-durable/src/external_effects.rs:114"
+            "crates/connect-durable/src/external_effects.rs:115"
           ]
         },
         {
@@ -4792,7 +4792,7 @@
           "why": "Bind the owner projection directly to the terminal native fact. One job writes a fact batch and one delivery batch. Measure telephone, WebRTC and later retirement separately.",
           "guard": "Deduplicate existing event IDs and preserve ordering. A failed append must roll back the result and effect settlement.",
           "refs": [
-            "crates/connect-durable/src/movement_ledger/write.rs:337",
+            "crates/connect-durable/src/movement_ledger/write.rs:360",
             "crates/connect-durable/src/session_journal.rs:1096",
             "crates/connect-store/src/events/movement_inbox.rs:7"
           ]
@@ -4820,7 +4820,7 @@
           ]
         }
       ],
-      "route_sha256": "c5a0b29747356006ad6b3187b3c758281f228713bea3e422b4d05d3947cbd9f0"
+      "route_sha256": "72ba557e3053337fe825bc52181a608914c99a4533f25f87b469da330626c5eb"
     },
     "connection.end": {
       "stages": [
@@ -4885,7 +4885,7 @@
             "crates/connect-service/src/canonical_native_streams/control.rs:296",
             "crates/connect-service/src/canonical_native_streams/control.rs:390",
             "crates/connect-service/src/canonical_native_streams/control.rs:402",
-            "crates/connect-durable/src/operations.rs:336"
+            "crates/connect-durable/src/operations.rs:299"
           ]
         },
         {
@@ -4946,7 +4946,7 @@
           "why": "Batch the approved outcome and recipient evidence in the same ordered append. Require confirmation before publishing.",
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
-            "crates/connect-durable/src/movement_ledger/write.rs:337",
+            "crates/connect-durable/src/movement_ledger/write.rs:360",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
             "crates/connect-durable/src/session_journal.rs:1096"
           ]
@@ -4969,11 +4969,11 @@
           "guard": "Interrupt before and after dispatch. Recover the existing attempt and prohibit a second physical submission on an uncertain result.",
           "refs": [
             "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:93",
-            "crates/connect-durable/src/external_effects.rs:114"
+            "crates/connect-durable/src/external_effects.rs:115"
           ]
         }
       ],
-      "route_sha256": "72b7e064e4bf329267abd04b2af0d2f28d1eab3f4a39bc03f01d262e108d99c3"
+      "route_sha256": "ec9e4c9eb344d9dff40469d59ba0d00bdb88e0091045106ce9a1313fc634e894"
     },
     "stream.subscribe": {
       "stages": [
@@ -5038,7 +5038,7 @@
             "crates/connect-service/src/canonical_native_streams/control.rs:296",
             "crates/connect-service/src/canonical_native_streams/control.rs:390",
             "crates/connect-service/src/canonical_native_streams/control.rs:402",
-            "crates/connect-durable/src/operations.rs:336"
+            "crates/connect-durable/src/operations.rs:299"
           ]
         },
         {
@@ -5120,7 +5120,7 @@
           "why": "Batch the approved outcome and recipient evidence in the same ordered append. Require confirmation before publishing.",
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
-            "crates/connect-durable/src/movement_ledger/write.rs:337",
+            "crates/connect-durable/src/movement_ledger/write.rs:360",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
             "crates/connect-durable/src/session_journal.rs:1096"
           ]
@@ -5142,11 +5142,11 @@
           "guard": "Interrupt before and after dispatch. Recover the existing attempt and prohibit a second physical submission on an uncertain result.",
           "refs": [
             "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:93",
-            "crates/connect-durable/src/external_effects.rs:114"
+            "crates/connect-durable/src/external_effects.rs:115"
           ]
         }
       ],
-      "route_sha256": "912f0ca2a775ec144a3ce253cb14e8c2d361ac36ad3362bee17dd80143041a93"
+      "route_sha256": "34a6706167e01a1261f8b7198e997ab73dcaea260848fdc27fcce221affc17f0"
     },
     "stream.unsubscribe": {
       "stages": [
@@ -5211,7 +5211,7 @@
             "crates/connect-service/src/canonical_native_streams/control.rs:296",
             "crates/connect-service/src/canonical_native_streams/control.rs:390",
             "crates/connect-service/src/canonical_native_streams/control.rs:402",
-            "crates/connect-durable/src/operations.rs:336"
+            "crates/connect-durable/src/operations.rs:299"
           ]
         },
         {
@@ -5293,7 +5293,7 @@
           "why": "Batch the approved outcome and recipient evidence in the same ordered append. Require confirmation before publishing.",
           "guard": "Keep event ID deduplication, recipient scope and order in the same transaction. Do not count each forwarding function as a write.",
           "refs": [
-            "crates/connect-durable/src/movement_ledger/write.rs:337",
+            "crates/connect-durable/src/movement_ledger/write.rs:360",
             "crates/connect-durable/src/movement_ledger/device/write.rs:310",
             "crates/connect-durable/src/session_journal.rs:1096"
           ]
@@ -5315,11 +5315,11 @@
           "guard": "Interrupt before and after dispatch. Recover the existing attempt and prohibit a second physical submission on an uncertain result.",
           "refs": [
             "crates/connect-service/src/session_runtime/offer_journal/attempt.rs:93",
-            "crates/connect-durable/src/external_effects.rs:114"
+            "crates/connect-durable/src/external_effects.rs:115"
           ]
         }
       ],
-      "route_sha256": "597c3a1758a8fb6db12d60525c23409d4ebd5545d759b95f868ba61eaeccbd83"
+      "route_sha256": "245b928f2f6f365086dc862c45e4826ed69cf8308d29657dc438a115bf8325e0"
     },
     "operation.status": {
       "stages": [
@@ -5532,9 +5532,9 @@
           "guard": "Verify the SDK decodes all three responses with distinct logical decision and target IDs. A requested cancellation proves neither a confirmed stop nor a separately recoverable decision. Preserve the SQL decision receipt and replay checks.",
           "refs": [
             "crates/connect-service/src/session_runtime/offer_journal/observation.rs:263",
-            "crates/connect-service/src/session_runtime/replace_submit.rs:498",
+            "crates/connect-service/src/session_runtime/replace_submit.rs:499",
             "crates/connect-client/src/sdk/decisions.rs:16",
-            "crates/connect-service/src/session_runtime/replace_submit.rs:485",
+            "crates/connect-service/src/session_runtime/replace_submit.rs:486",
             "crates/connect-store/src/transitions/actions.rs:848"
           ]
         },

@@ -10,6 +10,30 @@ mod controls;
 mod fixture;
 use fixture::Move;
 
+pub(super) async fn confirm_private(
+    s: &mut Scene,
+    seal: &crate::NativePrivateConsultationSeal,
+    parent: &str,
+) -> Arc<NativeMediaOrigin> {
+    let grant =
+        s.f.store
+            .native_private_replacement(seal, &s.source, &s.retained)
+            .unwrap();
+    let draft = Move::accepted_for(s, Some((parent, grant))).await;
+    let origin = draft.origin.clone();
+    origin
+        .confirm_runtime_successor(draft.commit().await)
+        .unwrap();
+    assert_eq!(origin.runtime_successor_current(), Some(true));
+    // Keep the prior physical owner until activation has been confirmed.
+    if s.source.runtime_successor_current().is_some() {
+        s.source.retire_runtime_successor();
+    } else {
+        s.f.retire_offer(&s.source);
+    }
+    origin
+}
+
 #[tokio::test]
 async fn only_the_committed_target_owns_a_role_and_cannot_reanimate_old_source_grants() {
     let mut scene = Scene::new();

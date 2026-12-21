@@ -519,7 +519,8 @@ impl TestStore {
 
     /// The owner's operation entries after `cursor`, as a client reads them.
     pub(crate) fn operation_events(&self, cursor: &str) -> Vec<serde_json::Value> {
-        self.store
+        let page = self
+            .store
             .conversation_events(
                 &self.key,
                 &self.conversation,
@@ -529,8 +530,14 @@ impl TestStore {
                     ..Default::default()
                 },
             )
-            .unwrap()
-            .events
+            .unwrap();
+        // A rejected cursor cannot establish absence of a delivery.
+        assert!(!page.resync_required, "operation history requires resync");
+        assert!(
+            !page.has_more,
+            "fixture must inspect the complete event window"
+        );
+        page.events
             .iter()
             .filter(|e| e.kind.starts_with("operation_"))
             .map(|e| serde_json::to_value(e).unwrap())

@@ -529,7 +529,18 @@
         "orchestration/connect.yaml:4250",
         "docs/decisions/018-orchestration-handoff-and-file-contracts.md:49",
         "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:981",
-        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1583"
+        "crates/connect-store/src/transitions/native_replacements/allocation/start/commit.rs:1583",
+        "crates/connect-durable/src/operations.rs:101",
+        "crates/connect-durable/src/movement_ledger/write.rs:63",
+        "crates/connect-durable/src/movement_ledger/write.rs:179",
+        "crates/connect-durable/src/movement_ledger/telephone.rs:38",
+        "crates/connect-durable/src/movement_ledger/telephone.rs:57",
+        "crates/connect-durable/src/movement_ledger/write.rs:360",
+        "crates/connect-service/src/canonical_media/owner_setup.rs:14",
+        "crates/connect-service/src/canonical_media/owner_setup.rs:31",
+        "crates/connect-service/src/session_runtime/durable_admission.rs:49",
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:349",
+        "crates/connect-service/src/session_runtime/membership_journal/replacement.rs:10"
       ],
       "variants": [
         {
@@ -722,6 +733,87 @@
               "phase": "local",
               "addressed": true,
               "fact": "Retired generation and observed cause with authorized event audience."
+            }
+          ]
+        },
+        {
+          "id": "installed-device",
+          "branch": "Installed native or WebRTC switch with one device attempt",
+          "scope": "profile",
+          "why": "Count independently authorized setup effects and one irreversible cut. The original channel survives through confirmation. Subsequent drain and retirement are separate.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": false,
+              "fact": "Reserve the original and exact target scope, including the WebRTC video reservation when applicable."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Commit the private ticket to prepare the candidate."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Confirm that ticket and its physical generation before proceeding."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Commit the private ticket to allocate the signed endpoint."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Confirm that ticket and its physical generation before proceeding."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Commit the private ticket to start muted media."
+            },
+            {
+              "phase": "settle",
+              "addressed": false,
+              "fact": "Confirm that ticket and its physical generation before proceeding."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Record the cut attempt after duplex readiness."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Settle the cut, Session topology and original receipt together. Deliver to the issuer."
+            }
+          ]
+        },
+        {
+          "id": "installed-phone",
+          "branch": "Installed telephone transfer with a confirmed SIP dialog",
+          "scope": "profile",
+          "why": "An INVITE can escape before the local cut. Preserve both attempt identities before each effect. The final fact batch settles both and advances topology exactly once. Separate hangup and lifecycle facts are outside this count.",
+          "checkpoints": [
+            {
+              "phase": "accept",
+              "addressed": false,
+              "fact": "Reserve the original and Session address."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Record the private Call-ID before the outbound INVITE."
+            },
+            {
+              "phase": "issue",
+              "addressed": false,
+              "fact": "Record the independent device attempt before cutting the ready route."
+            },
+            {
+              "phase": "complete",
+              "addressed": true,
+              "fact": "Settle the INVITE and cut in one fact INSERT and append the authorized delivery in one INSERT."
             }
           ]
         }

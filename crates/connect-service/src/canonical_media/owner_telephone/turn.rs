@@ -216,6 +216,7 @@ impl Ready {
                     Outcome::Moved(Box::new(Publication {
                         pair,
                         observed: outcome,
+                        private_before: None,
                         handle,
                     })),
                     post,

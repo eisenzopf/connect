@@ -95,57 +95,20 @@ pub fn offer_name_taken_in(c: &Connection, id: &str) -> Result<bool> {
     .map_err(storage)
 }
 
-/// Visit the completed replacement receipts for one authorized Session
-/// in an existing snapshot transaction. Only the operation writer knows
-/// this schema. Stream one result at a time, and refuse overflow instead
-/// of projecting a truncated chain as the current topology.
+/// Visit a complete, ordered chain in an existing authorized snapshot.
+/// The installed movement ledger validates the scope and bounds the full
+/// replay before invoking the visitor, so overflow exposes no prefix.
 pub fn visit_published_replacements_in(
     c: &Connection,
     tenant: crate::TenantKey,
     conversation_key: i64,
     session: &str,
     limit: usize,
-    mut visit: impl FnMut(OperationRecord) -> Result<()>,
+    visit: impl FnMut(OperationRecord) -> Result<()>,
 ) -> Result<()> {
-    check::id(session, "session_id")?;
-    if tenant.get() <= 0 || conversation_key <= 0 || limit == 0 {
-        return Err(Error::Invalid("invalid replacement history scope"));
-    }
-    let mut statement = c
-        .prepare_cached(&format!(
-            "SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},{OUTCOME},{KEY} FROM durable_operations o
-         INDEXED BY durable_operations_published
-         WHERE session_id IS NOT NULL AND state=3 AND command=2 AND journal_conversation_k=?1 AND session_id=?2 AND tenant_k=?3
-         ORDER BY expected_revision"
-        ))
-        .map_err(storage)?;
-    let mut rows = statement
-        .query(params![conversation_key, session, tenant.get()])
-        .map_err(storage)?;
-    let mut found = crate::movement_ledger::published(c, tenant, conversation_key, session, limit)?;
-    while let Some(row) = rows.next().map_err(storage)? {
-        if found.len() == limit {
-            return Err(Error::Invalid(
-                "replacement history exceeds snapshot budget",
-            ));
-        }
-        let record = keyed_outcome(row).map_err(storage)?;
-        if record.command != Command::ConnectionReplace
-            || record.status()? != Status::Succeeded
-            || record.finished_at.is_none()
-            || record.outcome.is_none()
-        {
-            return Err(Error::Invalid("malformed replacement history"));
-        }
-        found.push(record);
-    }
-    found.sort_unstable_by_key(|row| {
-        (
-            row.source.as_ref().and_then(|s| s.expected_revision),
-            row.op,
-        )
-    });
-    found.into_iter().try_for_each(&mut visit)
+    crate::movement_ledger::published(c, tenant, conversation_key, session, limit)?
+        .into_iter()
+        .try_for_each(visit)
 }
 
 // The schema and the typed keys are both non-null. IS preserves index
@@ -406,6 +369,20 @@ impl Tx<'_> {
         if intent.journal.is_some_and(|key| key <= 0) {
             return Err(Error::Invalid("journal conversation key"));
         }
+        if intent.command == Command::ConnectionReplace
+            && self.transition.is_some_and(|j| j.movement)
+        {
+            // An installed replacement must always have a replayable
+            // Session cut. Check before standalone or legacy dispatch.
+            let source = source.ok_or(Error::Invalid("missing movement scope"))?;
+            if intent.session.is_some() || transport.is_none() {
+                return Err(Error::Invalid("missing installed movement authority"));
+            }
+            if !matches!(source.expected_revision, Some(0..=9_007_199_254_740_991)) {
+                return Err(Error::Invalid("invalid replacement base revision"));
+            }
+            return self.accept_move(intent, source);
+        }
         // Previously stored rows retain their exact owner through retry.
         // A journal original can never be mistaken for a legacy one.
         if source.is_none()
@@ -415,20 +392,6 @@ impl Tx<'_> {
                 || self.live.moves.lookup(name).is_some())
         {
             return self.accept_receipt(intent, name);
-        }
-        if intent.command == Command::ConnectionReplace
-            && self.transition.is_some_and(|j| j.movement)
-            && transport == Some(crate::ReplacementTransport::Native)
-        {
-            if intent.session.is_some() {
-                return Err(Error::Invalid(
-                    "native replacement must name the installed Session",
-                ));
-            }
-            return self.accept_move(
-                intent,
-                source.ok_or(Error::Invalid("missing movement scope"))?,
-            );
         }
         if authority.is_some_and(|scope| scope.private_consultation.is_some()) {
             return Err(Error::Invalid(
@@ -998,6 +961,9 @@ impl Reads<'_> {
         if let Some(row) = self.moves.ok_or(Error::Storage)?.lookup(name) {
             return Ok(Some(row.clone()));
         }
+        if self.keys.is_some_and(|keys| keys.legacy_high == 0) {
+            return Ok(None);
+        }
         Ok(read(self.sql, owner.key, operation_id)?.filter(|record| record.owner == owner))
     }
 
@@ -1009,20 +975,28 @@ impl Reads<'_> {
         if let Some(row) = moves.record(op) {
             return Ok(Some(row.clone()));
         }
+        if self.keys.is_some_and(|keys| op.0 > keys.legacy_high) {
+            return Ok(None);
+        }
         read_by_key(self.sql, op.0)
     }
 
-    /// Rows restart recovery judges: Accepted, Committing and Unknown, every
-    /// owner epoch included. Reads only the partial index.
+    /// Recover Accepted, Committing and Unknown originals across all
+    /// epochs. A journal-only installation needs no legacy history scan.
     pub fn unfinished_operations(&self) -> Result<Vec<OperationRecord>> {
-        let mut rows=self.sql
+        let ledger = self.moves.ok_or(Error::Storage)?;
+        let mut rows = if self.keys.is_some_and(|keys| keys.legacy_high == 0) {
+            Vec::new()
+        } else {
+            self.sql
             .prepare_cached(&format!("SELECT {CORE},{ADMISSION},op_k,revision,{STATUS},CASE WHEN finished_at IS NULL THEN committing_at END,{KEY} FROM durable_operations o INDEXED BY durable_operations_open WHERE o.state=6 OR o.state<=2 ORDER BY o.op_k"))
             .map_err(storage)?
             .query_map([], keyed_outcome)
             .map_err(storage)?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(storage)?;
-        rows.extend(self.moves.ok_or(Error::Storage)?.unfinished());
+            .map_err(storage)?
+        };
+        rows.extend(ledger.unfinished());
         rows.sort_unstable_by_key(|r| r.op);
         Ok(rows)
     }

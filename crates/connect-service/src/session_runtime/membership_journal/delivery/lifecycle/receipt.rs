@@ -237,7 +237,19 @@ impl Published {
             if row.state == "ready" {
                 live.grace = None;
             }
-            live.lineage.insert(row.connection_id.clone(), row.clone());
+            let mut projected = row.clone();
+            if row.state == "ready"
+                && live.cuts_during_receipt.as_ref().is_some_and(|cuts| {
+                    cuts.iter().any(|(id, participant, epoch)| {
+                        id == &row.connection_id
+                            && participant == &row.participant_id
+                            && *epoch == row.membership_epoch
+                    })
+                })
+            {
+                projected.state = "retired".into();
+            }
+            live.lineage.insert(row.connection_id.clone(), projected);
         }
         if let Some(deadline) = self.loss_deadline_ms {
             if deadline <= 0 || self.terminal {
@@ -249,6 +261,34 @@ impl Published {
             live.appearance_settled(&v.participant_id, v.membership_epoch);
         }
         Ok(())
+    }
+}
+
+/// The directory receipt writer serializes observation batches. Arm before
+/// enqueueing, under the same queue lock used to project a committed cut.
+/// The generation guard still refuses observations invalidated before commit.
+struct PendingLineage<'a> {
+    events: &'a Events,
+    sid: &'a str,
+}
+
+impl<'a> PendingLineage<'a> {
+    fn register(events: &'a Events, sid: &'a str) -> Result<Self, Refusal> {
+        let mut queue = events.lock();
+        let live = queue.sessions.get_mut(sid).ok_or(Refusal::Unavailable)?;
+        if live.cuts_during_receipt.is_some() {
+            return Err(Refusal::Unavailable);
+        }
+        live.cuts_during_receipt = Some(Vec::new());
+        Ok(Self { events, sid })
+    }
+}
+
+impl Drop for PendingLineage<'_> {
+    fn drop(&mut self) {
+        if let Some(live) = self.events.lock().sessions.get_mut(self.sid) {
+            live.cuts_during_receipt = None;
+        }
     }
 }
 
@@ -298,6 +338,12 @@ impl Writer {
         let delivery = self.delivery.clone();
         let subject = sid.clone();
         let terminal = events.iter().any(|e| e.terminal);
+        let state = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
+        let _pending = events
+            .iter()
+            .any(|e| e.lineage.iter().any(|row| row.state == "ready"))
+            .then(|| PendingLineage::register(state, &sid))
+            .transpose()?;
         let outcome = self
             .journal
             .write(move |tx| {
@@ -380,7 +426,6 @@ impl Writer {
         if !confirmed {
             return Err(Refusal::Unavailable);
         }
-        let state = self.delivery.events.get().ok_or(Refusal::Unavailable)?;
         let publish = || -> Result<(), Refusal> {
             for (event, seq) in events.into_iter().zip(sequences) {
                 event.fold(
@@ -577,6 +622,17 @@ impl Replay {
                     replacement::Cut::read(&row, source).map_err(|_| Refusal::Conflict)?
                 {
                     cut.restore(directory, session_k, key, scratch, views)?;
+                    let scope = source.replacement().ok_or(Refusal::WrongScope)?;
+                    let mut index = staged.index.lock().map_err(|_| Refusal::Unavailable)?;
+                    let session = index
+                        .sessions
+                        .get_mut(key.session.as_str())
+                        .ok_or(Refusal::WrongScope)?;
+                    session.replay.retire_predecessor(
+                        &scope.source_connection_id,
+                        &scope.actor_participant_id,
+                        scope.actor_epoch,
+                    );
                     self.through = row.seq;
                 }
                 continue;

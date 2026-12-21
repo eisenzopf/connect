@@ -25,7 +25,7 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
     }
 
     fn write_finish(&self, original: &OriginalId, request: Request) -> DurableOutcome {
-        let (accepted, recipients, outcome, resume) = {
+        let (accepted, recipients, outcome, resume, cut_session) = {
             let mut live = self.lock();
             let Some(entry) = live.get_mut(original) else {
                 return DurableOutcome::Committed;
@@ -60,8 +60,23 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             let (wake, resume) = oneshot::channel();
             entry.finish_hint = Some(wake);
             entry.finishing = true;
-            (accepted, entry.recipients.clone(), outcome, resume)
+            let cut_session =
+                matches!(outcome, Finish::Completed { .. }).then(|| entry.record.session.clone());
+            (
+                accepted,
+                entry.recipients.clone(),
+                outcome,
+                resume,
+                cut_session,
+            )
         };
+        // Invalidate queued snapshots before submitting the settlement.
+        // Never wait on the receipt writer from this ordered durable lane.
+        if let (Some(sid), Some(owner)) = (cut_session.as_deref(), self.owner()) {
+            if let Some(writer) = owner.membership.get() {
+                writer.delivery.invalidate_before_cut_receipt(sid);
+            }
+        }
         // The result belongs to the operation once. Every delivery shares
         // a compact note, independent of the size of the result.
         let body: Arc<str> = match outcome.code() {

@@ -14,7 +14,22 @@ pub(super) use role::RoleRoster;
 mod appearance;
 use appearance::Route;
 
+// Latest committed substitution for an open private pair. No grant, key,
+// credential bytes, origin or lease survives physical retirement here.
+struct PrivateMove {
+    capture: Arc<serde_json::Value>,
+    revision: u64,
+    retired: bool,
+}
+
+pub(super) struct PrivateSlot {
+    pub(super) capture: Arc<serde_json::Value>,
+    pub(super) revision: u64,
+    pub(super) live: Option<Arc<NativeMediaOrigin>>,
+}
+
 struct Session {
+    private_moves: HashMap<String, PrivateMove>,
     vacancy: Weak<role::Vacancy>,
     conversation: String,
     members: HashMap<String, Route>,
@@ -25,6 +40,7 @@ impl Session {
         Self {
             conversation: conversation.into(),
             members: HashMap::new(),
+            private_moves: HashMap::new(),
             generation: Generation::default(),
             vacancy: Weak::new(),
         }
@@ -150,9 +166,68 @@ impl Registry {
             .ok_or_else(Error::forbidden)
     }
 
+    /// A missing weak origin is not a retirement. Only remove() of the
+    /// exact published lease can release the physical part of this slot.
+    pub(super) fn private_slot(&self, sid: &str, record: &str) -> Result<Option<PrivateSlot>> {
+        let lane = self.lane(sid).lock().map_err(|_| Error::storage())?;
+        let Some(session) = lane.get(sid) else {
+            return Ok(None);
+        };
+        let Some(slot) = session.private_moves.get(record) else {
+            return Ok(None);
+        };
+        let id = slot.capture["target"]["connection_id"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        let live = if slot.retired {
+            if session.members.contains_key(id) {
+                return Err(Error::forbidden());
+            }
+            None
+        } else {
+            let now = session
+                .members
+                .get(id)
+                .and_then(|entry| entry.origin.upgrade())
+                .ok_or_else(|| {
+                    Error::new(
+                        "not-ready",
+                        "Private successor retirement has not been observed",
+                    )
+                })?;
+            Some(now)
+        };
+        Ok(Some(PrivateSlot {
+            capture: slot.capture.clone(),
+            revision: slot.revision,
+            live,
+        }))
+    }
+
+    // The journal owns the return once its application commits. A terminal
+    // Session or withdrawal discards all remaining private lineage at once.
+    pub(crate) fn release_private_moves(&self, sid: &str, returned: Option<&str>) {
+        let mut lane = self.lane(sid).lock().unwrap_or_else(|p| p.into_inner());
+        let Some(session) = lane.get_mut(sid) else {
+            return;
+        };
+        if let Some(record) = returned {
+            session.private_moves.remove(record);
+        } else {
+            session.private_moves.clear();
+        }
+        if session.private_moves.is_empty()
+            && session.members.is_empty()
+            && session.vacancy.strong_count() == 0
+        {
+            lane.remove(sid);
+        }
+    }
+
     pub(super) fn publish(
         &self,
         origin: &Arc<NativeMediaOrigin>,
+        private: Option<(u64, serde_json::Value)>,
         set: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let id = origin.connection_id();
@@ -168,6 +243,39 @@ impl Registry {
                 ));
             }
         }
+        // The caller has consumed the signed activation receipt. Install
+        // only the next generation of this exact pair, before notifying
+        // anybody or allowing either lease to be removed.
+        let private = if let Some((revision, capture)) = private {
+            let record = capture["consultation_record_id"]
+                .as_str()
+                .ok_or_else(Error::forbidden)?;
+            if let Some(last) = lane.get(sid).and_then(|s| s.private_moves.get(record)) {
+                if revision <= last.revision
+                    || capture["predecessor"] != last.capture["target"]
+                    || capture["original_primary_connection_id"]
+                        != last.capture["original_primary_connection_id"]
+                    || capture["original_selection_sha256"]
+                        != last.capture["original_selection_sha256"]
+                {
+                    return Err(Error::forbidden());
+                }
+            } else if capture["predecessor"]["connection_id"]
+                != capture["original_primary_connection_id"]
+            {
+                return Err(Error::forbidden());
+            }
+            Some((
+                record.to_owned(),
+                PrivateMove {
+                    capture: Arc::new(capture),
+                    revision,
+                    retired: false,
+                },
+            ))
+        } else {
+            None
+        };
         if let Some(current) = lane.get_mut(sid) {
             // A failed activation also withdraws the old observation.
             // A fresh read may then establish its own vacancy interval.
@@ -195,6 +303,9 @@ impl Registry {
         let session = lane
             .entry(sid.to_owned())
             .or_insert_with(|| Session::new(origin.conversation_id()));
+        if let Some((record, slot)) = private {
+            session.private_moves.insert(record, slot);
+        }
         let route = session.route(origin);
         session.members.insert(id.to_owned(), route);
         Ok(())
@@ -216,7 +327,24 @@ impl Registry {
         if removed {
             old.invalidate(&std::mem::take(&mut session.generation));
             session.members.remove(name);
-            if matches!(&origin.attempt, NativeMediaAdmission::Runtime(_)) {
+            if let NativeMediaAdmission::Runtime(runtime) = &origin.attempt {
+                if let Some(slot) = runtime
+                    .private
+                    .as_ref()
+                    .and_then(|p| session.private_moves.get_mut(p.consultation()))
+                {
+                    let target = &slot.capture["target"];
+                    // A late release of the predecessor must not retire
+                    // the now-current device, even for the same participant.
+                    if target["connection_id"] == name
+                        && target["runtime_connection_id"] == origin.runtime_connection_id()
+                        && target["generation"] == origin.generation()
+                        && target["participant_id"] == origin.participant_id()
+                        && target["membership_epoch"] == origin.membership_epoch()
+                    {
+                        slot.retired = true;
+                    }
+                }
                 self.successors(name)
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -235,7 +363,7 @@ impl Registry {
                     }
                 }
             }
-            if session.members.is_empty() {
+            if session.members.is_empty() && session.private_moves.is_empty() {
                 lane.remove(sid);
             }
         }

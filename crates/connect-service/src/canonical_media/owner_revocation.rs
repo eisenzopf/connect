@@ -122,6 +122,24 @@ async fn target_loss(
     }
 }
 
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// Order the two real route losses for the queued-departure witness.
+    /// before_refusal still latches loss immediately. Only its preparation
+    /// outcome waits, on the same per-move gate used by Start.
+    pub async fn while_native_refusal_held_for_test<T>(
+        &self,
+        record: &str,
+        observe: impl Future<Output = T>,
+    ) -> T {
+        let runtime = self.canonical_runtime.get().unwrap();
+        let plan = runtime.replacer.get().unwrap().native_plan(record).unwrap();
+        assert!(plan.native_setup() && plan.started.get().is_none());
+        let _guard = plan.watch.start_observation().await;
+        observe.await
+    }
+}
+
 impl NativeMove {
     pub(crate) fn watch_authority(self: &Arc<Self>) {
         let Some(prepared) = self.prepared.get() else {

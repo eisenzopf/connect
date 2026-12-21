@@ -426,7 +426,7 @@ pub(crate) async fn capabilities_and_receipt_retention_refuse_unsupported_or_exc
         atomic_inbound_handoff: flags.atomic_inbound_handoff,
         terminal_fallback: flags.terminal_fallback,
         staged_outbound_activation: flags.staged_outbound_activation,
-        device_replacement: adapter.supports_device_replacement_preparation(),
+        device_replacement: adapter.supports_observed_device_replacement(),
     };
     m.validate_media_runtime(&runtime).unwrap();
     assert!(runtime.atomic_inbound_handoff);

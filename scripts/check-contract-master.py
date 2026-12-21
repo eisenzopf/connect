@@ -599,7 +599,8 @@ def graph():
                 old=prior.get(h,{})
                 # Preserve allocated IDs when an earlier section grows.
                 # Source locations below always use the actual heading position.
-                anchors={('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166}
+                anchors={('contracts/connect-operations.md','Runtime ownership and journal checkpoints'):166,
+                         ('contracts/connectors/profile-v2.md','Replacement route lifetime'):115}
                 key=old.get('id','Section/'+p[10:]+'/'+str(anchors.get((p,h),start)))
                 linked=[k for k,x in tx.items() if any(r.startswith(p+':') and
                         start<=int(r.split(':')[1])<=end for r in x['refs'])]
@@ -607,7 +608,10 @@ def graph():
                 scope=linked or proposed
                 note=f'Lines {start}–{end}. '+('Transaction review cites this section.' if linked else
                     'Prior family classification requires review.' if scope else 'Review at the document boundary.')
-                if not old:
+                if (p,h)==('contracts/connectors/profile-v2.md','Replacement route lifetime'):
+                    require({'replace','transport'}<=set(linked), 'Missing route lifetime transaction')
+                    note+=' Preparation and a physical loss subscription must both be available.'
+                elif not old:
                     note+=' New section outside the baseline section map.'
                 add(key,'Contract section',h,p+':'+str(start),related(scope),scope,
                     'Scope' if scope else 'Boundary',note)
@@ -738,11 +742,14 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:1163',['invite','reply','change','handoff','consult','decision']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1226',['invite','reply','change','handoff','consult']),
-        ('durable_operations',DURABLE+'operations.rs:652',['offer','control','select','replace']),
-        ('durable_operation_outcomes',DURABLE+'operations.rs:312',['offer','control','select','replace']),
-        ('durable_external_effects',DURABLE+'external_effects.rs:231',['offer','control','select','replace']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:1163',['invite','reply','change','handoff','consult','decision','offer','control','select','replace']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1226',['invite','reply','change','handoff','consult','offer','control','select','replace']),
+        # Inventory the unmounted writer as a boundary. The installed
+        # transition sink writes to the two append sites above. Function
+        # scans still expose any shared helper that mentions these tables.
+        ('durable_operations',DURABLE+'operations.rs:615',[]),
+        ('durable_operation_outcomes',DURABLE+'operations.rs:275',[]),
+        ('durable_external_effects',DURABLE+'external_effects.rs:233',[]),
         ('journal',STORE+'journal_append.rs:86',['member','room','message','handoff','consult','offer','control','select','replace']),
         ('journal',STORE+'transitions/rows.rs:740',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
@@ -894,7 +901,7 @@ def verify(rows):
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':285,'Wire':70,'SQL table':168,
                    'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':237,'Historical rule':19,'Artifact':170,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':169}.items():
+                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':170}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 
@@ -1151,6 +1158,12 @@ def journal_costs(source, audit, paths):
             # The examples use a single chain of attempts. A partial route can start on an existing original.
             valid={'','local','repair','accept final','dispatch complete','dispatch observe complete',
                    'dispatch unknown complete','dispatch settle issue complete','accept issue observe complete'}
+            if name == 'replace/installed-phone':
+                # The SIP INVITE and device cut are independently issued.
+                # Only the terminal append supplies both dispositions.
+                require(branch['scope']=='profile' and sequence=='accept issue issue complete',
+                        'Telephone dial and cut must precede their common result')
+                valid.add(sequence)
             if name == 'change/aggregate':
                 require(sequence == 'accept final' and branch['scope'] == 'command', 'Codec admission belongs in the policy batch')
             if sequence.startswith('issue '):
@@ -1168,11 +1181,12 @@ def journal_costs(source, audit, paths):
         result[key]={**group,'category':category,'variants':list(variants.values())}
     # Critical counterexamples to over-batching or reintroducing per-phase writes.
     checks={'offer/signed':[2,2], 'offer/queued':[2,1,2], 'replace/reserved':[1,1,2],
+            'replace/installed-phone':[1,1,1,2], 'replace/installed-device':[1]*8+[2],
             'replace/ready':[1,2], 'repair/restart':[1,1,2], 'end/teardown':[1,2],
             'external/unknown':[1,1,2], 'external/private-result':[1,1], 'history/page':[], 'signal/send':[1,1,1],
             'change/policy':[2], 'change/aggregate':[2,1]}
     found={v['id']:[p['writes'] for p in v['checkpoints']] for g in result.values() for v in g['variants']}
-    require(len(found)==65 and all(found.get(k)==v for k,v in checks.items()), 'Checkpoint scenarios changed')
+    require(len(found)==67 and all(found.get(k)==v for k,v in checks.items()), 'Checkpoint scenarios changed')
     return result
 
 
@@ -1296,6 +1310,18 @@ def verify_actions(expected, rows, mapping, journal, paths):
             kind='SDK method' if prefix=='SDK' else 'SDK variant'
             require(0<=pos<len(keys) and rows.get(keys[pos],{}).get('kind')==kind,
                     'Unknown or retired plan entry '+anchor)
+        elif ref=='validation/contracts.html' and re.fullmatch(r'C[0-9]{3,}-[0-9]{3,}',anchor):
+            # Contract chapters render their anchors from the ID register.
+            register=read('docs/developer/connect-validation-ids.json')
+            prefix,number=anchor.split('-')
+            keys=register.get(prefix,[])
+            document,position=int(prefix[1:])-1,int(number)-1
+            require(0<=document<len(register['C']) and 0<=position<len(keys),
+                    'Unknown plan field '+anchor)
+            field=rows.get(keys[position],{})
+            require(field.get('kind')=='Contract field' and
+                    field['source'].partition('#')[0]==register['C'][document],
+                    'Retired or crossed contract field '+anchor)
         elif ref=='validation/rules.html' and re.fullmatch(r'YAML-[0-9]{3,}',anchor):
             # The browser builds deep links from the immutable ID register.
             keys=read('docs/developer/connect-validation-ids.json')['YAML']
@@ -1440,12 +1466,52 @@ def action_view(expected,rows,requirements):
 
 
 
+def verify_http_references(self_test):
+    """Reject stale generated HTTP contracts even if their file hashes were refreshed."""
+    canonical = read('contracts/openapi-canonical-http.json')['components']['schemas']['Problem']
+    application = read('contracts/openapi-application-http.json')
+    catalog = read('contracts/application-http-dispatch.json')
+    inventory = read('contracts/http-endpoints.json')
+    inputs = runpy.run_path(str(ROOT / 'scripts/generate-application-http-openapi.py'))['inputs']()
+    mounts = runpy.run_path(str(ROOT / 'scripts/check-gate6-http-inventory.py'))['render']()
+
+    def check(problem, schema_inputs, dispatch_inputs, endpoints):
+        require(problem == canonical, 'AdmissionProblem differs from the canonical HTTP Problem')
+        require(schema_inputs == dispatch_inputs == inputs,
+                'Regenerate the application HTTP schema and dispatch catalog')
+        require(endpoints == mounts, 'Refresh the HTTP endpoint inventory and verify every mount')
+
+    problem = application['components']['schemas']['AdmissionProblem']
+    schema_inputs = application['x-connect-generation-inputs']
+    check(problem, schema_inputs, catalog['inputs'], inventory)
+    if self_test:
+        import copy
+        for field, value in (('code', 504), ('category', 'provider')):
+            incomplete = copy.deepcopy(problem)
+            incomplete['properties'][field]['enum'].remove(value)
+            try:
+                check(incomplete, schema_inputs, catalog['inputs'], inventory)
+            except ValueError:
+                continue
+            raise ValueError('Accepted incomplete HTTP problem ' + field)
+        for arguments in ((problem, {}, catalog['inputs'], inventory),
+                          (problem, schema_inputs, {}, inventory),
+                          (problem, schema_inputs, catalog['inputs'], dict(inventory, inputs={}))):
+            try:
+                check(*arguments)
+            except ValueError:
+                continue
+            raise ValueError('Accepted stale HTTP contract inputs')
+        print('Rejected incomplete HTTP problem codes, categories and stale generated inputs.')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--write',action='store_true',help='Render reviewed inputs, including their source fingerprints')
     parser.add_argument('--strict',action='store_true',help='Also require no open or unqualified obligations')
     parser.add_argument('--self-test',action='store_true',help='Run negative controls on an in-memory copy')
     args=parser.parse_args()
+    verify_http_references(args.self_test)
     audit,rows,paths,mapping=graph()
     review=read(REVIEW)
     verify_review(review,audit,rows,paths)

@@ -132,6 +132,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let mut next = roster.build(owner.session_media.get().cloned())?;
+        let ended = !next.blocks_idle();
         // Reads of a changing presence are refused as busy until this
         // installs it. Nothing else here releases SQL or a guard, so tell
         // the waiters once the directory is unlocked.
@@ -218,6 +219,9 @@ impl Store {
             false
         };
         drop(entries);
+        if ended {
+            owner.session_offers.release_private_moves(&id, None);
+        }
         drop(retired);
         if let Some(cid) = released {
             owner.session_idle_changed(&cid);
@@ -244,6 +248,7 @@ impl Store {
             }
         }
         drop(entries);
+        owner.session_offers.release_private_moves(sid, None);
         drop(retired);
         if let Some(prior) = removed.filter(Session::blocks_idle) {
             owner.session_idle_changed(&prior.view.session.conversation_id);

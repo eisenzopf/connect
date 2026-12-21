@@ -36,7 +36,12 @@ fn insert_opaque(f: &Fixture, intent: &AcceptRecord, outcome: durable::Outcome<'
 #[test]
 fn malformed_results_never_project_a_success_or_a_different_failure() {
     use durable::Outcome::{Cancelled, Failed, Succeeded};
-    let f = fixture();
+    // The mounted movement writer refuses an unaddressed terminal.
+    // Exercise the lower-level opaque writer in isolation so malformed
+    // bytes actually reach both the binding reader and duplicate admission.
+    let mut config = crate::session_runtime::durable_open::test_config(1);
+    config.transition_journal = None;
+    let f = fixture_with_config(config);
     for (index, malformed) in [
         Succeeded(None),
         Succeeded(Some(&[0xff])),
@@ -74,14 +79,29 @@ fn malformed_results_never_project_a_success_or_a_different_failure() {
             "replay {index}"
         );
     }
-    assert!(f.entries().is_empty());
+    // A raw writer cannot serve signed history. Close it before mounting
+    // the reader so that two writers never own the same installation.
+    drop(f.sink);
+    Arc::try_unwrap(f.durable).ok().unwrap().close();
+    let reader = Arc::new(
+        durable::Durable::open(
+            f.world.store.path(),
+            crate::session_runtime::durable_open::test_config(2),
+        )
+        .unwrap(),
+    );
+    f.world.install_history(&reader, &f._runtime);
+    assert!(f.world.operation_events(&f.start).is_empty());
 }
 
 #[test]
 fn a_malformed_live_finish_leaves_the_original_open_for_a_valid_retry() {
     let f = fixture();
     let intent = record("op-payload", DIGEST);
-    let accepted = accept(&f.sink, &intent.key.operation);
+    let accepted = prepared_native(&f, &intent.key.operation);
+    f.sink
+        .begin_external(&accepted, &takeover(&intent.key.operation))
+        .unwrap();
     let notes = [note(&owner())];
     for result_json in ["{", "null"] {
         let malformed = Finish::Completed {
@@ -92,7 +112,7 @@ fn a_malformed_live_finish_leaves_the_original_open_for_a_valid_retry() {
             Err(DurableError::Refused)
         );
         let pending = f.sink.stored(&intent.key).unwrap().unwrap();
-        assert_eq!(pending.state, DurableState::Accepted);
+        assert_eq!(pending.state, DurableState::Committing);
         assert_eq!(pending.accepted, accepted);
         assert!(f.entries().is_empty());
     }
@@ -155,7 +175,11 @@ fn an_uncertain_acknowledgement_replays_the_actual_terminal_transition() {
     .enumerate()
     {
         let operation = format!("uncertain-{index}");
-        let accepted = accept(&f.sink, &operation);
+        let accepted = if sent {
+            prepared_native(&f, &operation)
+        } else {
+            accept(&f.sink, &operation)
+        };
         if sent {
             f.sink
                 .begin_external(&accepted, &takeover(&operation))

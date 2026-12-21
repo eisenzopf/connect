@@ -340,30 +340,105 @@ impl Runtime {
         &self,
         authorized: &AuthorizedEnvelope,
         deadline: Instant,
-        mut read: impl FnMut() -> Result<T>,
+        read: impl FnMut() -> Result<T>,
     ) -> Result<T> {
-        loop {
-            if self.stop.is_cancelled()
-                || authorized.invocation_cancellation().is_cancelled()
-                || Instant::now() >= deadline
-            {
-                return Err(Error::forbidden());
+        preflight(
+            &self.media.store,
+            &self.stop,
+            &authorized.invocation_cancellation(),
+            deadline,
+            read,
+        )
+        .await
+    }
+}
+
+async fn preflight<T>(
+    store: &connect_store::Store,
+    stop: &tokio_util::sync::CancellationToken,
+    invocation: &tokio_util::sync::CancellationToken,
+    deadline: Instant,
+    mut read: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    use rvoip_core::staged_streams::metadata_release;
+    loop {
+        if stop.is_cancelled() || invocation.is_cancelled() || Instant::now() >= deadline {
+            return Err(Error::forbidden());
+        }
+        // A Core stream lock can refuse publication after durable readiness.
+        // Its release does not signal Store waiters. Arm both sources during
+        // the synchronous read, then wait for the one that blocked it.
+        let notice = store.release_notice();
+        let (result, core) = metadata_release::recording(&mut read);
+        let released = match result {
+            Err(error) if error.code == "authority-busy" => notice.busy(),
+            result => return result,
+        };
+        let wait_store = core.is_empty();
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(Error::forbidden()),
+            _ = invocation.cancelled() => return Err(Error::forbidden()),
+            _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
+            _ = core.released(), if !wait_store => {},
+            _ = released, if wait_store => {},
+        }
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+    use rvoip_core::staged_streams::metadata_release::ReleaseRwLock;
+    use std::{cell::Cell, future::Future, task::Poll};
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test(start_paused = true)]
+    async fn original_offer_waits_for_its_core_release_and_honors_simultaneous_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            connect_store::Store::initialize(&dir.path().join("state.sqlite3"), Default::default())
+                .unwrap();
+        for cancel in [false, true] {
+            let controller = ReleaseRwLock::new(());
+            let unrelated = ReleaseRwLock::new(());
+            let held = controller.write().unwrap();
+            let calls = Cell::new(0);
+            let stop = CancellationToken::new();
+            let invocation = CancellationToken::new();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let work = preflight(&store, &stop, &invocation, deadline, || {
+                calls.set(calls.get() + 1);
+                controller
+                    .try_read()
+                    .map(drop)
+                    .map_err(|_| Error::new("authority-busy", "Stream metadata is busy"))
+            });
+            tokio::pin!(work);
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(work.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            drop(unrelated.write().unwrap());
+            tokio::time::advance(Duration::from_secs(10)).await;
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(work.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+            assert_eq!(calls.get(), 1);
+            let released = Instant::now();
+            drop(held);
+            if cancel {
+                invocation.cancel();
+                assert_eq!(work.await.unwrap_err().code, "forbidden");
+                assert_eq!(calls.get(), 1);
+            } else {
+                work.await.unwrap();
+                assert_eq!(calls.get(), 2);
             }
-            // Capture before the attempt; on contention wait for another
-            // holder's in-process release, never on a timer.
-            let notice = self.media.store.release_notice();
-            let released = match read() {
-                Err(error) if error.code == "authority-busy" => notice.busy(),
-                result => return result,
-            };
-            let invocation = authorized.invocation_cancellation();
-            tokio::select! {
-                biased;
-                _ = self.stop.cancelled() => return Err(Error::forbidden()),
-                _ = invocation.cancelled() => return Err(Error::forbidden()),
-                _ = tokio::time::sleep_until(deadline) => return Err(Error::forbidden()),
-                _ = released => {},
-            }
+            assert_eq!(Instant::now(), released);
         }
     }
 }

@@ -1449,6 +1449,49 @@ impl State {
     }
 }
 
+/// The mount seals historical Connection names, including established
+/// telephone replacements. Only those Sessions and unmounted stores need
+/// the relationship adapter. An empty mounted roster is authoritative.
+pub(crate) fn installed_roster(
+    c: &Connection,
+    conversation: &str,
+    session: &str,
+    runtime: &str,
+) -> Result<Option<std::collections::BTreeSet<String>>> {
+    let Some(names) = crate::operations::application::history::installed(c)? else {
+        return Ok(None);
+    };
+    if names.prior_session_connections(session) {
+        return Ok(None);
+    }
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let state = writer.private_executions.0.read().map_err(err)?;
+    // Inspect public invitations and private reservations under one lock.
+    let mut expected = std::collections::BTreeSet::new();
+    let mut valid = true;
+    state.visit_sip(Some((session, None)), |_, _, _, ready| {
+        let Some(child) = ready
+            .filter(|v| v.runtime == runtime && v.start.source.conversation_id == conversation)
+        else {
+            return;
+        };
+        valid &= child.accepted
+            && child.answered.is_some()
+            && child.connected.is_some()
+            && child.state == OperationState::Completed
+            && child
+                .core
+                .as_ref()
+                .is_some_and(|id| expected.insert(id.clone()));
+    })?;
+    if !valid || !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(expected))
+}
+
 /// Match an initial phone to the accepted answer and the same observed
 /// call. The Ready fold already checked endpoint, member and generation.
 pub(in crate::transitions) fn issued_connection(

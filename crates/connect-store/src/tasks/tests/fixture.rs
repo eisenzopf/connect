@@ -19,8 +19,12 @@ impl Fixture {
             Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
                 .unwrap();
         let owner = store.create_identity("owner").unwrap().id;
+        let key = store
+            .issue(&owner, Scope::operator(), crate::now() + 3_600)
+            .unwrap();
+        // Fixed-time commands must never predate the credential they use.
+        // Issuance can cross a second boundary before its journal commit.
         let now = crate::now();
-        let key = store.issue(&owner, Scope::operator(), now + 3_600).unwrap();
         let cid = match store
             .execute(
                 &key.id,

@@ -40,6 +40,10 @@ def tracker_summary(gaps, active):
     total, corrected, remaining, _ = tracker_counts(gaps)
     pending = {code for code, row in active.items() if row.get('coding') != 'Verified'}
     p1 = sum(g['id'] in pending and g['priority'] == 1 for g in gaps)
+    if not pending and not remaining:
+        priorities = sum(g['id'] in active and g['priority'] == 1 for g in gaps)
+        return (f'{corrected} of {total} findings have source corrections. '
+                f'Both reviewers approved all {len(active)} batch items, including {priorities} P1s.')
     return (f'{corrected} of {total} findings have source corrections. '
             f'{remaining} await source changes. {len(pending)} batch items await sign-off, including {p1} P1s.')
 
@@ -128,8 +132,10 @@ def check_tracker_links(gaps, index, write):
             require(targets <= workstreams.keys(), 'Unknown linked workstream')
             check_batch_closure(workstreams, active, gaps, index)
         summary = tracker_summary(gaps, active)
-        after, count = re.subn(r'\d+ of \d+ findings have source corrections\. \d+ (?:remain open|await source changes\. \d+ batch items await sign-off), including \d+ P1s\.',
-                               summary, before)
+        summary_pattern = (r'\d+ of \d+ findings have source corrections\. '
+                           r'(?:\d+ remain open|\d+ await source changes\. \d+ batch items await sign-off|'
+                           r'Both reviewers approved all \d+ batch items), including \d+ P1s\.')
+        after, count = re.subn(summary_pattern, summary, before)
         require(count == 1 and 'connect-runtime-edit-plan.html#gaps' in after,
                 'Missing migration tracker link or summary in ' + str(file))
         if page.endswith('.html'):
@@ -137,6 +143,11 @@ def check_tracker_links(gaps, index, write):
                     f'{verified} of 28 have final behavior sign-off.</p>')
             after, count = re.subn(r'<p id="batch-checks">.*?</p>', line, after)
             require(count == 1, 'Missing active batch regression summary in ' + page)
+        if page == status_page:
+            pending = len(active) - verified
+            after, count = re.subn(r'\["\d+","Items awaiting sign-off"\]',
+                                   f'["{pending}","Items awaiting sign-off"]', after)
+            require(count == 1, 'Missing active batch sign-off counter')
         if write and after != before:
             file.write_text(after)
         require(after == file.read_text(), f'Stale {page} tracker summary. Run --write.')
@@ -552,7 +563,7 @@ def check_changes(index, changes, changed=None):
 
 def validate(index, edits, review, audit, gaps, journal, ids, changes):
     tx = {v['original'].removeprefix('TX/'): k for k, v in index.items() if v['kind'] == 'Transaction'}
-    require(edits['version'] == 1 and len(tx) == 27 and len(ids) == len(set(ids)) == 65,
+    require(edits['version'] == 1 and len(tx) == 27 and len(ids) == len(set(ids)) == 67,
             'Review transaction and checkpoint inventory')
     require(set(tx) == set(edits['transactions']) == set(review) == set(audit) == set(journal),
             'Transaction coverage differs from master')
@@ -819,10 +830,16 @@ def active_batch(gaps, index):
             disposition = 'Verified'
             signoff = item['verification']
             evidence += details('Independent review', esc(', '.join(signoff['reviewers'])) + files(signoff['evidence']))
+        lead, separator, history = item['edits'].partition('. ')
+        description = esc(lead + ('.' if separator else ''))
+        if history:
+            paragraphs = re.split(r'(?<=\.) (?=[A-Z])', history)
+            description += details('Implementation history',
+                                   ''.join('<p>' + esc(part) + '</p>' for part in paragraphs))
         rows.append(row(f'<span id="batch-{code}">P{priority}</span> ' + link(code) + '<br>' + esc(item['title']) + '<br>' + mapping + f'<br><a href="connect-runtime-batch-reviews.html#{code}">Both reviews</a>',
-                        '<strong>' + esc(disposition) + '</strong><br>' + esc(item['edits']) + details('Review source', '<p>Implementation by ' + esc(item['implementation']) + '</p>' + files(item['sources'])),
+                        '<strong>' + esc(disposition) + '</strong><br>' + description + details('Review source', '<p>Implementation by ' + esc(item['implementation']) + '</p>' + files(item['sources'])),
                         evidence, esc(item['remaining'])))
-    return progress + table(['Finding', 'Changes in this batch', 'Checks by ID', 'Remaining work'], rows) + session_fixture_ports()
+    return progress + table(['Finding', 'Changes in this batch', 'Checks by ID', 'Further qualification'], rows) + session_fixture_ports()
 
 
 def render(index, edits, review, audit, gaps, journal, ids, changes):
@@ -1159,6 +1176,27 @@ def self_test(data):
     ):
         require(log_result(run, key, tests[key], log) == expected, 'Ambiguous nested Cargo result')
     print('Checked split parent results, conflicting lists, duplicate and nested child output.')
+    run = data['changes']['runs']['private_continuation']
+    key = 'RTEST-973'
+    name = run['modules'][key] + '::' + tests[key][1]
+    paused = ('Running tests/gate6_canonical_runtime.rs (gate6_canonical_runtime-abc123)\n'
+              f'test {name} ... G6_PAUSED_AUDIO_DIAGNOSTIC ' + '{"armed":true}\n'
+              f'ok\n\nsuccesses:\n    {name}\n')
+    for output, expected in (
+        (paused, 'Passed'),
+        (paused.replace('\nok\n', '\nFAILED\n').replace('successes:', 'failures:'), 'Failed'),
+        (paused.replace('successes:', 'failures:'), 'Unrun'),
+        (paused.replace('{"armed":true}', 'invalid'), 'Unrun'),
+        (paused.replace('\nok\n', '\ntest other ... ok\n'), 'Unrun'),
+        (paused.split('successes:')[0], 'Unrun'),
+        (paused + paused, 'Unrun'),
+        (paused + f'    {name}\n', 'Unrun'),
+        (paused.replace('\nok\n', '\nok\nFAILED\n'), 'Unrun'),
+        (paused + f'test {name} ... ok\n', 'Unrun'),
+        (paused + f'test {name} ... \nrunning 1 test\n', 'Unrun'),
+    ):
+        require(log_result(run, key, tests[key], output) == expected, 'Ambiguous paused audio result')
+    print('Checked paused audio evidence against the exact libtest verdict and named list.')
     browser = data['changes']['runs']['codec_node']
     key = next(k for k in browser['cases'] if '${path}' in tests[k][1])
     def variant(transport, mark='✔'):
@@ -1301,7 +1339,7 @@ if __name__ == '__main__':
     if args.write:
         OUTPUT.write_text(rendered)
     require(OUTPUT.read_text() == rendered, 'Refresh the edit plan with --write after review')
-    print('27 transactions, 65 paths, 28 shared SDK routes, 81 proposed tests. Structural checks only.')
+    print('27 transactions, 67 paths, 28 shared SDK routes, 81 proposed tests. Structural checks only.')
     if args.batch:
         print('Selected commands only. No behavior tests executed by this check.')
         print('bash scripts/prepare-dependencies.sh')

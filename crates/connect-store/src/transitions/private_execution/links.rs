@@ -376,6 +376,8 @@ pub(crate) fn audience(c: &Connection, connection: &str) -> Result<Option<String
 }
 
 pub(crate) struct Lifetime {
+    pub candidate: String,
+    pub native: bool,
     pub selection: String,
     pub primary: String,
     pub runtime: String,
@@ -427,6 +429,8 @@ pub(crate) fn applied_lifetime(
         return Err(Error::forbidden());
     }
     Ok(Some(Lifetime {
+        candidate: leg.connection.clone(),
+        native: leg.offer.is_some() && leg.sip_policy.is_none(),
         selection: attempt
             .plan
             .as_ref()

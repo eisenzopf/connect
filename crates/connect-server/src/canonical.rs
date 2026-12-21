@@ -409,7 +409,8 @@ impl RunningCanonicalServer {
                 store.reconcile_interrupted_video_connections()?;
                 Ok((installation, Arc::new(store), bootstrap))
             })
-            .await??;
+            .await?
+            .context("Open the installation and recover its Store")?;
         // Restore the single journal owner before assistant validation.
         // No listener or provider can use a partly validated host.
         let startup_store = store.clone();
@@ -437,7 +438,8 @@ impl RunningCanonicalServer {
                 },
             )
         })
-        .await??;
+        .await?
+        .context("Restore canonical service discovery")?;
         let ephemeral_bootstrap =
             if let Some((settings, signing_secret, certificate)) = ephemeral_bootstrap {
                 let store = store.clone();
@@ -486,8 +488,16 @@ impl RunningCanonicalServer {
         let routes =
             rvoip_uctp::v2::reachability::ReachabilityRegistry::new(config.limits.connections)
                 .map_err(|_| anyhow::anyhow!("Invalid canonical route capacity"))?;
-        service.install_canonical_invitation_routes(routes.clone())?;
-        service.activate_session_journal().await?;
+        // Installing invitation routes starts reconnect and lifecycle workers.
+        // Finish replay first so neither can consume a partial Session directory
+        // or mask a replay error by cancelling startup.
+        service
+            .activate_session_journal()
+            .await
+            .context("Activate the Session journal")?;
+        service
+            .install_canonical_invitation_routes(routes.clone())
+            .context("Install invitation routes")?;
         let route_authority = authority.clone();
         let peer = Arc::new(PeerConfig {
             methods: Arc::new(AuthenticationMethods::new(Some(StoreValidator::canonical(
@@ -556,7 +566,8 @@ impl RunningCanonicalServer {
                     &store,
                     &service,
                 )
-                .await?,
+                .await
+                .context("Start telephone transport")?,
             ),
             None => None,
         };

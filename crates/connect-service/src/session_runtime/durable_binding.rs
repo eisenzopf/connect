@@ -77,8 +77,8 @@ pub(crate) trait JournalWriter: Send + Sync + 'static {
     /// Held from before the job is queued until its commit or rollback is
     /// reported, so the Store's in-process facts see the append.
     fn unit(&self) -> Result<Option<connect_store::RuntimeJournalUnit>, DurableError>;
-    /// The conversation ID a stored key names, read in `tx` (start-up
-    /// close-outs only).
+    /// Resolve a conversation key in the installed Rust directory for
+    /// fresh admission or restart close-out. This performs no SQL read.
     fn conversation_in(
         &self,
         tx: &mut durable::Tx<'_>,

@@ -16,7 +16,7 @@ struct Issuer {
 pub(crate) struct Names {
     issuers: HashMap<Box<str>, Issuer>,
     private: std::collections::HashSet<String>,
-    connections: std::collections::HashSet<Box<str>>,
+    connections: ConnectionNames,
     handoff_epochs: std::collections::HashSet<String>,
 }
 
@@ -50,16 +50,37 @@ fn seal_connection_names(c: &Connection) -> Result<()> {
     }
     Ok(())
 }
-fn historical_connections(c: &Connection) -> Result<std::collections::HashSet<Box<str>>> {
-    let mut names = std::collections::HashSet::new();
-    let mut q=c.prepare("SELECT id FROM main.connections UNION ALL SELECT candidate_connection_id FROM main.native_replacements").map_err(|_|Error::storage())?;
+// Only main.connections can own a standalone native lifetime. A reserved
+// replacement name without a Connection cannot supply an installed port.
+// connection_owner_immutable seals the session of each historical id, and
+// seal_connection_names prevents any new ones after this single import.
+#[derive(Default)]
+struct ConnectionNames {
+    ids: std::collections::HashSet<Box<str>>,
+    sessions: std::collections::HashSet<Box<str>>,
+}
+
+fn historical_connections(c: &Connection) -> Result<ConnectionNames> {
+    let mut names = ConnectionNames::default();
+    let mut q = c
+        .prepare(
+            "SELECT id,session_id FROM main.connections
+             UNION ALL SELECT candidate_connection_id,NULL FROM main.native_replacements",
+        )
+        .map_err(|_| Error::storage())?;
     let mut rows = q.query([]).map_err(|_| Error::storage())?;
     while let Some(row) = rows.next().map_err(|_| Error::storage())? {
         let id: String = row.get(0).map_err(|_| Error::storage())?;
         if id.is_empty() {
             return Err(Error::storage());
         }
-        names.insert(id.into_boxed_str());
+        names.ids.insert(id.into_boxed_str());
+        if let Some(session) = row
+            .get::<_, Option<String>>(1)
+            .map_err(|_| Error::storage())?
+        {
+            names.sessions.insert(session.into_boxed_str());
+        }
     }
     Ok(names)
 }
@@ -80,8 +101,13 @@ impl Names {
     }
 
     pub(crate) fn prior_connection(&self, id: &str) -> bool {
-        self.connections.contains(id)
+        self.connections.ids.contains(id)
     }
+
+    pub(crate) fn prior_session_connections(&self, session: &str) -> bool {
+        self.connections.sessions.contains(session)
+    }
+
     /// Called only after the durable writer has sealed the old namespace.
     /// Both the foreign key and the identity directory bind an issuer to
     /// one tenant, so store that pair just once per historical issuer.
@@ -282,11 +308,11 @@ fn mounted_application_misses_never_query_physical_operation_names() {
 fn mounted_connection_names_retain_occupied_candidates_and_forbid_late_sql_births() {
     let c = Connection::open_in_memory().unwrap();
     c.execute_batch(
-        "CREATE TABLE connections(id TEXT PRIMARY KEY, generation INTEGER);
+        "CREATE TABLE connections(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, generation INTEGER);
        CREATE TABLE native_replacements(candidate_connection_id TEXT);
        CREATE TABLE native_handoffs(runtime_epoch TEXT, started INTEGER);
        INSERT INTO native_handoffs VALUES('old',0);
-       INSERT INTO connections VALUES('incumbent',2);
+       INSERT INTO connections VALUES('incumbent','original',2);
        INSERT INTO native_replacements VALUES('candidate');",
     )
     .unwrap();
@@ -304,10 +330,12 @@ fn mounted_connection_names_retain_occupied_candidates_and_forbid_late_sql_birth
         1
     );
     let names = historical_connections(&c).unwrap();
-    assert!(names.contains("incumbent") && names.contains("candidate"));
-    assert!(!names.contains("unclaimed"));
+    assert!(names.ids.contains("incumbent") && names.ids.contains("candidate"));
+    assert!(!names.ids.contains("unclaimed"));
+    assert!(names.sessions.contains("original"));
+    assert!(!names.sessions.contains("another"));
     assert!(c
-        .execute("INSERT INTO connections VALUES('new',1)", [])
+        .execute("INSERT INTO connections VALUES('new','another',1)", [])
         .is_err());
     assert!(c
         .execute(

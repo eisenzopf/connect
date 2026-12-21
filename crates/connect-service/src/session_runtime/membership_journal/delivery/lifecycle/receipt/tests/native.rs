@@ -63,6 +63,67 @@ async fn page(w: &Writer, after: i64, limit: usize) -> Vec<Entry> {
 }
 
 #[tokio::test]
+async fn physical_cut_invalidates_only_the_previous_session_snapshot_before_settlement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("queued-before-cut.sqlite"));
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let before = generation(&w);
+    let stale = join(&w, &d, 1, "spf_before_cut");
+    w.delivery.invalidate_before_cut_receipt("another-session");
+    assert_eq!(generation(&w), before);
+    w.delivery.invalidate_before_cut_receipt("call");
+    assert_eq!(generation(&w), before + 1);
+    assert!(w
+        .append_observations(&d, slot(&w), before, 1, AT, vec![stale])
+        .await
+        .is_err());
+    assert!(page(&w, 0, 1).await.is_empty());
+
+    // Force the opposite ordering. A Ready fact committed first, but the
+    // later movement's callback ran before the waiter could fold that fact.
+    let mut earlier = join(&w, &d, 1, "spf_committed_first");
+    earlier.lineage.push(Lineage {
+        connection_id: "old".into(),
+        participant_id: "pid1".into(),
+        membership_epoch: 1,
+        generation: 1,
+        replaces: None,
+        state: "ready".into(),
+    });
+    earlier.lineage.push(Lineage {
+        connection_id: "other".into(),
+        ..earlier.lineage[0].clone()
+    });
+    let mut ordered = Live::default();
+    earlier.fold(&mut ordered).unwrap();
+    ordered.retire_predecessor("old", "pid1", 1);
+    let state = w.delivery.events.get().unwrap();
+    state
+        .lock()
+        .sessions
+        .insert("projection".into(), Live::default());
+    {
+        let _pending = PendingLineage::register(state, "projection").unwrap();
+        w.delivery.project_cut("projection", "other", "pid1", 2, 2);
+        w.delivery.project_cut("projection", "old", "pid1", 1, 2);
+        let mut queue = state.lock();
+        let live = queue.sessions.get_mut("projection").unwrap();
+        earlier.fold(live).unwrap();
+        assert_eq!(live.lineage, ordered.lineage);
+        assert_eq!(live.lineage["old"].state, "retired");
+        assert_eq!(live.lineage["other"].state, "ready");
+    }
+    assert!(state.lock().sessions["projection"]
+        .cuts_during_receipt
+        .is_none());
+    append(&w, &d, join(&w, &d, 1, "spf_after_cut"), AT + 1)
+        .await
+        .unwrap();
+    assert_eq!(page(&w, 0, 2).await.len(), 1);
+}
+
+#[tokio::test]
 async fn latest_committed_fact_is_the_only_presence_across_rollback_rejoin_and_reopen() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("presence.sqlite");
@@ -752,4 +813,38 @@ async fn reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_de
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].fact.body, serde_json::to_vec(&end).unwrap());
     assert_eq!(w.views.session("call").unwrap().state, "ended");
+}
+
+#[test]
+fn replacement_projection_consumes_only_a_waiting_revision_and_exact_predecessor() {
+    let mut q = Queue::default();
+    let wake = Notify::new();
+    let mut live = Live::default();
+    live.lineage.insert(
+        "old".into(),
+        Lineage {
+            connection_id: "old".into(),
+            participant_id: "pid1".into(),
+            membership_epoch: 2,
+            generation: 4,
+            replaces: None,
+            state: "ready".into(),
+        },
+    );
+    live.retire_predecessor("old", "pid1", 1);
+    live.retire_predecessor("old", "pid2", 2);
+    assert_eq!(live.lineage["old"].state, "ready");
+    live.retire_predecessor("old", "pid1", 2);
+    assert_eq!(live.lineage["old"].state, "retired");
+    assert_eq!(live.lineage.len(), 1);
+    q.sessions.insert("call".into(), live);
+    q.resume_topology("call", 2, &wake);
+    assert!(q.ready.is_empty());
+    q.sessions.get_mut("call").unwrap().deferred_topology = Some(3);
+    q.resume_topology("call", 2, &wake);
+    assert!(q.ready.is_empty());
+    q.resume_topology("call", 3, &wake);
+    assert_eq!(q.ready.pop_first().as_deref(), Some("call"));
+    q.resume_topology("call", 3, &wake);
+    assert!(q.ready.is_empty());
 }

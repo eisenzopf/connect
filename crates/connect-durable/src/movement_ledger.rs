@@ -1,4 +1,4 @@
-//! Native replacement is a single-writer aggregate. The same reducer checks
+//! Connection replacement is a single-writer aggregate. The same reducer checks
 //! recovery and live jobs. Only the worker can see provisional state.
 use crate::{
     check::{self, now_ms},
@@ -25,6 +25,7 @@ pub(crate) use receipt::standalone;
 mod setup;
 use setup::SetupState;
 pub use setup::{Setup, Step, Ticket};
+mod telephone;
 mod write;
 
 /// The Session opening owner rejects collisions before admitting the opening.
@@ -78,6 +79,13 @@ enum Change {
     CancelledStart,
     Issue {
         effect: i64,
+    },
+    Dial {
+        effect: i64,
+        call_id: String,
+    },
+    DialAnswer {
+        state: EffectState,
     },
     Unpublished {
         effect: i64,
@@ -192,7 +200,7 @@ impl Ledger {
     }
     pub(crate) fn require_current(&self, handle: &Accepted) -> Result<()> {
         let current = self.by_key.get(&handle.op()).ok_or(Error::NotFound)?;
-        if current.active != handle.device_signal
+        if current.device_signal() != handle.device_signal
             || handle.committing != current.active.is_some()
             || current.row.revision != handle.revision
             || current.row.owner_epoch != handle.epoch as u64

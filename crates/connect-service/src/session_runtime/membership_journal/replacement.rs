@@ -37,7 +37,15 @@ impl Writer {
             base,
             record.updated_at,
         )?;
-        self.host.publish(&self.views, &dir, k)
+        self.host.publish(&self.views, &dir, k)?;
+        self.delivery.project_cut(
+            sid,
+            &scope.source_connection_id,
+            &issuer.participant,
+            issuer.epoch,
+            base.checked_add(1).ok_or(Refusal::Capacity)?,
+        );
+        Ok(())
     }
 }
 

@@ -3,6 +3,21 @@ fn selected(name: &str, rate: u32, payload_type: u8) -> Value {
     json!({"name":name,"params":{"sample_rate":rate,"channels":1,"payload_type":payload_type}})
 }
 #[test]
+fn readiness_producers_stamp_original_sample_slots_and_skip_late_blocks() {
+    let origin = Instant::now();
+    for (rate, samples) in [(8_000, 160), (48_000, 960)] {
+        let mut pacer = AudioPacer::new(origin, rate);
+        let at = |ms| origin + Duration::from_millis(ms);
+        assert_eq!(pacer.stamp(at(81)), samples * 4);
+        assert_eq!(pacer.next, at(100));
+        assert_eq!(pacer.stamp(at(103)), samples * 5);
+        assert_eq!(pacer.stamp(at(149)), samples * 7);
+        assert_eq!(pacer.next, at(160));
+        assert_eq!(pacer.stamp(at(160)), samples * 8);
+    }
+}
+
+#[test]
 fn actual_g711_companding_vectors_and_received_samples_are_decoded() {
     assert_eq!(
         [

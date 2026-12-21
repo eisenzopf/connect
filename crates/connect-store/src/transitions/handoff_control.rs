@@ -98,7 +98,7 @@ pub(super) fn admit(
         .as_ref()
         .map(|id| digest(&handoff_model::admission(id)))
         .transpose()?;
-    let returning = private_execution::bind_return(store, c, r, actor, &p)?;
+    let returning = private_execution::bind_return(store, c, r, actor, &p, a.returning.as_deref())?;
     native_control::admit(
         store,
         c,

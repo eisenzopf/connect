@@ -2,6 +2,7 @@
 //! No reader, retired credential grant or live media owner survives in the seal.
 use super::*;
 use crate::connection_control::private_consultation::{active, replacement_lineage};
+use crate::runtime_membership::topology::attempts::media;
 use crate::transitions::private_execution::links;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -18,6 +19,7 @@ pub struct NativePrivateReplacement {
     predecessor_capture: Option<String>,
     predecessor: Value,
     held_native: Option<Value>,
+    pub(crate) receivers: Vec<media::PrivateReceiver>,
     custody: RuntimeCredentialWitness,
     expires: i64,
 }
@@ -109,7 +111,15 @@ impl Store {
             serde_json::from_str(&pair.selection).map_err(|_| Error::storage())?;
         let mut dependencies = crate::peer_authority::credential_witness::Sources::default();
         dependencies.private_member(&returns::describe(retained))?;
-        dependencies.private_held_remote(&selection_facts["remote"])?;
+        // An invited peer may use delegated or enrolled credentials. Pin
+        // their issuers and identity under this same admission before the
+        // selected pair is checked. Packet IO never reopens a Presence read.
+        for id in &retained.binding.credentials {
+            dependencies.include(&crate::peer_credentials::credential_metadata(&c, id)?);
+        }
+        dependencies.private_held_remote(&selection_facts["remote"], |id| {
+            crate::peer_credentials::credential_metadata(&c, id)
+        })?;
         let mut custody = dependencies
             .pin(&owner, source.expires_at.min(retained.expires_at))?
             .ok_or_else(Error::forbidden)?;
@@ -158,6 +168,22 @@ impl Store {
         if !slots.contains(&predecessor) || !slots.contains(&partner) {
             return Err(Error::forbidden());
         }
+        // Pin only the surviving receivers in the original closed group.
+        // The held native remote is outside the pair but still participates
+        // in the atomic Core routing change.
+        let held_native = selection_facts["remote"]
+            .get("source_kind")
+            .is_none()
+            .then(|| selection_facts["remote"].take());
+        let receivers = {
+            let streams = media::directory(&owner)?
+                .read()
+                .map_err(|_| Error::storage())?;
+            std::iter::once(&partner)
+                .chain(held_native.iter())
+                .map(|binding| media::PrivateReceiver::pin(&streams, binding, &pair.runtime))
+                .collect::<Result<Vec<_>>>()?
+        };
         Ok(Arc::new(NativePrivateReplacement {
             owner: Arc::downgrade(&owner),
             record: record.to_owned(),
@@ -167,10 +193,8 @@ impl Store {
             predecessor_record: source.offer_record_id().to_owned(),
             predecessor_capture: prior,
             predecessor,
-            held_native: selection_facts["remote"]
-                .get("source_kind")
-                .is_none()
-                .then(|| selection_facts["remote"].take()),
+            held_native,
+            receivers,
             custody,
             expires: current
                 .expires_at

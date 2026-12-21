@@ -182,6 +182,19 @@ pub(crate) fn get(c: &Connection, id: &str) -> Result<Option<Arc<Preparation>>> 
     let state = v.preparations.0.read().map_err(io)?;
     Ok(state.connections.get(id).cloned())
 }
+/// Take only the selected session's immutable preparation handles. Release
+/// the preparation lock before reading physical observations.
+pub(crate) fn session_sources(c: &Connection, session: &str) -> Result<Vec<Arc<Preparation>>> {
+    let v = installed(c).ok_or_else(Error::forbidden)?;
+    let state = v.preparations.0.read().map_err(io)?;
+    Ok(state
+        .by_session
+        .get(session)
+        .into_iter()
+        .flat_map(|sources| sources.values().cloned())
+        .collect())
+}
+
 /// Only committed, successful preparations enter this index. Both replay
 /// and publication use State::insert, with the same ordering by connection ID.
 pub(crate) fn snapshot_connections(

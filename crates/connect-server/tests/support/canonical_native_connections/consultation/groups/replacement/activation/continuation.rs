@@ -3,9 +3,19 @@
 use super::*;
 // A diagnostic refusal must not replace or weaken the original probe verdict.
 // Codes: 1 = retained-ID query; 2 = metadata busy; 3 = unavailable exact owner.
-struct PausedAudioDiagnostic(
+pub(super) struct PausedAudioDiagnostic(
     std::result::Result<rvoip_core::staged_streams::audio_diagnostic::AudioDiagnostics, u8>,
 );
+impl PausedAudioDiagnostic {
+    pub(super) fn arm(f: &Fixture, retained: std::result::Result<&str, u8>, target: &str) -> Self {
+        Self(retained.and_then(|retained| {
+            f.server
+                .service
+                .canonical_paused_audio_diagnostic_for_test(retained, target)
+                .map_err(|error| if error.code == "authority-busy" { 2 } else { 3 })
+        }))
+    }
+}
 impl Drop for PausedAudioDiagnostic {
     fn drop(&mut self) {
         let snapshot = match &self.0 {
@@ -199,12 +209,7 @@ pub(in super::super) async fn paused(
         );
     }
     let audio_diagnostic = retained.map(|retained| {
-        PausedAudioDiagnostic(retained.and_then(|retained| {
-            f.server
-                .service
-                .canonical_paused_audio_diagnostic_for_test(&retained, &target)
-                .map_err(|error| if error.code == "authority-busy" { 2 } else { 3 })
-        }))
+        PausedAudioDiagnostic::arm(f, retained.as_deref().map_err(|e| *e), &target)
     });
     unpublished(f, candidate, &current.record_id);
     peers[1].live = false;

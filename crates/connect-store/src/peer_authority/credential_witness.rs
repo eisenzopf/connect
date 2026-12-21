@@ -191,9 +191,24 @@ impl Sources {
     /// A held public SIP call has no native signing key. Preserve the
     /// validated endpoint and route authorities, including the original
     /// endpoint credential only for an initially dialled SIP leg.
-    pub(super) fn private_held_remote(&mut self, selected: &serde_json::Value) -> Result<()> {
+    pub(super) fn private_held_remote(
+        &mut self,
+        selected: &serde_json::Value,
+        metadata: impl FnOnce(&str) -> Result<CredentialMetadata>,
+    ) -> Result<()> {
         if selected.get("source_kind").is_none() {
-            return self.private_member(selected);
+            self.private_member(selected)?;
+            // The original signed selection names the held peer's credential.
+            // Follow its own issuer or enrollment, never the moving device's.
+            let id = selected["credential_id"]
+                .as_str()
+                .ok_or_else(Error::forbidden)?;
+            let original = metadata(id)?;
+            if original.actor.credential_id != id {
+                return Err(Error::forbidden());
+            }
+            self.include(&original);
+            return Ok(());
         }
         use crate::peer_authority::SipSnapshot;
         match serde_json::from_value::<SipSnapshot>(selected.clone())
@@ -440,7 +455,57 @@ mod private_custody_tests {
     use serde_json::json;
 
     #[test]
+    fn held_native_remote_pins_its_original_identity_and_delegating_issuer() {
+        let leg = json!({
+            "credential_id": "held", "key_id": "key", "device_id": "device", "endpoint_id": "endpoint"
+        });
+        let delegated = |id: &str| CredentialMetadata {
+            actor: crate::Actor {
+                credential_id: id.into(),
+                identity_id: "listener".into(),
+                scope: crate::Scope::operator(),
+                expires_at: 987,
+            },
+            tenant_id: "tenant".into(),
+            installation_id: "installation".into(),
+            issued_at: 1,
+            user_authorization: Some(crate::UserAuthorization {
+                issuer_credential_id: "issuer".into(),
+                user_id: "user".into(),
+                scopes: vec![],
+            }),
+            enrollment: None,
+            durable_keys: None,
+        };
+        let mut sources = Sources::default();
+        sources
+            .private_held_remote(&leg, |id| {
+                assert_eq!(id, "held");
+                Ok(delegated(id))
+            })
+            .unwrap();
+        assert_eq!(
+            sources.0,
+            BTreeSet::from([
+                Key::new("credential", "held", None),
+                Key::new("identity", "listener", None),
+                Key::new("identity", "user", None),
+                Key::new("credential", "issuer", None),
+                Key::new("signing-key", "key", None),
+                Key::new("device", "device", None),
+                Key::new("endpoint", "endpoint", None),
+            ])
+        );
+        assert!(Sources::default()
+            .private_held_remote(&leg, |_| Ok(delegated("different")))
+            .is_err());
+    }
+
+    #[test]
     fn only_the_original_public_sip_authorities_can_fence_a_held_remote() {
+        let no_native = |_: &str| -> Result<CredentialMetadata> {
+            panic!("SIP has no native credential lookup")
+        };
         let mut leg = json!({
             "source_kind":"initial-sip", "record_id":"dial", "connection_id":"phone",
             "runtime_connection_id":"physical", "sip_call_id":"call", "generation":1,
@@ -450,7 +515,7 @@ mod private_custody_tests {
             "physical_expires_at":987, "endpoint_credential_id":"destination"
         });
         let mut initial = Sources::default();
-        initial.private_held_remote(&leg).unwrap();
+        initial.private_held_remote(&leg, no_native).unwrap();
         assert_eq!(
             initial.0,
             BTreeSet::from([
@@ -464,22 +529,28 @@ mod private_custody_tests {
         );
         leg["source_kind"] = json!("private-initial-sip");
         leg["consultation_record_id"] = json!("private");
-        assert!(Sources::default().private_held_remote(&leg).is_err());
+        assert!(Sources::default()
+            .private_held_remote(&leg, no_native)
+            .is_err());
         leg["source_kind"] = json!("established-sip");
         leg.as_object_mut()
             .unwrap()
             .remove("consultation_record_id");
-        assert!(Sources::default().private_held_remote(&leg).is_err());
+        assert!(Sources::default()
+            .private_held_remote(&leg, no_native)
+            .is_err());
         leg.as_object_mut()
             .unwrap()
             .remove("endpoint_credential_id");
         let mut established = Sources::default();
-        established.private_held_remote(&leg).unwrap();
+        established.private_held_remote(&leg, no_native).unwrap();
         initial
             .0
             .remove(&Key::new("credential", "destination", None));
         assert_eq!(initial.0, established.0);
         leg.as_object_mut().unwrap().remove("route_credential_id");
-        assert!(Sources::default().private_held_remote(&leg).is_err());
+        assert!(Sources::default()
+            .private_held_remote(&leg, no_native)
+            .is_err());
     }
 }

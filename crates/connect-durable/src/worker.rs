@@ -228,6 +228,7 @@ impl Tx<'_> {
     /// restart recovery judges and then closes in the same transaction.
     pub fn reads(&self) -> Reads<'_> {
         Reads {
+            keys: Some(self.keys),
             sql: self.sql,
             addresses: Some(&self.live.originals.addresses),
             originals: None,
@@ -308,6 +309,7 @@ impl Tx<'_> {
 
 /// Reads on the worker connection, ordered after every earlier write.
 pub struct Reads<'c> {
+    pub(crate) keys: Option<&'c Keys>,
     pub(crate) addresses: Option<&'c crate::provisioning::Addresses>,
     pub(crate) moves: Option<&'c crate::movement_ledger::Ledger>,
     // Only an ordered, committed read may rule out an absent operation.
@@ -668,6 +670,7 @@ impl Durable {
                 .sequence
                 .adopt(&mut state.keys, &mut state.live.originals)?;
             let value = body(&Reads {
+                keys: Some(&state.keys),
                 sql: &state.connection,
                 addresses: Some(&state.live.originals.addresses),
                 moves: (!state.fenced && state.connection.is_autocommit())

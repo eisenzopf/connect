@@ -2,6 +2,7 @@
 //! No view here permits private-candidate content to enter a public receiver.
 use super::consultation_sip;
 use super::*;
+use crate::transitions::{native_command, private_execution};
 use crate::{NativeConsultationReturnOrigin, SipAudienceOrigin, SipAudienceRead};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -152,7 +153,7 @@ impl NativeReturnSelection {
             let selected = store
                 .native_return_selection_in(&c, &self.origin, &self.sources, &self.sips)
                 .map_err(|e| control_read_refused("control-selection", e))?;
-            let (_, scopes, expires) = resolve(store, &c, &selected)
+            let (_, scopes, expires, _) = resolve(store, &c, &selected)
                 .map_err(|e| control_read_refused("control-facts", e))?;
             // Preserve first facts' cutoff even if a later admission refuses.
             *original_until = (*original_until).min(expires);
@@ -197,7 +198,7 @@ impl NativeReturnSelection {
         c: &Connection,
         write: bool,
     ) -> Result<Vec<AuthorityScope>> {
-        let (_, mut scopes, _) = resolve(store, c, self)?;
+        let (_, mut scopes, _, _) = resolve(store, c, self)?;
         if write {
             scopes.extend(store.native_return_mutation_scopes(
                 c,
@@ -219,7 +220,16 @@ impl NativeReturnSelection {
         {
             return Err(Error::forbidden());
         }
-        let context:serde_json::Value=c.query_row("SELECT context_selection_json FROM issued_native_returns WHERE operation_record_id=?1",[&self.origin.record],|r|r.get::<_,String>(0)).map_err(|_|Error::storage()).and_then(|s|serde_json::from_str(&s).map_err(|_|Error::storage()))?;
+        let context: serde_json::Value = match private_execution::issued_return(c, &self.origin.record)? {
+            Some(a) => serde_json::from_str(&a.target.context),
+            None => {
+                let json = c.query_row(
+                    "SELECT context_selection_json FROM issued_native_returns WHERE operation_record_id=?1",
+                    [&self.origin.record], |r| r.get::<_,String>(0),
+                ).map_err(|_|Error::storage())?;
+                serde_json::from_str(&json)
+            }
+        }.map_err(|_|Error::storage())?;
         let selected_ids = self
             .sources
             .iter()
@@ -239,8 +249,21 @@ impl NativeReturnSelection {
             }
             let ended = if port.get("source_kind").is_some() {
                 Store::recorded_sip_departure(c, port, &self.origin.runtime)?
+            } else if let Some(state) =
+                native_command::captured_port(c, &self.origin.request, &self.origin.runtime, port)?
+            {
+                matches!(state, native_command::CapturedPort::Retired)
+            } else if let Some(retired) = SessionOffers::private_departure(
+                c,
+                &self.origin.request.session_id,
+                self.origin.consultation_record_id(),
+                port,
+            )? {
+                retired
             } else {
-                let recorded: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_connections v ON v.id=l.connection_id JOIN current_native_offers m ON m.connection_id=v.id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed') AND v.participant_id=?4 AND v.membership_epoch=?5 AND m.runtime_connection_id=?6)",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,self.origin.runtime,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
+                let historical = crate::operations::application::history::installed(c)?
+                    .is_none_or(|names| names.prior_connection(id));
+                let recorded: bool = historical && c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_lifetimes l JOIN current_native_connections v ON v.id=l.connection_id JOIN current_native_offers m ON m.connection_id=v.id WHERE l.connection_id=?1 AND l.generation=?2 AND l.runtime_epoch=?3 AND l.retired=1 AND v.state IN ('retired','failed') AND v.participant_id=?4 AND v.membership_epoch=?5 AND m.runtime_connection_id=?6)",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,self.origin.runtime,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?;
                 recorded
                     || held_port_ended(
                         c,
@@ -340,10 +363,10 @@ fn resolve(
     store: &Store,
     c: &Connection,
     selection: &NativeReturnSelection,
-) -> Result<(Views, Vec<AuthorityScope>, i64)> {
-    let actor = selection
+) -> Result<(Views, Vec<AuthorityScope>, i64, String)> {
+    let (actor, _, issued) = selection
         .origin
-        .require(store, c)
+        .require_issued(store, c)
         .map_err(|e| phase_error("origin", e))?;
     let mut scopes = vec![
         AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?,
@@ -355,9 +378,24 @@ fn resolve(
     let mut expires_at = (crate::now() + 5)
         .min(actor.expires_at)
         .min(selection.origin.request.expires_at);
-    let (_original_primary,candidate,context):(String,String,String)=c.query_row("SELECT l.primary_connection_id,l.connection_id,n.context_selection_json FROM issued_native_returns n JOIN consultation_candidate_bindings l ON l.operation_record_id=n.consultation_record_id WHERE n.operation_record_id=?1",[&selection.origin.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(|_|Error::storage())?;
-    let context: serde_json::Value =
-        serde_json::from_str(&context).map_err(|_| Error::storage())?;
+    let (candidate, context): (String, serde_json::Value) = match issued {
+        Some(a) => (
+            a.candidate,
+            serde_json::from_str(&a.target.context).map_err(|_| Error::storage())?,
+        ),
+        None => {
+            let (id, json): (String, String) = c.query_row(
+                "SELECT l.connection_id,n.context_selection_json FROM issued_native_returns n
+                 JOIN consultation_candidate_bindings l ON l.operation_record_id=n.consultation_record_id
+                 WHERE n.operation_record_id=?1",
+                [&selection.origin.record], |r| Ok((r.get(0)?,r.get(1)?)),
+            ).map_err(|_|Error::storage())?;
+            (
+                id,
+                serde_json::from_str(&json).map_err(|_| Error::storage())?,
+            )
+        }
+    };
     let primary =
         crate::connection_control::private_consultation::replacement_lineage::primary_for_return(
             c,
@@ -530,7 +568,12 @@ fn resolve(
             }
         }
     }
-    Ok((views, AuthorityScope::merged(&scopes)?, expires_at))
+    Ok((
+        views,
+        AuthorityScope::merged(&scopes)?,
+        expires_at,
+        candidate,
+    ))
 }
 impl Store {
     /// Original CONTROL planning only. The seed carries no SIP facts/grant:
@@ -579,9 +622,23 @@ impl Store {
         sources: &[Arc<NativeMediaOrigin>],
         sips: &[SipAudienceOrigin],
     ) -> Result<NativeReturnSelection> {
-        let candidate: String = c.query_row("SELECT connection_id FROM consultation_candidate_bindings WHERE operation_record_id=?1", [origin.consultation_record_id()], |r|r.get(0)).map_err(|_|Error::storage())?;
-        let sip_snapshots = consultation_sip::return_snapshot(self, c, sips, &candidate)
-            .map_err(|e| phase_error("SIP snapshot", e))?;
+        // Native-only returns have no SIP snapshot to construct. resolve()
+        // still checks the signed candidate, the full roster and the current
+        // primary under the acquired scopes.
+        let sip_snapshots = if sips.is_empty() {
+            Vec::new()
+        } else {
+            let candidate = match private_execution::issued_return(c, &origin.record)? {
+                Some(issued) => issued.candidate,
+                None => c.query_row(
+                    "SELECT connection_id FROM consultation_candidate_bindings WHERE operation_record_id=?1",
+                    [origin.consultation_record_id()],
+                    |r| r.get::<_, String>(0),
+                ).map_err(|_| Error::storage())?,
+            };
+            consultation_sip::return_snapshot(self, c, sips, &candidate)
+                .map_err(|e| phase_error("SIP snapshot", e))?
+        };
         Ok(NativeReturnSelection {
             origin: origin.clone(),
             sources: sources.to_vec(),
@@ -599,7 +656,7 @@ impl Store {
         let origin = &selection.origin;
         let sources = &selection.sources;
         let sips = &selection.sips;
-        let (views, current, expires_at) =
+        let (views, current, expires_at, candidate) =
             resolve(self, c, &selection).map_err(|e| phase_error("current views", e))?;
         let expires_at = expires_at.min(until);
         if !self.authority_covers(&held, &current) || crate::now() >= expires_at {
@@ -635,11 +692,9 @@ impl Store {
         let sip_reads =
             consultation_sip::return_reads(self, &c, sips, origin, held.clone(), expires_at)
                 .map_err(|e| phase_error("SIP control", e))?;
-        let (_original_primary, candidate): (String, String) = c.query_row(
-            "SELECT primary_connection_id,connection_id FROM consultation_candidate_bindings WHERE operation_record_id=?1",
-            [origin.consultation_record_id()], |r| Ok((r.get(0)?,r.get(1)?)),
-        ).map_err(|_|Error::storage())?;
-        let primary=crate::connection_control::private_consultation::replacement_lineage::primary_for_return(&c,origin.consultation_record_id(),self.runtime_epoch())?;
+        let primary = crate::connection_control::private_consultation::replacement_lineage::primary_for_return(
+            c, origin.consultation_record_id(), self.runtime_epoch(),
+        )?;
         let sip_send = consultation_sip::return_edges(
             self, &c, sources, &sip_reads, &mut reads, &primary, &candidate,
         )

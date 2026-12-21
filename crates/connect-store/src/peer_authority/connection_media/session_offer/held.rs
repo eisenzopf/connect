@@ -103,6 +103,34 @@ pub(in crate::peer_authority::connection_media) fn receiver_revision(
     if let Some(active) = origin.session_active() {
         return active.revision();
     }
+    let id = origin.connection_id();
+    if let Some(names) = crate::operations::application::history::installed(c)? {
+        if !names.prior_connection(id) {
+            let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+            if !origin
+                .owner
+                .upgrade()
+                .is_some_and(|o| Arc::ptr_eq(&o, &owner))
+            {
+                return Err(Error::forbidden());
+            }
+            let (media, base) = crate::transitions::native_command::receiver_base(
+                c,
+                origin.session_id(),
+                id,
+                origin.generation(),
+                origin.runtime_connection_id(),
+            )?
+            .ok_or_else(Error::forbidden)?;
+            return crate::runtime_membership::topology::attempts::media::revision(
+                c,
+                id,
+                origin.generation(),
+                media.runtime.as_deref().ok_or_else(Error::forbidden)?,
+                base,
+            );
+        }
+    }
     crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![origin.connection_id(),origin.generation()], |r| r.get(0))
 }
 
@@ -113,16 +141,23 @@ pub(in crate::peer_authority::connection_media) fn installed_roster(
     c: &Connection,
     session: &str,
 ) -> Result<BTreeSet<String>> {
-    let mut statement = c
-        .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
-        .map_err(|_| Error::storage())?;
-    let mut ids = statement
-        .query_map(params![session, store.runtime_epoch()], |r| {
-            r.get::<_, String>(0)
-        })
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<BTreeSet<_>>>()
-        .map_err(|_| Error::storage())?;
+    let mut ids = if let Some(ids) =
+        crate::transitions::native_command::installed_roster(c, session, store.runtime_epoch())?
+    {
+        ids
+    } else {
+        let mut statement = c
+            .prepare_cached(crate::runtime_sql_indexes::INSTALLED_CONNECTIONS)
+            .map_err(|_| Error::storage())?;
+        let ids = statement
+            .query_map(params![session, store.runtime_epoch()], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|_| Error::storage())?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()
+            .map_err(|_| Error::storage())?;
+        ids
+    };
     if let Some(owner) = crate::authority_facts::active_owner(c) {
         crate::authority_facts::used_process_state();
         ids.extend(owner.session_offers.installed(session)?);
@@ -143,14 +178,36 @@ pub(crate) fn held_port_ended(
         return Ok(false);
     };
     crate::authority_facts::used_process_state();
-    let issued: bool = c
-        .query_row(
+    // An exact live owner rules out departure. A miss is never sufficient
+    // evidence of a departure while a standalone port could still exist.
+    if owner
+        .session_offers
+        .lookup(session, id)?
+        .is_some_and(|now| now.runtime_connection_id() == runtime_connection)
+    {
+        return Ok(false);
+    }
+    // Every admitted preparation keeps its connection name, including
+    // retired generations. An owner miss cannot establish its departure.
+    if crate::connection_control::preparation::get(c, id)?.is_some() {
+        return Ok(false);
+    }
+    // Mount seals all SQL connection names before publishing this index.
+    // A newly issued Session port has no standalone row to consult, even
+    // after the return observation discards its private lineage.
+    let historical = crate::operations::application::history::installed(c)?
+        .is_none_or(|names| names.prior_connection(id));
+    if historical
+        && c.query_row(
             "SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1)",
             [id],
-            |r| r.get(0),
+            |r| r.get::<_, bool>(0),
         )
-        .map_err(|_| Error::storage())?;
-    if issued || !owner.current() {
+        .map_err(|_| Error::storage())?
+    {
+        return Ok(false);
+    }
+    if !owner.current() {
         return Ok(false);
     }
     Ok(owner
@@ -208,6 +265,31 @@ pub(in crate::peer_authority::connection_media) fn held_slot(
 }
 
 impl SessionOffers {
+    /// For an open consultation only the registered successor's exact signed
+    /// target may stand for a retired port. A lost weak handle returns an error.
+    pub(crate) fn private_departure(
+        c: &Connection,
+        session: &str,
+        record: &str,
+        port: &serde_json::Value,
+    ) -> Result<Option<bool>> {
+        let Some(owner) = crate::authority_facts::active_owner(c) else {
+            return Ok(None);
+        };
+        crate::authority_facts::used_process_state();
+        let Some(slot) = owner.session_offers.private_slot(session, record)? else {
+            return Ok(None);
+        };
+        let target = &slot.capture["target"];
+        if target["connection_id"] != port["connection_id"] {
+            return Ok(None);
+        }
+        if target != port || slot.capture["consultation_record_id"] != record || !owner.current() {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(slot.live.is_none()))
+    }
+
     /// Only a confirmed, still-live private successor may carry a slot.
     /// An earlier public replacement can be the original of a new pair.
     pub(crate) fn private_ancestor(
@@ -258,11 +340,43 @@ impl SessionOffers {
     pub(crate) fn private_primary(
         &self,
         session: &str,
+        record: &str,
         primary: &str,
         port: &str,
         generation: u64,
         (participant, epoch): (&str, u64),
     ) -> Result<Option<serde_json::Value>> {
+        crate::authority_facts::used_process_state();
+        if let Some(slot) = self.private_slot(session, record)? {
+            let target = &slot.capture["target"];
+            if slot.capture["original_primary_connection_id"] != primary
+                || slot.capture["consultation_record_id"] != record
+                || target["participant_id"] != participant
+                || target["membership_epoch"] != epoch
+                || target["runtime_connection_id"] == port
+                || target["generation"]
+                    .as_u64()
+                    .is_none_or(|g| g <= generation)
+            {
+                return Err(Error::forbidden());
+            }
+            if let Some(now) = slot.live {
+                let active = now.session_active().ok_or_else(Error::forbidden)?;
+                if !active.data_ready()
+                    || active.topology_floor.get() != Some(&slot.revision)
+                    || now.runtime_successor_current() != Some(true)
+                    || slot.capture["private_expires_at"]
+                        .as_i64()
+                        .is_none_or(|expiry| crate::now() >= expiry)
+                    || now.private_successor_capture().as_ref() != Some(slot.capture.as_ref())
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+            // A tombstone retains the issued incarnation for return only.
+            // It never appears in lookup, installed, events or media reads.
+            return Ok(Some((*slot.capture).clone()));
+        }
         let Some(id) = self.private_occupant(session, primary)? else {
             return Ok(None);
         };
@@ -273,18 +387,10 @@ impl SessionOffers {
         {
             return Err(Error::forbidden());
         }
-        if id == primary {
-            if now.runtime_connection_id() != port || now.generation() != generation {
-                return Err(Error::forbidden());
-            }
-            return Ok(None);
-        }
-        if now.runtime_connection_id() == port || now.generation() <= generation {
+        if id != primary || now.runtime_connection_id() != port || now.generation() != generation {
             return Err(Error::forbidden());
         }
-        now.private_successor_capture()
-            .map(Some)
-            .ok_or_else(Error::forbidden)
+        Ok(None)
     }
 
     /// The revision a captured audience change starts from, when this exact

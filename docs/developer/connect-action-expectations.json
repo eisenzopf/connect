@@ -865,7 +865,7 @@
   },
   "sources": {
     "contracts/agent-observations-profile.md": "2d84787fcaca83b23b154d377654f3eac8134142d00369d41c1fd320408e445b",
-    "contracts/application-http-dispatch.json": "1d1fd546db27dc09842fa900e2f4087b9333381a03589d2bad7a41b194ac922a",
+    "contracts/application-http-dispatch.json": "a9a166102f7eb27246c0b778df6657cedf67137f0c45395aa2c0ec913f0ede9a",
     "contracts/atomic-media-subscriptions.md": "853291c3381463c883125d1074ceee1975bfd512b6a8b4590ae0902542c27ea2",
     "contracts/connect-audiences.md": "cbf1c844f6db5c9ee5dc4230a9d67f55cbc20063f50945dda093ca67182670af",
     "contracts/connect-control-v1.md": "faa8fc35679a6cade063b9c4c5a5d36926d0bb4586334c8ea570bbfcda4539f7",
@@ -883,7 +883,7 @@
     "contracts/connectors/host-context-v1.md": "5843fb02d0311b08f9ef739221cc9d913d66f33ff530d4a2aec90a35bc9e97cf",
     "contracts/connectors/live-fixture-v1.md": "6adf674cdda4f92c4ac020dbd487d61af890bcab312b731c14382b5c2d1223d7",
     "contracts/connectors/profile-v1.md": "0cc7164f396d995fbaff47aa004e93bab70ba9aa66933fdfb0b7f4d7b8540d0b",
-    "contracts/connectors/profile-v2.md": "c9a1b320489953a0aefef7d52f32321d7e07b52fa66f50161052503d047c5057",
+    "contracts/connectors/profile-v2.md": "1d41e56eec64952f19d6960812e815863f4b8b3c5a0f4047f47b3402592db0ac",
     "contracts/contact-pairing-v1.md": "9b24dc03575b6d992a673b9d6c2a6565e77a3ef750b6d3522389a091b7ed1be4",
     "contracts/device-replacement.md": "aa4f9f1d75d2491f4f11087081fa92cf20edee4b9e4f90d987d5cdd188175a1a",
     "contracts/fixtures/problem-status-kinds.json": "d1564c6164cdda0aacf6eb1ae46dec699a485fad28c40daee7bc91b9ae665ae4",
@@ -980,7 +980,7 @@
     "contracts/gate6-authority-writers.json": "540921f9dc6da9c8509f55a4eaf0f19e506bda86c45d1cb8425bba15f1cf44f7",
     "contracts/gate6-event-writers.json": "69933d440d44b0ed94292f892381486c97a792f47f939ec4134ecbd0b8093e1f",
     "contracts/gate6-transport-matrix.json": "f4ef986767ba400d6cb26af69b01d3b22640704c4ae7874ab6dcdd84abd0f542",
-    "contracts/http-endpoints.json": "58829a8255cb5d2e72dc4c40ca6e258c309f996aca36bbe80fdc904f8eca0bc1",
+    "contracts/http-endpoints.json": "cd4f83444a36a3a51044641c68acd4d04cb8c9e4fbe0bc47ff1f0c04374f20e3",
     "contracts/native-activation-profile.md": "813a7f4e78e7addc162e7ceb90a5de93807b771534cb81b0906305e7624a1244",
     "contracts/native-codec-profile.md": "adedb1a419c20301866abeb9064aaadeacc491dfb3f98457c6e466829019e299",
     "contracts/native-control-profile.md": "b98c13909eaa143c34f8ba9830b50fee499a4bcf068ec9c16e62b69b9e28fbaa",
@@ -988,7 +988,7 @@
     "contracts/native-media-profile.md": "d3812b50bafe714f3f48753149c1419a767460364d07c52085169afd17f6aa17",
     "contracts/native-requests-profile.md": "0367f12278b498f2b056d73e5a1f56a83cc25dc201a8870567948f0e0c37586f",
     "contracts/native-signals-profile.md": "7e1125186ba3fa159ff7a033268b402b471a3d5032eb95ea0ce69df2a3eb19e9",
-    "contracts/openapi-application-http.json": "5b9275d1ebf86f84614dbc1af698c7284d441e5d0be47c940c8a63cc48ee8ddc",
+    "contracts/openapi-application-http.json": "facc667273c855a9cde3a0c365a53cf504c72871a888e147deaebce930adf448",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
     "contracts/openapi-canonical-http.json": "4b305f218e7cdfda07394a56d0d563db97daae8f6c0543e9e65d8efba30582a0",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
@@ -1035,8 +1035,8 @@
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "batch_checks_sha256": "3c23241fea64aedcbc51ee006a058f9c5dc7a443611d8ecb00f47541a73ec83d",
-  "journal_sha256": "585cbb5cc51eb2ad3ea9947af815660bf4bd4c89d9a571243ca2e9853509a1c6",
+  "batch_checks_sha256": "57142dfbff1c792140ac94a7cbbf87fa837486589e53bf5455dd3b0fa5f3198e",
+  "journal_sha256": "cb41787a80b7be25a1447809e5f41463afc094de5baeb07fbe7ea817ea93221c",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

@@ -2,6 +2,7 @@
 """Validate independent review rounds against the live batch and the master index."""
 import argparse
 import csv
+import hashlib
 import json
 from html import escape
 from pathlib import Path
@@ -9,6 +10,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / 'docs/developer'
 STEM = 'connect-runtime-batch-reviews'
+
+
+# Approved historical assignments. New regression cases must never
+# be credited retroactively to reviewers of an earlier build.
+HISTORICAL_ASSIGNMENTS = {
+    "independent_runtime70": "57142dfbff1c792140ac94a7cbbf87fa837486589e53bf5455dd3b0fa5f3198e",
+    "independent_sdk70": "86efbbaa1c4144b56717c3853a735e3310e638c6e68348149988258619aba2cd",
+    "independent_sdk54": "1d3f05bf6429744b15416bad5028225d48b1526d79aed62d760b125c97076017",
+    "independent_runtime54": "1d3f05bf6429744b15416bad5028225d48b1526d79aed62d760b125c97076017",
+    "independent_sdk57": "a6f840762fd20cfe76d31a89b98ffdaf48711a874bc1bfda95739f2d51cd2fcf",
+    "independent_runtime57": "a6f840762fd20cfe76d31a89b98ffdaf48711a874bc1bfda95739f2d51cd2fcf"
+}
+
+
+def check_snapshot(name, review):
+    expected = HISTORICAL_ASSIGNMENTS.get(name)
+    if expected is None:
+        return
+    signed = {code: sorted(ref for ref in item['refs'] if ref.startswith('RTEST-'))
+              for code, item in review['items'].items() if item['verdict'] == 'approved'}
+    fingerprint = hashlib.sha256(json.dumps(signed, sort_keys=True, separators=(',', ':')).encode())
+    if fingerprint.hexdigest() != expected:
+        raise ValueError(f'Changed historical approval assignments for {name}')
 
 
 def unique(pairs):
@@ -24,6 +48,8 @@ def render():
     with (DOC / 'connect-top-down-validation.csv').open(newline='') as source:
         index = {row['code']: row for row in csv.DictReader(source)}
     rounds = [
+        ('independent_runtime71', 'independent_sdk71'),
+        ('independent_runtime70', 'independent_sdk70'),
         ('independent_runtime57', 'independent_sdk57'),
         ('independent_runtime54', 'independent_sdk54'),
         ('independent_runtime52', 'independent_sdk52'),
@@ -76,6 +102,7 @@ Blocked means a concrete discrepancy was found. Pending means evidence or review
 These findings describe the reviewed code. Use the active batch for current acceptance and regression results.</p>"""]
     for name in ordered:
         review = reviews[name]
+        check_snapshot(name, review)
         if review['items'].keys() != batch.keys():
             raise ValueError(f'Incomplete review by {name}')
         count = sum(v['verdict'] == 'blocked' for v in review['items'].values())
@@ -95,7 +122,15 @@ These findings describe the reviewed code. Use the active batch for current acce
                 raise ValueError(f'Invalid review for {code}')
             if verdict == 'approved':
                 authors = {a.strip().casefold() for a in entry['implementation'].split(',')}
-                if name.casefold() in authors or not set(entry['checks']) <= set(item['refs']):
+                expected = set(entry['checks'])
+                covered = {ref for ref in item['refs'] if ref.startswith('RTEST-')}
+                # Current sign-off always requires all present checks. A
+                # pinned older round must retain its exact original checks,
+                # and none of those may disappear from the active finding.
+                complete = expected <= covered
+                if name not in current and name in HISTORICAL_ASSIGNMENTS:
+                    complete = bool(covered) and covered <= expected
+                if name.casefold() in authors or not complete:
                     raise ValueError(f'Authorship or evidence mismatch for {code} by {name}')
                 if name in current and any(index[k]['status'] != 'Passed' for k in entry['checks']):
                     raise ValueError(f'Missing current regression results for {code}')

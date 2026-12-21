@@ -219,6 +219,7 @@ pub(crate) fn resolve(
             let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
             if let Some(capture) = owner.session_offers.private_primary(
                 &parent.progress.session,
+                record,
                 primary,
                 text(original, "runtime_connection_id")?,
                 generation,

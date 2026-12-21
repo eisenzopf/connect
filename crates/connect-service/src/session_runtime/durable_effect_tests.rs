@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn successful_replace_settles_its_external_attempt_with_the_journal() {
     let f = fixture();
-    let accepted = accept(&f.sink, "op-confirm");
+    let accepted = prepared_native(&f, "op-confirm");
     f.sink
         .begin_external(&accepted, &takeover("op-confirm"))
         .unwrap();
@@ -51,15 +51,13 @@ fn successful_replace_settles_its_external_attempt_with_the_journal() {
     assert_eq!(f.entries().len(), 1);
 }
 
-/// DialBegun ruling (D1): the dial's begin carries its SIP Call-ID into
-/// connect-durable in one commit with the effect row and the Committing
-/// mark, so a restart finds the call to tear down. The cut's begin is a
-/// device signal. Counter: an attempt with no provider is refused and
-/// writes nothing.
+/// One dial fact persists its SIP Call-ID and moves the operation to
+/// Committing before the adapter can send. The device cut has its own fact.
+/// A provider outside the contract cannot create an attempt.
 #[test]
 fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
     let f = fixture();
-    let accepted = accept(&f.sink, "op-dial");
+    let accepted = accept_telephone(&f, "op-dial");
     let dial = ExternalAttempt {
         id: "op-dial:dial:call-7@pbx".into(),
         provider: "sip-invite",
@@ -70,8 +68,8 @@ fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
     let spent = f.sink.spent();
     assert_eq!(
         spent.data_statements() - before.data_statements(),
-        2,
-        "effect row and Committing mark"
+        1,
+        "one dial fact advances the operation"
     );
     assert_eq!(
         spent.control_statements - before.control_statements,
@@ -103,7 +101,7 @@ fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
     assert_eq!(
         spent.data_statements() - before.data_statements(),
         1,
-        "already Committing: only the effect row"
+        "one separate cut attempt"
     );
     let effects = f
         ._runtime
@@ -131,7 +129,7 @@ fn a_dial_begin_records_its_call_id_in_one_commit_before_anything_is_sent() {
 #[test]
 fn a_changed_attempt_idempotency_key_cannot_reuse_an_effect() {
     let f = fixture();
-    let original = accept(&f.sink, "op-opposite");
+    let original = prepared_native(&f, "op-opposite");
     let mut changed = takeover("op-opposite");
     f.sink.begin_external(&original, &changed).unwrap();
     changed.idempotency_key = "different".to_owned();
@@ -166,7 +164,7 @@ fn a_replayed_id_cannot_change_the_conversation_or_owner_scope() {
 #[test]
 fn a_retried_takeover_settles_only_the_matching_attempt() {
     let f = fixture();
-    let accepted = accept(&f.sink, "op-retry");
+    let accepted = prepared_native(&f, "op-retry");
     let first = takeover("op-retry");
     let second = ExternalAttempt {
         id: "op-retry:takeover:2".into(),
@@ -237,7 +235,7 @@ fn a_finish_cannot_redirect_an_operation_update() {
 #[test]
 fn a_lost_finish_acknowledgment_cannot_duplicate_a_committed_entry() {
     let f = fixture();
-    let accepted = accept(&f.sink, "op-ack");
+    let accepted = prepared_native(&f, "op-ack");
     f.sink
         .begin_external(&accepted, &takeover("op-ack"))
         .unwrap();

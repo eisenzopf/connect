@@ -153,6 +153,46 @@ fn native_controller_membership_never_substitutes_for_a_telephone_pair() {
 }
 
 #[test]
+fn private_retained_fence_requires_exact_peer_and_original_sender_role() {
+    let (f, _, endpoint, _, sources) = fixture_with_sources();
+    f.store.load_runtime_memberships().unwrap();
+    let scope = acquire(&f, &sources, &endpoint);
+    let retained = &sources[1];
+    for publishing in [true, false] {
+        assert!(scope.private_retained_current(retained, publishing));
+        assert!(!scope.private_retained_current(&sources[0], publishing));
+    }
+    use connect_protocol::session_control::Action;
+    let revision = || {
+        f.store
+            .session_view(&f.keys[0], &f.cid, retained.session_id())
+            .unwrap()
+            .topology_revision
+    };
+    let participant_id = f.pids[1].clone();
+    f.session_control(
+        0,
+        "demote-private-retained",
+        revision(),
+        Action::Role {
+            participant_id: participant_id.clone(),
+            role: "observer".into(),
+        },
+    )
+    .unwrap();
+    assert!(!scope.private_retained_current(retained, true));
+    assert!(scope.private_retained_current(retained, false));
+    f.session_control(
+        1,
+        "leave-private-retained",
+        revision(),
+        Action::Leave { participant_id },
+    )
+    .unwrap();
+    assert!(!scope.private_retained_current(retained, false));
+}
+
+#[test]
 fn reissue_needs_the_same_endpoint_in_a_new_current_role() {
     let (_other, foreign) = line();
     for source in [0, 1] {

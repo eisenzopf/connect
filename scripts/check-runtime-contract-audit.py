@@ -258,7 +258,7 @@ def generate():
     add(para('<b>Complete commands cost more.</b> A native offer can update the operation and external effect, '
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
         'The remaining Store journal also has a per-row validation trigger. The validation plan separates server observations from the isolated native movement writer. '+
-        refs(['crates/connect-durable/src/operations.rs:578','crates/connect-durable/src/external_effects.rs:218',
+        refs(['crates/connect-durable/src/operations.rs:541','crates/connect-durable/src/external_effects.rs:220',
               'crates/connect-store/src/transitions/native_handoffs.rs:664','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '

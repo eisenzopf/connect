@@ -63,6 +63,7 @@ impl DurableBinding {
         let expires_at = record.expires_at;
         let conversation = record.conversation_k;
         let source = source_of(record);
+        let directory = self.journal.clone();
         let issued = reservation.issued.clone();
         let current = reservation.current.clone();
         let writer = Arc::downgrade(&self.durable);
@@ -81,6 +82,16 @@ impl DurableBinding {
                 Some(&source),
             )? {
                 durable::Accept::New(handle) => {
+                    // Check only fresh bindings, after the original-ID fence.
+                    // An inconsistent address would otherwise become a valid
+                    // immutable movement that no Session could replay.
+                    if directory.conversation_in(tx, conversation)?.as_deref()
+                        != Some(source.conversation_id.as_str())
+                    {
+                        return Err(durable::Error::Forbidden(
+                            "unbound replacement conversation",
+                        ));
+                    }
                     tx.guard_accept_commit(&handle, move || current())?;
                     issued
                         .set(Issued {

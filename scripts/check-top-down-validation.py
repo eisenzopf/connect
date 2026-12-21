@@ -943,7 +943,7 @@ def check_index(index):
                 require(any('/browser' in x for x in actual) and any('/node_' in x for x in actual),
                         'Require browser and Node sources '+key)
     for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',237),('Historical rule',19),
-                   ('Transaction',27),('Journal path',65),('Contract file',170),('Gate acceptance',93),
+                   ('Transaction',27),('Journal path',67),('Contract file',170),('Gate acceptance',93),
                    ('Wire',70),('HTTP route',29),('Requirement',63)]:
         require(counts[kind]==n, f'Review {kind} inventory {counts[kind]}')
     return counts

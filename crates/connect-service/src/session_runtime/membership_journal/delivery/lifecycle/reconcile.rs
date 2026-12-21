@@ -307,13 +307,18 @@ impl Writer {
         now: i64,
     ) -> Result<Option<Snapshot>, Refusal> {
         let sid = &view.id;
-        self.runtime.read_membership_with_session(slot, |m, s| {
+        let mut deferred = None;
+        let snapshot = self.runtime.read_membership_with_session(slot, |m, s| {
             if m.phase() != RosterPhase::Accepted {
                 return Ok(None);
             }
-            if m.revision() != view.topology_revision || m.conversation() != &directory.conversation
+            if m.conversation() != &directory.conversation || m.revision() < view.topology_revision
             {
                 return Err(Refusal::WrongScope);
+            }
+            if m.revision() > view.topology_revision {
+                deferred = Some(m.revision());
+                return Ok(None);
             }
             let mut accepted = BTreeMap::new();
             let mut members = Vec::new();
@@ -404,7 +409,21 @@ impl Writer {
             state.started = live.started;
             state.generation = live.generation;
             Ok(Some(state))
-        })?
+        })??;
+        if let Some(needed) = deferred {
+            // Register, release the queue, then reread. Publication can
+            // race either side of registration without losing a wake.
+            {
+                let mut q = events.lock();
+                let live = q.sessions.get_mut(sid).ok_or(Refusal::Unavailable)?;
+                live.deferred_topology = Some(needed);
+            }
+            let projected = self.views.session(sid).ok_or(Refusal::WrongScope)?;
+            events
+                .lock()
+                .resume_topology(sid, projected.topology_revision, &events.wake);
+        }
+        Ok(snapshot)
     }
 
     pub(crate) async fn reconcile_session(

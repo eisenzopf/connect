@@ -1,0 +1,480 @@
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+index aa0e1be..5a00b23 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/managed_cut.rs
+@@ -320,6 +320,9 @@ pub(crate) trait ManagedAudiencePublication {
+     /// Only ORIGINAL published model routes, never cold successor tickets.
+     fn quiescence_tickets(&self) -> Vec<rvoip_core_traits::peer_switch::PeerRouteTicket>;
+     fn empty_post(&mut self) -> ManagedCutPostPublication;
++    /// Transfer replacement cleanup under the final guards before any
++    /// protection, media or participant publication might take effect.
++    fn begin_publication(&mut self) {}
+     fn model_committed(&self) -> bool;
+     fn check(&self, plan: &crate::staged_streams::audience::AudioAudiencePlan, routes: &rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>) -> std::result::Result<(), StreamControlError>;
+     fn commit(&mut self, routes: &mut rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>) -> (replacement::ManagedAudienceObservation, ManagedCutPostPublication);
+@@ -400,6 +403,11 @@ impl ManagedAudiencePublication for ManagedModelGuard<'_, '_, '_> {
+     fn tickets(&self)->Vec<rvoip_core_traits::peer_switch::PeerRouteTicket> {match self {Self::Replacement(g)=>g.tickets(),Self::Handoff(g)=>g.tickets()}}
+     fn quiescence_tickets(&self)->Vec<rvoip_core_traits::peer_switch::PeerRouteTicket> {match self {Self::Replacement(g)=>g.quiescence_tickets(),Self::Handoff(g)=>g.quiescence_tickets()}}
+     fn empty_post(&mut self)->ManagedCutPostPublication {match self {Self::Replacement(g)=>g.empty_post(),Self::Handoff(g)=>g.empty_post()}}
++    fn begin_publication(&mut self) {
++        if let Self::Replacement(guard) = self {
++            guard.begin_publication();
++        }
++    }
+     fn model_committed(&self)->bool {match self {Self::Replacement(g)=>g.model_committed(),Self::Handoff(g)=>g.model_committed()}}
+     fn check(&self,plan:&crate::staged_streams::audience::AudioAudiencePlan,routes:&rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->std::result::Result<(),StreamControlError> {match self {Self::Replacement(g)=>g.check(plan,routes),Self::Handoff(g)=>g.check(plan,routes)}}
+     fn commit(&mut self,routes:&mut rvoip_core_traits::peer_switch::PeerRouteGuardSet<'_>)->(replacement::ManagedAudienceObservation,ManagedCutPostPublication) {match self {Self::Replacement(g)=>g.commit(routes),Self::Handoff(g)=>g.commit(routes)}}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs
+index d144ba5..a852674 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement/loss.rs
+@@ -97,11 +97,91 @@ impl Armed {
+     }
+ }
+ 
++struct Terminal {
++    phase: Arc<AtomicU8>,
++    resource_lifetime: CancellationToken,
++    ended: CancellationToken,
++    owner: Weak<Orchestrator>,
++    runtime: Weak<ManagedParticipantSession>,
++    ticket: ConnectionLifecycleTicket,
++    nonce: u128,
++}
++
++impl Terminal {
++    async fn finish(self, shutdown: &CancellationToken) {
++        // The watcher first serialized cancel() with the final guard.
++        // A successful cut transfers the route to the active Session.
++        if self.phase.load(Ordering::Acquire) != PUBLISHING {
++            return;
++        }
++        // A physical or participant departure, Session end or supervisor
++        // drain is terminal. Loss of the old source and caller expiry are not.
++        tokio::select! {
++            _ = self.ended.cancelled() => {}
++            _ = shutdown.cancelled() => {}
++        }
++        // Fence packet activity and wake SIP even if its subsequent
++        // physical shutdown remains unconfirmed.
++        self.resource_lifetime.cancel();
++        let id = &self.ticket.connection_id;
++        if let Some(runtime) = self.runtime.upgrade() {
++            let mut state = runtime.state.lock().unwrap_or_else(|p| p.into_inner());
++            if state
++                .pending
++                .get(id)
++                .is_some_and(|p| p.replacement_nonce == Some(self.nonce))
++            {
++                state.pending.remove(id);
++            }
++        }
++        let Some(owner) = self.owner.upgrade() else {
++            return;
++        };
++        let adapter = owner.adapter_for_cleanup(id).ok();
++        // The original lifecycle and generation are consumed atomically.
++        // A peer that already retired the route keeps that obligation.
++        let Some(forgotten) = owner.begin_ticketed_connection_teardown(&self.ticket) else {
++            return;
++        };
++        owner.participant_connection_retired(id);
++        owner.finish_connection_teardown(id, forgotten).await;
++        if let Some(adapter) = adapter {
++            if adapter.is_connection_live(id) {
++                owner
++                    .cleanup_failed_adapter_route(
++                        adapter.clone(),
++                        adapter.transport(),
++                        id,
++                        "incomplete replacement publication ended",
++                    )
++                    .await;
++            }
++            if !adapter.is_connection_live(id) {
++                return;
++            }
++        }
++        // Preserve quarantine and fail the join if physical end is unknown.
++        owner
++            .connection_lifecycle_tasks
++            .failed
++            .store(true, Ordering::Release);
++    }
++}
++
+ pub(super) fn watch(
+     owner: &Orchestrator,
+     prepared: &Arc<DeviceReplacementPreparation>,
+ ) -> ControlResult<()> {
+     let armed = Armed::arm(owner, prepared)?;
++    let terminal = Terminal {
++        phase: prepared.phase.clone(),
++        resource_lifetime: prepared.resource_lifetime.clone(),
++        ended: prepared.terminal.clone(),
++        owner: prepared.owner.clone(),
++        runtime: Arc::downgrade(&prepared.runtime),
++        ticket: prepared.candidate.clone(),
++        nonce: prepared.nonce,
++    };
+     let weak = Arc::downgrade(prepared);
+     let cancel = prepared.cancellation.clone();
+     let shutdown = owner.connection_lifecycle_tasks.shutdown_signal();
+@@ -111,23 +191,30 @@ pub(super) fn watch(
+     if !owner
+         .connection_lifecycle_tasks
+         .spawn_normalizer(async move {
+-            if armed.allocated(&cancel, &shutdown, deadline).await {
+-                let next = weak.upgrade().and_then(|p| {
+-                    if p.is_committed() {
+-                        return None;
++            let watch_loss = async {
++                if armed.allocated(&cancel, &shutdown, deadline).await {
++                    let next = weak.upgrade().and_then(|p| {
++                        if p.is_committed() {
++                            return None;
++                        }
++                        let owner = p.owner.upgrade()?;
++                        Armed::arm(&owner, &p).ok()
++                    });
++                    if let Some(active) = next.filter(|watch| watch.reserved.is_none()) {
++                        active.allocated(&cancel, &shutdown, deadline).await;
+                     }
+-                    let owner = p.owner.upgrade()?;
+-                    Armed::arm(&owner, &p).ok()
+-                });
+-                if let Some(active) = next.filter(|watch| watch.reserved.is_none()) {
+-                    active.allocated(&cancel, &shutdown, deadline).await;
+                 }
++            };
++            tokio::select! {
++                _ = terminal.ended.cancelled() => {}
++                _ = watch_loss => {}
+             }
+             if let Some(p) = weak.upgrade().filter(|p| !p.is_committed()) {
+                 // cancel() serializes with the actual cut and preserves a
+                 // committed successor even when an earlier loss races it.
+                 p.cancel();
+             }
++            terminal.finish(&shutdown).await;
+         })
+     {
+         return Err(ParticipantTransitionError::Capacity.into());
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+index 432e300..addd675 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control/replacement.rs
+@@ -33,6 +33,9 @@ pub use publication::CurrentReplacementPublication;
+ const PREPARING: u8 = 0;
+ const ATTACHED: u8 = 1;
+ const COMMITTED: u8 = 2;
++// A first publication effect can survive an unwind. This is neither
++// permission to re-submit or discard nor evidence of a completed move.
++const PUBLISHING: u8 = 4;
+ const CANCELLED: u8 = 3;
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum ReplacementPhase {
+@@ -260,7 +263,8 @@ pub struct DeviceReplacementPreparation {
+     cancellation: CancellationToken,
+     deadline: tokio::time::Instant,
+     state: crate::staged_streams::metadata_release::ReleaseMutex<PendingReplacementState>,
+-    phase: AtomicU8,
++    phase: Arc<AtomicU8>,
++    terminal: CancellationToken,
+     flight: Arc<Semaphore>,
+     resource_lifetime: CancellationToken,
+     source_lifecycles: Vec<ConnectionLifecycleTicket>,
+@@ -364,6 +368,22 @@ impl DeviceReplacementPreparation {
+     pub fn is_committed(&self) -> bool {
+         self.phase.load(Ordering::Acquire) == COMMITTED
+     }
++    fn publication_started(&self) -> bool {
++        matches!(self.phase.load(Ordering::Acquire), PUBLISHING | COMMITTED)
++    }
++
++    // Called under both the participant and preparation guards, immediately
++    // before the first possible effect. Transfer pending cleanup to the
++    // Session. The caller's token can no longer dispose of this candidate.
++    fn begin_publication(&self, state: &mut ManagedState) {
++        state
++            .pending
++            .get_mut(&self.intent.replacement)
++            .expect("validated original pending replacement")
++            .cancellation = self.terminal.clone();
++        self.phase.store(PUBLISHING, Ordering::Release);
++    }
++
+     /// Freeze the negotiated bounded old receive-only drain for this original
+     /// preparation. Exactly one limit may be frozen, before any commit. Every
+     /// later plan of this preparation shares the same drain and deadline.
+@@ -371,7 +391,7 @@ impl DeviceReplacementPreparation {
+         &self,
+         limit: crate::staged_streams::receive_drain::ReceiveDrainLimit,
+     ) -> ControlResult<crate::staged_streams::receive_drain::ReceiveDrainControl> {
+-        if self.is_committed() || limit.duration.is_zero() {
++        if self.publication_started() || limit.duration.is_zero() {
+             return Err(ParticipantControlError::Authority);
+         }
+         let mut created = false;
+@@ -400,7 +420,7 @@ impl DeviceReplacementPreparation {
+         state.ticket.confirmation_state()
+     }
+     fn check(&self) -> ControlResult<()> {
+-        if self.is_committed() {
++        if self.publication_started() {
+             return Err(ParticipantTransitionError::Conflict.into());
+         }
+         if self.phase.load(Ordering::Acquire) == CANCELLED || self.cancellation.is_cancelled() {
+@@ -411,12 +431,12 @@ impl DeviceReplacementPreparation {
+         }
+         Ok(())
+     }
+-    /// A committed replacement cannot be cancelled into rollback or teardown of
+-    /// the new route. Cancellation owns only this preparation's candidate.
++    /// Ordinary cancellation owns only a pre-publication candidate.
++    /// Even uncertain publication excludes candidate-only teardown.
+     pub fn cancel(&self) -> bool {
+         let cleanup = {
+             let mut pending = self.state.lock().unwrap_or_else(|p| p.into_inner());
+-            if self.is_committed() {
++            if self.publication_started() {
+                 return false;
+             }
+             self.phase.store(CANCELLED, Ordering::Release);
+@@ -472,7 +492,7 @@ impl DeviceReplacementPreparation {
+ }
+ impl Drop for DeviceReplacementPreparation {
+     fn drop(&mut self) {
+-        if !self.is_committed() {
++        if !self.publication_started() {
+             self.cancel();
+         }
+     }
+@@ -700,7 +720,8 @@ impl Orchestrator {
+                     confirmation: None,
+                     confirmed_at: None,
+                 }),
+-                phase: AtomicU8::new(PREPARING),
++                phase: Arc::new(AtomicU8::new(PREPARING)),
++                terminal: CancellationToken::new(),
+                 flight: Arc::new(Semaphore::new(1)),
+             })
+         };
+@@ -1653,6 +1674,12 @@ impl ManagedAudienceGuard<'_> {
+             Self::Replacement(v) => v.context.check(plan),
+         }
+     }
++    pub(crate) fn begin_publication(&mut self) {
++        if let Self::Replacement(guard) = self {
++            guard.context.plan.preparation.begin_publication(&mut guard.state);
++        }
++    }
++
+     pub(crate) fn commit(&mut self) -> ManagedAudienceObservation {
+         match self {
+             Self::Handoff(v) => ManagedAudienceObservation {
+@@ -2408,6 +2435,9 @@ impl super::ManagedAudiencePublication for PreparedReplacementGuard<'_, '_, '_>
+         self.state.routes.get(&self.plan.preparation.intent.source).map(|route|route.publication.ticket()).into_iter().collect()
+     }
+     fn quiescence_tickets(&self)->Vec<rvoip_core_traits::peer_switch::PeerRouteTicket> {self.tickets()}
++    fn begin_publication(&mut self) {
++        self.plan.preparation.begin_publication(&mut self.state);
++    }
+     fn model_committed(&self)->bool {*self.model_committed}
+     fn empty_post(&mut self)->super::ManagedCutPostPublication {
+         if *self.model_committed{return *self.post.take().expect("actual model commit retained its prebuilt post");}
+diff --git a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+index 70c4e3b..e04d10b 100644
+--- a/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
++++ b/crates/foundation/rvoip-core/src/orchestrator/participant_control.rs
+@@ -2404,7 +2404,7 @@ impl Orchestrator {
+             );
+             let owner = Arc::clone(self);
+             let connection = connection.clone();
+-            let _ = self.connection_lifecycle_tasks.spawn(async move {
++            let cleanup = async move {
+                 owner
+                     .finish_connection_teardown(&connection, forgotten)
+                     .await;
+@@ -2420,7 +2420,12 @@ impl Orchestrator {
+                         "participant route retired",
+                     )
+                     .await;
+-            });
++            };
++            // Once the local route has been removed this cleanup cannot be
++            // aborted with ordinary side effects, even if drain triggered it.
++            if self.connection_lifecycle_tasks.spawn_terminal(cleanup).is_err() {
++                self.connection_lifecycle_tasks.failed.store(true, Ordering::Release);
++            }
+         }
+     }
+ 
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/audience.rs b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+index d36fb70..c01a2e9 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/audience.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/audience.rs
+@@ -1763,6 +1763,7 @@ impl GuardedMediaScene {
+                 return Err(StreamControlError::Authority);
+             }
+             self.structural_epoch.invalidate_before_effect();
++            logical.begin_publication();
+             // No new lock, policy/adapter call, resource preparation or retry
+             // can occur after entering this original protection publication.
+             for (((controller,adoption),guard),claim) in prepared.public_adoptions.iter_mut().zip(protections.iter_mut()).zip(claims.iter_mut()) {
+@@ -3294,6 +3295,9 @@ impl GuardedMediaScene {
+             // Last fallible metadata transfer precedes every model/programme
+             // effect. No B writer/root/physical family is replaced or restarted.
+             self.structural_epoch.invalidate_before_effect();
++            if let Some(guard) = &mut logical {
++                guard.begin_publication();
++            }
+             for (controller,adoption) in &mut public_video_adoptions {adoption.publish(controller)?;}
+             for (((target,state),model),guards) in targets.iter().zip(states.iter_mut()).zip(models).zip(port_states.iter_mut()) {
+                 state.model=model;
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+index c67bc09..079a683 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/managed_model_cut_controls.rs
+@@ -956,6 +956,35 @@ async fn managed_cut_preserves_exact_direct_publisher_outside_scene_without_new_
+     if let Err(error)=work {resume_unwind(error)}assert!(clean);
+ }
+ 
++#[tokio::test]
++async fn draining_an_uncut_move_ends_only_the_candidate_even_after_cancel() {
++    for cancel_first in [false, true] {
++        let mut room = ManagedRoom::new().await;
++        let work = catch_original(async {
++            let ready = model_ready(&mut room).await;
++            if cancel_first {
++                assert!(ready.root.cancel());
++            }
++            room.orch.drain_connection_lifecycle_tasks().await.unwrap();
++            let candidate = &ready.grant.intent.replacement;
++            assert!(!ready.root.is_committed());
++            assert!(!room.route.is_connection_live(candidate));
++            assert!(room.route.is_connection_live(&ready.old));
++            assert!(room.route.is_connection_live(&ready.retained));
++            assert_eq!(
++                room.route.end_calls.lock().unwrap().as_slice(),
++                std::slice::from_ref(candidate)
++            );
++        })
++        .await;
++        let clean = room.close_originals().await.into_iter().all(|done| done);
++        if let Err(error) = work {
++            resume_unwind(error)
++        }
++        assert!(clean);
++    }
++}
++
+ #[tokio::test]
+ async fn managed_actual_model_and_removed_route_unwind_keep_original_slots_until_deferred_post_once() {
+     use crate::orchestrator::participant_control::{ManagedCutAttempt,ManagedModelPanicPoint};
+@@ -978,11 +1007,59 @@ async fn managed_actual_model_and_removed_route_unwind_keep_original_slots_until
+             assert_eq!(room.orch.managed_capacity_for_test(&room.session).unwrap(),capacity,"no original/temp slot destructor ran beneath final aliases");
+             assert_eq!(room.orch.participant_revision(&room.session).unwrap(),before+1,"the actual one-shot model commit occurred once");
+             assert_eq!(room.route.ends.load(Ordering::Acquire),0,"terminal retirement must not start before alias release");
++            assert!(!ready.root.is_committed());
++            assert!(
++                !ready.root.cancel(),
++                "an uncertain cut cannot abort the candidate"
++            );
++            assert!(
++                room.orch
++                    .capture_staged_replacement_cut_facts(
++                        &ready.plan,
++                        ready.grant.until,
++                        CancellationToken::new(),
++                        &held
++                    )
++                    .is_err(),
++                "a partial publication cannot be submitted again"
++            );
+             drop(held);drop(role);drop(witness);
+             let receipt=room.orch.start_managed_cut_publication(post).unwrap();
+             receipt.wait().await.unwrap();
+             assert_eq!(room.route.ends.load(Ordering::Acquire),1,"the same original retirement was consumed once");
+             assert_eq!(room.orch.managed_capacity_for_test(&room.session).unwrap().1,capacity.1+1,"temporary reservation retired by its original owned post");
++            let source = ready.old.clone();
++            let retained = ready.retained.clone();
++            let candidate = ready.grant.intent.replacement.clone();
++            assert!(!ready.root.cancel());
++            assert_eq!(
++                room.route.end_calls.lock().unwrap().as_slice(),
++                &[source.clone()]
++            );
++            assert!(!room.route.is_connection_live(&source));
++            assert!(room.route.is_connection_live(&retained));
++            assert!(room.route.is_connection_live(&candidate));
++            let weak = Arc::downgrade(&ready.root);
++            drop(ready);
++            assert!(
++                weak.upgrade().is_none(),
++                "cleanup cannot depend on a preparation alias"
++            );
++            if removed {
++                room.orch
++                    .end_session(room.session.clone(), EndReason::Normal)
++                    .await
++                    .unwrap();
++            }
++            room.orch.drain_connection_lifecycle_tasks().await.unwrap();
++            assert!(!room.route.is_connection_live(&candidate));
++            let ends = room.route.end_calls.lock().unwrap();
++            assert_eq!(ends.iter().filter(|id| **id == source).count(), 1);
++            assert_eq!(ends.iter().filter(|id| **id == candidate).count(), 1);
++            if !removed {
++                assert!(!ends.contains(&retained));
++                assert!(room.route.is_connection_live(&retained));
++            }
+         }).await;
+         let clean=room.close_originals().await.into_iter().all(|value|value);
+         if let Err(error)=work {resume_unwind(error)}assert!(clean);
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs
+index 4ce1033..4ea53a7 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum/public_video_warm/managed_cut_controls.rs
+@@ -128,6 +128,13 @@ async fn managed_public_b_final_panic_preserves_original_post_custody_before_and
+                 (1|2,ManagedCutAttempt::EffectPossible {error:ParticipantControlError::Media(StreamControlError::CleanupUnconfirmed),post})=>post,
+                 _=>panic!("actual panic was lost or converted into success/retry"),
+             };
++            if phase == 1 {
++                assert!(
++                    !ready.root.cancel(),
++                    "a partial protection publication cannot be discarded"
++                );
++                assert!(room.route.is_connection_live(&target));
++            }
+             assert_eq!(scope.is_published(),phase>=1,"wrong side of the actual first protection effect");
+             assert_eq!(ready.root.is_committed(),phase==2);assert_eq!(room.orch.participant_revision(&room.session).unwrap(),before+u64::from(phase==2));
+             assert_eq!(room.route.allocations.load(Ordering::Acquire),allocations);
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+index b363191..a326003 100644
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/private_outbound/managed_adoption_quantum.rs
+@@ -34,6 +34,7 @@ struct ManagedRoute {
+     lifecycle: AdapterLifecycleSinkSlot,
+     allocations: AtomicUsize,
+     signals: AtomicUsize,
++    end_calls: Mutex<Vec<ConnectionId>>,
+     ends: AtomicUsize,
+ }
+ impl ManagedRoute {
+@@ -50,6 +51,7 @@ impl ManagedRoute {
+             lifecycle: AdapterLifecycleSinkSlot::default(),
+             allocations: AtomicUsize::new(0),
+             signals: AtomicUsize::new(0),
++            end_calls: Mutex::new(Vec::new()),
+             ends: AtomicUsize::new(0),
+         })
+     }
+@@ -185,6 +187,7 @@ impl ConnectionAdapter for ManagedRoute {
+         self.end(id, EndReason::Normal).await
+     }
+     async fn end(&self, id: ConnectionId, _: EndReason) -> crate::Result<()> {
++        self.end_calls.lock().unwrap().push(id.clone());
+         if self.live.lock().unwrap().remove(&id) {
+             if let Some(signal) = self.losses.lock().unwrap().remove(&id) {
+                 signal.cancel();

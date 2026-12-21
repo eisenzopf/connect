@@ -140,6 +140,38 @@ impl NativeMove {
             "physical_readiness":readiness, "native_activation":proof,
         });
         if let Some(capture) = private {
+            let pair = self.private.as_ref().ok_or_else(Error::forbidden)?;
+            let expected = publication
+                .private_before
+                .as_ref()
+                .ok_or_else(Error::forbidden)?;
+            let commit = publication.handle.audience().commit();
+            let mut revisions = serde_json::Map::new();
+            // Use only the sealed plan and its actual commit. The peer may
+            // have disconnected by now. Installing a live route separately
+            // requires current authority over both physical endpoints.
+            for runtime_id in std::iter::once(self.retained.origin.runtime_connection_id())
+                .chain(pair.grant.held_native_runtime_id())
+            {
+                let id = ConnectionId::from_string(runtime_id);
+                let before = *expected.get(&id).ok_or_else(Error::forbidden)?;
+                let after = *media
+                    .receiver_revisions
+                    .get(&id)
+                    .ok_or_else(Error::forbidden)?;
+                if !commit
+                    .captured_gates(&id)
+                    .is_some_and(|gates| gates.is_empty())
+                    || before == 0
+                    || (before != after && before.checked_add(1) != Some(after))
+                    || revisions
+                        .insert(runtime_id.to_owned(), json!([before, after]))
+                        .is_some()
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+            result["private_receiver_revisions"] = revisions.into();
             result["private_successor"] = capture;
         }
         if let Some(video) = self.video.as_ref().filter(|v| v.requires_public()) {

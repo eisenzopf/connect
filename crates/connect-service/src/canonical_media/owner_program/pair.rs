@@ -79,6 +79,7 @@ impl Pair {
         let successor = Successor::Native {
             physical: allocation.physical.clone().into(),
             origin: target.origin.clone(),
+            private_membership: root.private.as_ref().map(|_| root.membership.clone()),
         };
         Self::stage_pair(
             root,

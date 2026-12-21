@@ -148,7 +148,7 @@
     {
       "area": "Native authority and media",
       "sources": [
-        "crates/connect-service/src/canonical_native.rs:355",
+        "crates/connect-service/src/canonical_native.rs:372",
         "crates/connect-service/src/canonical_native_lifecycle.rs:191",
         "crates/connect-service/src/canonical_native_dtmf.rs:196",
         "crates/connect-service/src/canonical_native_dtmf.rs:608"

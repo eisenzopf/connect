@@ -116,8 +116,13 @@ fn apply(state: &mut State, action: Action) -> Result<Fact> {
     Ok(fact)
 }
 fn submitted() -> State {
+    submitted_on("boot")
+}
+fn submitted_on(runtime: &str) -> State {
     let mut s = State::default();
-    apply(&mut s, Action::Prepare(Box::new(invitation()))).unwrap();
+    let mut start = invitation();
+    start.public.as_mut().unwrap().runtime = runtime.to_owned();
+    apply(&mut s, Action::Prepare(Box::new(start))).unwrap();
     assert!(apply(&mut s, Action::Signal("eff".into())).is_err());
     apply(&mut s, Action::Allocate("attempt".into())).unwrap();
     apply(&mut s, Action::Allocated("core".into(), "call".into())).unwrap();
@@ -264,4 +269,74 @@ fn private_completion_requires_the_exact_live_child_and_its_original_endpoint() 
     }
     Arc::make_mut(state.sip.children.get_mut("record").unwrap()).retired = Some(4);
     assert!(check(&state, &pair).is_err());
+}
+
+#[test]
+fn mounted_return_roster_rejects_an_omitted_live_phone_without_sql() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap();
+    let mut c = store.connection().unwrap();
+    let owner = crate::authority_facts::active_owner(&c).unwrap();
+    let index = owner.private_executions.get().unwrap();
+    let runtime = store.runtime_epoch();
+    let mut state = submitted_on(runtime);
+    let answer = json!({"kind":"answered", "runtime_connection_id":"core", "call_id":"call", "codec":"g.711-mu"});
+    apply(
+        &mut state,
+        Action::Observe {
+            codec: "g.711-mu".into(),
+            observation: answer.to_string(),
+            topology: Some(2),
+        },
+    )
+    .unwrap();
+    apply(&mut state, Action::Accept("answer_record".into())).unwrap();
+    apply(
+        &mut state,
+        Action::Ready(
+            json!({
+                "connection_id":"connection", "membership_epoch":1, "participant_id":"phone",
+                "device_id":"device", "endpoint_id":"ep", "generation":1,
+                "stream_revision":1, "codec":"g.711-mu"
+            })
+            .to_string(),
+        ),
+    )
+    .unwrap();
+    index.0.write().unwrap().sip = state.sip;
+
+    thread_local! { static SQL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+    SQL.set(0);
+    let native_only = |sid| {
+        store.sip_audience_facts_with_closure(
+            &c,
+            "room",
+            sid,
+            &[],
+            ["primary".into(), "held".into()],
+            Some("partner"),
+        )
+    };
+    native_only("pure-native").unwrap();
+    assert_eq!(
+        native_only("session").unwrap_err().code,
+        "authority-unavailable"
+    );
+    let roster = installed_roster(&c, "room", "session", runtime)
+        .unwrap()
+        .unwrap();
+    assert_eq!(roster, std::collections::BTreeSet::from(["core".into()]));
+    assert!(installed_roster(&c, "room", "session", "previous-boot")
+        .unwrap()
+        .unwrap()
+        .is_empty());
+    let mut state = index.0.write().unwrap();
+    Arc::make_mut(state.sip.children.get_mut("record").unwrap()).retired = Some(20);
+    drop(state);
+    native_only("session").unwrap();
+    c.trace(None);
+    assert_eq!(SQL.get(), 0, "mounted SIP roster consulted SQLite");
 }

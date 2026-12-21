@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, RwLock, Weak},
 };
 mod bridge;
@@ -1150,6 +1150,167 @@ impl Store {
     }
 }
 
+/// Only a completed, live native offer supplies a lifetime. Public slots
+/// are merged separately by the owner. Historical sessions must include
+/// their physical lifetimes, even when signed offers also exist.
+pub(crate) fn installed_roster(
+    c: &Connection,
+    session: &str,
+    runtime: &str,
+) -> Result<Option<BTreeSet<String>>> {
+    let Some(names) = crate::operations::application::history::installed(c)? else {
+        return Ok(None);
+    };
+    if names.prior_session_connections(session) {
+        return Ok(None);
+    }
+    let sources = crate::connection_control::preparation::session_sources(c, session)?;
+    if sources
+        .iter()
+        .any(|p| names.prior_connection(&p.value.connection_id))
+    {
+        return Ok(None);
+    }
+    read(c, |state| {
+        let mut ids = BTreeSet::new();
+        for p in sources {
+            let v = &p.value;
+            let Some(media) = state.media.get(&v.connection_id) else {
+                continue;
+            };
+            if media.runtime.as_deref() != Some(runtime)
+                || !matches!(media.state.as_str(), "ready" | "active")
+            {
+                continue;
+            }
+            // Never silently drop an observed port with a broken parent.
+            let cmd = state
+                .records
+                .get(&media.parent)
+                .ok_or_else(Error::storage)?;
+            let a = &cmd.base;
+            if cmd.retired
+                || cmd.record.state != OperationState::Completed
+                || cmd.record.record_id != media.parent
+                || a.runtime != runtime
+                || a.session != session
+                || a.connection != v.connection_id
+                || a.generation != media.generation
+                || a.generation != v.generation
+                || !matches!(&a.source, Source::Offer { preparation, core, endpoint }
+                    if preparation == &p.record && core == &p.runtime_connection_id
+                        && endpoint == &v.endpoint_id)
+            {
+                return Err(Error::storage());
+            }
+            ids.insert(v.connection_id.clone());
+        }
+        Ok(ids)
+    })?
+    .transpose()
+}
+
+pub(crate) enum CapturedPort {
+    Live,
+    Retired,
+}
+
+/// Resolve one captured native port for return planning or recording. This
+/// proves physical lifetime only. Current authority is checked separately.
+/// An absent or crossed observation cannot count as evidence of retirement.
+pub(crate) fn captured_port(
+    c: &Connection,
+    request: &TransitionRequest,
+    runtime: &str,
+    port: &Value,
+) -> Result<Option<CapturedPort>> {
+    Ok(captured_preparation(c, request, runtime, port)?.map(|(state, _)| state))
+}
+
+/// Return admission also needs the immutable endpoint owner. Keep the
+/// preparation checked against the signed parent rather than looking it up again.
+pub(super) fn captured_preparation(
+    c: &Connection,
+    request: &TransitionRequest,
+    runtime: &str,
+    port: &Value,
+) -> Result<
+    Option<(
+        CapturedPort,
+        Arc<crate::connection_control::preparation::Preparation>,
+    )>,
+> {
+    let id = port["connection_id"].as_str().ok_or_else(Error::storage)?;
+    let Some(prepared) = crate::connection_control::preparation::get(c, id)? else {
+        return Ok(None);
+    };
+    let names =
+        crate::operations::application::history::installed(c)?.ok_or_else(Error::forbidden)?;
+    if names.prior_connection(id) {
+        return Ok(None);
+    }
+    let v = &prepared.value;
+    if v.connection_id != id
+        || v.session_id != request.session_id
+        || v.conversation_id != request.conversation_id
+        || port["runtime_connection_id"] != prepared.runtime_connection_id
+        || port["participant_id"] != v.participant_id
+        || port["membership_epoch"] != v.membership_epoch
+        || port["generation"] != v.generation
+    {
+        return Err(Error::forbidden());
+    }
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let observed = read(c, |index| {
+        let media = index.media.get(id)?;
+        let cmd = index.records.get(&media.parent)?;
+        let a = &cmd.base;
+        let (Some(dispatch), [effect]) = (&cmd.dispatch, cmd.record.effects.as_slice()) else {
+            return None;
+        };
+        if cmd.record.record_id != media.parent
+            || cmd.record.state != OperationState::Completed
+            || dispatch.runtime != runtime
+            || dispatch.effect != effect.id
+            || effect.state != EffectState::Confirmed
+            || a.runtime != runtime
+            || a.connection != id
+            || a.session != v.session_id
+            || a.conversation != v.conversation_id
+            || a.issuer != prepared.owner
+            || a.tenant != prepared.tenant
+            || a.participant != v.participant_id
+            || a.epoch != v.membership_epoch
+            || a.generation != v.generation
+            || !matches!(&a.source, Source::Offer { preparation, core, endpoint }
+                if preparation == &prepared.record && core == &prepared.runtime_connection_id
+                    && endpoint == &v.endpoint_id)
+        {
+            return None;
+        }
+        if cmd.retired {
+            return (media.state == "retired"
+                && v.generation.checked_add(1) == Some(media.generation)
+                && media.runtime.is_none()
+                && media.at.is_none()
+                && media.readiness.is_none()
+                && media.snapshot.is_none())
+            .then_some(CapturedPort::Retired);
+        }
+        (media.generation == v.generation
+            && media.runtime.as_deref() == Some(runtime)
+            && matches!(media.state.as_str(), "ready" | "active")
+            && media.readiness.is_some())
+        .then_some(CapturedPort::Live)
+    })?
+    .flatten()
+    .ok_or_else(Error::forbidden)?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(Some((observed, prepared)))
+}
+
 /// Read the offer, physical generation and completed effect in one index
 /// snapshot. A prepared-only or retired slot cannot borrow a sibling proof.
 pub(super) fn issued_connection(
@@ -1263,6 +1424,40 @@ pub(crate) fn observation_generation(c: &Connection, id: &str, epoch: &str) -> R
         (media.runtime.as_deref() == Some(epoch)
             && matches!(media.state.as_str(), "ready" | "active" | "held"))
         .then_some(media.generation)
+    })?
+    .flatten())
+}
+
+/// One signed physical receiver, including its confirmed issuing offer. The
+/// immutable media snapshot survives dropping the command-directory guard.
+pub(crate) fn receiver_base(
+    c: &Connection,
+    session: &str,
+    id: &str,
+    generation: u64,
+    receiver: &str,
+) -> Result<Option<(Arc<Media>, u64)>> {
+    Ok(read(c, |state| {
+        let item = state.media.get(id)?;
+        let cmd = state.records.get(&item.parent)?;
+        let a = &cmd.base;
+        if item.generation != generation
+            || !matches!(item.state.as_str(), "ready" | "active")
+            || item.runtime.as_deref() != Some(a.runtime.as_str())
+            || cmd.record.record_id != item.parent
+            || cmd.retired
+            || cmd.record.state != OperationState::Completed
+            || a.session != session
+            || a.connection != id
+            || a.generation != generation
+            || !matches!(&a.source, Source::Offer { core, .. } if core == receiver)
+        {
+            return None;
+        }
+        let base = item.readiness.as_ref()?["stream_revision"]
+            .as_u64()
+            .filter(|v| (1..=9_007_199_254_740_991).contains(v))?;
+        Some((item.clone(), base))
     })?
     .flatten())
 }

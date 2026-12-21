@@ -123,6 +123,37 @@ pub(super) async fn answer(
     }
 }
 
+/// Timestamp one complete 20 ms sample block on the peer's original clock.
+/// Scheduler jitter inside a block cannot change its sample count. If the
+/// publisher misses a block, advance past it without replaying stale media.
+/// Keep the next deadline across cancelled select branches.
+struct AudioPacer {
+    origin: Instant,
+    next: Instant,
+    samples: u32,
+}
+
+impl AudioPacer {
+    fn new(origin: Instant, rate: u32) -> Self {
+        Self {
+            origin,
+            next: origin,
+            samples: rate / 50,
+        }
+    }
+
+    fn stamp(&mut self, now: Instant) -> u32 {
+        let slot = (now.duration_since(self.origin).as_millis() / 20) as u64;
+        self.next = self.origin + Duration::from_millis((slot + 1) * 20);
+        (slot as u32).wrapping_mul(self.samples)
+    }
+
+    async fn tick(&mut self) -> u32 {
+        tokio::time::sleep_until(self.next).await;
+        self.stamp(Instant::now())
+    }
+}
+
 /// Keep the real retained speaker alive while this original decoder drains,
 /// observes and submits Ready. No task is spawned. Cancellation drops this
 /// publisher with the same future, and the source sequence/clock are continued.
@@ -156,14 +187,13 @@ pub(super) async fn while_retained_audio_from<T>(
     cutoff: Instant,
     ready: impl std::future::Future<Output = T>,
 ) -> T {
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tick = AudioPacer::new(clock, 8_000);
     tokio::pin!(ready);
     timeout_at(cutoff, async {
         loop {
             tokio::select! {
                 result = &mut ready => return result,
-                _ = tick.tick() => {
+                timestamp = tick.tick() => {
                     *sequence = sequence.wrapping_add(1);
                     // Same original source and marked 20ms PCMU payload as the
                     // finite public probes; input alone never counts as Ready.
@@ -176,7 +206,7 @@ pub(super) async fn while_retained_audio_from<T>(
                                 .collect::<Vec<_>>().into(),
                             payload_type: 0,
                             sequence_number: *sequence as u16,
-                            timestamp: (clock.elapsed().as_micros() * 8 / 1000) as u32,
+                            timestamp,
                             ssrc,
                         },
                     }).unwrap();
@@ -282,8 +312,7 @@ pub(super) async fn confirm_with_video_tail(
     .await
     .expect("original replacement expired before fresh decoder observation");
     let input = prepared.audio.encoded_silence().unwrap();
-    let mut tick = tokio::time::interval(Duration::from_millis(20));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tick = AudioPacer::new(peer.clock, prepared.audio.rate());
     let mut assembler = VideoFrameAssembler::default();
     let mut frame = None;
     let mut input_packets = 0u64;
@@ -294,14 +323,14 @@ pub(super) async fn confirm_with_video_tail(
     let observed = timeout_at(prepared.cutoff, async {
         while !prepared.audio.usable() || (publisher.is_some() && frame.is_none()) {
             tokio::select! {
-                _ = tick.tick() => {
+                timestamp = tick.tick() => {
                     peer.sequence = peer.sequence.wrapping_add(1);
                     let packet = pack_rtp_datagram(&RtpDatagram {
                         flags: 0, stream_local_id: peer.handle, seq: peer.sequence,
                         rtp: RtpMediaPayload { payload: input.clone().into(),
                             payload_type: prepared.readiness.audio().payload_type,
                             sequence_number: peer.sequence as u16,
-                            timestamp: (peer.clock.elapsed().as_micros() * u128::from(prepared.audio.rate()) / 1_000_000) as u32,
+                            timestamp,
                             ssrc: prepared.input_ssrc },
                     }).map_err(|e| format!("native readiness input: {e:?}"))?;
                     peer.client.send_native_media_datagram(&packet).map_err(|e| e.to_string())?;

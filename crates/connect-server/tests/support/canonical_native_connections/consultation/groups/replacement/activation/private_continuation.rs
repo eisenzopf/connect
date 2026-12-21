@@ -573,10 +573,23 @@ async fn exercise(case: Case) {
             "actual private ancestry must definitively refuse public continuation"
         );
         peers[1].live = false;
+        let diagnostic =
+            super::continuation::PausedAudioDiagnostic::arm(&f, Ok(&partner_core), &target_core);
         // The selected private pair is physically cut while its original
         // Ready receipt waits. Exercise both directions with fresh media and
         // every other receiver sampled to exclude public fallback.
         let verify = async {
+            // The partner kept sending until Ready. Its final in-flight
+            // frames still belong to that same directed pair. Check that
+            // audience through measured quiet before reversing the source,
+            // then prove both directions again with fresh packets.
+            probe(
+                &mut peers,
+                2,
+                &[3],
+                "paused-private-partner-preroll-boundary",
+            )
+            .await;
             probe(
                 &mut peers,
                 3,
@@ -603,6 +616,7 @@ async fn exercise(case: Case) {
         with_private_writer_and_sql_held(&f, &cid, verify).await;
         #[cfg(not(feature = "test-support"))]
         verify.await;
+        drop(diagnostic);
         movement(&f, &command, &group.record, &prepared.record_id, false);
         assert!(f
             .server
@@ -680,6 +694,25 @@ async fn exercise(case: Case) {
         },
         payload_extensions: Default::default(),
     };
+    // Neither the retired device nor a different retained slot can claim
+    // the saved public program. Both denials must leave the real return usable.
+    let mut stale = returning.clone();
+    stale.operation_id = "private-return-retired-device".into();
+    stale.connection_id = command.connection_id.clone();
+    let mut wrong_remote = returning.clone();
+    wrong_remote.operation_id = "private-return-wrong-remote".into();
+    wrong_remote.intent = TransitionIntent::ConsultReturn {
+        consultation_record_id: group.record.clone(),
+        retained_connid: peers[2].id.clone(),
+    };
+    for invalid in [stale, wrong_remote] {
+        let rejection = controller.transition(invalid).await.unwrap_err();
+        assert!(
+            matches!(&rejection, connect_client::ClientError::Application(e) if e.code == "forbidden"),
+            "invalid private return reached admission: {rejection:?}"
+        );
+        assert_eq!(revision(&f), returning.expected_revision);
+    }
     #[cfg(feature = "test-support")]
     let return_pause = matches!(case, Case::PausedReplacement).then(|| {
         f.server

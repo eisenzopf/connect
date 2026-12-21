@@ -224,7 +224,7 @@ pub(super) async fn finish(
         .await
         .expect("the known actual private move must settle within its original cutoff");
         assert_eq!(stopped.record_id, prepared.record_id);
-        stopped_snapshot(&f, &credential, &command, &candidate);
+        stopped_snapshot(&f, &credential, &command, &candidate, cutoff).await;
         actual_routes(&f, &old_core, &target_core, false);
         exactly_one_capture(
             &f,
@@ -233,6 +233,7 @@ pub(super) async fn finish(
             &old_core,
             &target_core,
             &group.record,
+            [&partner_core, &public_core],
         );
         // Original-current caller status/replay must preserve the same known
         // stopped outcome and journal effects; no second physical movement.
@@ -254,8 +255,9 @@ pub(super) async fn finish(
             &old_core,
             &target_core,
             &group.record,
+            [&partner_core, &public_core],
         );
-        stopped_snapshot(&f, &credential, &command, &candidate);
+        stopped_snapshot(&f, &credential, &command, &candidate, cutoff).await;
         drop(frozen);
         committed = Some((stopped, target_core));
     })
@@ -306,7 +308,7 @@ pub(super) async fn finish(
         assert_eq!(repeated.result, stopped.result);
         assert_eq!(repeated.state, OperationState::Completed);
         actual_routes(&f, &old_core, target_core, false);
-        exactly_one_capture(&f, &command, &repeated, &old_core, target_core, &group.record);
+        exactly_one_capture(&f, &command, &repeated, &old_core, target_core, &group.record, [&partner_core, &public_core]);
         assert!(retained(&owners).is_empty());
         eprintln!("private publication retirement: actual private duplex before move, exact private-only key revoked after Core, same commit captured once/stopped/no Ready, selected Core/Port/codec Weak owners expired while independent signed control peer and canonical server remain usable");
     }).catch_unwind().await;
@@ -441,21 +443,41 @@ fn actual_routes(f: &Fixture, old: &str, target: &str, target_live: bool) {
     );
 }
 
-fn stopped_snapshot(f: &Fixture, credential: &str, command: &TransitionCommand, candidate: &str) {
+async fn stopped_snapshot(
+    f: &Fixture,
+    credential: &str,
+    command: &TransitionCommand,
+    candidate: &str,
+    cutoff: tokio::time::Instant,
+) {
     assert!(f
         .server
         .store
         .held_origin_for_test(&command.session_id, candidate)
         .is_err());
-    let page = f
-        .server
-        .store
-        .conversation_snapshot(
+    // Revocation can still be publishing its receipt after the movement has
+    // stopped. Arm before reading so a release during capture cannot be lost.
+    // Only a busy refusal permits another read of the same initial cursor.
+    let page = loop {
+        assert!(
+            tokio::time::Instant::now() < cutoff,
+            "snapshot cutoff elapsed"
+        );
+        let changed = f.server.service.journal_change_for_test();
+        match f.server.store.conversation_snapshot(
             credential,
             &command.conversation_id,
-            serde_json::from_value(json!({})).unwrap(),
-        )
-        .unwrap();
+            Default::default(),
+        ) {
+            Ok(page) => break page,
+            Err(error) if error.code == "authority-busy" => {
+                tokio::time::timeout_at(cutoff, changed)
+                    .await
+                    .expect("no publication after busy retirement snapshot");
+            }
+            Err(error) => panic!("retirement snapshot failed: {error:?}"),
+        }
+    };
     let mut entries = page.items.into_iter().filter_map(|item| match item {
         connect_protocol::events::SnapshotItem::Connection(c) if c.connection_id == candidate => {
             Some(c)
@@ -480,6 +502,7 @@ fn exactly_one_capture(
     old: &str,
     target: &str,
     parent: &str,
+    receivers: [&str; 2],
 ) {
     assert_eq!(stopped.state, OperationState::Completed);
     let mut captured = movement(f, command, parent, &stopped.record_id, true);
@@ -538,5 +561,21 @@ fn exactly_one_capture(
             captured["membership_epoch"]
         );
     }
+    let evidence = captured
+        .as_object_mut()
+        .unwrap()
+        .remove("private_receiver_revisions")
+        .unwrap();
+    assert_eq!(evidence.as_object().unwrap().len(), 2);
+    assert_ne!(receivers[0], receivers[1]);
+    for id in receivers {
+        let revisions = evidence[id].as_array().unwrap();
+        assert_eq!(revisions.len(), 2);
+        let before = revisions[0].as_u64().unwrap();
+        let after = revisions[1].as_u64().unwrap();
+        assert!(before > 0 && (before == after || before.checked_add(1) == Some(after)));
+    }
+    // The signed journal retains the private proof. The complete public
+    // operation must exclude both fields, even on a stopped publication.
     assert_eq!(stopped.result.as_ref(), Some(&captured));
 }
