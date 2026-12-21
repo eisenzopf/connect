@@ -16,6 +16,7 @@ pub(super) struct Counts {
     pub(super) duplex_candidates: BTreeSet<String>,
     pub(super) predecessors: BTreeSet<String>,
     pub(super) physical_publications: u64,
+    pub(super) offer_custody: Vec<(String, String)>,
     pub(super) sqlite_scenes: u64,
     prepared_begins: u64,
     legacy_begins: u64,
@@ -74,6 +75,10 @@ pub(super) fn observe() -> &'static Planners {
                     tracing::Level::DEBUG,
                 )
                 .with_target("connect_service::canonical_handoff", tracing::Level::DEBUG)
+                .with_target(
+                    "connect_service::native_offer_custody",
+                    tracing::Level::DEBUG,
+                )
                 .with_target(
                     "connect_service::canonical_consultation",
                     tracing::Level::DEBUG,
@@ -148,6 +153,8 @@ struct Fields {
     detail: String,
     predecessor: String,
     candidate: String,
+    connection: String,
+    runtime_connection: String,
 }
 impl Visit for Fields {
     fn record_str(&mut self, key: &Field, value: &str) {
@@ -155,6 +162,8 @@ impl Visit for Fields {
             "record" | "original" => self.record = value.into(),
             "predecessor" => self.predecessor = value.into(),
             "incoming" => self.candidate = value.into(),
+            "connection" => self.connection = value.into(),
+            "runtime_connection" => self.runtime_connection = value.into(),
             "lane" => self.lane = value.into(),
             "phase" => self.phase = value.into(),
             "code" => self.code = value.into(),
@@ -170,7 +179,15 @@ impl Visit for Fields {
     fn record_debug(&mut self, key: &Field, value: &dyn std::fmt::Debug) {
         if matches!(
             key.name(),
-            "record" | "original" | "predecessor" | "phase" | "code" | "detail" | "incoming"
+            "record"
+                | "original"
+                | "predecessor"
+                | "phase"
+                | "code"
+                | "detail"
+                | "incoming"
+                | "connection"
+                | "runtime_connection"
         ) {
             self.record_str(key, &format!("{value:?}"));
         }
@@ -181,6 +198,17 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let mut fields = Fields::default();
         event.record(&mut fields);
+        if event.metadata().target() == "connect_service::native_offer_custody" {
+            self.0
+                 .0
+                .lock()
+                .unwrap()
+                .entry(fields.record)
+                .or_default()
+                .offer_custody
+                .push((fields.connection, fields.runtime_connection));
+            return;
+        }
         if event.metadata().target() == "connect_service::canonical_consultation" {
             if fields.phase == "plan-after-handoff" {
                 assert!(!fields.record.is_empty() && !fields.predecessor.is_empty());

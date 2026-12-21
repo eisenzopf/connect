@@ -14,22 +14,20 @@ pub(super) struct Window {
 }
 impl Window {
     pub(super) fn capture(c: &Connection, position: i64) -> Result<Self> {
-        let (ordinary, first, last): (i64, i64, i64) = if crate::tasks::effect_journal::installed(c)
-            .is_some()
-        {
-            c.query_row("SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0),
-                coalesce((SELECT seq FROM durable_journal_facts WHERE seq+ordinary_anchor<=?1 ORDER BY seq+ordinary_anchor DESC LIMIT 1),0),
-                coalesce((SELECT max(seq) FROM durable_journal_facts),0)",[position],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?
-        } else {
-            (
-                c.query_row("SELECT coalesce(max(sequence),0) FROM journal", [], |r| {
-                    r.get(0)
-                })
-                .map_err(err)?,
-                0,
-                0,
-            )
-        };
+        let (ordinary, first, last): (i64, i64, i64) =
+            if crate::tasks::effect_journal::installed(c).is_some() {
+                let cut = crate::events::order::cut(c, position)?;
+                (cut.ordinary, cut.session_prefix, cut.sessions)
+            } else {
+                (
+                    c.query_row("SELECT coalesce(max(sequence),0) FROM journal", [], |r| {
+                        r.get(0)
+                    })
+                    .map_err(err)?,
+                    0,
+                    0,
+                )
+            };
         if position < first || position > ordinary.checked_add(last).ok_or_else(Error::storage)? {
             return Err(Error::new(
                 "invalid-request",
@@ -42,11 +40,11 @@ impl Window {
             last,
         })
     }
-    pub(super) fn ordinary_rank(&self) -> &'static str {
+    pub(super) fn ordinary_rank(&self, c: &Connection, seq: i64) -> Result<i64> {
         if self.last == 0 {
-            "sequence"
+            Ok(seq)
         } else {
-            "sequence + coalesce((SELECT seq FROM durable_journal_facts WHERE ordinary_anchor < visible_journal.sequence ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0)"
+            crate::events::order::ordinary_rank(c, seq)
         }
     }
     pub(super) fn sources(
@@ -96,15 +94,15 @@ impl Window {
             .get()
             .ok_or_else(Error::storage)?
             .recall;
-        let address=c.query_row("SELECT i.durable_tenant_k,v.conversation_k,i.durable_principal_k FROM identities i
-            JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2 AND i.revoked=0",
-            params![actor.identity_id,cid],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,member.membership_epoch as i64))).map_err(err)?;
+        let (principal, room, tenant) =
+            crate::events::delivery_address(c, &actor.identity_id, cid)?;
+        let address = (tenant, room, principal, member.membership_epoch as i64);
         let mut after = self.first;
         while after < self.last {
             let page = positions.page(&address, after, self.last)?;
             let Some(high) = page.last() else { break };
             after = *high;
-            let mut q=c.prepare_cached("SELECT f.seq,f.subject_kind,f.body,f.occurred_ms,f.revision,1,f.seq+f.ordinary_anchor
+            let mut q=c.prepare_cached("SELECT f.seq,f.subject_kind,f.body,f.occurred_ms,f.revision
                 FROM json_each(?1) p CROSS JOIN durable_journal_facts f ON f.seq=p.value
                 WHERE f.tenant_k=?2 AND f.conversation_k=?3
                 AND (f.subject_kind IN (23,30) OR (?4 AND f.subject_kind IN (29,33))) ORDER BY f.seq").map_err(err)?;
@@ -144,7 +142,7 @@ impl Window {
                 };
                 let Some(event) = event else { continue };
                 let mut reference = SourceRow {
-                    sequence: row.get(6).map_err(err)?,
+                    sequence: crate::events::order::session_rank(c, seq)?,
                     event_id: event.event_id,
                     kind: event.kind,
                     message_id: None,

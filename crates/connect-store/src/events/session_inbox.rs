@@ -68,7 +68,7 @@ pub(super) fn events(
         bytes += serde_json::to_vec(&projection.event)
             .map_err(|_| Error::storage())?
             .len();
-        let rank: i64 = row.get(6).map_err(|_| Error::storage())?;
+        let rank = order::session_rank(c, row.get(0).map_err(|_| Error::storage())?)?;
         result.push((rank, projection));
         if result.len() > size || bytes > connect_protocol::MAX_PAGE_BYTES {
             break;

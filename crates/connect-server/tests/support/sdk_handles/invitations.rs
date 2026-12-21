@@ -67,9 +67,17 @@ async fn invite(
 
 fn assert_no_native_ownership(f: &Fixture) {
     let snapshot = f.server.service.canonical_runtime_snapshot().unwrap();
+    // Each signed QUIC peer owns one physical datagram reader even
+    // before a Session is offered. A logical invitation owns none.
+    assert_eq!((snapshot.physical_peers, snapshot.media_readers), (2, 2));
     assert_eq!(
-        (snapshot.connections, snapshot.media_readers),
-        (0, 0),
+        (
+            snapshot.connections,
+            snapshot.replacement_preparations,
+            snapshot.media_datagrams_accepted,
+            snapshot.media_datagrams_rejected
+        ),
+        (0, 0, 0, 0),
         "invitation metadata and decisions cannot claim native connections"
     );
 }
@@ -91,6 +99,7 @@ async fn public_sdk_incoming_invitations_keep_original_metadata_and_decide_witho
         let room = room(&caller, &f.peer.identity_id, "sdk-incoming-room").await;
         let from = target(&room, &f.client.identity_id).await;
         let to = target(&room, &f.peer.identity_id).await;
+        assert_no_native_ownership(&f);
         let caps = json!({"audio":["g.711-mu"],"video":["vp8"],"screen":["vp8"],"data":["reliable-ordered"],"future":{"claimed_actor":"not a grant"}});
         let kinds = [
             sdk::SessionMedium::Voice,

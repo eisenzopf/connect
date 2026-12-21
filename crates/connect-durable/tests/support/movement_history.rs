@@ -51,7 +51,7 @@ fn movement(c: &Connection, op: i64, room: i64, session: &str, revision: u64) {
             &change,
         )
         .unwrap();
-        crate::session_journal::append(c, high, std::slice::from_ref(&stored), false, false)
+        crate::session_journal::append(c, high, std::slice::from_ref(&stored), false, false, None)
             .unwrap();
     };
     append(seq - 1, &fact);

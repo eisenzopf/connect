@@ -176,6 +176,28 @@ impl ReplacementProjectionPause {
     pub fn release(&self) {
         self.pause.release.cancel();
     }
+    /// Inspect the exact public successor between Core and Session publication.
+    /// Loss of the handle, a different phase or an already-published attachment
+    /// cannot serve as evidence of a credential fence.
+    pub fn pending_public_target_current(
+        &self,
+        record: &str,
+        candidate: &str,
+        installed: bool,
+    ) -> Option<bool> {
+        let entry = self.pause.successor.get()?.upgrade()?;
+        if self.pause.left.is_cancelled()
+            || self.pause.after_capture != installed
+            || entry.origin.offer_record_id() != record
+            || entry.origin.connection_id() != candidate
+            || entry.origin.private_successor_capture().is_some()
+            || entry.owner_attachment.get().is_some()
+        {
+            return None;
+        }
+        entry.origin.runtime_successor_current()
+    }
+
     /// Read both live packet directions from the exact post-Core programme.
     /// No test attachment or grant is installed. A dead handle is an error,
     /// never evidence that an unauthorized receiver was excluded.
@@ -408,7 +430,7 @@ impl Policy {
         pauses.insert(record.into(), pause.clone());
         Ok(ReplacementProjectionPause { pause })
     }
-    pub(super) async fn await_private_successor_for_test(
+    pub(super) async fn await_cut_successor_for_test(
         &self,
         record: &str,
         entry: &Arc<Connection>,

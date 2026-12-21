@@ -82,7 +82,13 @@ pub(super) fn decode(
                 && target == &receipt.connection_id
                 && old != target
                 && receipt.activation_state == "stopped"
-                && scope.private_consultation.is_some()
+                // The same exact physical admission can stop before public
+                // or private projection. adapter::matches below still checks
+                // the original audience and every required sealed video fact.
+                && matches!(
+                    scope.transport,
+                    Some(durable::ReplacementTransport::Native | durable::ReplacementTransport::Webrtc)
+                )
                 && receipt.readiness_is_null
                 && receipt.physical_readiness["stream_revision"].as_u64()
                     == Some(proof.stream_revision)
@@ -91,7 +97,7 @@ pub(super) fn decode(
                     .is_some_and(|v| v > 0)
                 && receipt.physical_readiness["streams"]
                     .as_array()
-                    .is_some_and(|v| !v.is_empty())
+                    .is_some_and(|ids| stopped_streams_match(ids, &proof.audience))
         }
         _ => false,
     };
@@ -111,6 +117,7 @@ pub(super) fn decode(
             .is_some_and(|id| *id != receipt.connection_id)
         || receipt.admitted_connection_ids[0] != receipt.connection_id
         || receipt.retained_connection_ids[0] != scope.retained_connection_id
+        || receipt.connection_id == scope.retained_connection_id
         || proof.operation_record_id != record_id
         || proof.operation_id.as_bytes() != record.operation_id
         || proof.source_connection_id != receipt.replaces
@@ -139,6 +146,26 @@ pub(super) fn decode(
             replaces: Some(receipt.replaces),
         },
     })
+}
+
+// A stopped cut has no live readiness. Its physical certificate must
+// still account for every cursor an SDK would validate on the same result.
+fn stopped_streams_match(ids: &[serde_json::Value], audience: &NativeActivationAudience) -> bool {
+    let mut observed = std::collections::HashSet::with_capacity(ids.len());
+    if ids.is_empty()
+        || !ids.iter().all(|id| {
+            id.as_str()
+                .is_some_and(|s| connect_protocol::transitions::id(s).is_ok() && observed.insert(s))
+        })
+    {
+        return false;
+    }
+    match audience {
+        NativeActivationAudience::Public { streams } => streams
+            .iter()
+            .all(|s| observed.contains(s.stream_id.as_str())),
+        _ => true,
+    }
 }
 
 #[cfg(test)]

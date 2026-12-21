@@ -170,8 +170,13 @@ pub(crate) fn inbox(
     let after_sequence = cursor::decode(connection, &actor.identity_id, "inbox", after)?;
     let installed = crate::voice::journal::installed(connection).is_some();
     let (maximum, prefix): (i64, i64) = if installed {
-        connection.query_row("SELECT coalesce((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0)+coalesce((SELECT max(seq) FROM durable_journal_facts),0),
-         coalesce((SELECT seq FROM durable_journal_facts WHERE seq+ordinary_anchor<=?1 ORDER BY seq+ordinary_anchor DESC LIMIT 1),0)",[after_sequence],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?
+        let cut = crate::events::order::cut(connection, after_sequence)?;
+        (
+            cut.ordinary
+                .checked_add(cut.sessions)
+                .ok_or_else(Error::storage)?,
+            cut.session_prefix,
+        )
     } else {
         (
             connection
@@ -186,14 +191,9 @@ pub(crate) fn inbox(
         return Err(invalid("Cursor is newer than this state snapshot"));
     }
 
-    let rank = if installed {
-        "sequence+coalesce((SELECT seq FROM durable_journal_facts WHERE ordinary_anchor<visible_journal.sequence ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0)"
-    } else {
-        "sequence"
-    };
     let mut statement = connection
         .prepare(&format!(
-            "SELECT {rank},id,conversation_id,kind,message_id,call_json,session_json,artifact_json,data_json FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN (source_owner,'*'))) AND {} ORDER BY sequence LIMIT ?3", crate::audience::journal_scope(4)
+            "SELECT sequence,id,conversation_id,kind,message_id,call_json,session_json,artifact_json,data_json FROM visible_journal WHERE recipient=?1 AND sequence>?2 AND (source_owner IS NULL OR source_owner=?1 OR EXISTS(SELECT 1 FROM json_each(?4) WHERE value IN (source_owner,'*'))) AND {} ORDER BY sequence LIMIT ?3", crate::audience::journal_scope(4)
         ))
         .map_err(|_| Error::storage())?;
     let mut rows = statement
@@ -223,22 +223,15 @@ pub(crate) fn inbox(
         .map_err(|_| Error::storage())?;
 
     if installed {
+        for row in &mut rows {
+            row.0 = crate::events::order::ordinary_rank(connection, row.0)?;
+        }
         let deliveries = crate::voice::journal::inbox(connection, actor, prefix, limit as usize)?;
         if !deliveries.is_empty() {
-            let ids: Vec<_> = deliveries.iter().map(|v| v.0).collect();
-            let mut ranks=connection.prepare_cached("SELECT f.seq,f.seq+f.ordinary_anchor FROM json_each(?1) a JOIN durable_journal_facts f ON f.seq=a.value AND f.subject_kind=50 ORDER BY a.key").map_err(|_|Error::storage())?;
-            let mut records = ranks
-                .query([serde_json::to_string(&ids).map_err(|_| Error::storage())?])
-                .map_err(|_| Error::storage())?;
+            // The typed telephone directory owns the authenticated event
+            // and recipient address. The rank index supplies only its order.
             for (seq, id, call) in deliveries {
-                let row = records
-                    .next()
-                    .map_err(|_| Error::storage())?
-                    .ok_or_else(Error::storage)?;
-                if row.get::<_, i64>(0).map_err(|_| Error::storage())? != seq {
-                    return Err(Error::storage());
-                }
-                let rank = row.get::<_, i64>(1).map_err(|_| Error::storage())?;
+                let rank = crate::events::order::session_rank(connection, seq)?;
                 rows.push((
                     rank,
                     id,

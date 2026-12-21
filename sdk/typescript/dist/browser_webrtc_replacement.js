@@ -173,22 +173,25 @@ export class BrowserWebRtcReplacement {
             stream_revision: challenge.stream_revision,
         });
     }
-    completedReceipt(value) {
-        const root = this.root, challenge = this.challenge;
+    checkPreparedTarget(result) {
         const streams = this.original?.streams_offered;
         if (!Array.isArray(streams))
             throw protocol("Replacement has no frozen stream offer");
-        const receipt = replacementReceipt(root, value);
-        const result = value.result;
-        const actual = result.readiness
-            .streams;
+        const physical = result.physical_readiness;
         const offered = new Set(streams.filter(jsonObject).map((s) => String(s.id)));
-        if (receipt.generation !== challenge.target_generation ||
-            receipt.streamRevision <= challenge.stream_revision ||
-            actual.length !== offered.size ||
-            new Set(actual).size !== actual.length ||
-            actual.some((id) => !offered.has(id)))
+        if (result.generation !== this.challenge.target_generation ||
+            !jsonObject(physical) ||
+            !positive(physical.stream_revision) ||
+            physical.stream_revision <= this.challenge.stream_revision ||
+            !Array.isArray(physical.streams) ||
+            physical.streams.length !== offered.size ||
+            new Set(physical.streams).size !== physical.streams.length ||
+            physical.streams.some((id) => typeof id !== "string" || !offered.has(id)))
             throw protocol("Replacement receipt changed the prepared generation or streams");
+    }
+    completedReceipt(value) {
+        const receipt = replacementReceipt(this.root, value);
+        this.checkPreparedTarget(value.result);
         return receipt;
     }
     /** Internal reserved-profile context. The caller still owns the exact native
@@ -214,6 +217,60 @@ export class BrowserWebRtcReplacement {
             throw protocol("Original public video reservation changed");
         if (value.state === "preparing" && intent === undefined)
             throw protocol("Original public video reservation disappeared");
+        // A stopped cut has a historical admission and retirement only.
+        // Check its original identity before requiring live bridge/phase proof.
+        const result = value.result;
+        if (jsonObject(result) && result.activation_state === "stopped") {
+            const root = context.root, retired = result.retired_connection_ids;
+            bridgeClosed(result, [
+                "retained_connection_ids", "admitted_connection_ids", "retired_connection_ids",
+                "session_revision", "conversation_revision", "connection_id", "replaces", "generation",
+                "participant_id", "membership_epoch", "endpoint_id", "device_id", "activation_state",
+                "readiness", "physical_readiness", "native_activation",
+            ]);
+            const liveFields = [
+                "webrtc_public_video_phase", "webrtc_public_video_bridge",
+                "receiver_video_pre_cut_keyframes", "receiver_video_post_cut", "receiver_video_release",
+            ];
+            if (value.state !== "completed" ||
+                result.connection_id !== root.targetConnectionId ||
+                result.replaces !== root.sourceConnectionId ||
+                result.endpoint_id !== root.endpointId ||
+                result.device_id !== root.deviceId ||
+                !identifier(result.participant_id) || result.participant_id !== this.original?.by_participant ||
+                !positive(result.membership_epoch) || !positive(result.session_revision) ||
+                result.conversation_revision !== null ||
+                !jsonObject(result.physical_readiness) ||
+                !positive(result.physical_readiness.participant_revision) ||
+                !positive(result.physical_readiness.stream_revision) || result.physical_readiness.stream_revision < 3 ||
+                !Array.isArray(result.retained_connection_ids) ||
+                result.retained_connection_ids.length !== 1 ||
+                result.retained_connection_ids[0] !== root.retainedConnectionId ||
+                !Array.isArray(result.admitted_connection_ids) ||
+                result.admitted_connection_ids.length !== 1 ||
+                result.admitted_connection_ids[0] !== root.targetConnectionId ||
+                !Array.isArray(retired) || retired.length !== 2 ||
+                !retired.includes(root.sourceConnectionId) || !retired.includes(root.targetConnectionId) ||
+                result.readiness !== null ||
+                liveFields.some((field) => field in value))
+                throw protocol("Invalid stopped public video replacement");
+            this.checkPreparedTarget(result);
+            // The stopped projection permits an explicit null boundary. A
+            // captured WebRTC cut must label this exact non-native adapter.
+            if (result.native_activation !== null && canonicalJson(result.native_activation) !== canonicalJson({
+                profile: "connect/native-public-sequence-cut/1",
+                operation_record_id: root.recordId,
+                operation_id: root.operationId,
+                source_connection_id: root.sourceConnectionId,
+                target_connection_id: root.targetConnectionId,
+                target_generation: context.challenge.target_generation,
+                stream_revision: result.physical_readiness.stream_revision,
+                audience: { scope: "unsupported", reason: "non-native-adapter" },
+            }))
+                throw protocol("Stopped public video replacement changed its original activation boundary");
+            this.refused = true;
+            throw new ConnectError("refused", "Original WebRTC replacement completed with a stopped target");
+        }
         if (this.bridgeOptIn) {
             const b = bridgeClosed(value.webrtc_public_video_bridge, ["opt_in", "feeding", "decoded_ready"]);
             if (bridgeCanonical(parseWebRtcBridgeOptIn(b.opt_in)) !== bridgeCanonical(this.bridgeOptIn))

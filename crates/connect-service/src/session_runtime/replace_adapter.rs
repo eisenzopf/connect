@@ -277,7 +277,7 @@ impl ReplaceMedia for ServiceMedia {
                         .and_then(|entry| entry.scope.source_pair().cloned())
                 });
                 if let Some(native) = native {
-                    native.retire_source();
+                    native.source_retirement_granted();
                 }
             }
             Effect::Discard {

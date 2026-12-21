@@ -3,7 +3,7 @@
 //! because it lost an answer to the first.
 use super::{owner_move::NativeMove, owner_turn::Outcome, *};
 use crate::session_runtime::{replace::ProjectionResult, replace_wiring::ServiceReplacer};
-use connect_session_runtime::{AttachmentState, CutOutcome, CutPlan};
+use connect_session_runtime::{CutOutcome, CutPlan};
 use std::sync::atomic::Ordering;
 
 struct Completion {
@@ -43,15 +43,18 @@ impl Drop for Completion {
 }
 
 impl Completion {
-    async fn run(mut self) {
+    // Return custody only for a known physical move. Dropping this
+    // invocation releases both projection guards before the original
+    // control worker proceeds with the old source's physical End.
+    async fn run(mut self) -> Option<Arc<NativeMove>> {
         let root = &self.root;
         let Ok(prepared) = root.prepare_cut(&self.plan).await else {
             tracing::warn!(stage = "private-preparation", "Replacement cut refused");
-            return;
+            return None;
         };
         let Ok(successor) = prepared.successor() else {
             tracing::warn!(stage = "successor", "Replacement cut refused");
-            return;
+            return None;
         };
         let runtime = prepared.runtime.clone();
         let attempt = &self.plan.attempt;
@@ -59,11 +62,11 @@ impl Completion {
         // entry until we project the answer, never its physical route.
         let Some(_projection) = root.source.physical_retirement.before_projection() else {
             tracing::warn!(stage = "incumbent-retirement", "Replacement cut refused");
-            return;
+            return None;
         };
         let Some((accepted, external)) = self.owner.begin_native(root, attempt).await else {
             tracing::warn!(stage = "external-attempt", "Replacement cut refused");
-            return;
+            return None;
         };
         #[cfg(feature = "test-support")]
         if self
@@ -71,7 +74,7 @@ impl Completion {
             .refuse_native_send_for_test(&accepted.record_id, root.deadline)
             .await
         {
-            return;
+            return None;
         }
         self.possible = true;
         let outcome = prepared
@@ -79,15 +82,15 @@ impl Completion {
             .await;
         let published = match outcome {
             Ok(Outcome::Moved(moved)) => moved,
-            Ok(Outcome::Uncertain) => return,
+            Ok(Outcome::Uncertain) => return None,
             Ok(Outcome::Unpublished) => {
                 self.possible = false;
-                return;
+                return None;
             }
             Err(_) => {
                 tracing::warn!(stage = "pre-publication", "Replacement cut refused");
                 self.possible = false;
-                return;
+                return None;
             }
         };
 
@@ -95,86 +98,70 @@ impl Completion {
         // later absence can reconstruct this witness or justify a retry.
         let observed = root.observation(&published, &successor.entry.origin);
         #[cfg(feature = "test-support")]
-        if root.private.is_some() {
-            runtime
-                .media
-                .await_private_successor_for_test(
-                    &accepted.record_id,
-                    &successor.entry,
-                    false,
-                    root.deadline,
-                    &runtime.stop,
-                )
-                .await;
-        }
+        runtime
+            .media
+            .await_cut_successor_for_test(
+                &accepted.record_id,
+                &successor.entry,
+                false,
+                root.deadline,
+                &runtime.stop,
+            )
+            .await;
 
         let unobserved = |stage: &'static str| {
             runtime.retirement_failed.store(true, Ordering::Release);
             tracing::warn!(stage, "Replacement publication could not be sealed");
             self.owner
                 .unobserved_publication(root.slot, &self.plan, &successor.id);
-            root.retire_source();
         };
         let Ok(mut physical) = observed else {
             unobserved("observation");
             self.answered = true;
-            return;
+            return Some(root.clone());
         };
-        // Preserve the exact private registry entry while its custodian can
-        // receive a physical End. Packet denial and Core retirement remain
-        // immediate. Only removal of this Arc waits for the projection.
-        let target_guard = root
-            .private
-            .as_ref()
-            .and_then(|_| successor.entry.physical_retirement.before_projection());
-        let installed = (root.private.is_none() || target_guard.is_some())
-            && successor.install(&runtime, root, &published).is_ok();
+        // Hold the same incarnation for public and private successors. The
+        // custodian can still deny packets, close the driver and report its
+        // physical join. Only removal of this Arc waits for projection.
+        let target_guard = successor.entry.physical_retirement.before_projection();
+        let installed =
+            target_guard.is_some() && successor.install(&runtime, root, &published).is_ok();
         if installed {
             #[cfg(feature = "test-support")]
-            if root.private.is_some() {
-                runtime
-                    .media
-                    .await_private_successor_for_test(
-                        &accepted.record_id,
-                        &successor.entry,
-                        true,
-                        root.deadline,
-                        &runtime.stop,
-                    )
-                    .await;
-            }
-            if let Some(video) = root.video.as_ref().filter(|v| v.requires_public()) {
-                // After physical publication this cannot be retried as a new
-                // cut. The same verified release remains in the durable receipt.
-                if video.publish_release(root, &external.id).is_err() {
-                    runtime.retirement_failed.store(true, Ordering::Release);
-                }
-            }
-            let mut retire = false;
+            runtime
+                .media
+                .await_cut_successor_for_test(
+                    &accepted.record_id,
+                    &successor.entry,
+                    true,
+                    root.deadline,
+                    &runtime.stop,
+                )
+                .await;
             let result = self.owner.publish_while_current(
                 root.slot,
                 attempt,
                 physical.to_string(),
-                || successor.private_custody_current(root),
-                |session| {
-                    retire = session
-                        .attachment(&successor.old)
-                        .is_some_and(|a| matches!(a.state, AttachmentState::Retired));
-                    successor.project(self.owner.owner(), root, session, &published)
-                },
+                || successor.custody_current(root),
+                |session| successor.project(self.owner.owner(), root, session, &published),
             );
             match result {
                 ProjectionResult::Sealed => {
-                    if retire {
-                        root.retire_source();
+                    // The immutable release was captured with the physical
+                    // cut. Deliver it only after the target wins the owner
+                    // fence. A stopped projection is never renderable.
+                    if let Some(video) = root.video.as_ref().filter(|v| v.requires_public()) {
+                        if video.publish_release(root, &external.id).is_err() {
+                            runtime.retirement_failed.store(true, Ordering::Release);
+                        }
                     }
                     self.answered = true;
-                    return;
+                    return Some(root.clone());
                 }
                 ProjectionResult::Unobserved => {
                     unobserved("projection");
                     self.answered = true;
-                    return;
+                    return Some(root.clone());
                 }
                 // The owner's cut is still in flight. Settle exactly the
                 // captured observation only after confirmed physical absence.
@@ -188,7 +175,7 @@ impl Completion {
         {
             unobserved("installation");
             self.answered = true;
-            return;
+            return Some(root.clone());
         }
         physical["activation_state"] = "stopped".into();
         physical["readiness"] = serde_json::Value::Null;
@@ -213,12 +200,11 @@ impl Completion {
                 )
             },
         );
-        if recorded {
-            root.retire_source();
-        } else {
+        if !recorded {
             unobserved("retirement");
         }
         self.answered = true;
+        Some(root.clone())
     }
 }
 
@@ -233,7 +219,11 @@ impl NativeMove {
         };
         if let Ok(runtime) = self.current() {
             // A rejected submission drops the same completion guard.
-            if let Err(error) = runtime.spawn_native_control(task.run()) {
+            if let Err(error) = runtime.spawn_native_control(async move {
+                if let Some(published) = task.run().await {
+                    published.retire_source().await;
+                }
+            }) {
                 tracing::warn!(code = %error.code, "Native replacement worker refused");
             }
         }

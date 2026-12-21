@@ -200,6 +200,7 @@ async fn stopped(started: bool, stop: Stop) {
             &position,
             &call.remote_participant,
             &["left"],
+            None,
         )
         .await;
     }
@@ -215,13 +216,13 @@ async fn stopped(started: bool, stop: Stop) {
         // The real retained route still carries media. Only its actual loss
         // can publish the last-route departure to the original sibling.
         assert!(hears(&mut call.remote, &mut call.old).await);
-        call.remote.client.close();
         journaled_presence(
             &mut call.old.client,
             &call.cid,
             &position,
             &call.remote_participant,
             &["left"],
+            Some(&call.remote.client),
         )
         .await;
     }
@@ -234,6 +235,123 @@ async fn stopped(started: bool, stop: Stop) {
         Some(("ready".into(), 1))
     );
     let _ = target.client.shutdown().await;
+    let _ = call.old.client.shutdown().await;
+    let _ = call.remote.client.shutdown().await;
+    host.finish().await;
+}
+
+// A physically witnessed public move survives loss of the exact target
+// before Session publication, on either side of the custody transfer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn public_target_revoked_after_cut_before_install_replays_one_stopped_move() {
+    stopped_after_public_cut(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn public_target_revoked_after_install_before_projection_replays_one_stopped_move() {
+    stopped_after_public_cut(true).await;
+}
+
+async fn stopped_after_public_cut(installed: bool) {
+    use serde_json::{json, Value};
+
+    let mut host = Host::start("EdDSA").await;
+    let mut call = establish_call(&host).await;
+    let (reader, _) = host.device(&host.owner.identity_id, "cut-reader", &[]);
+    let (config, endpoint) =
+        host.device(&host.owner.identity_id, "cut-target", &["stream.subscribe"]);
+    let revision = topology_revision(&reader, &call.cid).await;
+    let command = replace_command("public-cut-loss", &call.cid, revision, &endpoint);
+    let mut controller = Controller::open(&host, REPLACE_OPS).await;
+    let mut target = Target::open(&config).await;
+    let original = controller.http.transition(command.clone()).await.unwrap();
+    let prepared = wait_preparing(&mut controller, &command).await;
+    assert_eq!(prepared.record_id, original.record_id);
+    let record = prepared.record_id.as_ref().unwrap().as_str();
+    let service = &host.server().service;
+    let pause = if installed {
+        service.pause_canonical_replacement_ordinary_promotion_for_test(record)
+    } else {
+        service.pause_canonical_replacement_projection_for_test(record)
+    }
+    .unwrap();
+    let (_, media) =
+        while_talking_with_tail(&mut call.remote, &mut call.old, Duration::ZERO, async {
+            target
+                .allocate_when_prepared(&mut controller, &command, &prepared)
+                .await;
+            target.begin_media(&command, &prepared).await;
+            target.decode_private_audio().await;
+            let pending = controller.status(&command).await.unwrap();
+            assert_eq!(state_of(&pending), "preparing");
+            assert_eq!(pending.record_id, prepared.record_id);
+            assert!(pending.result.is_none());
+            target.confirm_ready().await.unwrap();
+            timeout(Duration::from_secs(8), pause.entered())
+                .await
+                .expect("no observed public Core cut");
+        })
+        .await;
+    assert!(media.heard > 0, "incumbent lost audio before the cut");
+
+    let candidate = target.connection_id();
+    let current = || pause.pending_public_target_current(record, &candidate, installed);
+    assert_eq!(current(), Some(true));
+    let pending = controller.status(&command).await.unwrap();
+    assert_eq!(pending.record_id, prepared.record_id);
+    assert_eq!(state_of(&pending), "committing");
+    assert!(pending.result.is_none());
+    // A separate controller retains access to the original. The physical
+    // target must lose authority even while its projection is paused.
+    timeout(Duration::from_secs(8), host.revoke(&config.credential))
+        .await
+        .expect("target withdrawal waited for projection");
+    assert_eq!(current(), Some(false));
+    pause.release();
+    timeout(Duration::from_secs(8), pause.left())
+        .await
+        .expect("public cut did not resume");
+    let done = wait_terminal(&mut controller, &command).await;
+    assert_eq!(done.record_id, prepared.record_id);
+    assert_eq!(state_of(&done), "completed");
+    let result = done.result.as_ref().unwrap();
+    assert_eq!(result["activation_state"], "stopped");
+    assert_eq!(result.get("readiness"), Some(&Value::Null));
+    assert_eq!(result["connection_id"], candidate);
+    assert_eq!(result["replaces"], OLD);
+    assert_eq!(result["generation"], 2);
+    assert_eq!(result["retained_connection_ids"], json!([REMOTE]));
+    assert_eq!(result["admitted_connection_ids"], json!([candidate]));
+    assert_eq!(result["retired_connection_ids"], json!([OLD, candidate]));
+    let proof = &result["native_activation"];
+    assert_eq!(proof["operation_record_id"], record);
+    assert_eq!(proof["target_connection_id"], candidate);
+    assert_eq!(proof["audience"]["scope"], "public");
+    let physical = &result["physical_readiness"];
+    assert_eq!(physical["streams"], json!(["replacement-voice"]));
+    assert_eq!(physical["stream_revision"], proof["stream_revision"]);
+    assert_eq!(
+        connection_state(&reader, &call.cid, &candidate).await,
+        Some(("retired".into(), 3))
+    );
+    assert_eq!(
+        connection_state(&reader, &call.cid, REMOTE).await,
+        Some(("ready".into(), 1))
+    );
+
+    let token = controller.token.clone();
+    drop(controller);
+    let _ = target.client.shutdown().await;
+    host.restart().await;
+    let mut controller = Controller::resume(&host, token).await;
+    let restored = controller.status(&command).await.unwrap();
+    let replay = controller.http.transition(command).await.unwrap();
+    for receipt in [restored, replay] {
+        assert_eq!(state_of(&receipt), "completed");
+        assert_eq!(receipt.record_id, done.record_id);
+        assert_eq!(receipt.revision, done.revision);
+        assert_eq!(receipt.result, done.result);
+    }
     let _ = call.old.client.shutdown().await;
     let _ = call.remote.client.shutdown().await;
     host.finish().await;

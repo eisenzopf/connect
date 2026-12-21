@@ -151,6 +151,34 @@ impl Publications {
         }
     }
 
+    /// A committed non-success cannot expose a speculative cut or keep
+    /// readers waiting for it. Only the matching staging record is removed.
+    /// A closed series has already dropped its observations and slot.
+    pub(super) fn discard(&self, sid: &str, record: &str) {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(series) = published.sessions.get_mut(sid) else {
+            return;
+        };
+        let Some(index) = series.pending.remove(record) else {
+            return;
+        };
+        if !series.closed {
+            series.cuts.remove(index);
+            for later in series.pending.values_mut() {
+                if *later > index {
+                    *later -= 1;
+                }
+            }
+        }
+        if series.cuts.is_empty() && series.pending.is_empty() {
+            let slot = series.slot;
+            if !series.closed {
+                published.slots.remove(&slot);
+            }
+            published.sessions.remove(sid);
+        }
+    }
+
     fn live(
         &self,
         owner: &SessionRuntime,
@@ -236,7 +264,6 @@ impl SessionRuntime {
                 &c.endpoint_id,
                 &moved.device_id,
             )
-            || origin.runtime_claimed_candidate()
             || c.connection_id == p.connection_id
             || c.session_id != p.session_id
             || c.conversation_id != p.conversation_id
@@ -272,7 +299,7 @@ impl SessionRuntime {
                 generation: a.generation,
                 identity: v.actor.identity_id.as_str().into(),
                 origin: Origin::Retired,
-                claimed_candidate: false,
+                claimed_candidate: origin.runtime_claimed_candidate(),
             },
         )
     }

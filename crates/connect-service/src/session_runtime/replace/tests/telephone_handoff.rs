@@ -319,3 +319,82 @@ async fn staged_sip_programme_stays_dormant_and_only_switches_current_retained_d
         r.stop.cancel();
     }
 }
+
+#[tokio::test]
+async fn issued_sip_result_after_end_or_candidate_fence_releases_only_the_original_cut() {
+    for end in [false, true] {
+        let (r, stamp, plan, rx) = offered().await;
+        assert!(r.replacer.deliver_telephone(r.slot, &plan));
+        let mut issued = rx.await.unwrap();
+        let begin = Durable::BeginCut {
+            attempt: plan.attempt.clone(),
+            revision: r.carriers.snapshot(Some(&stamp.original)).revision,
+        };
+        assert!(r.replacer.telephone_begin(&stamp, &begin).await.unwrap().1);
+        assert!(!issued.unobserved(&stamp));
+        let mut unrelated = stamp.clone();
+        unrelated.accepted.record_id.push_str("-other");
+        assert!(!issued.mark_attempted(&unrelated));
+        assert!(issued.mark_attempted(&stamp));
+        assert!(!issued.mark_attempted(&stamp));
+
+        let owner = r.replacer.owner();
+        let release = if end {
+            Some(owner.fence_and_join(r.slot, "cnv").unwrap())
+        } else {
+            owner
+                .turn(r.slot, |s| ((), s.fence_connection(&stamp.candidate)))
+                .unwrap();
+            None
+        };
+        assert!(!issued.unobserved(&unrelated));
+        for foreign in [
+            Registration {
+                candidate: c("bob"),
+                ..stamp.clone()
+            },
+            Registration {
+                generation: stamp.generation + 1,
+                ..stamp.clone()
+            },
+        ] {
+            assert!(!issued.unobserved(&foreign));
+        }
+        owner
+            .read(r.slot, |s| {
+                assert!(s.owns_cut(&plan));
+                assert!(!s.attachment(&stamp.candidate).unwrap().sends);
+            })
+            .unwrap();
+        assert!(issued.unobserved(&stamp));
+        assert!(!issued.unobserved(&stamp));
+        assert!(!r.carriers.telephone_published(&stamp, &plan.attempt));
+        assert!(r.carriers.telephone_done(&stamp, Physical::Uncertain));
+        if let Some(release) = release {
+            tokio::time::timeout(std::time::Duration::from_secs(2), release.joined())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(owner.read(r.slot, |_| ()).is_err());
+        } else {
+            owner
+                .read(r.slot, |s| {
+                    assert!(!s.owns_cut(&plan));
+                    assert!(s
+                        .edges()
+                        .all(|e| e.source != stamp.candidate && e.receiver != stamp.candidate));
+                })
+                .unwrap();
+        }
+        eventually("unobserved SIP result settled", || {
+            finished(&r, "phone-1").is_some()
+        })
+        .await;
+        assert_eq!(
+            finished(&r, "phone-1").unwrap().state,
+            DurableState::Unknown
+        );
+        assert_eq!(r.sink.writes().finishes, 1);
+        r.stop.cancel();
+    }
+}

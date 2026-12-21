@@ -1035,8 +1035,8 @@
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "batch_checks_sha256": "41252d977be44b8f1c36c91c130d516f524a56f18125246ef8806355127e92b6",
-  "journal_sha256": "e95089f6c5cd46f07c81bfd5e5ea9d35df925a57b655ac67847199f9b3fb5f86",
+  "batch_checks_sha256": "7a5c7ba6152223471406cca8cae8d8c4723668120449ba7cf77b8d06618d26f4",
+  "journal_sha256": "2fd3111870474099838fbb5f6771a27ffce571acaf3b06dfc57a4d2a0d6ef5f9",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

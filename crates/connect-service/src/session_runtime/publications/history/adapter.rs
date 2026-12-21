@@ -108,6 +108,10 @@ fn activated(scope: &durable::ReplacementAuthority, receipt: &Receipt) -> bool {
         || public_readiness.nonce.is_empty()
         || public_readiness.nonce == setup.nonce
         || intent.validate().is_err()
+        || !crate::canonical_media::owner_video::matches_reserved_streams(
+            &intent,
+            &receipt.physical_readiness,
+        )
         || binding.validate(&intent).is_err()
         || release.validate().is_err()
         || release.operation_record_id != proof.operation_record_id

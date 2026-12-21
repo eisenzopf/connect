@@ -133,6 +133,7 @@ impl State {
                 .published
                 .sequence
                 .adopt(&mut self.keys, &mut self.live.originals)
+                .and_then(|()| self.published.sequence.begin_order(&mut self.keys, db))
                 .is_err()
             {
                 self.fenced = true;
@@ -147,6 +148,7 @@ impl State {
             let bounds = (self.keys, self.tally);
             let mut undo_all: Vec<Undo> = Vec::new();
             let mut ready: Vec<Ready> = Vec::new();
+            let mut session_runs = Vec::new();
             let mut bytes = 0usize;
             let mut aborted = false;
             let mut indeterminate: Option<Reply> = None;
@@ -175,6 +177,7 @@ impl State {
                     finished: Vec::new(),
                     pending_control_publications: 0,
                     session_appended: false,
+                    session_run: None,
                     session_guard: None,
                     appended: Vec::new(),
                     bytes: 0,
@@ -197,6 +200,7 @@ impl State {
                     }
                 }
                 let Tx {
+                    session_run,
                     session_guard,
                     charges,
                     offer_changes,
@@ -235,6 +239,7 @@ impl State {
                             aborted = true;
                             break;
                         }
+                        session_runs.extend(session_run);
                         bytes += job_bytes;
                         undo_all.extend(undo);
                         ready.push(Ready {
@@ -338,6 +343,8 @@ impl State {
                     .commit_group(
                         bounds.0.session_seq,
                         self.keys.session_seq,
+                        self.keys.ordinary_high,
+                        &session_runs,
                         db,
                         &mut self.live.originals.pending,
                         || {

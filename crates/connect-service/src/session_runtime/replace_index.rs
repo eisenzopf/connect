@@ -9,7 +9,7 @@ pub(super) struct Index {
     originals: HashMap<OriginalId, Live>,
     // A weak incarnation avoids removing a newer admission after a
     // terminal entry was explicitly forgotten and then readmitted.
-    recent: std::collections::VecDeque<(OriginalId, Weak<OnceLock<String>>)>,
+    recent: std::collections::VecDeque<(OriginalId, Weak<OnceLock<operations::SealedResult>>)>,
     by_record: HashMap<String, OriginalId>,
     by_incumbent: HashMap<ConnectionId, std::collections::HashSet<OriginalId>>,
     by_target: HashMap<(SlotRef, ConnectionId), std::collections::HashSet<OriginalId>>,

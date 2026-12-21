@@ -14,8 +14,8 @@
     "crates/connect-durable/migrations/013_session_journal.sql:40",
     "crates/connect-durable/src/session_journal.rs:663",
     "crates/connect-durable/src/session_journal.rs:729",
-    "crates/connect-durable/src/session_journal.rs:1108",
-    "crates/connect-durable/src/session_journal.rs:1218"
+    "crates/connect-durable/src/session_journal.rs:1111",
+    "crates/connect-durable/src/session_journal.rs:1224"
   ],
   "flows": {
     "invite": {

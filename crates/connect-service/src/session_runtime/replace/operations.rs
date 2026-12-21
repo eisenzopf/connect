@@ -2,6 +2,15 @@
 use super::*;
 use connect_protocol::transitions::OperationState;
 
+/// Only the confirmed physical retirement path can seal a stopped cut.
+/// Revocation can preserve that history but never turn a live observation
+/// into a completed activation.
+#[derive(Clone)]
+pub(super) enum SealedResult {
+    Published(String),
+    Stopped(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectionResult {
     Sealed,
@@ -14,14 +23,22 @@ pub(crate) enum ProjectionResult {
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// Core published but the successor could not be installed. Consume only
     /// that attempt, fence the uninstalled candidate in the same turn and
-    /// withhold the result so settlement records Unknown.
+    /// withhold the result. A revoked gate stays revoked, otherwise the
+    /// publication is Unknown until a historical result is established.
     pub(crate) fn unobserved_publication(
         &self,
         slot: SlotRef,
         plan: &CutPlan,
         successor: &ConnectionId,
     ) {
-        self.retire_uninstalled(slot, plan, successor, |_| true);
+        // End retires every attachment, including the candidate. Preserve
+        // the exact admitted target before entering the shard.
+        let original_target = self
+            .carriers
+            .lock()
+            .get(&plan.attempt.original)
+            .is_some_and(|entry| entry.slot == slot && &entry.new == successor);
+        self.retire_uninstalled(slot, plan, successor, original_target, |_| true);
     }
 
     /// Physical publication and confirmed absence are separate facts. Only
@@ -34,17 +51,36 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         result_json: String,
         project: impl FnOnce(&connect_session_runtime::Session) -> bool,
     ) -> bool {
+        // Check the historical disposition before entering the owner turn.
+        // The exact physical join is verified by the adapter, and project
+        // verifies the original attachment and retirement in that turn.
+        if !serde_json::from_str::<serde_json::Value>(&result_json).is_ok_and(|value| {
+            value["activation_state"] == "stopped"
+                && value
+                    .get("readiness")
+                    .is_some_and(serde_json::Value::is_null)
+                && value["physical_readiness"].is_object()
+        }) {
+            return false;
+        }
         let Some(result) = self
             .carriers
             .lock()
             .get(&plan.attempt.original)
-            .filter(|e| e.slot == slot && e.accepted.is_some() && e.finished.is_none())
+            .filter(|e| {
+                e.slot == slot
+                    && &e.new == successor
+                    && e.accepted.is_some()
+                    && e.finished.is_none()
+            })
             .map(|e| e.result_json.clone())
         else {
             return false;
         };
-        self.retire_uninstalled(slot, plan, successor, |session| {
-            project(session) && result.set(result_json).is_ok()
+        self.retire_uninstalled(slot, plan, successor, true, |session| {
+            result.get().is_none()
+                && project(session)
+                && result.set(SealedResult::Stopped(result_json)).is_ok()
         })
     }
 
@@ -53,26 +89,35 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         slot: SlotRef,
         plan: &CutPlan,
         successor: &ConnectionId,
+        original_target: bool,
         record: impl FnOnce(&connect_session_runtime::Session) -> bool,
     ) -> bool {
         use connect_session_runtime::AttachmentState;
         let now = self.owner.now();
-        self.owner.turn(slot, |session| {
-            if !session.owns_cut(plan)
-                || !session.attachment(successor).is_some_and(|a| {
-                    matches!(&a.state, AttachmentState::Candidate(id) if id == &plan.attempt.original)
-                })
-            {
-                return (false, Vec::new());
-            }
-            let Ok(mut effects) =
-                session.complete_cut(&plan.attempt, CutOutcome::Published, now)
-            else {
-                return (false, Vec::new());
-            };
-            effects.extend(session.detach(successor));
-            (record(session), effects)
-        }).unwrap_or(false)
+        self.owner
+            .turn(slot, |session| {
+                if !session.owns_cut(plan)
+                    || !session.attachment(successor).is_some_and(|a| {
+                        match &a.state {
+                            AttachmentState::Candidate(id) => id == &plan.attempt.original,
+                            // The issued cut survives End. Its exact physical
+                            // answer must still release the terminal join.
+                            AttachmentState::Retired => original_target && session.fenced_for_end(),
+                            _ => false,
+                        }
+                    })
+                {
+                    return (false, Vec::new());
+                }
+                let Ok(mut effects) =
+                    session.complete_cut(&plan.attempt, CutOutcome::Published, now)
+                else {
+                    return (false, Vec::new());
+                };
+                effects.extend(session.detach(successor));
+                (record(session), effects)
+            })
+            .unwrap_or(false)
     }
 
     /// Never infer publication from a missing slot. A terminal Session may
@@ -432,7 +477,14 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 let Ok(effects) = s.complete_cut(attempt, CutOutcome::Published, now) else {
                     return (ProjectionResult::Unobserved, Vec::new());
                 };
-                let recorded = seal(s) && structured && result.set(result_json).is_ok();
+                // The chart can settle Revoked even with a fresh physical
+                // observation. Never stage a live projection for that cut.
+                let recorded = structured
+                    && result.get().is_none()
+                    && s.receipt(&attempt.original)
+                        .is_some_and(|r| matches!(r.state, ReceiptState::Published { .. }))
+                    && seal(s)
+                    && result.set(SealedResult::Published(result_json)).is_ok();
                 let projection = if recorded {
                     ProjectionResult::Sealed
                 } else {

@@ -183,6 +183,8 @@ pub(crate) struct Keys {
     pub session_seq: i64,
     /// Whether this installation also allocates ordinary Store events.
     pub shared_journal: bool,
+    /// Allocation bound for the current worker group, restored on ROLLBACK TO.
+    pub ordinary_high: Option<i64>,
     /// Highest reserved block per [`KeyKind`] (index `code - 1`).
     pub blocks: [i64; 3],
 }

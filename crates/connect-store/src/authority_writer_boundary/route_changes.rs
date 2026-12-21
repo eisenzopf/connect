@@ -374,6 +374,11 @@ impl State {
             // Before the new state can be seen, not after.
             slot.state_change = Some(crate::authority_facts::Change::begin(slot.owner.clone()));
         }
+        if let Some(order) = slot.journal_order() {
+            if order.propose(slot.connection).is_err() {
+                return true;
+            }
+        }
         slot.propose_debit();
         slot.pending_changes.commit(&mut slot.committed_changes);
         let mut changes = std::mem::take(&mut slot.established_changes);

@@ -93,6 +93,27 @@ fn outcome(
 
 #[test]
 fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoint() {
+    committed_outcome(false);
+}
+
+#[test]
+fn stopped_public_cut_restores_the_admitted_candidate_and_retirement_without_authority() {
+    committed_outcome(true);
+}
+
+fn stopped(body: &serde_json::Value) -> serde_json::Value {
+    let mut stopped = body.clone();
+    stopped["activation_state"] = json!("stopped");
+    stopped["retired_connection_ids"] = json!([body["replaces"], body["connection_id"]]);
+    stopped["readiness"] = serde_json::Value::Null;
+    if body.get("physical_readiness").is_none() {
+        stopped["physical_readiness"] =
+            json!({"streams":["voice"], "stream_revision":4, "participant_revision":2});
+    }
+    stopped
+}
+
+fn committed_outcome(retired: bool) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -139,7 +160,10 @@ fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoi
     )
     .unwrap();
     assert_eq!(revision(&world), before);
-    let body = outcome(&scope, before, &a.record_id);
+    let mut body = outcome(&scope, before, &a.record_id);
+    if retired {
+        body = stopped(&body);
+    }
     let finish = Finish::Completed {
         result_json: body.to_string(),
     };
@@ -163,7 +187,29 @@ fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoi
     assert_eq!(revision(&world), before + 1);
     let row = test_stored(&d, &runtime, "move");
     let cid = world.conversation.clone();
-    adapters::verify(&row, &a.record_id, &cid, &sid, &body);
+    if retired {
+        let history = decode(&row, &a.record_id, &cid, &sid).unwrap();
+        assert!(history.current_identity.is_none());
+        assert!(history.claimed_candidate);
+        assert_eq!(history.target.state, "stopped");
+        assert_eq!(history.target.connection_id, "conn-target");
+        assert_eq!(history.target.replaces.as_deref(), Some("old"));
+        for streams in [
+            json!(["foreign"]),
+            json!([null]),
+            json!(["voice", null]),
+            json!(["voice", "voice"]),
+            json!(["voice", ""]),
+        ] {
+            let mut changed = body.clone();
+            changed["physical_readiness"]["streams"] = streams;
+            let mut corrupt = row.clone();
+            corrupt.outcome = Some(serde_json::to_vec(&changed).unwrap());
+            assert!(decode(&corrupt, &a.record_id, &cid, &sid).is_err());
+        }
+    } else {
+        adapters::verify(&row, &a.record_id, &cid, &sid, &body);
+    }
     assert!(decode(&row, "foreign", &cid, &sid).is_err());
     assert!(decode(&row, &a.record_id, &cid, "other").is_err());
     for (field, value) in [

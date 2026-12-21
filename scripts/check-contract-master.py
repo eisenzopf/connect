@@ -738,8 +738,8 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:1158',['invite','reply','change','handoff','consult','decision']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1218',['invite','reply','change','handoff','consult']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:1161',['invite','reply','change','handoff','consult','decision']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1224',['invite','reply','change','handoff','consult']),
         ('durable_operations',DURABLE+'operations.rs:652',['offer','control','select','replace']),
         ('durable_operation_outcomes',DURABLE+'operations.rs:312',['offer','control','select','replace']),
         ('durable_external_effects',DURABLE+'external_effects.rs:231',['offer','control','select','replace']),

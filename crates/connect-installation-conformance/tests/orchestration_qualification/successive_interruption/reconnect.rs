@@ -30,6 +30,15 @@ fn mutation(id: String) -> MutationOptions {
     }
 }
 
+fn original_binding(record: &str, connection: &str) -> String {
+    let observed = planner::observe().counts(record);
+    let [(id, physical)] = observed.offer_custody.as_slice() else {
+        panic!("expected one activation of the original native offer {record}")
+    };
+    assert_eq!(id, connection);
+    physical.clone()
+}
+
 async fn open(
     config: CanonicalClientConfig,
     room: &str,
@@ -37,7 +46,7 @@ async fn open(
     old_id: &str,
     direction: Direction,
     db: &Connection,
-    runtime: &str,
+    data: &Value,
 ) -> Peer {
     let peer = try_open(
         config,
@@ -46,7 +55,7 @@ async fn open(
         old_id,
         direction,
         db,
-        runtime,
+        data,
         "fresh",
     )
     .await
@@ -62,7 +71,7 @@ async fn try_open(
     old_id: &str,
     direction: Direction,
     db: &Connection,
-    runtime: &str,
+    data: &Value,
     prefix: &str,
 ) -> sdk::Result<Peer> {
     let id = format!("{prefix}-{old_id}");
@@ -117,16 +126,15 @@ async fn try_open(
     assert_eq!(connection_view.device_id.as_str(), config.device_id);
     assert_eq!(connection_view.generation, 1);
     assert!(connection_view.replaces.is_none());
-    // Read the two actual installations' connection identities independently. Snapshots
-    // alone cannot prove a fresh media binding or acceptance on the new listener.
-    let snapshot = journal::Journal::scan(db);
-    let old = snapshot.offer(old_id, false);
-    let fresh = snapshot.offer(&id, true);
-    let prior = &old["change"]["admit"]["admission"];
-    let current = &fresh["change"]["admit"]["admission"];
+    // Compare the independent journal snapshot with the exact process-local
+    // Core identities. Public results do not include private media addresses.
+    let (snapshot, old, fresh) = journal::Journal::reconnect(db, old_id, &id);
+    let prior = &old.admission;
+    let current = &fresh.admission;
     assert_ne!(old_id, id);
-    assert_eq!(fresh["record"], record.as_str());
-    assert_ne!(fresh["record"], old["record"]);
+    assert_eq!(fresh.owner, old.owner);
+    assert_eq!(fresh.record, record.as_str());
+    assert_ne!(fresh.record, old.record);
     assert_eq!(current["operation"], offer);
     assert_eq!(current["issuer"], config.identity_id);
     assert_eq!(current["device"], config.device_id);
@@ -134,23 +142,31 @@ async fn try_open(
     assert_eq!(current["conversation"], room);
     assert_eq!(current["epoch"], json!(connection_view.membership_epoch));
     assert_eq!(current["generation"], connection_view.generation);
-    assert_eq!(current["runtime"], runtime);
     for key in [
-        "tenant",
         "issuer",
         "session",
         "conversation",
         "participant",
         "epoch",
+        "endpoint",
     ] {
         assert_eq!(prior[key], current[key], "changed offer binding {key}");
     }
-    let old_offer = &prior["source"]["offer"];
-    let new_offer = &current["source"]["offer"];
-    assert_eq!(old_offer["endpoint"], new_offer["endpoint"]);
-    assert_eq!(new_offer["endpoint"], connection_view.endpoint_id.as_str());
-    let old_physical = old_offer["core"].as_str().unwrap();
-    let fresh_physical = new_offer["core"].as_str().unwrap();
+    assert_eq!(current["endpoint"], connection_view.endpoint_id.as_str());
+    let old_physical = match old_id {
+        "candidate" => data["runtime_connections"][0].as_str().unwrap().to_owned(),
+        "successor" => data["runtime_connections"][1].as_str().unwrap().to_owned(),
+        "retained" => data["runtime_connections"][2].as_str().unwrap().to_owned(),
+        "fresh-candidate" => original_binding(&old.record, old_id),
+        _ => panic!("not one of the original handoff's physical attachments"),
+    };
+    if let Some(physical) = old.physical {
+        assert_eq!(
+            old_physical, physical,
+            "prepared custody did not own this handoff"
+        );
+    }
+    let fresh_physical = original_binding(&fresh.record, &id);
     assert!(!old_physical.is_empty() && !fresh_physical.is_empty());
     assert_ne!(old_physical, fresh_physical);
     let roster = snapshot.roster();
@@ -230,7 +246,7 @@ pub(super) async fn fresh_audio(
         "retained",
         Direction::Sendrecv,
         &database,
-        epoch,
+        data,
     )
     .await;
     let b = open(
@@ -240,7 +256,7 @@ pub(super) async fn fresh_audio(
         "candidate",
         outgoing_direction,
         &database,
-        epoch,
+        data,
     )
     .await;
     let d = open(
@@ -250,7 +266,7 @@ pub(super) async fn fresh_audio(
         "successor",
         Direction::Sendrecv,
         &database,
-        epoch,
+        data,
     )
     .await;
     drop(database);

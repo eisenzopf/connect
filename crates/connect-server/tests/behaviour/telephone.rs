@@ -1691,7 +1691,7 @@ async fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_befo
         .find_map(|item| {
             match serde_json::from_value::<connect_protocol::events::SnapshotItem>(item).unwrap() {
                 connect_protocol::events::SnapshotItem::Session(s) if s.id == SESSION => {
-                    Some(s.revision)
+                    Some(s.topology_revision)
                 }
                 _ => None,
             }

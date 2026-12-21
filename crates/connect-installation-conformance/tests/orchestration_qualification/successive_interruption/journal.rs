@@ -5,6 +5,9 @@ use hmac::{Hmac, Mac};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
+#[path = "journal/device.rs"]
+mod device;
+
 pub(super) const SESSION: i64 = 7;
 pub(super) const PROGRESS: i64 = 17;
 pub(super) const ATTEMPT: i64 = 34;
@@ -52,12 +55,12 @@ fn authenticate(key: &Hmac<Sha256>, domain: &str, bytes: &[u8], seal: &Value) {
 impl Journal {
     pub fn read(database: &Path) -> Self {
         let c = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-        Self::scan(&c)
+        let tx = c.unchecked_transaction().unwrap();
+        Self::scan(&tx)
     }
 
-    pub fn scan(c: &Connection) -> Self {
-        assert!(c.is_readonly(rusqlite::DatabaseName::Main).unwrap());
-        let tx = c.unchecked_transaction().unwrap();
+    fn scan(tx: &rusqlite::Transaction<'_>) -> Self {
+        assert!(tx.is_readonly(rusqlite::DatabaseName::Main).unwrap());
         let version: u32 = tx
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
@@ -246,9 +249,8 @@ pub(super) fn event_id(prefix: &str, original: &str, revision: u64) -> String {
 }
 
 impl Journal {
-    /// The fresh offer must own a unique, unretired chain from admission
-    /// through the physical start to an observed ready receipt on this boot.
-    pub fn offer(&self, connection: &str, fresh: bool) -> &Value {
+    /// The original consultation must own the full prepared chain through Ready.
+    fn prepared_offer(&self, connection: &str) -> Option<&Entry> {
         let mut admissions = self.0.iter().filter(|e| {
             e.kind == COMMAND && {
                 let a = &e.body["change"]["admit"]["admission"];
@@ -257,7 +259,7 @@ impl Journal {
                     && a["source"]["offer"].is_object()
             }
         });
-        let issued = admissions.next().expect("no captured offer admission");
+        let issued = admissions.next()?;
         assert!(admissions.next().is_none());
         let original = &issued.body["record"];
         let admission = &issued.body["change"]["admit"]["admission"];
@@ -271,7 +273,7 @@ impl Journal {
             .iter()
             .filter(|e| e.kind == COMMAND && e.body["record"] == *original)
             .collect();
-        let [_, begin, finish, later @ ..] = chain.as_slice() else {
+        let [_, begin, finish, ..] = chain.as_slice() else {
             panic!("incomplete offer chain");
         };
         for pair in chain.windows(2) {
@@ -293,14 +295,45 @@ impl Journal {
         assert_eq!(media["runtime"], admission["runtime"]);
         assert!(media["snapshot"].is_object());
         assert_eq!(media["readiness"], done["result"]);
-        if fresh {
-            assert!(later.is_empty());
-            assert!(!self.0.iter().any(|e| {
-                e.kind == COMMAND
-                    && &e.body["media"]["parent"] == original
-                    && e.body["media"]["state"] == "retired"
-            }));
-        }
-        &issued.body
+        Some(issued)
+    }
+}
+
+/// Public identity addressed by both prepared consultation offers (41)
+/// and ordinary signed device offers (13). Runtime IDs stay off the wire.
+pub(super) struct Offer {
+    pub record: String,
+    pub owner: (i64, i64, i64),
+    pub admission: Value,
+    pub physical: Option<String>,
+}
+
+impl Journal {
+    pub fn reconnect(db: &Connection, previous: &str, connection: &str) -> (Self, Offer, Offer) {
+        let tx = db.unchecked_transaction().unwrap();
+        let journal = Self::scan(&tx);
+        let device = device::read(&tx, previous, false);
+        let old = match (journal.prepared_offer(previous), device) {
+            (None, Some(offer)) => offer,
+            (Some(entry), None) => {
+                let mut admission = entry.body["change"]["admit"]["admission"].clone();
+                admission["endpoint"] = admission["source"]["offer"]["endpoint"].clone();
+                Offer {
+                    record: entry.body["record"].as_str().unwrap().into(),
+                    owner: entry.scope,
+                    physical: Some(
+                        admission["source"]["offer"]["core"]
+                            .as_str()
+                            .unwrap()
+                            .into(),
+                    ),
+                    admission,
+                }
+            }
+            _ => panic!("missing or duplicate original offer for {previous}"),
+        };
+        assert!(journal.prepared_offer(connection).is_none());
+        let fresh = device::read(&tx, connection, true).expect("no admitted device offer");
+        (journal, old, fresh)
     }
 }

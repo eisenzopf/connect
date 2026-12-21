@@ -78,6 +78,7 @@ impl Store {
                 if delete.execute([sequence]).map_err(sql_error)? != 1 {
                     return Err(Error::storage());
                 }
+                crate::events::order::pruned(&tx, sequence)?;
             }
             drop(permit);
         }

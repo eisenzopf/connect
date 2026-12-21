@@ -17,7 +17,7 @@
     },
     "footprints_sha256": "f4cc5fc9737e4f0d197c1dd09542be4ddd540576d927e1a7921246bdd1db64ac"
   },
-  "modules": 1205,
+  "modules": 1207,
   "transactions": {
     "TX-001": "Invite or reinvite",
     "TX-002": "Accept, reject or cancel an invitation",
@@ -59,7 +59,7 @@
       "responsibility": "The primary connection validates row footprints and exact permits. Commit and rollback decide which suspended readers and invalidations survive. A SQL callback cannot confer a grant.",
       "owners": [
         {
-          "source": "crates/connect-store/src/authority_writer_boundary.rs:114",
+          "source": "crates/connect-store/src/authority_writer_boundary.rs:120",
           "symbol": "State::register"
         },
         {
@@ -71,13 +71,13 @@
           "symbol": "State::before_commit"
         },
         {
-          "source": "crates/connect-store/src/authority_writer_boundary.rs:534",
+          "source": "crates/connect-store/src/authority_writer_boundary.rs:543",
           "symbol": "Unit::finish"
         }
       ],
       "readers": [
         {
-          "source": "crates/connect-store/src/authority_writer_boundary.rs:377",
+          "source": "crates/connect-store/src/authority_writer_boundary.rs:386",
           "symbol": "State::permits"
         },
         {
@@ -106,11 +106,11 @@
       "responsibility": "Stage operation, lifecycle and route changes. Commit notifies waiters. Rollback clears pending changes. A wake triggers a new authorized read, never completion by itself.",
       "owners": [
         {
-          "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:323",
+          "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:335",
           "symbol": "State::register_store_changes"
         },
         {
-          "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:423",
+          "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:435",
           "symbol": "install_store_change_triggers"
         },
         {
@@ -197,15 +197,15 @@
           "symbol": "append"
         },
         {
-          "source": "crates/connect-store/src/journal_append.rs:165",
+          "source": "crates/connect-store/src/journal_append.rs:196",
           "symbol": "write"
         },
         {
-          "source": "crates/connect-store/src/journal_append.rs:236",
+          "source": "crates/connect-store/src/journal_append.rs:267",
           "symbol": "insert_batch"
         },
         {
-          "source": "crates/connect-store/src/journal_append.rs:305",
+          "source": "crates/connect-store/src/journal_append.rs:336",
           "symbol": "register"
         },
         {
@@ -243,11 +243,11 @@
           "symbol": "ordinary"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:328",
+          "source": "crates/connect-store/src/events/mod.rs:340",
           "symbol": "Store::conversation_events"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:359",
+          "source": "crates/connect-store/src/events/mod.rs:371",
           "symbol": "Store::conversation_events_with_peer"
         },
         {
@@ -255,11 +255,11 @@
           "symbol": "render_page"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:190",
+          "source": "crates/connect-store/src/events/mod.rs:193",
           "symbol": "Store::conversation_snapshot"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:198",
+          "source": "crates/connect-store/src/events/mod.rs:201",
           "symbol": "Store::conversation_snapshot_with_peer"
         },
         {
@@ -322,7 +322,7 @@
           "symbol": "Tx<'_>::write_batch"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1092",
+          "source": "crates/connect-durable/src/session_journal.rs:1094",
           "symbol": "append"
         },
         {
@@ -334,15 +334,15 @@
           "symbol": "Tx<'_>::flush_moves"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:257",
+          "source": "crates/connect-durable/src/movement.rs:285",
           "symbol": "Durable::append_confirmed_movement"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:223",
+          "source": "crates/connect-durable/src/movement.rs:247",
           "symbol": "MovementTransaction<'c>::commit"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:144",
+          "source": "crates/connect-durable/src/movement.rs:162",
           "symbol": "Sequence::commit_group"
         },
         {
@@ -362,11 +362,11 @@
           "symbol": "Limits::rollback_deliveries"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:465",
+          "source": "crates/connect-durable/src/movement.rs:493",
           "symbol": "Durable::append_store_group"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:295",
+          "source": "crates/connect-durable/src/movement.rs:323",
           "symbol": "Durable::append_application_group"
         },
         {
@@ -384,15 +384,15 @@
       ],
       "readers": [
         {
-          "source": "crates/connect-durable/src/movement.rs:116",
+          "source": "crates/connect-durable/src/movement.rs:119",
           "symbol": "Sequence::adopt"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1469",
+          "source": "crates/connect-durable/src/session_journal.rs:1475",
           "symbol": "Reads<'_>::session_recovery"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1356",
+          "source": "crates/connect-durable/src/session_journal.rs:1362",
           "symbol": "Reads<'_>::session_result"
         },
         {
@@ -416,7 +416,7 @@
           "symbol": "Limits::restore_deliveries"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1534",
+          "source": "crates/connect-durable/src/session_journal.rs:1540",
           "symbol": "application_recovery"
         },
         {
@@ -736,7 +736,7 @@
           "symbol": "Store::sweep_runtime_history_at"
         },
         {
-          "source": "crates/connect-store/src/events/mod.rs:529",
+          "source": "crates/connect-store/src/events/mod.rs:541",
           "symbol": "Store::prune_conversation_journal"
         }
       ],
@@ -1050,7 +1050,7 @@
           "symbol": "read_sources"
         },
         {
-          "source": "crates/connect-store/src/events/journal.rs:188",
+          "source": "crates/connect-store/src/events/journal.rs:182",
           "symbol": "project"
         },
         {
@@ -1111,7 +1111,7 @@
           "symbol": "page"
         },
         {
-          "source": "crates/connect-store/src/events/journal.rs:188",
+          "source": "crates/connect-store/src/events/journal.rs:182",
           "symbol": "project"
         },
         {
@@ -1653,7 +1653,7 @@
           "symbol": "Index::original_epochs"
         },
         {
-          "source": "crates/connect-store/src/authority_writer_boundary.rs:445",
+          "source": "crates/connect-store/src/authority_writer_boundary.rs:454",
           "symbol": "NamespaceBirth<'_>::sip_audience"
         },
         {
@@ -2358,7 +2358,7 @@
           "symbol": "PendingMovement::commit"
         },
         {
-          "source": "crates/connect-durable/src/movement.rs:268",
+          "source": "crates/connect-durable/src/movement.rs:296",
           "symbol": "Durable::append_confirmed_movement_group"
         }
       ],
@@ -3365,7 +3365,7 @@
           "symbol": "Vault::check_files"
         },
         {
-          "source": "crates/connect-durable/src/session_journal.rs:1617",
+          "source": "crates/connect-durable/src/session_journal.rs:1623",
           "symbol": "record_snapshot_page"
         }
       ],
@@ -4514,7 +4514,7 @@
       "name": "commit_hook",
       "group": "WR-001",
       "responsibility": "Suspend affected authority before commit.",
-      "source": "crates/connect-store/src/authority_writer_boundary.rs:211",
+      "source": "crates/connect-store/src/authority_writer_boundary.rs:217",
       "symbol": "State::register"
     },
     {
@@ -4528,7 +4528,7 @@
       "name": "connect_store_writer_guard_v1",
       "group": "WR-001",
       "responsibility": "Require the active Store unit and exact row scopes.",
-      "source": "crates/connect-store/src/authority_writer_boundary.rs:117",
+      "source": "crates/connect-store/src/authority_writer_boundary.rs:123",
       "symbol": "State::register"
     },
     {
@@ -4570,7 +4570,7 @@
       "name": "connect_store_operation_state_v1",
       "group": "WR-002",
       "responsibility": "Stage the exact operation state change.",
-      "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:367",
+      "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:379",
       "symbol": "State::register_store_changes"
     },
     {
@@ -4591,28 +4591,28 @@
       "name": "connect_store_session_lifecycle_v1",
       "group": "WR-002",
       "responsibility": "Schedule affected Session work.",
-      "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:355",
+      "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:367",
       "symbol": "State::register_store_changes"
     },
     {
       "name": "rollback_hook",
       "group": "WR-002",
       "responsibility": "Unwind suspended changes without publishing success.",
-      "source": "crates/connect-store/src/authority_writer_boundary.rs:213",
+      "source": "crates/connect-store/src/authority_writer_boundary.rs:219",
       "symbol": "State::register"
     },
     {
       "name": "update_hook",
       "group": "WR-002",
       "responsibility": "Record pending row changes inside the active unit.",
-      "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:327",
+      "source": "crates/connect-store/src/authority_writer_boundary/store_changes.rs:339",
       "symbol": "State::register_store_changes"
     },
     {
       "name": "connect_store_journal_append_v1",
       "group": "WR-003",
       "responsibility": "Check the active journal append scope.",
-      "source": "crates/connect-store/src/journal_append.rs:307",
+      "source": "crates/connect-store/src/journal_append.rs:338",
       "symbol": "register"
     },
     {
@@ -4654,14 +4654,14 @@
       "name": "connect_store_message_birth_v1",
       "group": "WR-014",
       "responsibility": "Correlate a message and its initial audience.",
-      "source": "crates/connect-store/src/authority_writer_boundary.rs:136",
+      "source": "crates/connect-store/src/authority_writer_boundary.rs:142",
       "symbol": "State::register"
     },
     {
       "name": "connect_store_parent_birth_v1",
       "group": "WR-014",
       "responsibility": "Correlate artifact, upload, call or SIP parent creation.",
-      "source": "crates/connect-store/src/authority_writer_boundary.rs:151",
+      "source": "crates/connect-store/src/authority_writer_boundary.rs:157",
       "symbol": "State::register",
       "arity": 3
     },
@@ -4683,7 +4683,7 @@
       "name": "connect_store_parent_birth_v1",
       "group": "WR-022",
       "responsibility": "Bind a SIP leg audience to an original Session participant and epoch in the pending birth.",
-      "source": "crates/connect-store/src/authority_writer_boundary.rs:176",
+      "source": "crates/connect-store/src/authority_writer_boundary.rs:182",
       "symbol": "State::register",
       "arity": 5
     },
@@ -5063,19 +5063,19 @@
     {
       "group": "WR-003",
       "method": "append",
-      "source": "crates/connect-store/src/journal_append.rs:146",
+      "source": "crates/connect-store/src/journal_append.rs:147",
       "symbol": "append_new"
     },
     {
       "group": "WR-003",
       "method": "write",
-      "source": "crates/connect-store/src/journal_append.rs:148",
+      "source": "crates/connect-store/src/journal_append.rs:149",
       "symbol": "append_new"
     },
     {
       "group": "WR-003",
       "method": "insert_batch",
-      "source": "crates/connect-store/src/journal_append.rs:187",
+      "source": "crates/connect-store/src/journal_append.rs:218",
       "symbol": "write"
     },
     {
@@ -5117,31 +5117,31 @@
     {
       "group": "WR-004",
       "method": "append_confirmed_movement_group",
-      "source": "crates/connect-durable/src/movement.rs:262",
+      "source": "crates/connect-durable/src/movement.rs:290",
       "symbol": "Durable::append_confirmed_movement"
     },
     {
       "group": "WR-004",
       "method": "append_store_group",
-      "source": "crates/connect-durable/src/movement.rs:273",
+      "source": "crates/connect-durable/src/movement.rs:301",
       "symbol": "Durable::append_confirmed_movement_group"
     },
     {
       "group": "WR-004",
       "method": "append_application_group",
-      "source": "crates/connect-durable/src/movement.rs:279",
+      "source": "crates/connect-durable/src/movement.rs:307",
       "symbol": "Durable::append_application"
     },
     {
       "group": "WR-004",
       "method": "append_store_group",
-      "source": "crates/connect-durable/src/movement.rs:434",
+      "source": "crates/connect-durable/src/movement.rs:462",
       "symbol": "Durable::append_application_group"
     },
     {
       "group": "WR-004",
       "method": "append",
-      "source": "crates/connect-durable/src/movement.rs:772",
+      "source": "crates/connect-durable/src/movement.rs:808",
       "symbol": "Durable::append_store_group"
     },
     {
@@ -5219,7 +5219,7 @@
     {
       "group": "WR-004",
       "method": "flush_moves",
-      "source": "crates/connect-durable/src/worker_commit.rs:195",
+      "source": "crates/connect-durable/src/worker_commit.rs:198",
       "symbol": "State::run_group"
     },
     {
@@ -7649,7 +7649,7 @@
         },
         {
           "action": "DELETE",
-          "source": "crates/connect-store/src/events/mod.rs:547",
+          "source": "crates/connect-store/src/events/mod.rs:559",
           "symbol": "Store::prune_journal_before"
         },
         {
@@ -9781,7 +9781,7 @@
         },
         {
           "action": "UPDATE",
-          "source": "crates/connect-store/src/authority_writer_boundary/history_retention/runtime.rs:123",
+          "source": "crates/connect-store/src/authority_writer_boundary/history_retention/runtime.rs:124",
           "symbol": "Store::sweep_runtime_history_at"
         },
         {
@@ -11682,7 +11682,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-durable/src/session_journal.rs:1218",
+          "source": "crates/connect-durable/src/session_journal.rs:1224",
           "symbol": "append"
         }
       ],
@@ -11696,7 +11696,7 @@
       "writes": [
         {
           "action": "INSERT",
-          "source": "crates/connect-durable/src/session_journal.rs:1158",
+          "source": "crates/connect-durable/src/session_journal.rs:1161",
           "symbol": "append"
         }
       ],

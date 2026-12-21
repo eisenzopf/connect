@@ -58,6 +58,7 @@ export declare class BrowserWebRtcReplacement {
     allocate(payload: JsonObject, scope: Scope, options: RequestOptions, attempted?: () => void, originalBudget?: BrowserDeadline): Promise<void>;
     mediaOffer(payload: JsonObject): JsonObject;
     answer(payload: JsonObject): void;
+    private checkPreparedTarget;
     private completedReceipt;
     /** Internal reserved-profile context. The caller still owns the exact native
      * peer/roles; no plain option or caller boolean enables the workflow. */

@@ -65,12 +65,7 @@ pub(super) fn replies(
         "state":record.state,
         "revision":record.revision,
     });
-    if let Some(result) = record.result {
-        payload["result"] = result;
-    }
-    if let Some(problem) = record.problem {
-        payload["problem"] = problem;
-    }
+    crate::canonical_operations::project_outcome(&mut payload, record);
     HandlerReplies::new(vec![
         reply(request, "operation.updated", payload).map_err(|_| DispatchError::Closed)?,
         reply(request, "ack", json!({"details":{"reply_complete":true}}))

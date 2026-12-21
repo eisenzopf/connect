@@ -265,7 +265,7 @@ def generate():
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
         refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179',
               'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:83',
-              'crates/connect-durable/src/worker_commit.rs:138','crates/connect-durable/src/worker_commit.rs:295',
+              'crates/connect-durable/src/worker_commit.rs:139','crates/connect-durable/src/worker_commit.rs:300',
               'crates/connect-store/src/authority_writer_boundary/route_changes.rs:163'])))
     add('</section>')
     hits=scan(chart['events'])

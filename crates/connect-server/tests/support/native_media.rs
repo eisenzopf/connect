@@ -2,7 +2,10 @@
 #![allow(clippy::unwrap_used, dead_code)]
 use super::{grants, native_tasks::Harness};
 use connect_client::{tasks::*, ClientConfig, ConnectClient};
-use connect_protocol::{Operation, Outcome, Session};
+use connect_protocol::{
+    session_control::{Action, Request, SessionView},
+    Operation, Outcome,
+};
 use connect_store::Scope;
 use std::time::Duration;
 
@@ -94,7 +97,7 @@ impl Fixture {
             TaskPermission::History,
         ]
     }
-    pub async fn session(&mut self, client: &mut ConnectClient, id: &str) -> Session {
+    pub async fn session(&mut self, client: &mut ConnectClient, id: &str) -> SessionView {
         client.negotiate_task(&self.task.id).await.unwrap();
         let result = client
             .task(grants::wrapped(
@@ -115,11 +118,26 @@ impl Fixture {
         let Outcome::Session(session) = *outcome else {
             panic!("session")
         };
-        self.h
-            .peer
-            .session_accept(&format!("accept-{id}"), &self.h.cid, &session.id)
+        let mut peer =
+            super::native_tasks::control::control(&self.h.server, &self.peer_config).await;
+        let Outcome::SessionControl(accepted) = peer
+            .session_command(Request {
+                operation_id: format!("accept-{id}"),
+                conversation_id: self.h.cid.clone(),
+                session_id: session.id.clone(),
+                by_participant: None,
+                expected_revision: Some(0),
+                action: Action::Accept {
+                    capabilities: serde_json::json!({"audio":["g.711-mu"]}),
+                },
+            })
             .await
             .unwrap()
+        else {
+            panic!("canonical task Session acceptance")
+        };
+        assert_eq!(accepted.session.id, session.id);
+        accepted.session
     }
     pub async fn binding(&self, grant: &str, expected: &str) {
         let subject = connect_protocol::tasks::task_grant_subject(grant).unwrap();

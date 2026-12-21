@@ -27,8 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(crate) struct NativeMove {
     pub(super) runtime: crate::back_reference::BackRef<Runtime>,
-    pub(super) retiring: AtomicBool,
-    pub(super) retirement_handed_off: AtomicBool,
+    pub(super) retirement: super::owner_retirement::Retirement,
     pub(super) watch: super::owner_revocation::Watch,
     pub(super) video: Option<Box<super::owner_video::Video>>,
     pub(super) private: Option<established_native::private_rtp::PrivateMove>,
@@ -165,8 +164,7 @@ impl NativeMove {
         let plan = Arc::new(Self {
             private,
             runtime: Arc::downgrade(runtime).into(),
-            retiring: AtomicBool::new(false),
-            retirement_handed_off: AtomicBool::new(false),
+            retirement: Default::default(),
             watch: Default::default(),
             video: super::owner_video::Video::capture(runtime, submit, &endpoint.transport)?,
             source,
@@ -303,8 +301,7 @@ impl NativeMove {
     }
 
     pub(crate) fn retirement_started(&self) -> bool {
-        self.retirement_handed_off
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.retirement.started()
     }
 
     pub(crate) fn release_preparation(&self) {

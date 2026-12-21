@@ -114,6 +114,21 @@ impl Runtime {
                 .clone()
                 .map(crate::canonical_native_streams::end::Custody)
         });
+        // Correlate a newly issued public lease with its Core incarnation
+        // once on the control path. Neither the wire result nor the journal
+        // can expose or restore process-local routing identities.
+        if succeeded {
+            if let Some(Attempt::Session(running)) = lease.as_ref().map(|offer| &offer.lease) {
+                let origin = running.lease.origin();
+                tracing::debug!(
+                    target: "connect_service::native_offer_custody",
+                    record = origin.offer_record_id(),
+                    connection = origin.connection_id(),
+                    runtime_connection = origin.runtime_connection_id(),
+                    "Public native offer acquired its physical binding"
+                );
+            }
+        }
         let _ = tx.send(outcome);
         // No idle original command/reader survives negotiation or durable commit.
         let Some(OfferCustody {

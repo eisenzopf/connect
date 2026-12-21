@@ -2,6 +2,7 @@
 use super::*;
 use crate::changed_rows::Changed as _;
 mod continuation;
+mod mixed_order;
 mod roster;
 use crate::{AuthorityMode, AuthorityScope, Scope};
 use connect_protocol::{membership::*, messages::*, Limits, Operation, Outcome};

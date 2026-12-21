@@ -50,21 +50,7 @@ impl Service {
         let intent = crate::canonical_media::owner_video::wire(saved);
         intent.validate()?;
         if record.state == OperationState::Completed {
-            let result = record.result.as_ref().ok_or_else(Error::storage)?;
-            let phase: video::Phase =
-                serde_json::from_value(result["webrtc_public_video_phase"].clone())
-                    .map_err(|_| Error::storage())?;
-            let bridge: Option<bridge::Snapshot> = result
-                .get("webrtc_public_video_bridge")
-                .map(|value| serde_json::from_value(value.clone()))
-                .transpose()
-                .map_err(|_| Error::storage())?;
-            if saved.precut_bridge != bridge.is_some() {
-                return Err(Error::storage());
-            }
-            terminal(record, &intent, &phase, bridge.as_ref())?;
-            response.phase = Some(phase);
-            response.bridge = bridge;
+            completed_video(&mut response, &intent, saved.precut_bridge)?;
         } else if let Some(plan) = plan.filter(|_| {
             prepared
                 || matches!(
@@ -83,6 +69,56 @@ impl Service {
         response.intent = Some(intent);
         Ok(response)
     }
+}
+
+/// A completed reserved cut always has a sealed video observation, even
+/// when the target subsequently stopped. Verify the same historical proof
+/// as cold restore. Never expose a stopped target as renderable.
+fn completed_video(
+    response: &mut OperationObservation,
+    intent: &Intent,
+    precut_bridge: bool,
+) -> Result<()> {
+    let record = &response.record;
+    let result = record.result.as_ref().ok_or_else(Error::storage)?;
+    if !crate::canonical_media::owner_video::matches_reserved_streams(
+        intent,
+        &result["physical_readiness"],
+    ) {
+        return Err(Error::storage());
+    }
+    let stopped = result["activation_state"] == "stopped";
+    if stopped {
+        let target = result["connection_id"]
+            .as_str()
+            .ok_or_else(Error::storage)?;
+        if !result
+            .get("readiness")
+            .is_some_and(serde_json::Value::is_null)
+            || !result["physical_readiness"].is_object()
+            || !result["retired_connection_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().any(|id| id == target))
+        {
+            return Err(Error::storage());
+        }
+    }
+    let phase: video::Phase = serde_json::from_value(result["webrtc_public_video_phase"].clone())
+        .map_err(|_| Error::storage())?;
+    let bridge: Option<bridge::Snapshot> = result
+        .get("webrtc_public_video_bridge")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|_| Error::storage())?;
+    if precut_bridge != bridge.is_some() {
+        return Err(Error::storage());
+    }
+    terminal(record, intent, &phase, bridge.as_ref())?;
+    if !stopped {
+        response.phase = Some(phase);
+        response.bridge = bridge;
+    }
+    Ok(())
 }
 
 /// No private nonce, Core owner or decoder is reconstructed on recovery.

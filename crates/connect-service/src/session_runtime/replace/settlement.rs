@@ -88,21 +88,22 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             .sink
             .finish_published(&accepted, &outcome, &journal)
             .map(|(record, publication)| {
-                if record.state == DurableState::Completed && record.accepted == accepted {
+                if record.state.is_final() && record.accepted == accepted {
                     if let (Some(owner), Some(sid)) = (
                         self.owner
                             .get()
                             .and_then(crate::back_reference::BackRef::upgrade),
                         record.session_id.as_deref(),
                     ) {
-                        if let Some(confirmed) = publication {
-                            owner
-                                .publications
-                                .activate(sid, &record.accepted.record_id, confirmed);
+                        let id = &record.accepted.record_id;
+                        if record.state == DurableState::Completed {
+                            if let Some(confirmed) = publication {
+                                owner.publications.activate(sid, id, confirmed);
+                            }
+                            owner.publications.committed(sid, id);
+                        } else {
+                            owner.publications.discard(sid, id);
                         }
-                        owner
-                            .publications
-                            .committed(sid, &record.accepted.record_id);
                     }
                 }
                 record
@@ -196,16 +197,25 @@ fn refused_problem(code: &str) -> connect_media::replace::FinishProblem {
     })
 }
 
-pub(super) fn finish_for(state: &ReceiptState, result_json: Option<String>) -> Finish {
+pub(super) fn finish_for(state: &ReceiptState, result: Option<operations::SealedResult>) -> Finish {
+    use operations::SealedResult;
+    // ORCH-NOTIFY/after-cut-revoked fences the successor and omits the
+    // activation notice. A separately witnessed physical cut and retirement
+    // still settle the original movement as historical, with no live grant.
     match state {
-        ReceiptState::Published { .. } => match result_json {
-            Some(result_json) => Finish::Completed { result_json },
+        ReceiptState::Published { .. } => match result {
+            Some(SealedResult::Published(result_json) | SealedResult::Stopped(result_json)) => {
+                Finish::Completed { result_json }
+            }
             None => Finish::Unknown,
         },
         ReceiptState::Cancelled => Finish::Cancelled,
         ReceiptState::Expired => Finish::expired(),
-        ReceiptState::Revoked => Finish::Failed {
-            problem: connect_media::replace::FinishProblem::CredentialRevoked,
+        ReceiptState::Revoked => match result {
+            Some(SealedResult::Stopped(result_json)) => Finish::Completed { result_json },
+            _ => Finish::Failed {
+                problem: connect_media::replace::FinishProblem::CredentialRevoked,
+            },
         },
         ReceiptState::Refused(code) => Finish::Failed {
             problem: refused_problem(code),

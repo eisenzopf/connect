@@ -1,7 +1,15 @@
 //! A real authenticated QUIC peer for deliberate malformed/reordered RTP.
 //! Application state is still created through the public Connect SDK.
 
-use connect_client::ClientConfig;
+#[path = "../support/artifact_control.rs"]
+mod control;
+
+use connect_client::{canonical::CanonicalHttpClient, conversations::Conversation, ClientConfig};
+use connect_protocol::{
+    session_control::{Action, Request, SessionView},
+    Outcome,
+};
+use connect_server::runtime::RunningServer;
 use rvoip_quic::UctpQuicClient;
 use rvoip_uctp::{
     envelope::UctpEnvelope,
@@ -10,6 +18,62 @@ use rvoip_uctp::{
 };
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
+
+/// Set up a real accepted Session on the same server as the raw QUIC peers.
+/// The invite targets the Conversation participant, not the credential identity.
+pub(crate) async fn accepted_audio(
+    server: &RunningServer,
+    app_config: &ClientConfig,
+    agent_config: &ClientConfig,
+) -> (CanonicalHttpClient, Conversation, SessionView) {
+    let mut app = control::control(server, app_config).await;
+    let mut agent = control::control(server, agent_config).await;
+    let conversation = control::create(
+        &mut app,
+        "fault-create",
+        vec![agent_config.identity_id.clone()],
+    )
+    .await;
+    let peer = conversation
+        .participants
+        .iter()
+        .find(|p| p.identity_id == agent_config.identity_id)
+        .unwrap();
+    let capabilities = json!({"audio":["g.711-mu"]});
+    let session_id = uuid::Uuid::new_v4().to_string();
+    app.session_command(Request {
+        operation_id: "fault-invite".into(),
+        conversation_id: conversation.id.clone(),
+        session_id: session_id.clone(),
+        by_participant: None,
+        expected_revision: None,
+        action: Action::Invite {
+            participants: vec![peer.participant_id.clone()],
+            medium: "voice".into(),
+            intent: "conference".into(),
+            capabilities: capabilities.clone(),
+        },
+    })
+    .await
+    .unwrap();
+    let Outcome::SessionControl(accepted) = agent
+        .session_command(Request {
+            operation_id: "fault-accept".into(),
+            conversation_id: conversation.id.clone(),
+            session_id: session_id.clone(),
+            by_participant: None,
+            expected_revision: Some(0),
+            action: Action::Accept { capabilities },
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected a canonical Session acceptance")
+    };
+    assert_eq!(accepted.session.id, session_id);
+    assert_eq!(accepted.session.state, "accepted");
+    (app, conversation, accepted.session)
+}
 
 pub(crate) struct WireAudioPeer {
     pub(crate) peer: Arc<UctpQuicClient>,

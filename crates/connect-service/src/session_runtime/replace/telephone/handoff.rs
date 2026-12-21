@@ -42,7 +42,21 @@ impl Issued {
         let now = owner.now();
         self.answered = owner
             .turn(self.slot, |session| {
-                if !session.owns_cut(&self.plan) || stamp.issued(session).is_none() {
+                // Only the exact attempted token may consume a late result.
+                // A detach advances its generation, and End retires every
+                // attachment before waiting for the physical answer.
+                // Start keeps the stricter Registration::issued gate.
+                use connect_session_runtime::AttachmentState;
+                if !session.owns_cut(&self.plan)
+                    || !session.attachment(&stamp.candidate).is_some_and(|a| {
+                        a.generation >= stamp.generation
+                            && match &a.state {
+                                AttachmentState::Candidate(id) => id == &stamp.original,
+                                AttachmentState::Retired => session.fenced_for_end(),
+                                _ => false,
+                            }
+                    })
+                {
                     return (false, vec![]);
                 }
                 let Ok(mut effects) =

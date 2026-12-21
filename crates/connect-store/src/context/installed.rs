@@ -2,6 +2,7 @@
 //! Only the source address is durable. Resolve current viewers and intersect
 //! the exact recipient appearances before projecting content into a model.
 use super::*;
+use crate::events::order;
 use crate::{audience, messages::journal::providers::context_messages};
 use connect_protocol::{
     events::{JournalData, RecordAvailability},
@@ -181,7 +182,9 @@ fn metadata(
         total += 1;
         if selected.len() < limit {
             selected.push(Candidate {
-                rank: row.get(6).map_err(storage)?,
+                rank: order::session_rank(c, row.get(0).map_err(storage)?)?
+                    .try_into()
+                    .map_err(storage)?,
                 kind: event.kind,
                 source,
             })
@@ -278,42 +281,24 @@ fn project(
 }
 
 fn ordinary_through(c: &Connection, rank: u64) -> Result<u64> {
-    let rows: u64 = c
-        .query_row(
-            "SELECT coalesce((SELECT seq FROM durable_journal_facts WHERE seq+ordinary_anchor<=?1
-        ORDER BY seq+ordinary_anchor DESC LIMIT 1),0)",
-            [rank],
-            |r| r.get(0),
-        )
-        .map_err(storage)?;
-    rank.checked_sub(rows).ok_or_else(Error::storage)
+    let cut = order::cut(c, rank.try_into().map_err(storage)?)?;
+    rank.checked_sub(cut.session_prefix as u64)
+        .ok_or_else(Error::storage)
+}
+
+fn lifted(c: &Connection, sequence: u64) -> Result<u64> {
+    order::ordinary_rank(c, sequence.try_into().map_err(storage)?)?
+        .try_into()
+        .map_err(storage)
 }
 
 fn lift(c: &Connection, view: &mut ContextView) -> Result<()> {
-    if view.watermark == 0 {
-        return Ok(());
+    if view.watermark != 0 {
+        for item in &mut view.items {
+            item.sequence = lifted(c, item.sequence)?;
+        }
+        view.watermark = lifted(c, view.watermark)?;
     }
-    let mut seq: Vec<_> = view.items.iter().map(|v| v.sequence).collect();
-    seq.push(view.watermark);
-    let mut q=c.prepare_cached("SELECT a.value+coalesce((SELECT seq FROM durable_journal_facts WHERE ordinary_anchor<a.value
-        ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0) FROM json_each(?1) a ORDER BY a.key").map_err(storage)?;
-    let mut rows = q
-        .query([serde_json::to_string(&seq).map_err(storage)?])
-        .map_err(storage)?;
-    for item in &mut view.items {
-        item.sequence = rows
-            .next()
-            .map_err(storage)?
-            .ok_or_else(Error::storage)?
-            .get(0)
-            .map_err(storage)?;
-    }
-    view.watermark = rows
-        .next()
-        .map_err(storage)?
-        .ok_or_else(Error::storage)?
-        .get(0)
-        .map_err(storage)?;
     Ok(())
 }
 
@@ -437,39 +422,33 @@ pub(super) fn authorize(
     }
     let scope = Scope::capture(c, actor, cid, Some(peer), delegate, private, audience)?;
     let mut ordinary = Vec::new();
-    let mut q=c.prepare_cached("SELECT a.value,coalesce(f.seq,0),f.ordinary_anchor,f.subject_kind
-        FROM json_each(?1) a LEFT JOIN durable_journal_facts f ON f.seq=(SELECT seq FROM durable_journal_facts
-            WHERE seq+ordinary_anchor<=a.value ORDER BY seq+ordinary_anchor DESC LIMIT 1)").map_err(storage)?;
-    let mut rows = q
-        .query([serde_json::to_string(sequences).map_err(storage)?])
-        .map_err(storage)?;
-    while let Some(row) = rows.next().map_err(storage)? {
-        let rank: i64 = row.get(0).map_err(storage)?;
-        let seq: i64 = row.get(1).map_err(storage)?;
+    for &position in sequences {
+        let rank = i64::try_from(position).map_err(|_| Error::forbidden())?;
         if rank < 1 {
             return Err(Error::forbidden());
         }
-        if seq == 0 || seq + row.get::<_, i64>(2).map_err(storage)? != rank {
+        let cut = order::cut(c, rank)?;
+        let seq = cut.session_prefix;
+        if !cut.session_hit {
             ordinary.push((rank - seq) as u64);
             continue;
         }
-        let ok = if row.get::<_, i64>(3).map_err(storage)? == 21 {
-            !context_messages(
-                c,
-                actor,
-                delegate,
-                &scope.current,
-                &scope.listeners,
-                scope.private,
-                seq,
-                seq,
-                1,
-            )?
-            .1
-            .is_empty()
-        } else {
-            !metadata(c, &scope, seq, seq, 1, None)?.1.is_empty()
-        };
+        // A rank conveys no authority. The typed message directory and
+        // the disjoint metadata renderer each require this exact delivery.
+        let ok = !context_messages(
+            c,
+            actor,
+            delegate,
+            &scope.current,
+            &scope.listeners,
+            scope.private,
+            seq,
+            seq,
+            1,
+        )?
+        .1
+        .is_empty()
+            || !metadata(c, &scope, seq, seq, 1, None)?.1.is_empty();
         if !ok {
             return Err(Error::forbidden());
         }
@@ -502,14 +481,7 @@ pub(crate) fn task_rank(
         if !current {
             return Ok(sequence);
         }
-        return c
-            .query_row(
-                "SELECT ?1+coalesce((SELECT seq FROM durable_journal_facts WHERE ordinary_anchor<?1
-            ORDER BY ordinary_anchor DESC,seq DESC LIMIT 1),0)",
-                [sequence],
-                |r| r.get(0),
-            )
-            .map_err(storage);
+        return lifted(c, sequence);
     }
     if !current {
         return Err(Error::forbidden());

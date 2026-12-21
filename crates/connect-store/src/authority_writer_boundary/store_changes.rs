@@ -73,6 +73,7 @@ impl Uncertain {
 }
 
 pub(crate) struct OperationMark {
+    journal: connect_durable::JournalMark,
     occupancy: crate::session_control::ending::budget::occupancy::Delta,
     operations: std::collections::BTreeMap<String, OperationStateChange>,
     progress: Progress,
@@ -249,6 +250,12 @@ impl State {
     pub(crate) fn operation_mark(&self) -> Result<OperationMark> {
         let slot = self.slot.lock().map_err(|_| Error::storage())?;
         Ok(OperationMark {
+            journal: slot
+                .journal_order()
+                .map(|order| order.mark(slot.connection))
+                .transpose()
+                .map_err(|_| Error::storage())?
+                .unwrap_or_default(),
             occupancy: slot.occupancy.pending,
             operations: slot.pending_changes.operations.clone(),
             progress: slot.pending_changes.progress.clone(),
@@ -257,6 +264,11 @@ impl State {
 
     pub(crate) fn restore_operations(&self, mark: OperationMark) -> Result<()> {
         let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        if let Some(order) = slot.journal_order() {
+            order
+                .rewind(slot.connection, mark.journal)
+                .map_err(|_| Error::storage())?;
+        }
         slot.restore_debit(mark.occupancy)?;
         slot.pending_changes.operations = mark.operations;
         slot.pending_changes.progress = mark.progress;

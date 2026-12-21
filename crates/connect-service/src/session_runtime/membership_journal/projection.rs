@@ -235,14 +235,15 @@ impl Views {
         admission: &Admission,
         request: &Request,
     ) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Refusal> {
-        if !matches!(
-            request.action,
+        // An additional invitation needs the revision left by the pending
+        // decision. Only an opening invitation has no prior decision to join.
+        match request.action {
+            Action::Invite { .. } if !admission.initial => {}
             Action::Accept { .. }
-                | Action::Reject { .. }
-                | Action::Cancel { .. }
-                | Action::End { .. }
-        ) {
-            return Ok(None);
+            | Action::Reject { .. }
+            | Action::Cancel { .. }
+            | Action::End { .. } => {}
+            _ => return Ok(None),
         }
         let key = (admission.directory.tenant_k, admission.session_k);
         let state = self.state.read().map_err(|_| Refusal::Unavailable)?;

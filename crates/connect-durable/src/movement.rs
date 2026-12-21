@@ -4,6 +4,8 @@
 //! to ordinary events in the transaction. Never queue work on a writer
 //! while holding that writer's SQLite file lock.
 pub(crate) mod history;
+mod order;
+pub use order::{JournalCut, JournalMark, JournalOrder};
 pub(crate) mod store_originals;
 use crate::originals::{Name, Originals, Owner};
 use crate::session_journal::{append, Fact, Phase, SUBJECT_TASK_EFFECT, SUBJECT_TOPOLOGY_PROGRESS};
@@ -78,6 +80,7 @@ pub(crate) fn private_contact(f: &Fact) -> bool {
 struct Head {
     high: i64,
     ordinary: bool,
+    order: Option<Arc<JournalOrder>>,
     store: Option<Arc<Mutex<store_originals::StoreOriginals>>>,
     // The ordered worker incorporates these claims before the next job.
     names: Vec<Name>,
@@ -141,10 +144,27 @@ impl Sequence {
         Ok(())
     }
 
+    /// Unlike adoption for a pure read, this runs only under BEGIN IMMEDIATE.
+    pub(crate) fn begin_order(
+        &self,
+        keys: &mut crate::keys::Keys,
+        db: &rusqlite::Connection,
+    ) -> Result<()> {
+        keys.ordinary_high = self
+            .head()?
+            .order
+            .as_ref()
+            .map(|order| order.writer_high(db))
+            .transpose()?;
+        Ok(())
+    }
+
     pub(crate) fn commit_group(
         &self,
         before: i64,
         after: i64,
+        ordinary_high: Option<i64>,
+        runs: &[(i64, i64)],
         db: &rusqlite::Connection,
         changes: &mut Vec<store_originals::Change>,
         commit: impl FnOnce() -> Result<()>,
@@ -179,6 +199,9 @@ impl Sequence {
             index.publish(changes);
         }
         drop(store);
+        if let Some(order) = &head.order {
+            order.publish(order::tag(db), runs, ordinary_high);
+        }
         head.high = after;
         Ok(())
     }
@@ -188,6 +211,7 @@ struct Claim {
     wake: crate::worker::MovementWake,
     sequence: Arc<Sequence>,
     seq: i64,
+    anchor: Option<i64>,
     binding: Option<crate::provisioning::Assignment>,
     names: Vec<Name>,
 }
@@ -233,6 +257,7 @@ impl<'c> MovementTransaction<'c> {
             (Some(_), Some(index)) => Some(index.lock().map_err(|_| Error::Storage)?),
             _ => None,
         };
+        let connection = order::tag(&self.tx);
         if self.tx.commit().is_err() {
             drop(store);
             head.fenced = true;
@@ -244,6 +269,9 @@ impl<'c> MovementTransaction<'c> {
             index.publish_binding(binding);
         }
         drop(store);
+        if let (Some(order), Some(anchor)) = (&head.order, claim.anchor) {
+            order.publish(connection, &[(claim.seq, anchor)], None);
+        }
         head.high = claim.seq + (claim.names.len() - 1) as i64;
         head.names.extend(claim.names);
         head.bindings.extend(claim.binding);
@@ -758,7 +786,7 @@ impl Durable {
         let wake = self.movement_wake()?;
         let sequence = self.sequence().clone();
         let binding = crate::provisioning::assignment(fact)?;
-        let (high, ordinary, mixed) = {
+        let (high, ordinary, mixed, anchor) = {
             let head = sequence.head()?;
             if let Some(index) = &head.store {
                 index.lock().map_err(|_| Error::Storage)?.external(
@@ -767,14 +795,23 @@ impl Durable {
                     &names,
                 )?;
             }
-            (head.high, head.ordinary, head.store.is_none())
+            (
+                head.high,
+                head.ordinary,
+                head.store.is_none(),
+                head.order
+                    .as_ref()
+                    .map(|order| order.writer_high(tx))
+                    .transpose()?,
+            )
         };
-        let (seq, _) = append(tx, high, facts, mixed, ordinary)?;
+        let (seq, _) = append(tx, high, facts, mixed, ordinary, anchor)?;
         tx.claim
             .set(Claim {
                 wake,
                 sequence,
                 seq: seq[0],
+                anchor,
                 binding,
                 names,
             })

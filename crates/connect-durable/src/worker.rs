@@ -160,6 +160,7 @@ pub struct Tx<'c> {
     pub(crate) pending_control_publications: usize,
     /// One bounded batch per job, including all of its deliveries.
     pub(crate) session_appended: bool,
+    pub(crate) session_run: Option<(i64, i64)>,
     session_guard: Option<SessionGuard>,
     pub(crate) appended: Vec<i64>,
     pub(crate) bytes: usize,

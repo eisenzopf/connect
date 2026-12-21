@@ -273,8 +273,11 @@ async fn register_offer(
     let dispatch = writer.claim_offer(&issued, effect).unwrap();
     let lease = store.session_offer_lease(&plan, &proof, dispatch).unwrap();
     drop(proof);
+    // Activation acquires its own scopes after both durable checkpoints.
+    // Journal latency is not part of its one-second acquisition budget.
+    let activation_wait = crate::AuthorityWait::new(std::time::Duration::from_secs(1));
     let activation = store
-        .resume_session_offer(credential, &lease, &wait)
+        .resume_session_offer(credential, &lease, &activation_wait)
         .unwrap();
     assert!(activation.session_activation_for(lease.origin()));
     let generation = lease.origin().generation();

@@ -11,6 +11,7 @@ use std::sync::{
 /// The handoff point is sampled before any Session worker is admitted.
 /// A prior installation can have history but cannot retain physical custody.
 pub(crate) struct SessionWriter {
+    pub(crate) journal_order: Arc<connect_durable::JournalOrder>,
     pub(crate) snapshot_history: crate::events::History,
     pub(crate) movement_fences: crate::transitions::handoff_control::InitialFences,
     pub(crate) private_executions: Arc<crate::transitions::private_execution::Index>,
@@ -338,7 +339,21 @@ impl Store {
                         self.limits().operation_receipts,
                     ),
                 )?);
+                // The last recovery cut is taken with both allocator owners
+                // excluded. No cursor can observe only half the interleaving.
+                let mut c = self.connection()?;
+                let tx = c
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                    .map_err(|_| Error::storage())?;
+                let journal_order = recovering(
+                    "journal-order",
+                    writer
+                        .mount_journal_order(&tx)
+                        .map_err(|_| Error::storage()),
+                )?;
+                tx.commit().map_err(|_| Error::storage())?;
                 owner.session_writer.get_or_init(|| SessionWriter {
+                    journal_order,
                     prior_operations,
                     snapshot_history,
                     movement_fences,

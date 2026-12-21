@@ -120,7 +120,7 @@ mod session_invitation_turn;
 pub mod session_invitations;
 mod session_invitees;
 pub mod session_journal;
-pub use movement::MovementTransaction;
+pub use movement::{JournalCut, JournalMark, JournalOrder, MovementTransaction};
 mod session_receipt;
 mod session_target;
 mod stream_reconcile;

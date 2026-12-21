@@ -74,6 +74,38 @@ async fn a_slow_finish_has_no_early_or_misattributed_snapshot_and_disposal_needs
 }
 
 #[tokio::test]
+async fn a_failed_staged_cut_releases_only_its_exact_pending_projection() {
+    let (owner, slot, mut cut) = setup();
+    let index = &owner.publications;
+    let snapshot = || index.live(&owner, 12, "room", "session");
+    assert!(index.stage(slot, 12, "room", "earlier", cut.clone()));
+    index.committed("session", "earlier");
+    cut.topology = 17;
+    cut.origin = Origin::Retired;
+    cut.target.state = "stopped".into();
+    assert!(index.stage(slot, 12, "room", "failed", cut.clone()));
+    cut.topology = 18;
+    assert!(index.stage(slot, 12, "room", "later", cut.clone()));
+    index.discard("other", "failed");
+    index.discard("session", "earlier");
+    assert!(snapshot().is_err());
+    index.discard("session", "failed");
+    index.discard("session", "failed");
+    assert!(snapshot().is_err());
+    index.discard("session", "later");
+    let cuts = snapshot().unwrap().unwrap();
+    assert_eq!(cuts.len(), 1);
+    assert_eq!(cuts[0].topology_revision, 16);
+
+    assert!(index.stage(slot, 12, "room", "closing", cut));
+    owner.close(slot).unwrap();
+    assert!(snapshot().is_err());
+    index.discard("session", "closing");
+    assert!(snapshot().unwrap().is_none());
+    assert!(index.0.lock().unwrap().slots.is_empty());
+}
+
+#[tokio::test]
 async fn a_missing_physical_origin_cannot_be_replaced_by_a_matching_public_name() {
     let (owner, slot, cut) = setup();
     let index = &owner.publications;

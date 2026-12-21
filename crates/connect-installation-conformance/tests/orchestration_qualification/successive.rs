@@ -114,8 +114,16 @@ pub(super) async fn prepare(f: &Fixture) -> PendingHandoff {
         vec!["audio".into()],
         grant,
     );
-    let mut caller = CanonicalClient::open(controller.clone()).await.unwrap();
-    let mut recipient = CanonicalClient::open(candidate.clone()).await.unwrap();
+    // Keep sampling the incumbent pair across both control handshakes.
+    // A slow client open must not suspend the driver's RTP source clocks.
+    let mut caller = audio
+        .during(CanonicalClient::open(controller.clone()))
+        .await
+        .unwrap();
+    let mut recipient = audio
+        .during(CanonicalClient::open(candidate.clone()))
+        .await
+        .unwrap();
     let current = audio.during(topology(&fixture.control_config, room)).await;
     let admitted = audio
         .during(setup::invite(

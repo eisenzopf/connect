@@ -246,12 +246,12 @@ impl Programme {
                 if expected.contains(&(source, receiver)) {
                     assert!(
                         *count > 10,
-                        "{stage}: expected decoded fresh route {source}→{receiver}, observed {counts:?}"
+                        "{stage}: expected decoded fresh route {source}→{receiver}, observed {counts:?}, submitted by source {:?}", self.sent_by_source(window)
                     );
                 } else {
                     assert_eq!(
                         *count, 0,
-                        "{stage}: forbidden decoded route {source}→{receiver}, observed {counts:?}"
+                        "{stage}: forbidden decoded route {source}→{receiver}, observed {counts:?}, submitted by source {:?}", self.sent_by_source(window)
                     );
                 }
             }

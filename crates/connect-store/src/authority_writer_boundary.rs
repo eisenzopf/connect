@@ -88,6 +88,12 @@ struct Slot {
     journal_owner_changes: BTreeSet<established::Key>,
 }
 
+impl Slot {
+    fn journal_order(&self) -> Option<&connect_durable::JournalOrder> {
+        Some(&self.owner.as_ref()?.session_writer.get()?.journal_order)
+    }
+}
+
 /// One state for the sole primary SQL connection, never packet observers.
 pub(crate) struct State {
     slot: Mutex<Slot>,
@@ -219,6 +225,9 @@ impl State {
                 slot.established_insert_changes.clear();
                 let slot = &mut *slot;
                 slot.rollback_debit();
+                if let Some(order) = slot.journal_order() {
+                    order.rollback(slot.connection);
+                }
                 slot.pending_changes.rollback(&mut slot.committed_changes);
                 slot.phase_ledger.take()
             } else {
@@ -564,6 +573,9 @@ impl Unit {
                 if let Some(owner) = &slot.owner {
                     owner.facts().session_budget().invalidate_occupancy();
                 }
+            }
+            if let Some(order) = slot.journal_order() {
+                order.finish(connection, clean);
             }
             let owner = slot.owner.take();
             slot.established_changes.clear();

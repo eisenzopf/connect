@@ -1082,7 +1082,9 @@ impl Tx<'_> {
             facts,
             self.keys.shared_operations && self.live.originals.store.is_none(),
             self.keys.shared_journal,
+            self.keys.ordinary_high,
         )?;
+        self.session_run = self.keys.ordinary_high.map(|anchor| (sequences[0], anchor));
         self.bytes += bytes;
         self.keys.session_seq = *sequences.last().ok_or(Error::Storage)?;
         Ok(sequences)
@@ -1095,6 +1097,7 @@ pub(crate) fn append(
     facts: &[Fact],
     shared_operations: bool,
     shared_journal: bool,
+    mounted_anchor: Option<i64>,
 ) -> Result<(Vec<i64>, usize)> {
     if facts.is_empty() || facts.len() > MAX_FACTS {
         return Err(Error::Invalid("Session batch size"));
@@ -1175,9 +1178,9 @@ pub(crate) fn append(
                 && !matches!(row.fact.subject_kind, SUBJECT_RETENTION | SUBJECT_DIRECTORY)
         });
     if shared_journal || linked || check_name {
-        // Sample the allocator once inside this INSERT. The same SQLite
-        // writer fence orders ordinary events even in a mixed transaction.
-        // AUTOINCREMENT retains the prefix after pruning and conflict gaps.
+        // The installed allocator belongs to the same writer fence, even
+        // after ordinary writes in this job. Before mount only, obtain the
+        // AUTOINCREMENT prefix in the INSERT itself.
         if shared_journal {
             sql.pop();
             sql.push_str(",ordinary_anchor)");
@@ -1186,7 +1189,9 @@ pub(crate) fn append(
         sql.push_str(&format!(
             " WITH b{COLUMNS} AS {materialize}(VALUES {values}) SELECT b.*"
         ));
-        if shared_journal {
+        if mounted_anchor.is_some() {
+            sql.push_str(",?");
+        } else if shared_journal {
             sql.push_str(
                 ",coalesce((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0)",
             );
@@ -1208,6 +1213,7 @@ pub(crate) fn append(
         .iter()
         .flat_map(Encoded::fields)
         .skip(usize::from(implicit_key))
+        .chain(mounted_anchor.as_ref().map(|n| n as &dyn ToSql))
         .chain(linked.then_some(&high as &dyn ToSql));
     execute(sqlite, &sql, params_from_iter(fields), rows.len())?;
     if implicit_key && sqlite.last_insert_rowid() != rows[0].seq {
@@ -1783,3 +1789,23 @@ pub(crate) fn movement_page(count: usize, limit: usize) -> String {
         vec!["?"; count].join(",")
     )
 }
+
+/// Stream the cold journal order to the rank owner. Keep schema knowledge
+/// here so the owner needs no SQL statements for Session facts.
+pub(crate) fn visit_order(
+    c: &Connection,
+    mut visit: impl FnMut(i64, i64) -> Result<()>,
+) -> Result<()> {
+    let mut q = c
+        .prepare("SELECT seq,ordinary_anchor FROM main.durable_journal_facts ORDER BY seq")
+        .map_err(storage)?;
+    let mut rows = q.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        visit(row.get(0).map_err(storage)?, row.get(1).map_err(storage)?)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../tests/support/order_fixture.rs"]
+pub(crate) mod order_fixture;

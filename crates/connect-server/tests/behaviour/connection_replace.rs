@@ -952,7 +952,7 @@ async fn a_client_rejoining_after_a_restart_reads_its_old_departure_from_the_jou
         !hears(&mut old, &mut remote).await,
         "the remote has not subscribed yet"
     );
-    journaled_presence(&mut old.client, cid, &old_before, gone, &["left"]).await;
+    journaled_presence(&mut old.client, cid, &old_before, gone, &["left"], None).await;
     subscribe(
         &mut remote.client,
         cid,
@@ -969,6 +969,7 @@ async fn a_client_rejoining_after_a_restart_reads_its_old_departure_from_the_jou
         &remote_before,
         gone,
         &["left", "joined"],
+        None,
     )
     .await;
     let _ = old.client.shutdown().await;
@@ -998,6 +999,7 @@ async fn journaled_presence(
     after: &str,
     participant: &str,
     expected: &[&str],
+    mut close_after_ack: Option<&connect_client::canonical::CanonicalClient>,
 ) {
     use connect_protocol::events::{JournalData, JournalEvent};
     let reading = async {
@@ -1019,15 +1021,27 @@ async fn journaled_presence(
             details["resync_required"], false,
             "the saved journal position was not accepted"
         );
+        if close_after_ack.is_some() {
+            assert_eq!(details["live"], true);
+            assert_eq!(details["has_more"], false);
+        }
         let mut frames = std::collections::VecDeque::from(batch.frames);
         let mut seen = Vec::new();
         while seen.len() < expected.len() {
             let frame = match frames.pop_front() {
                 Some(frame) => frame,
-                None => match client.receive().await {
-                    Ok(frame) => frame,
-                    Err(error) => panic!("journal read ended with {error:?} after {seen:?}"),
-                },
+                None => {
+                    // The first page owns exactly its admitted sources. Wait
+                    // until the signed live subscription is armed before
+                    // changing the participant set, then require live delivery.
+                    if let Some(remote) = close_after_ack.take() {
+                        remote.close();
+                    }
+                    match client.receive().await {
+                        Ok(frame) => frame,
+                        Err(error) => panic!("journal read ended with {error:?} after {seen:?}"),
+                    }
+                }
             };
             if frame.kind() != "conversation.event" {
                 continue;
@@ -1036,6 +1050,10 @@ async fn journaled_presence(
                 serde_json::from_value(frame.original()["payload"]["data"].clone()).unwrap();
             match event.data {
                 JournalData::SessionParticipantLeft(left) if left.participant_id == participant => {
+                    assert!(
+                        close_after_ack.is_none(),
+                        "departure preceded real route loss"
+                    );
                     assert_eq!(left.session.id, SESSION);
                     assert_eq!(left.reason, "disconnected");
                     seen.push("left");

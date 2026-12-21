@@ -9,7 +9,6 @@ use rvoip_core::relationships::BindingState;
 pub(super) struct Successor {
     pub(super) entry: Arc<Connection>,
     pub(super) id: AttachmentId,
-    pub(super) old: AttachmentId,
 }
 
 impl Prepared {
@@ -101,9 +100,27 @@ impl Prepared {
             .set(view.clone())
             .map_err(|_| Error::forbidden())?;
         let id = AttachmentId::new(root.candidate.as_str()).map_err(|_| Error::forbidden())?;
-        let old = AttachmentId::new(root.source.origin.runtime_connection_id())
-            .map_err(|_| Error::forbidden())?;
-        Ok(Successor { entry, id, old })
+        Ok(Successor { entry, id })
+    }
+}
+
+// After a physical cut the staged registration is the only exact cleanup
+// capability until a custodian accepts the ordinary entry. A refused worker
+// must leave that registration intact even when the transport is still live.
+fn transfer_custody(
+    accept: impl FnOnce() -> Result<()>,
+    unregister_start: impl FnOnce(),
+    remove_entry: impl FnOnce(),
+) -> Result<()> {
+    match accept() {
+        Ok(()) => {
+            unregister_start();
+            Ok(())
+        }
+        Err(error) => {
+            remove_entry();
+            Err(error)
+        }
     }
 }
 
@@ -190,38 +207,38 @@ impl Successor {
             }
             entries.insert(root.candidate.clone(), entry.clone());
         }
-        if let Err(error) = started.lifecycle.activate(entry.clone()) {
-            runtime.media.remove_incarnation(&root.candidate, entry);
-            return Err(error);
-        }
-        started.start.unregister();
-        // The RTC adapter already owns a transport worker. The native
-        // signed preparation was a short control and needs a custodian.
-        if !matches!(
-            root.endpoint.transport,
-            connect_protocol::provisioning::EndpointTransport::Webrtc
-        ) {
-            if let Err(error) = root.follow_native_successor(entry.clone()) {
-                runtime.media.remove_incarnation(&root.candidate, entry);
-                return Err(error);
-            }
-        }
-        Ok(())
+        transfer_custody(
+            || {
+                started.lifecycle.activate(entry.clone())?;
+                // The RTC adapter owns its original driver. A native target
+                // still needs a worker after the signed preparation ends.
+                if !matches!(
+                    root.endpoint.transport,
+                    connect_protocol::provisioning::EndpointTransport::Webrtc
+                ) {
+                    root.follow_native_successor(entry.clone())?;
+                }
+                Ok(())
+            },
+            || started.start.unregister(),
+            || runtime.media.remove_incarnation(&root.candidate, entry),
+        )
     }
 
-    /// The Session checks the installed private credentials and physical
-    /// cancellation tokens at the same point that consumes the issued cut.
-    /// Nothing here may lock an adapter, call Core or acquire fresh authority.
-    pub(super) fn private_custody_current(&self, root: &NativeMove) -> bool {
-        root.private.as_ref().is_none_or(|pair| {
-            pair.grant.custody_current()
-                && self.entry.origin.runtime_successor_current() == Some(true)
-                && !self.entry.physical_retirement.peer_ended()
-                && !root.retained.physical_retirement.peer_ended()
-        })
+    /// Check the installed target, endpoints and any private grant in the
+    /// same owner turn that consumes the cut. RTC driver termination can
+    /// precede control socket closure. No adapter call or fresh acquisition.
+    pub(super) fn custody_current(&self, root: &NativeMove) -> bool {
+        root.private
+            .as_ref()
+            .is_none_or(|pair| pair.grant.custody_current())
+            && self.entry.origin.runtime_successor_current() == Some(true)
+            && !self.entry.physical_retirement.peer_ended()
+            && !root.retained.physical_retirement.peer_ended()
+            && root.started.get().is_some_and(|s| !s.lifecycle.closing())
     }
 
-    /// Core has already switched the exact pair. A lost private dependency
+    /// Core has already switched the exact pair. A lost dependency
     /// fences both directions but can never by itself prove retirement.
     /// Join only this unpublished target and check the actual Core roster
     /// and adapter routes before committing a historical stopped result.
@@ -236,10 +253,11 @@ impl Successor {
         let Some(started) = root.started.get() else {
             return false;
         };
-        if root.private.is_none()
-            || (self.private_custody_current(root)
-                && runtime.native_connection_live(target)
-                && runtime.native_connection_live(&publication.observed.retained))
+        // Liveness alone cannot turn a refused installation into custody.
+        if installed
+            && self.custody_current(root)
+            && runtime.native_connection_live(target)
+            && runtime.native_connection_live(&publication.observed.retained)
         {
             return false;
         }
@@ -262,6 +280,11 @@ impl Successor {
                 .staged_targets
                 .get(target)
                 .is_ok_and(|entry| entry.is_some_and(|s| Arc::ptr_eq(&s, &started.start)))
+                && runtime
+                    .media
+                    .entries
+                    .snapshot()
+                    .is_ok_and(|entries| !entries.contains_key(target))
         };
         if !owned {
             return false;
@@ -270,24 +293,36 @@ impl Successor {
         let Some(session) = runtime.core.session(&sid) else {
             return false;
         };
-        let removed = runtime
-            .native_adapters()
-            .into_iter()
-            .find_map(|adapter| adapter.route_removal(target));
-        if runtime.native_connection_live(target) {
-            let _ = runtime
-                .core
-                .end_connection(target.clone(), rvoip_core::adapter::EndReason::Normal)
-                .await;
-        }
-        if runtime.native_connection_live(target) {
-            let Some(released) = removed else {
+        if let Some(joined) = started
+            .lifecycle
+            .stop_rtc(&runtime.stop, root.deadline)
+            .await
+        {
+            // The RTC worker joins the original driver, physical binding
+            // and terminal route. Never end a later binding by public ID.
+            if !joined {
                 return false;
-            };
-            tokio::select! {
-                _ = runtime.stop.cancelled() => return false,
-                _ = tokio::time::sleep_until(root.deadline) => return false,
-                _ = released => {}
+            }
+        } else {
+            let removed = runtime
+                .native_adapters()
+                .into_iter()
+                .find_map(|adapter| adapter.route_removal(target));
+            if runtime.native_connection_live(target) {
+                let _ = runtime
+                    .core
+                    .end_connection(target.clone(), rvoip_core::adapter::EndReason::Normal)
+                    .await;
+            }
+            if runtime.native_connection_live(target) {
+                let Some(released) = removed else {
+                    return false;
+                };
+                tokio::select! {
+                    _ = runtime.stop.cancelled() => return false,
+                    _ = tokio::time::sleep_until(root.deadline) => return false,
+                    _ = released => {}
+                }
             }
         }
         loop {
@@ -381,5 +416,77 @@ impl Successor {
             self.entry.origin.clone(),
             stream_revision,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn a_full_control_queue_after_cut_keeps_the_original_staged_cleanup_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let limits = connect_protocol::Limits {
+            connections: 2,
+            ..Default::default()
+        };
+        let store = Arc::new(
+            connect_store::Store::initialize(&directory.path().join("state.sqlite3"), limits)
+                .unwrap(),
+        );
+        let runtime = Runtime::new(store.clone()).unwrap();
+        let release = CancellationToken::new();
+        for _ in 0..store.limits().connections * 2 {
+            let until = release.clone();
+            runtime
+                .spawn_native_control(async move { until.cancelled().await })
+                .unwrap();
+        }
+
+        // The same ownership transfer runs for both public and private
+        // native targets after Core has applied the switch.
+        let staged = Cell::new(true);
+        let installed = Cell::new(true);
+        let refusal = transfer_custody(
+            || {
+                assert!(staged.get() && installed.get());
+                runtime.spawn_native_control(async { panic!("refused custodian ran") })
+            },
+            || staged.set(false),
+            || installed.set(false),
+        );
+        assert_eq!(refusal.unwrap_err().code, "busy");
+        assert!(staged.get() && !installed.get());
+        // A vanished physical lease has the same rollback obligation.
+        installed.set(true);
+        assert!(transfer_custody(
+            || Err(Error::forbidden()),
+            || staged.set(false),
+            || installed.set(false),
+        )
+        .is_err());
+        assert!(staged.get() && !installed.get());
+
+        release.cancel();
+        let mut work = std::mem::take(&mut *runtime.work.lock().unwrap());
+        while let Some(joined) = work.join_next().await {
+            joined.unwrap();
+        }
+        // Independent success control. The ordinary registration now
+        // owns cleanup and the staged registration must be gone.
+        installed.set(true);
+        transfer_custody(
+            || runtime.spawn_native_control(async {}),
+            || staged.set(false),
+            || installed.set(false),
+        )
+        .unwrap();
+        assert!(!staged.get() && installed.get());
+        let mut work = std::mem::take(&mut *runtime.work.lock().unwrap());
+        while let Some(joined) = work.join_next().await {
+            joined.unwrap();
+        }
     }
 }

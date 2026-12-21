@@ -9,7 +9,7 @@ use connect_server::{
     config::{InboundMediaRoute, ServerConfig, WebRtcMediaConfig},
     runtime::RunningServer,
 };
-use connect_store::{Scope, Store, VoiceRoute};
+use connect_store::{Route, Scope, Store, VoiceRoute};
 use futures_util::{SinkExt, StreamExt};
 use gate3_support::FakeVapi;
 use rvoip_webrtc::{
@@ -87,6 +87,32 @@ async fn fixture() -> RunningFixture {
             chrono::Utc::now().timestamp() + 3_600,
         )
         .unwrap();
+    // The voice destination alone does not authorize a Session acceptance.
+    // Bind this Conversation to a specific assistant credential scoped to the caller.
+    let assistant = store
+        .issue(
+            &agent.identity_id,
+            Scope::communications(vec![app.identity_id.clone()]),
+            chrono::Utc::now().timestamp() + 3_600,
+        )
+        .unwrap();
+    let assistant_id = "12345678-1234-1234-1234-123456789012";
+    store
+        .configure_route(
+            &operator.id,
+            &Route {
+                id: "webrtc-security-connector".into(),
+                identity_id: agent.identity_id.clone(),
+                credential_id: assistant.id,
+                conversation_id: conversation.id.clone(),
+                connector: "vapi".into(),
+                target: assistant_id.into(),
+                source: None,
+                enabled: true,
+                incoming_to: connect_protocol::messages::MessageAudience::all(),
+            },
+        )
+        .unwrap();
     store
         .configure_voice_route(
             &operator.id,
@@ -94,7 +120,7 @@ async fn fixture() -> RunningFixture {
                 id: "webrtc-security-route".into(),
                 conversation_id: conversation.id.clone(),
                 identity_id: agent.identity_id.clone(),
-                assistant_id: "12345678-1234-1234-1234-123456789012".into(),
+                assistant_id: assistant_id.into(),
                 phone_number_id: "12345678-1234-1234-1234-123456789013".into(),
                 destinations: vec!["+14155550101".into()],
                 enabled: true,

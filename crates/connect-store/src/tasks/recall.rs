@@ -41,7 +41,6 @@ pub(super) fn read(
         task.scope.operations.contains(&TaskPermission::RecordGet) && actor.permits("record_get");
     let (mut ordered, more) =
         window.sources(c, actor, &task.conversation_id, record_context, limit)?;
-    let rank = window.ordinary_rank();
     let filter = format!("{SOURCE_FILTER} AND {}", crate::audience::journal_scope(5));
     let total: u64 = c
         .query_row(
@@ -59,7 +58,7 @@ pub(super) fn read(
         .map_err(|_| Error::storage())?;
     let mut statement = c
         .prepare(&format!(
-            "SELECT {rank},id,kind,message_id,
+            "SELECT sequence,id,kind,message_id,
                     json_extract(session_json,'$.id'),json_extract(artifact_json,'$.id'),CASE WHEN source_kind='record' THEN source_id END
              FROM visible_journal WHERE {filter} AND sequence>?3 ORDER BY sequence LIMIT ?4"
         ))
@@ -88,7 +87,9 @@ pub(super) fn read(
         )
         .map_err(|_| Error::storage())?;
     for row in rows {
-        ordered.push(row.map_err(|_| Error::storage())?);
+        let mut row = row.map_err(|_| Error::storage())?;
+        row.sequence = window.ordinary_rank(c, row.sequence)?;
+        ordered.push(row);
     }
     ordered.sort_unstable_by_key(|row| row.sequence);
     let total = total.checked_add(more).ok_or_else(Error::storage)?;

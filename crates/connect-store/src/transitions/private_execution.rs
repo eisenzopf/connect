@@ -829,11 +829,11 @@ fn stage_inner(
         let anchor = i64::try_from(p.revision).map_err(err)?;
         (Some(p), anchor)
     } else {
-        let (operation,issuer,conversation,participant,epoch,previous,state,anchor):(String,String,String,String,u64,u64,String,i64)=
-            c.query_row("SELECT o.operation_id,o.owner_id,o.conversation_id,m.participant_id,m.membership_epoch,o.revision+COALESCE(connect_private_execution_v1(o.record_id,'steps'),0),o.state,
-                   COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0)
+        let anchor = crate::events::high_watermark(c)?;
+        let (operation,issuer,conversation,participant,epoch,previous,state):(String,String,String,String,u64,u64,String)=
+            c.query_row("SELECT o.operation_id,o.owner_id,o.conversation_id,m.participant_id,m.membership_epoch,o.revision+COALESCE(connect_private_execution_v1(o.record_id,'steps'),0),o.state
                 FROM private_execution_operations o JOIN operation_members m ON m.operation_record_id=o.record_id AND m.identity_id=o.owner_id
-                WHERE o.record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?))).map_err(err)?;
+                WHERE o.record_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(err)?;
         let state =
             if matches!(change, Change::Failure(_) | Change::Uncertain) || state == "unknown" {
                 OperationState::Unknown

@@ -217,7 +217,7 @@ struct Live {
     replayed: Option<DurableRecord>,
     finished: Option<DurableRecord>,
     decoder_receipt: Option<Weak<crate::canonical_media::ReadyReceipt>>,
-    result_json: Arc<OnceLock<String>>,
+    result_json: Arc<OnceLock<operations::SealedResult>>,
     closed: bool,
     /// Owner signal after the private cancellation decision commits.
     cancel_requested: bool,

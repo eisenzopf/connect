@@ -40,7 +40,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -52,7 +52,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:394",
+        "ref": "crates/connect-service/src/canonical.rs:384",
         "note": "Parse a conversation command. On success conversation_replies sends conversation.opened and an ACK carrying the conversation."
       },
       {
@@ -112,13 +112,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Insert the creation fact in the journal. The signed opening carries the policy, revision and initial participants."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Insert all addressed deliveries in the same transaction with one statement. No separate participant or receipt write."
       },
       {
@@ -130,7 +130,7 @@
       {
         "layer": "service",
         "fn": "canonical::conversation_replies",
-        "ref": "crates/connect-service/src/canonical.rs:945",
+        "ref": "crates/connect-service/src/canonical.rs:935",
         "note": "Return conversation.opened and the Conversation receipt in ACK details."
       }
     ],
@@ -178,7 +178,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -190,7 +190,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:427",
+        "ref": "crates/connect-service/src/canonical.rs:417",
         "note": "The plain Conversation route accepts reliable ordered messages and replies with ACK details."
       },
       {
@@ -244,7 +244,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:278",
+        "ref": "crates/connect-durable/src/movement.rs:306",
         "note": "Insert a single fact batch and at most one delivery batch. Check the source, deadline and current installation before commit.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:311",
@@ -319,7 +319,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -331,7 +331,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:481",
+        "ref": "crates/connect-service/src/canonical.rs:471",
         "note": "Check read scopes and return conversation.snapshot with the cursor and next page token."
       },
       {
@@ -343,13 +343,13 @@
       {
         "layer": "store",
         "fn": "Store::conversation_snapshot_with_peer",
-        "ref": "crates/connect-store/src/events/mod.rs:198",
+        "ref": "crates/connect-store/src/events/mod.rs:201",
         "note": "Run the bounded snapshot attempt."
       },
       {
         "layer": "store",
         "fn": "Store::snapshot_attempt",
-        "ref": "crates/connect-store/src/events/mod.rs:276",
+        "ref": "crates/connect-store/src/events/mod.rs:288",
         "note": "Capture a fresh authorized view or recheck the retained page under the current membership epoch.",
         "branch_refs": [
           "crates/connect-store/src/events/snapshots.rs:175"
@@ -358,11 +358,11 @@
       {
         "layer": "store",
         "fn": "snapshots::read_sources",
-        "ref": "crates/connect-store/src/events/snapshots.rs:461",
+        "ref": "crates/connect-store/src/events/snapshots.rs:462",
         "note": "Bind the read window and journal high watermarks. The installed view still uses SQL for cursor and retention boundaries.",
         "branch_refs": [
-          "crates/connect-store/src/events/order.rs:28",
-          "crates/connect-store/src/events/order.rs:46"
+          "crates/connect-store/src/events/order.rs:99",
+          "crates/connect-store/src/events/order.rs:117"
         ]
       },
       {
@@ -445,7 +445,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -457,7 +457,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:354",
+        "ref": "crates/connect-service/src/canonical.rs:344",
         "note": "Dispatch the change and return operation.updated plus conversation.participant.changed."
       },
       {
@@ -535,7 +535,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Insert the grouped facts and, when addressed, all delivery rows in one additional statement. The decision already binds the original receipt."
       },
       {
@@ -607,7 +607,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -619,7 +619,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:354",
+        "ref": "crates/connect-service/src/canonical.rs:344",
         "note": "Dispatch the change and return operation.updated plus conversation.participant.changed."
       },
       {
@@ -697,7 +697,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Insert the grouped facts and, when addressed, all delivery rows in one additional statement. The decision already binds the original receipt."
       },
       {
@@ -769,7 +769,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -781,7 +781,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:354",
+        "ref": "crates/connect-service/src/canonical.rs:344",
         "note": "Dispatch the change and return operation.updated plus conversation.participant.changed."
       },
       {
@@ -865,7 +865,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Insert the grouped facts and, when addressed, all delivery rows in one additional statement. The decision already binds the original receipt."
       },
       {
@@ -1009,13 +1009,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:937",
+        "ref": "crates/connect-service/src/canonical.rs:927",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -1027,7 +1027,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:294",
+        "ref": "crates/connect-service/src/canonical.rs:289",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -1235,13 +1235,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -1265,13 +1265,13 @@
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:315",
+        "ref": "crates/connect-durable/src/worker_commit.rs:320",
         "note": "After all provisional jobs, execute each final authority check at most once. A denied guard aborts the group. Commit follows at line 272."
       },
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:435",
+        "ref": "crates/connect-durable/src/worker_commit.rs:442",
         "note": "Deliver the successful job receipt only after commit."
       },
       {
@@ -1316,7 +1316,7 @@
       {
         "layer": "service",
         "fn": "Views::commit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:329",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:330",
         "note": "Check the sequence and topology revision, then construct a receipt from the committed proposal."
       },
       {
@@ -1376,13 +1376,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:328",
+        "ref": "crates/connect-service/src/canonical.rs:323",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:781",
+        "ref": "crates/connect-service/src/canonical.rs:771",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -1589,13 +1589,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:937",
+        "ref": "crates/connect-service/src/canonical.rs:927",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -1607,7 +1607,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:294",
+        "ref": "crates/connect-service/src/canonical.rs:289",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -1818,13 +1818,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -1848,13 +1848,13 @@
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:315",
+        "ref": "crates/connect-durable/src/worker_commit.rs:320",
         "note": "After all provisional jobs, execute each final authority check at most once. A denied guard aborts the group. Commit follows at line 272."
       },
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:435",
+        "ref": "crates/connect-durable/src/worker_commit.rs:442",
         "note": "Deliver the successful job receipt only after commit."
       },
       {
@@ -1899,7 +1899,7 @@
       {
         "layer": "service",
         "fn": "Views::commit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:329",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:330",
         "note": "Check the sequence and topology revision, then construct a receipt from the committed proposal."
       },
       {
@@ -1953,13 +1953,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:328",
+        "ref": "crates/connect-service/src/canonical.rs:323",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:781",
+        "ref": "crates/connect-service/src/canonical.rs:771",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -2115,13 +2115,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:937",
+        "ref": "crates/connect-service/src/canonical.rs:927",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -2133,7 +2133,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:294",
+        "ref": "crates/connect-service/src/canonical.rs:289",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -2344,13 +2344,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -2374,13 +2374,13 @@
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:315",
+        "ref": "crates/connect-durable/src/worker_commit.rs:320",
         "note": "After all provisional jobs, execute each final authority check at most once. A denied guard aborts the group. Commit follows at line 272."
       },
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:435",
+        "ref": "crates/connect-durable/src/worker_commit.rs:442",
         "note": "Deliver the successful job receipt only after commit."
       },
       {
@@ -2425,7 +2425,7 @@
       {
         "layer": "service",
         "fn": "Views::commit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:329",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:330",
         "note": "Check the sequence and topology revision, then construct a receipt from the committed proposal."
       },
       {
@@ -2479,13 +2479,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:328",
+        "ref": "crates/connect-service/src/canonical.rs:323",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:781",
+        "ref": "crates/connect-service/src/canonical.rs:771",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -2641,13 +2641,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:937",
+        "ref": "crates/connect-service/src/canonical.rs:927",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -2659,7 +2659,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:294",
+        "ref": "crates/connect-service/src/canonical.rs:289",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -2846,13 +2846,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -2876,13 +2876,13 @@
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:315",
+        "ref": "crates/connect-durable/src/worker_commit.rs:320",
         "note": "After all provisional jobs, execute each final authority check at most once. A denied guard aborts the group. Commit follows at line 272."
       },
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:435",
+        "ref": "crates/connect-durable/src/worker_commit.rs:442",
         "note": "Deliver the successful job receipt only after commit."
       },
       {
@@ -2927,7 +2927,7 @@
       {
         "layer": "service",
         "fn": "Views::commit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:329",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:330",
         "note": "Check the sequence and topology revision, then construct a receipt from the committed proposal."
       },
       {
@@ -2981,13 +2981,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:328",
+        "ref": "crates/connect-service/src/canonical.rs:323",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:781",
+        "ref": "crates/connect-service/src/canonical.rs:771",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -3065,13 +3065,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Dispatch the signed command via execute under the peer grant."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:334",
+        "ref": "crates/connect-service/src/canonical.rs:329",
         "note": "Parse canonical_transitions::command and forward the retained authority."
       },
       {
@@ -3184,23 +3184,23 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:268",
+        "ref": "crates/connect-durable/src/movement.rs:296",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:497",
-          "crates/connect-durable/src/movement.rs:106"
+          "crates/connect-durable/src/movement.rs:109"
         ]
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Insert all facts as one statement."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only an addressed group requires the single delivery INSERT."
       },
       {
@@ -3278,13 +3278,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Dispatch the signed command via execute under the peer grant."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:334",
+        "ref": "crates/connect-service/src/canonical.rs:329",
         "note": "Parse canonical_transitions::command and forward the retained authority."
       },
       {
@@ -3393,23 +3393,23 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:268",
+        "ref": "crates/connect-durable/src/movement.rs:296",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:497",
-          "crates/connect-durable/src/movement.rs:106"
+          "crates/connect-durable/src/movement.rs:109"
         ]
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Insert all facts as one statement."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only an addressed group requires the single delivery INSERT."
       },
       {
@@ -3487,13 +3487,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Dispatch the signed command via execute under the peer grant."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:334",
+        "ref": "crates/connect-service/src/canonical.rs:329",
         "note": "Parse canonical_transitions::command and forward the retained authority."
       },
       {
@@ -3596,23 +3596,23 @@
       {
         "layer": "durable",
         "fn": "Durable::append_confirmed_movement_group",
-        "ref": "crates/connect-durable/src/movement.rs:268",
+        "ref": "crates/connect-durable/src/movement.rs:296",
         "note": "Append the complete confirmed group in the active Store transaction.",
         "branch_refs": [
           "crates/connect-store/src/runtime_membership/topology.rs:497",
-          "crates/connect-durable/src/movement.rs:106"
+          "crates/connect-durable/src/movement.rs:109"
         ]
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Insert all facts as one statement."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only an addressed group requires the single delivery INSERT."
       },
       {
@@ -3768,13 +3768,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:937",
+        "ref": "crates/connect-service/src/canonical.rs:927",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -3786,7 +3786,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:294",
+        "ref": "crates/connect-service/src/canonical.rs:289",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -4005,13 +4005,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -4035,13 +4035,13 @@
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:315",
+        "ref": "crates/connect-durable/src/worker_commit.rs:320",
         "note": "After all provisional jobs, execute each final authority check at most once. A denied guard aborts the group. Commit follows at line 272."
       },
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:435",
+        "ref": "crates/connect-durable/src/worker_commit.rs:442",
         "note": "Deliver the successful job receipt only after commit."
       },
       {
@@ -4086,7 +4086,7 @@
       {
         "layer": "service",
         "fn": "Views::commit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:329",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:330",
         "note": "Check the sequence and topology revision, then construct a receipt from the committed proposal."
       },
       {
@@ -4164,13 +4164,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:328",
+        "ref": "crates/connect-service/src/canonical.rs:323",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:781",
+        "ref": "crates/connect-service/src/canonical.rs:771",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -4326,13 +4326,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies",
-        "ref": "crates/connect-service/src/canonical.rs:937",
+        "ref": "crates/connect-service/src/canonical.rs:927",
         "note": "The authenticated handler receives the authorized envelope."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Use the ordinary request path after specialized handlers."
       },
       {
@@ -4344,7 +4344,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:294",
+        "ref": "crates/connect-service/src/canonical.rs:289",
         "note": "Parse the session command and dispatch it through canonical_session_held."
       },
       {
@@ -4588,13 +4588,13 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Build and execute one INSERT into durable_journal_facts."
       },
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1218",
+        "ref": "crates/connect-durable/src/session_journal.rs:1224",
         "note": "Only for addressed facts, insert all durable_journal_deliveries in one further statement."
       },
       {
@@ -4618,13 +4618,13 @@
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:315",
+        "ref": "crates/connect-durable/src/worker_commit.rs:320",
         "note": "After all provisional jobs, execute each final authority check at most once. A denied guard aborts the group. Commit follows at line 272."
       },
       {
         "layer": "durable",
         "fn": "State::run_group",
-        "ref": "crates/connect-durable/src/worker_commit.rs:435",
+        "ref": "crates/connect-durable/src/worker_commit.rs:442",
         "note": "Deliver the successful job receipt only after commit."
       },
       {
@@ -4669,7 +4669,7 @@
       {
         "layer": "service",
         "fn": "Views::commit",
-        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:329",
+        "ref": "crates/connect-service/src/session_runtime/membership_journal/projection.rs:330",
         "note": "Check the sequence and topology revision, then construct a receipt from the committed proposal."
       },
       {
@@ -4723,13 +4723,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:328",
+        "ref": "crates/connect-service/src/canonical.rs:323",
         "note": "Return operation.updated with the recorded result after queueing any installed initialization hooks."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:781",
+        "ref": "crates/connect-service/src/canonical.rs:771",
         "note": "Append the final ack for a successful command batch."
       },
       {
@@ -4801,7 +4801,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:572",
+        "ref": "crates/connect-service/src/canonical.rs:562",
         "note": "Transfer the authenticated offer and physical connection to the adapter worker."
       },
       {
@@ -4945,7 +4945,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1092",
+        "ref": "crates/connect-durable/src/session_journal.rs:1094",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -4987,7 +4987,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:711",
+        "ref": "crates/connect-service/src/canonical.rs:701",
         "note": "Require the authorized physical peer and invoke native_stream."
       },
       {
@@ -5143,7 +5143,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1092",
+        "ref": "crates/connect-durable/src/session_journal.rs:1094",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5191,13 +5191,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "Dispatch the signed command via execute under the peer grant."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:334",
+        "ref": "crates/connect-service/src/canonical.rs:329",
         "note": "Parse canonical_transitions::command and forward the retained authority."
       },
       {
@@ -5269,7 +5269,7 @@
       {
         "layer": "service",
         "fn": "NativeMove::dispatch_cut",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:226",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:212",
         "note": "Run the native completion job for the issued plan."
       },
       {
@@ -5287,18 +5287,18 @@
       {
         "layer": "service",
         "fn": "owner_execution::Completion::run",
-        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:78",
+        "ref": "crates/connect-service/src/canonical_media/owner_execution.rs:81",
         "note": "Register the observation before the physical cut. Publish only a confirmed move, then retire the incumbent.",
         "branch_refs": [
-          "crates/connect-service/src/canonical_media/owner_execution.rs:97",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:149",
-          "crates/connect-service/src/canonical_media/owner_execution.rs:199"
+          "crates/connect-service/src/canonical_media/owner_execution.rs:100",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:154",
+          "crates/connect-service/src/canonical_media/owner_execution.rs:186"
         ]
       },
       {
         "layer": "service",
         "fn": "Replacer::published",
-        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:390",
+        "ref": "crates/connect-service/src/session_runtime/replace/operations.rs:435",
         "note": "Completion::run supplies the sealed observation for the matching attempt."
       },
       {
@@ -5352,7 +5352,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1092",
+        "ref": "crates/connect-durable/src/session_journal.rs:1094",
         "note": "Write immutable facts and any addressed deliveries in at most two INSERTs. Roll back both on conflict."
       }
     ],
@@ -5394,7 +5394,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:711",
+        "ref": "crates/connect-service/src/canonical.rs:701",
         "note": "Require the authorized physical peer and invoke native_stream."
       },
       {
@@ -5466,7 +5466,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:146",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:161",
         "note": "The original connection worker takes the pending end claim from its retirement mailbox."
       },
       {
@@ -5490,7 +5490,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:157",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:172",
         "note": "End the one Core connection, drain and return an observed release fact."
       },
       {
@@ -5556,7 +5556,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1092",
+        "ref": "crates/connect-durable/src/session_journal.rs:1094",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5604,7 +5604,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:609",
+        "ref": "crates/connect-service/src/canonical.rs:599",
         "note": "Transfer the original signed subscription to the physical worker."
       },
       {
@@ -5780,7 +5780,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1092",
+        "ref": "crates/connect-durable/src/session_journal.rs:1094",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -5828,7 +5828,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:609",
+        "ref": "crates/connect-service/src/canonical.rs:599",
         "note": "Transfer the original signed subscription to the physical worker."
       },
       {
@@ -6004,7 +6004,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1092",
+        "ref": "crates/connect-durable/src/session_journal.rs:1094",
         "note": "One fact INSERT and one batched delivery INSERT when addressed. A later observed release is independent."
       }
     ],
@@ -6058,7 +6058,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -6082,7 +6082,7 @@
       {
         "layer": "service",
         "fn": "Service::canonical_operation_held",
-        "ref": "crates/connect-service/src/canonical_operations.rs:99",
+        "ref": "crates/connect-service/src/canonical_operations.rs:117",
         "note": "Try Session membership first, then runtime observations. Only an unclaimed operation proceeds to the Store ledger."
       },
       {
@@ -6196,7 +6196,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -6220,7 +6220,7 @@
       {
         "layer": "service",
         "fn": "Service::canonical_operation_held",
-        "ref": "crates/connect-service/src/canonical_operations.rs:99",
+        "ref": "crates/connect-service/src/canonical_operations.rs:117",
         "note": "Try Session membership first, then runtime observations. Only an unclaimed operation proceeds to the Store ledger."
       },
       {
@@ -6304,14 +6304,14 @@
         "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1204",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:278",
-          "crates/connect-durable/src/session_journal.rs:1158"
+          "crates/connect-durable/src/movement.rs:306",
+          "crates/connect-durable/src/session_journal.rs:1161"
         ]
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:286",
+        "ref": "crates/connect-service/src/canonical.rs:284",
         "note": "Response propagation copies an existing decision result without inventing additional target fields."
       },
       {
@@ -6365,7 +6365,7 @@
       {
         "layer": "durable",
         "fn": "session_journal::append",
-        "ref": "crates/connect-durable/src/session_journal.rs:1158",
+        "ref": "crates/connect-durable/src/session_journal.rs:1161",
         "note": "Insert the immutable decision in durable_journal_facts. A private decision has no delivery rows."
       }
     ],
@@ -6419,7 +6419,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -6443,7 +6443,7 @@
       {
         "layer": "service",
         "fn": "Service::canonical_operation_held",
-        "ref": "crates/connect-service/src/canonical_operations.rs:99",
+        "ref": "crates/connect-service/src/canonical_operations.rs:117",
         "note": "Try Session membership first, then runtime observations. Only an unclaimed operation proceeds to the Store ledger."
       },
       {
@@ -6513,14 +6513,14 @@
         "ref": "crates/connect-store/src/runtime_membership/topology/attempts/control.rs:1204",
         "note": "Append the control fact once and check the current guard before commit. Publish the signed decision only after success.",
         "branch_refs": [
-          "crates/connect-durable/src/movement.rs:278",
-          "crates/connect-durable/src/session_journal.rs:1158"
+          "crates/connect-durable/src/movement.rs:306",
+          "crates/connect-durable/src/session_journal.rs:1161"
         ]
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:286",
+        "ref": "crates/connect-service/src/canonical.rs:284",
         "note": "Response propagation copies an existing decision result without inventing additional target fields."
       },
       {
@@ -6574,7 +6574,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:767",
+        "ref": "crates/connect-service/src/canonical.rs:757",
         "note": "The authenticated application branch calls execute and adds a final ACK when required."
       },
       {
@@ -6586,7 +6586,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:382",
+        "ref": "crates/connect-service/src/canonical.rs:372",
         "note": "Select the signed peer subscription. HTTP uses the finite canonical_events_http route."
       },
       {
@@ -6616,13 +6616,13 @@
       {
         "layer": "store",
         "fn": "Store::conversation_events_with_peer",
-        "ref": "crates/connect-store/src/events/mod.rs:359",
+        "ref": "crates/connect-store/src/events/mod.rs:371",
         "note": "Pass the peer scope and query to events_held."
       },
       {
         "layer": "store",
         "fn": "Store::events_held",
-        "ref": "crates/connect-store/src/events/mod.rs:373",
+        "ref": "crates/connect-store/src/events/mod.rs:385",
         "note": "Check epoch, cursor and lease under an immediate transaction. A missing or expired boundary can return a snapshot."
       },
       {
@@ -6631,8 +6631,8 @@
         "ref": "crates/connect-store/src/events/journal.rs:33",
         "note": "Merge visible events under one opaque installation rank. Each emitted event advances that rank using the per-source bounds.",
         "branch_refs": [
-          "crates/connect-store/src/events/order.rs:46",
-          "crates/connect-store/src/events/order.rs:80"
+          "crates/connect-store/src/events/order.rs:117",
+          "crates/connect-store/src/events/order.rs:161"
         ]
       },
       {
@@ -6827,7 +6827,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:506",
+        "ref": "crates/connect-service/src/canonical.rs:496",
         "note": "Common canonical dispatch with the authorized owner."
       },
       {
@@ -6845,7 +6845,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:397",
+        "ref": "crates/connect-service/src/canonical.rs:387",
         "note": "Validate envelope, authorization, scope and command before selecting the owner."
       },
       {
@@ -6930,13 +6930,13 @@
       {
         "layer": "service",
         "fn": "conversation_replies",
-        "ref": "crates/connect-service/src/canonical.rs:945",
+        "ref": "crates/connect-service/src/canonical.rs:935",
         "note": "Check reply kind, scope and result before returning the page or operation."
       },
       {
         "layer": "service",
         "fn": "conversation_replies::closed",
-        "ref": "crates/connect-service/src/canonical.rs:958",
+        "ref": "crates/connect-service/src/canonical.rs:948",
         "note": "Check reply kind, scope and result before returning the page or operation."
       },
       {
@@ -7167,7 +7167,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:506",
+        "ref": "crates/connect-service/src/canonical.rs:496",
         "note": "Common canonical dispatch with the authorized owner."
       },
       {
@@ -7179,13 +7179,13 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:437",
+        "ref": "crates/connect-service/src/canonical.rs:427",
         "note": "Validate envelope, authorization, scope and command before selecting the owner."
       },
       {
         "layer": "service",
         "fn": "CanonicalHandler::execute_command",
-        "ref": "crates/connect-service/src/canonical.rs:455",
+        "ref": "crates/connect-service/src/canonical.rs:445",
         "note": "Validate envelope, authorization, scope and command before selecting the owner."
       },
       {
@@ -7220,7 +7220,7 @@
       {
         "layer": "service",
         "fn": "history_payload",
-        "ref": "crates/connect-service/src/canonical.rs:1017",
+        "ref": "crates/connect-service/src/canonical.rs:1007",
         "note": "Check reply kind, scope and result before returning the page or operation."
       },
       {
@@ -7391,7 +7391,7 @@
       {
         "layer": "service",
         "fn": "CanonicalHandler::handle_replies_body",
-        "ref": "crates/connect-service/src/canonical.rs:506",
+        "ref": "crates/connect-service/src/canonical.rs:496",
         "note": "Common canonical dispatch with the authorized owner."
       },
       {
@@ -7457,7 +7457,7 @@
       {
         "layer": "durable",
         "fn": "Durable::append_application",
-        "ref": "crates/connect-durable/src/movement.rs:278",
+        "ref": "crates/connect-durable/src/movement.rs:306",
         "note": "Append the signed decision with at most one batch of eligible deliveries. Suppressed or unchanged rank does not emit a new report.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:311",

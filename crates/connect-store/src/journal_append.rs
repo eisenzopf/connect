@@ -133,7 +133,7 @@ pub(crate) fn append(c: &Connection, row: JournalRow<'_>) -> Result<()> {
 
 /// Append the complete audience in one ordered statement.
 pub(crate) fn append_all(c: &Connection, rows: &[JournalRow<'_>]) -> Result<()> {
-    write(c, rows, false).map(|_| ())
+    allocate(c, rows.len(), |tx| write(tx, rows, false)).map(|_| ())
 }
 
 /// [`append_all`] that skips rows whose ID is already in the journal, in
@@ -142,10 +142,41 @@ pub(crate) fn append_new(c: &Connection, rows: &[JournalRow<'_>]) -> Result<usiz
     if rows.is_empty() {
         return Ok(0);
     }
-    if rows.iter().all(bound::complete) {
-        return bound::append(c, rows);
+    allocate(c, rows.len(), |tx| {
+        if rows.iter().all(bound::complete) {
+            return bound::append(tx, rows);
+        }
+        write(tx, rows, true)
+    })
+}
+
+// AUTOINCREMENT charges one slot per attempted row even for DO NOTHING.
+// Stage only after the entire RETURNING statement has succeeded. The
+// ordered worker owns its own allocations and has no Store interval.
+fn allocate(
+    c: &Connection,
+    count: usize,
+    apply: impl FnOnce(&Connection) -> Result<usize>,
+) -> Result<usize> {
+    // An empty batch allocates no sequence numbers. SQLite can complete
+    // that transaction without a writer callback, so never stage a cut.
+    if count == 0 {
+        return Ok(0);
     }
-    write(c, rows, true)
+    let Some(order) = crate::events::order::allocator(c) else {
+        return apply(c);
+    };
+    if c.is_autocommit() {
+        let tx = c.unchecked_transaction().map_err(|_| Error::storage())?;
+        let written = apply(&tx)?;
+        order.stage(&tx, count, 0).map_err(|_| Error::storage())?;
+        tx.commit().map_err(|_| Error::storage())?;
+        order.finish(c, true);
+        return Ok(written);
+    }
+    let written = apply(c)?;
+    order.stage(c, count, 0).map_err(|_| Error::storage())?;
+    Ok(written)
 }
 
 fn statement(skip_present: bool) -> String {

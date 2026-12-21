@@ -7,7 +7,7 @@ mod history;
 pub(crate) use history::History;
 mod journal;
 mod movement_inbox;
-mod order;
+pub(crate) mod order;
 use order::{Through, Window};
 mod publications;
 mod session_inbox;
@@ -97,6 +97,9 @@ fn authorize(c: &Connection, actor: &Actor, cid: &str, permission: &str) -> Resu
     Ok(audience::member(c, &actor.identity_id, cid, true)?.membership_epoch)
 }
 pub(crate) fn high_watermark(c: &Connection) -> Result<i64> {
+    if let Some(cut) = order::mounted_cut(c, 0)? {
+        return Ok(cut.ordinary);
+    }
     c.query_row(
         "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='journal'),0)",
         [],
@@ -251,6 +254,14 @@ impl Store {
             .map(|o| o.memberships.event_read())
             .transpose()?;
         let (result, pending, deadline) = crate::authority_facts::steady(&c, |tx| {
+            // Capture before the first possible SQL read in the deferred
+            // transaction. A later durable commit must never advance this
+            // cursor beyond what the frozen projection can contain.
+            let cut = query
+                .page
+                .is_none()
+                .then(|| Through::capture(tx))
+                .transpose()?;
             let read_actor = || match peer {
                 Some(proof) => self.snapshot_page_actor(tx, proof, credential, cid, &query),
                 None => actor_from_connection(tx, credential),
@@ -273,7 +284,8 @@ impl Store {
                 }
                 (result, None, scopes)
             } else {
-                let (captured, scopes) = snapshots::read_sources(tx, &actor, cid)?;
+                let (captured, scopes) =
+                    snapshots::read_sources(tx, &actor, cid, cut.ok_or_else(Error::storage)?)?;
                 if !self.authority_covers(held, &scopes) {
                     return Err(admission::changed());
                 }
@@ -415,7 +427,7 @@ impl Store {
         )?;
         let (result, pending, scopes) = if after.is_none() || needs_resync {
             actor.require("conversation.get")?;
-            let (captured, scopes) = snapshots::read_sources(&tx, &actor, cid)?;
+            let (captured, scopes) = snapshots::read_sources(&tx, &actor, cid, maximum.end)?;
             if !self.authority_covers(held, &scopes) {
                 return Err(admission::changed());
             }
@@ -547,7 +559,11 @@ impl Store {
                 .prepare_cached("DELETE FROM journal WHERE sequence=?1")
                 .map_err(|_| Error::storage())?;
             for sequence in rows {
-                count += delete.execute([sequence]).map_err(|_| Error::storage())?;
+                let deleted = delete.execute([sequence]).map_err(|_| Error::storage())?;
+                if deleted != 0 {
+                    order::pruned(&tx, sequence)?;
+                }
+                count += deleted;
             }
         }
         drop(permit);

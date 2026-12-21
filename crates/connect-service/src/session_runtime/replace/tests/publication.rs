@@ -1,5 +1,7 @@
 use super::*;
 
+const STOPPED: &str = r#"{"activation_state":"stopped","readiness":null,"physical_readiness":{"stream_revision":2,"streams":["audio"],"participant_revision":2}}"#;
+
 #[tokio::test]
 async fn a_lost_private_projection_preserves_the_issued_cut_until_the_exact_target_stops() {
     use connect_session_runtime::AttachmentState;
@@ -22,7 +24,7 @@ async fn a_lost_private_projection_preserves_the_issued_cut_until_the_exact_targ
         ),
         ProjectionResult::CustodyLost
     );
-    let stopped = r#"{"activation_state":"stopped","readiness":null}"#;
+    let stopped = STOPPED;
     let mut stale = plan.clone();
     stale.attempt.sequence += 1;
     for (attempt, target) in [(&stale, "phone"), (&plan, "bob")] {
@@ -87,6 +89,211 @@ async fn a_lost_private_projection_preserves_the_issued_cut_until_the_exact_targ
     assert_eq!(r.sink.writes().finishes, 1);
     assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
     r.stop.cancel();
+}
+
+#[tokio::test]
+async fn expired_target_at_the_issued_cut_can_only_complete_a_witnessed_stopped_history() {
+    use connect_protocol::transitions::OperationState;
+    use connect_session_runtime::AttachmentState;
+    for stopped in [true, false] {
+        let r = rig();
+        let operation = "expired-during-cut";
+        r.replacer
+            .submit(r.slot, &grant(), submit(operation, 60_000))
+            .unwrap();
+        prepared(&r, operation).await;
+        let plan = ready_and_cut(&r, operation).await;
+        let owner = r.replacer.owner();
+        owner
+            .turn(r.slot, |s| {
+                assert!(s.owns_cut(&plan));
+                s.lease(&c("phone"), 0);
+                ((), Vec::new())
+            })
+            .unwrap();
+        let (send, mut notices) = tokio::sync::mpsc::channel(2);
+        *r.sink.notices.lock().unwrap() = Some(send);
+        let ready = r#"{"activation_state":"ready"}"#;
+        assert!(!r.replacer.stopped_publication(
+            r.slot,
+            &plan,
+            &c("phone"),
+            ready.into(),
+            |_| panic!("a live result is not proof of retirement")
+        ));
+        if stopped {
+            assert!(r.replacer.stopped_publication(
+                r.slot,
+                &plan,
+                &c("phone"),
+                STOPPED.into(),
+                |s| {
+                    assert_eq!(
+                        s.receipt(&plan.attempt.original).unwrap().state,
+                        ReceiptState::Revoked
+                    );
+                    assert_eq!(
+                        s.attachment(&c("phone")).unwrap().state,
+                        AttachmentState::Retired
+                    );
+                    true
+                }
+            ));
+        } else {
+            assert!(!r
+                .replacer
+                .published(r.slot, &plan.attempt, ready.into(), |_| panic!(
+                    "a revoked cut must not stage a live projection"
+                )));
+        }
+        let (_, notice) = tokio::time::timeout(Duration::from_secs(2), notices.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let record = finished(&r, operation).unwrap();
+        if stopped {
+            assert_eq!(notice, OperationState::Completed);
+            assert_eq!(
+                record.outcome,
+                Some(Finish::Completed {
+                    result_json: STOPPED.into()
+                })
+            );
+        } else {
+            assert_eq!(notice, OperationState::Failed);
+            assert_eq!(
+                record.outcome,
+                Some(Finish::Failed {
+                    problem: connect_media::replace::FinishProblem::CredentialRevoked,
+                })
+            );
+        }
+        owner
+            .read(r.slot, |s| {
+                assert!(!s.owns_cut(&plan));
+                assert_eq!(s.work().publications, 1);
+                assert!(s.attachment(&c("bob")).unwrap().sends);
+                assert!(!s.attachment(&c("phone")).unwrap().sends);
+                assert!(s
+                    .edges()
+                    .all(|e| e.source != c("phone") && e.receiver != c("phone")));
+            })
+            .unwrap();
+        assert_eq!(record.attempts.len(), 1);
+        assert_eq!(r.sink.writes().finishes, 1);
+        assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
+        r.stop.cancel();
+    }
+}
+
+#[tokio::test]
+async fn end_joins_only_the_issued_target_after_stopped_or_unobserved_publication() {
+    use connect_protocol::transitions::OperationState;
+    use connect_session_runtime::AttachmentState;
+    for stopped in [true, false] {
+        let r = rig();
+        let operation = "end-during-publication";
+        r.replacer
+            .submit(r.slot, &grant(), submit(operation, 60_000))
+            .unwrap();
+        prepared(&r, operation).await;
+        let plan = ready_and_cut(&r, operation).await;
+        let owner = r.replacer.owner();
+        let (send, mut notices) = tokio::sync::mpsc::channel(2);
+        *r.sink.notices.lock().unwrap() = Some(send);
+        // fence_and_join calls Session::end and installs the real waiter
+        // in that same turn. Every attachment now looks retired.
+        let release = owner.fence_and_join(r.slot, "cnv").unwrap();
+        let mut stale = plan.clone();
+        stale.attempt.sequence += 1;
+        for (attempt, target) in [(&stale, "phone"), (&plan, "laptop"), (&plan, "bob")] {
+            assert!(!r.replacer.stopped_publication(
+                r.slot,
+                attempt,
+                &c(target),
+                STOPPED.into(),
+                |_| panic!("foreign retirement reached projection after End")
+            ));
+            r.replacer
+                .unobserved_publication(r.slot, attempt, &c(target));
+        }
+        owner
+            .read(r.slot, |s| {
+                assert!(s.fenced_for_end() && !s.can_release());
+                assert!(s.owns_cut(&plan));
+                assert_eq!(s.work().publications, 0);
+                assert_eq!(s.edges().count(), 0);
+                for id in ["phone", "laptop", "bob"] {
+                    assert_eq!(
+                        s.attachment(&c(id)).unwrap().state,
+                        AttachmentState::Retired
+                    );
+                }
+            })
+            .unwrap();
+        assert!(notices.try_recv().is_err());
+        if stopped {
+            assert!(r.replacer.stopped_publication(
+                r.slot,
+                &plan,
+                &c("phone"),
+                STOPPED.into(),
+                |s| {
+                    assert!(s.can_release());
+                    assert_eq!(s.work().publications, 1);
+                    assert_eq!(s.edges().count(), 0);
+                    assert_eq!(
+                        s.receipt(&plan.attempt.original).unwrap().state,
+                        ReceiptState::Revoked
+                    );
+                    true
+                }
+            ));
+        } else {
+            r.replacer
+                .unobserved_publication(r.slot, &plan, &c("phone"));
+        }
+        tokio::time::timeout(Duration::from_secs(2), release.joined())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(owner.read(r.slot, |_| ()).is_err());
+        r.replacer
+            .unobserved_publication(r.slot, &plan, &c("phone"));
+        assert!(!r.replacer.stopped_publication(
+            r.slot,
+            &plan,
+            &c("phone"),
+            STOPPED.into(),
+            |_| panic!("replay reached the released slot")
+        ));
+        let (_, state) = tokio::time::timeout(Duration::from_secs(2), notices.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let record = finished(&r, operation).unwrap();
+        if stopped {
+            assert_eq!(state, OperationState::Completed);
+            assert_eq!(
+                record.outcome,
+                Some(Finish::Completed {
+                    result_json: STOPPED.into()
+                })
+            );
+        } else {
+            assert_eq!(state, OperationState::Failed);
+            assert_eq!(
+                record.outcome,
+                Some(Finish::Failed {
+                    problem: connect_media::replace::FinishProblem::CredentialRevoked,
+                })
+            );
+        }
+        assert!(notices.try_recv().is_err());
+        assert_eq!(r.sink.writes().finishes, 1);
+        assert_eq!(r.media.cuts.lock().unwrap().len(), 1);
+        r.stop.cancel();
+    }
 }
 
 #[tokio::test]

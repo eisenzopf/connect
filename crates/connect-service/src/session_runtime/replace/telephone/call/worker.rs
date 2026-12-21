@@ -3,6 +3,13 @@
 use super::*;
 use crate::canonical_media::owner_telephone::{line::Line, Outcome};
 use connect_media::replace::telephone::Progress;
+use std::future::Future;
+
+/// Both futures belong to the original admitted worker. An unresponsive
+/// OLD adapter must neither block the successor nor escape the worker join.
+async fn drive_route(route: impl Future<Output = ()>, cleanup: impl Future<Output = ()>) {
+    tokio::join!(biased; route, cleanup);
+}
 
 impl Call {
     pub(crate) fn launch(self) {
@@ -19,11 +26,11 @@ impl Call {
         // private call's storage for the rest of a long conversation.
         let transition = Box::pin(self.proceed()).await;
         match transition {
-            Ok(line) => {
+            Ok((line, cleanup)) => {
                 // Release the old owners and private resources. The active
                 // route owns no pending submission, private lease or timer.
                 drop(self);
-                line.watch().await;
+                drive_route(line.watch(), cleanup).await;
             }
             Err(_) if self.joined => {}
             Err(_) => {
@@ -36,7 +43,9 @@ impl Call {
         }
     }
 
-    async fn proceed(&mut self) -> Result<Arc<Line>> {
+    async fn proceed(
+        &mut self,
+    ) -> Result<(Arc<Line>, impl Future<Output = ()> + Send + 'static + use<>)> {
         self.allocate()?;
         self.submit().await?;
         let ready = self.prepare().await?;
@@ -107,22 +116,55 @@ impl Call {
             issued.unobserved(&self.stamp);
         }
         drop(projection);
-        self.destination.pair.retire_source();
-        if installed
-            && self
-                .owner
-                .carriers
-                .telephone_published(&self.stamp, &issued.plan.attempt)
-        {
-            self.joined = true;
-            return Ok(line);
+        let cleanup = self.destination.pair.claim_source_retirement().await;
+        if let Some(work) = cleanup {
+            if installed
+                && self
+                    .owner
+                    .carriers
+                    .telephone_published(&self.stamp, &issued.plan.attempt)
+            {
+                // Publish the exact join before the first poll of OLD End.
+                // Cancellation after this point cannot rewrite it to Uncertain.
+                self.joined = true;
+                return Ok((line, work));
+            }
+            drive_route(self.reject_publication(&line), work).await;
+        } else {
+            self.reject_publication(&line).await;
         }
+        Err(Error::forbidden())
+    }
+
+    async fn reject_publication(&mut self, line: &Line) {
         self.destination.retirement_failed();
         line.end().await;
         self.owner
             .carriers
             .telephone_done(&self.stamp, Physical::Uncertain);
         self.joined = true;
-        Err(Error::forbidden())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_delayed_old_end_cannot_block_the_installed_route_or_escape_its_worker() {
+        let (release, old) = tokio::sync::oneshot::channel::<()>();
+        let (signal, mut observed) = tokio::sync::oneshot::channel();
+        let watching = async move { signal.send(()).unwrap() };
+        let cleanup = async move { old.await.unwrap() };
+        let worker = drive_route(watching, cleanup);
+        tokio::pin!(worker);
+        tokio::select! {
+            biased;
+            _ = &mut worker => panic!("worker abandoned the original End"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(observed.try_recv(), Ok(()));
+        release.send(()).unwrap();
+        worker.await;
     }
 }

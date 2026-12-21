@@ -18,6 +18,23 @@ pub(in crate::canonical_media) enum Lifecycle {
 }
 
 impl Lifecycle {
+    pub(in crate::canonical_media) fn closing(&self) -> bool {
+        matches!(self, Self::WebRtc(source) if source.retirement.closing.is_cancelled())
+    }
+
+    /// Only the driver that owns the original reserved physical binding can
+    /// certify its retirement. A missing route cannot stand in for its join.
+    pub(in crate::canonical_media) async fn stop_rtc(
+        &self,
+        stop: &CancellationToken,
+        deadline: Instant,
+    ) -> Option<bool> {
+        match self {
+            Self::Native(_) => None,
+            Self::WebRtc(source) => Some(source.retirement.join(stop, deadline).await),
+        }
+    }
+
     pub(in crate::canonical_media) fn begin_movement(&self) {
         if let Self::Native(n) = self {
             n.begin_movement()
@@ -28,7 +45,8 @@ impl Lifecycle {
             Self::Native(n) => n.activate(entry),
             Self::WebRtc(source) => {
                 let origin = &entry.origin;
-                if origin.offer_record_id() != source.record
+                if source.retirement.closing.is_cancelled()
+                    || origin.offer_record_id() != source.record
                     || origin.runtime_connection_id() != source.id.as_str()
                     || origin.generation() != source.generation
                     || origin.runtime_successor_current() != Some(true)
@@ -64,6 +82,7 @@ pub(in crate::canonical_media) struct Source {
     pub(super) markers: Arc<super::receipt::Markers>,
     pub(super) receipt: OnceLock<Arc<super::ReadyReceipt>>,
     adopted: CancellationToken,
+    retirement: super::retirement::Retirement,
 }
 
 impl ReplacementSource for Source {
@@ -77,6 +96,9 @@ impl ReplacementSource for Source {
         Ok(self.offer.clone())
     }
     fn current(&self) -> Result<()> {
+        if self.retirement.closing.is_cancelled() {
+            return Err(Error::forbidden());
+        }
         if let Some(installed) = self.installed.get() {
             let entry = installed.upgrade().ok_or_else(Error::forbidden)?;
             return if entry.origin.runtime_successor_current() == Some(true) {
@@ -123,6 +145,7 @@ pub(in crate::canonical_media) struct Custody {
 
 impl Drop for Custody {
     fn drop(&mut self) {
+        self.source.retirement.finish(false);
         // Seal even a cancelled pre-adoption worker. A late activation
         // cannot publish an inbox with no physical owner left to receive it.
         if let Some(entry) = self
@@ -159,6 +182,7 @@ impl Custody {
             markers: Default::default(),
             receipt: OnceLock::new(),
             adopted: CancellationToken::new(),
+            retirement: Default::default(),
         });
         Self {
             source,
@@ -178,6 +202,7 @@ impl Custody {
                 _=runtime.stop.cancelled()=>{},
                 _=self.physical.cancelled()=>{},
                 _=driver.closed()=>{},
+                _=self.source.retirement.closing.cancelled()=>{},
             }
         };
         tokio::pin!(terminal);
@@ -204,6 +229,7 @@ impl Custody {
             Some(driver) if started => self.lifetime(runtime, driver.as_ref()).await,
             _ => None,
         };
+        self.source.retirement.closing.cancel();
         let installed = self.source.installed.get_or_init(Default::default);
         if let Some(entry) = installed.upgrade() {
             entry.physical_retirement.end.close();
@@ -238,6 +264,9 @@ impl Custody {
             .await
             .map_err(|_| Error::new("cleanup-unconfirmed", "Original RTC route did not retire"));
         let joined = result.and(route);
+        // Publish the original join before waiting on projection. The
+        // projecting owner can itself be waiting for this exact result.
+        self.source.retirement.finish(joined.is_ok());
         if let Some(entry) = installed.upgrade() {
             entry.physical_retirement.before_detach(&runtime.stop).await;
             if let Some(positive) = explicit.filter(|_| joined.is_ok()) {

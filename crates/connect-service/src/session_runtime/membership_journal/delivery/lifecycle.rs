@@ -282,6 +282,10 @@ impl DeliveryIndex {
         };
         session.record_flow(observation.runtime_connection_id, Arc::new(flow));
         session.generation += 1;
+        // Lineage may already cover this flow. In that order there is no
+        // later receipt to wake the observer of the combined condition.
+        #[cfg(feature = "test-support")]
+        session.receipt_changed.notify_waiters();
         q.dirty(sid);
         events.wake.notify_one();
     }

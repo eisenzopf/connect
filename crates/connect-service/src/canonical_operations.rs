@@ -60,6 +60,24 @@ pub(crate) fn action(request: &Envelope) -> Result<Option<OperationAction>> {
         _ => return Ok(None),
     }))
 }
+/// Consume the reply copy only after the original record has been used for
+/// authorization and any specialized operation.get evidence was validated.
+/// The SDK's closed movement result never contains a second phase or bridge.
+pub(crate) fn project_outcome(payload: &mut serde_json::Value, record: OperationRecord) {
+    if let Some(mut result) = record.result {
+        if record.command_type == crate::session_runtime::replace_submit::COMMAND_TYPE {
+            if let Some(fields) = result.as_object_mut() {
+                fields.remove("webrtc_public_video_phase");
+                fields.remove("webrtc_public_video_bridge");
+            }
+        }
+        payload["result"] = result;
+    }
+    if let Some(problem) = record.problem {
+        payload["problem"] = problem;
+    }
+}
+
 /// Current original operation plus its specialized metadata projection. Neither
 /// field grants media permission or proves a physical phase on its own.
 pub(crate) struct OperationObservation {

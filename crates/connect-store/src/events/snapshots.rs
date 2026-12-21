@@ -448,20 +448,20 @@ fn visible(
 /// Capture the exact topology under the current transaction and owned guard.
 type Captured = (u64, Vec<SnapshotItem>, usize, Through, i64);
 pub(super) fn capture(c: &Connection, actor: &Actor, cid: &str) -> Result<Captured> {
-    read_sources(c, actor, cid).map(|(capture, _)| capture)
+    read_sources(c, actor, cid, Through::capture(c)?).map(|(capture, _)| capture)
 }
 
 pub(super) fn read_sources(
     c: &Connection,
     actor: &Actor,
     cid: &str,
+    watermark: Through,
 ) -> Result<(Captured, Vec<AuthorityScope>)> {
     #[cfg(test)]
     CAPTURES.with(|count| count.set(count.get() + 1));
     let room = crate::membership::journal::room(c, cid)?;
     let (revision, closed, policy, key) = (room.revision, room.closed, room.policy, room.key);
-    let watermark = Through::capture(c)?;
-    // Read the SQL cut first. Every command that could have contributed
+    // Read the journal cut first. Every command that could have contributed
     // to this watermark keeps its receipt until the live view is installed.
     if let Some(owner) = crate::authority_facts::active_owner(c) {
         if let Some(observer) = owner.session_media.get() {
