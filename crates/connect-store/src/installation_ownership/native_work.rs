@@ -139,6 +139,17 @@ impl Store {
         (result, wake)
     }
 
+    /// One recorded BEGIN IMMEDIATE, rolled back. Lets a caller's tests make
+    /// a recording attempt lose its BEGIN to a Session journal turn.
+    #[cfg(any(test, feature = "test-positions"))]
+    pub fn begin_recording_for_test(&self) -> Result<()> {
+        let mut connection = self.try_connection()?;
+        let transaction = self.recording_immediate_transaction(&mut connection)?;
+        transaction
+            .rollback()
+            .map_err(|_| connect_protocol::Error::storage())
+    }
+
     /// BEGIN IMMEDIATE for a recording attempt. A refusal that lost to an
     /// overlapping Session journal turn keeps that turn's release and is
     /// reported busy; every other refusal stays storage-unavailable, as

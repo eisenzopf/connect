@@ -83,13 +83,12 @@ impl Store {
         // transaction from this actual locked connection, never fall through to
         // a Writer merely because the earlier observation was still Preparing.
         let completed = exact(&c, self, lease)?.record.state == OperationState::Completed;
-        let tx = c
-            .transaction_with_behavior(if completed {
-                TransactionBehavior::Deferred
-            } else {
-                TransactionBehavior::Immediate
-            })
-            .map_err(|_| Error::storage())?;
+        let tx = if completed {
+            c.transaction_with_behavior(TransactionBehavior::Deferred)
+                .map_err(|_| Error::storage())?
+        } else {
+            self.recording_immediate_transaction(&mut c)?
+        };
         let row = exact(&tx, self, lease)?;
         if !self.authority_covers(&authority, &scopes(&tx, &row, completed)?) {
             return Ok(None);

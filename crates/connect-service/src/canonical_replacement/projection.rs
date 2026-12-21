@@ -35,13 +35,13 @@ pub(super) fn core_plan_error(
 
 /// Only fresh, effect-free metadata belongs in this closure. A refused read
 /// releases the coordinator and every partial reader before waiting for a release.
-pub(super) async fn read<'a, T, F, Fut>(
+pub(super) async fn read<'a, T, S, F, Fut>(
     mut events: MovementWait<'_>,
-    roles: &'a Mutex<()>,
+    roles: &'a Mutex<S>,
     stop: &CancellationToken,
     until: tokio::time::Instant,
     mut current: F,
-) -> Result<(MutexGuard<'a, ()>, T)>
+) -> Result<(MutexGuard<'a, S>, T)>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T>>,
@@ -96,8 +96,8 @@ where
 /// The mutation has returned and its immutable result has been captured. Its
 /// historical recording grants no further IO and must let admitted callers
 /// drain their readers through the coordinator before acquiring a writer.
-pub(super) async fn record<T>(
-    roles: MutexGuard<'_, ()>,
+pub(super) async fn record<T, S>(
+    roles: MutexGuard<'_, S>,
     captured: impl Future<Output = Result<T>>,
 ) -> Result<T> {
     drop(roles);

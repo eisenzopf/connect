@@ -739,6 +739,14 @@ impl<'a> MovementWait<'a> {
             Self::Inject(_) => None,
         }
     }
+    /// Wait for the refusal of this attempt, whose scope was taken elsewhere.
+    pub(super) fn refused_in(&mut self, scope: connect_store::ReleaseScope) {
+        match self {
+            Self::Store { release, .. } => *release = Some(scope),
+            #[cfg(test)]
+            Self::Inject(_) => (),
+        }
+    }
     pub(super) fn arm(&mut self) -> Result<()> {
         match self {
             Self::Store { store, cursor, .. } => {

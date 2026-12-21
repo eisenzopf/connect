@@ -70,3 +70,18 @@ async fn stop_cancellation_and_the_real_deadline_end_the_wait() {
         assert!(ended.is_err());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_refusal_that_names_no_lock_ends_without_a_timer() {
+    let (stop, cancel) = (CancellationToken::new(), CancellationToken::new());
+    let began = Instant::now();
+    let ended = busy_metadata_wait(
+        Default::default(),
+        began + Duration::from_secs(10),
+        &stop,
+        &cancel,
+    )
+    .await;
+    assert_eq!(ended.unwrap_err().code, "authority-busy");
+    assert_eq!(Instant::now(), began);
+}

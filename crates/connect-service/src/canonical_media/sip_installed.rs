@@ -560,6 +560,20 @@ impl PacketRoutes {
             })
     }
 
+    /// When the first lease that is still running ends (Unix seconds).
+    pub(crate) fn next_expiry(&self) -> Option<i64> {
+        let now = chrono::Utc::now();
+        let paths = self.paths.snapshot().ok()?;
+        paths
+            .publish
+            .iter()
+            .chain(paths.into_sip.values().flatten())
+            .chain(paths.out_of_sip.values().flatten())
+            .map(|route| route.lease.expires)
+            .filter(|expires| *expires > now)
+            .min()
+            .map(|expires| expires.timestamp())
+    }
     pub(crate) fn needs_refresh(&self) -> bool {
         let Ok(paths) = self.paths.snapshot() else {
             return false;

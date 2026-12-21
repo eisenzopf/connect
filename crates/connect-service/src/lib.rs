@@ -490,9 +490,11 @@ impl Service {
     pub async fn hold_canonical_roles_for_test(
         &self,
         session: &str,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+    ) -> Result<Box<dyn std::any::Any + Send>> {
         let runtime = self.canonical_runtime.get().ok_or_else(Error::forbidden)?;
-        Ok(runtime.role_scopes.session(session)?.lock_owned().await)
+        Ok(Box::new(
+            runtime.role_scopes.session(session)?.lock_owned().await,
+        ))
     }
     /// Observe exact registry retirement only. This grants no resource authority.
     #[cfg(feature = "test-support")]

@@ -25,15 +25,21 @@ impl RuntimeRetirementSignal for RuntimeSignal {
         self.0.cancel();
     }
 }
-/// Retry spacing after an unreadable check, and the minimum gap between two
-/// checks while authority keeps changing. An idle runtime does not check.
+/// Minimum gap between two checks while authority keeps changing. It only
+/// delays a check that already has a cause; it never starts one.
 const WATCH_SPACING: Duration = Duration::from_millis(100);
-struct ChangeSignal(Arc<tokio::sync::Notify>);
+struct ChangeSignal {
+    wake: Arc<tokio::sync::Notify>,
+    commits: tokio::sync::watch::Sender<u64>,
+}
 impl StoreChangeSignal for ChangeSignal {
     fn changed(&self, change: &StoreChange) {
         if *change == StoreChange::PeerAuthority {
-            self.0.notify_one();
+            self.wake.notify_one();
         }
+    }
+    fn committed(&self) {
+        self.commits.send_modify(|n| *n = n.wrapping_add(1));
     }
 }
 struct Watch {
@@ -134,7 +140,11 @@ impl StorePeerAuthority {
         let setup_store = store.clone();
         let setup_signal = signal.clone();
         let wake = Arc::new(tokio::sync::Notify::new());
-        let change_signal: Arc<dyn StoreChangeSignal> = Arc::new(ChangeSignal(wake.clone()));
+        let (commits, mut committed) = tokio::sync::watch::channel(0);
+        let change_signal: Arc<dyn StoreChangeSignal> = Arc::new(ChangeSignal {
+            wake: wake.clone(),
+            commits,
+        });
         let setup_changes = change_signal.clone();
         tokio::task::spawn_blocking(move || {
             setup_store.register_runtime_retirement(&setup_signal)?;
@@ -163,24 +173,13 @@ impl StorePeerAuthority {
         // needs a periodic Store read.
         tokio::spawn(async move {
             let mut last: Option<tokio::time::Instant> = None;
-            let mut deferred = false;
-            let mut released: Option<connect_store::StoreReleaseWait> = None;
+            let mut unread: Option<lifetime::Unread> = None;
             loop {
-                // Contention by an in-process holder waits for its release;
-                // only an unreadable check without one keeps the spacing.
-                let recheck = deferred && released.is_none();
-                let release = released.take();
-                let release = async move {
-                    match release {
-                        Some(release) => release.await,
-                        None => std::future::pending().await,
-                    }
-                };
+                let pending = unread.take();
                 tokio::select! {biased;
                     _=shutdown.cancelled()=>break,
                     _=wake.notified()=>{},
-                    _=release=>{},
-                    _=tokio::time::sleep(WATCH_SPACING), if recheck=>{},
+                    _=lifetime::readable(pending, &mut committed)=>{},
                 }
                 if let Some(last) = last {
                     tokio::select! {biased;
@@ -203,16 +202,18 @@ impl StorePeerAuthority {
                 };
                 drop(registry);
                 if watches.is_empty() {
-                    deferred = false;
                     continue;
                 }
+                // A commit during the check stays visible to the next wait.
+                committed.mark_unchanged();
                 let store = observed_store.clone();
                 let command_timings = command_timings.clone();
                 let checks = checks.clone();
                 let check = tokio::task::spawn_blocking(move || {
                     let notice = store.release_notice();
                     let mut deferred = false;
-                    let mut busy_only = true;
+                    let mut contended = false;
+                    let mut expires = None;
                     for watch in watches {
                         checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         #[cfg(feature = "test-support")]
@@ -224,20 +225,26 @@ impl StorePeerAuthority {
                         let busy = matches!(&current, Err(e) if e.code == "authority-busy");
                         if lifetime::observe(&watch.signal, current, &command_timings) {
                             deferred = true;
-                            busy_only &= busy;
+                            contended |= busy;
+                            expires = expires
+                                .into_iter()
+                                .chain(watch.credential.principal.expires_at)
+                                .min();
                         }
                     }
-                    let release = (deferred && busy_only).then(|| notice.busy());
-                    (deferred, release)
+                    deferred.then(|| lifetime::Unread {
+                        released: contended.then(|| notice.busy()),
+                        freed: Box::pin(store.movement_released()),
+                        expires: lifetime::until(expires),
+                    })
                 })
                 .await;
                 last = Some(tokio::time::Instant::now());
-                let Ok((unread, release)) = check else {
+                let Ok(result) = check else {
                     shutdown.cancel();
                     break;
                 };
-                deferred = unread;
-                released = release;
+                unread = result;
             }
         });
         Ok(Arc::new(Self {

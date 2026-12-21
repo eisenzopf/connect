@@ -3,14 +3,24 @@ use arc_swap::ArcSwap;
 use connect_protocol::{Error, Result};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
-type Sessions = BTreeMap<String, Weak<AsyncMutex<()>>>;
+/// Wakes whoever found the registry full once this scope's last user is gone.
+pub(crate) struct Occupied(Arc<Notify>);
+impl Drop for Occupied {
+    fn drop(&mut self) {
+        self.0.notify_waiters();
+    }
+}
+pub(crate) type Scope = AsyncMutex<Occupied>;
+pub(crate) type Turn<'a> = tokio::sync::MutexGuard<'a, Occupied>;
+type Sessions = BTreeMap<String, Weak<Scope>>;
 
 pub(crate) struct RoleScopes {
     limit: usize,
     sessions: ArcSwap<Sessions>,
-    idle_cache: Mutex<Vec<Arc<AsyncMutex<()>>>>,
+    idle_cache: Mutex<Vec<Arc<Scope>>>,
+    vacated: Arc<Notify>,
 }
 
 impl RoleScopes {
@@ -19,12 +29,18 @@ impl RoleScopes {
             limit,
             sessions: ArcSwap::from_pointee(Sessions::new()),
             idle_cache: Mutex::new(Vec::new()),
+            vacated: Arc::new(Notify::new()),
         }
+    }
+
+    /// Register on this before an attempt that may find the registry full.
+    pub(crate) fn vacated(&self) -> Arc<Notify> {
+        self.vacated.clone()
     }
 
     // Waiters and outstanding native preparations hold strong references, so
     // the same live Core Session cannot acquire two different coordinators.
-    pub(crate) fn session(&self, session: &str) -> Result<Arc<AsyncMutex<()>>> {
+    pub(crate) fn session(&self, session: &str) -> Result<Arc<Scope>> {
         if let Some(scope) = self.sessions.load().get(session).and_then(Weak::upgrade) {
             return Ok(scope);
         }
@@ -46,7 +62,7 @@ impl RoleScopes {
                 ));
             }
         }
-        let scope = Arc::new(AsyncMutex::new(()));
+        let scope = Arc::new(AsyncMutex::new(Occupied(self.vacated.clone())));
         scopes.insert(session.to_owned(), Arc::downgrade(&scope));
         cached.push(scope.clone());
         self.sessions.store(Arc::new(scopes));
@@ -69,6 +85,32 @@ mod tests {
             &weak.upgrade().unwrap(),
             &scopes.session("a").unwrap()
         ));
+    }
+
+    #[tokio::test]
+    async fn a_full_registry_signals_when_the_last_user_of_a_scope_leaves() {
+        let scopes = RoleScopes::new(1);
+        let vacated = scopes.vacated();
+        let mut users = vec![scopes.session("a").unwrap(), scopes.session("a").unwrap()];
+        while let Some(user) = users.pop() {
+            let left = vacated.notified();
+            tokio::pin!(left);
+            left.as_mut().enable();
+            // This refusal also drops the idle pins.
+            assert!(scopes.session("b").is_err());
+            drop(user);
+            if users.is_empty() {
+                tokio::time::timeout(std::time::Duration::from_secs(1), left)
+                    .await
+                    .expect("the last user's departure");
+                break;
+            }
+            tokio::select! { biased;
+                _ = &mut left => panic!("a scope still in use was vacated"),
+                _ = tokio::task::yield_now() => {}
+            }
+        }
+        assert!(scopes.session("b").is_ok());
     }
 
     #[tokio::test]

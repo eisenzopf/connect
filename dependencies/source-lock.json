@@ -4154,6 +4154,12 @@
       "path": "patches/rvoip/connect-refuse-withdrawn-route-submission.patch",
       "sha256": "c70b9c98a969166e4df11873e27c270c07687e69e2ee80f025e3bf39005e8e51",
       "source": "Refuse a route submission whose authority was withdrawn before any IO, let the drive judge the peer, and keep a healthy peer writing. Stale command replies and partial writes still retire the peer."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-sip-route-ending-signal.patch",
+      "sha256": "d53fd875ee19cead506a3dafa66c4559e43fdf6500ebf21a08ad11dd0fb446c4",
+      "source": "Wake waiters on every ending of an outbound SIP route: a failed activation after its exact failure is published, sealed cleanup, removal of its mapping and loss of the adapter now signal the cancellation they already recorded. Expose that ending for one admitted dialog."
     }
   ]
 }

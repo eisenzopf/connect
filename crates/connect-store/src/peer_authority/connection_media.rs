@@ -388,6 +388,11 @@ impl NativeMediaSnapshotEpoch {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NativeMediaSnapshotStamp(crate::media_authorization::Stamp);
 impl NativeMediaSnapshot {
+    /// The next publication, refusal or revocation of this one route. Listen
+    /// before reading, or a change in between is missed.
+    pub fn changes(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        self.handle.changes()
+    }
     pub fn admit(&self) -> Result<NativeMediaRead> {
         self.materialize(self.handle.admit()?)
     }

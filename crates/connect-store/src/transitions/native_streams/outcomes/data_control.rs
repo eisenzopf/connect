@@ -655,9 +655,7 @@ impl Store {
             return Ok(Some(row.record));
         }
         c.bind_available_mutation_authority(self, &authority)?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
+        let tx = self.recording_immediate_transaction(&mut c)?;
         if native_command::get(&tx, &receipt.lease.record)?.is_some() {
             // Derive every fact afresh under this writer transaction.
             let Some(candidate) = receipt.data_candidate(self, &tx)? else {
