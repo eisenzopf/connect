@@ -1,10 +1,10 @@
 //! The one negotiated SIP stream shares the incumbent Core policy. Only
 //! this reservation may configure its controller, and only while muted.
 use super::{
-    control::{self, Invocation},
+    control::Invocation,
     dialog::{codec, Dialog},
 };
-use crate::canonical_media::{owner_program::Routes, Policy};
+use crate::canonical_media::{owner_members::active, owner_program::Routes, Policy};
 use connect_media::replace::telephone::{Acceptance, ResourcesObservation};
 use connect_protocol::{Error, Result};
 use rvoip_core::{
@@ -209,7 +209,7 @@ impl Audio {
             .map_err(|_| StreamControlError::Authority)?;
         let leg = &self.control.permit.leg;
         let target = &self.control.target;
-        let old = control::active(&leg.pair.source).map_err(|_| StreamControlError::Authority)?;
+        let old = active(&leg.pair.source).map_err(|_| StreamControlError::Authority)?;
         if target.principal.is_expired()
             || target.principal.subject != leg.route.identity_id
             || target.member.identity() != old.member.identity()

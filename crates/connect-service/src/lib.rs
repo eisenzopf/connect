@@ -21,6 +21,7 @@ mod credential_binding;
 #[cfg(feature = "memory-diagnostics")]
 mod heap_diagnostics;
 mod idle_policy;
+mod lock_release;
 mod record_context;
 #[doc(hidden)]
 pub mod runtime_join;
@@ -581,6 +582,23 @@ impl Service {
             .media
             .pause_replacement_projection_for_test(
                 &format!("telephone-programme-enrollment:{operation_id}"),
+                false,
+            )
+    }
+
+    /// Pause one transfer after its phone leg is muted and before Core
+    /// activates that leg against the rest of the call.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_telephone_muted_activation_for_test(
+        &self,
+        operation_id: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(
+                &format!("telephone-muted-activation:{operation_id}"),
                 false,
             )
     }

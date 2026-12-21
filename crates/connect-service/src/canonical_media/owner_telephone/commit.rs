@@ -1,8 +1,8 @@
 //! Build the participant and media owners before taking the final SIP
 //! route lock. Core's synchronous checks consult only these frozen owners,
 //! the exact managed route, and revocable in-memory facts.
-use super::{audio::Audio, control::active};
-use crate::canonical_media::{owner_move::NativeMove, *};
+use super::audio::Audio;
+use crate::canonical_media::{owner_members::active, owner_move::NativeMove, *};
 use connect_session_runtime::CutPlan;
 use rvoip_core::{
     orchestrator::participant_control::{
@@ -83,11 +83,7 @@ impl Owners {
         &self,
         id: &ConnectionId,
     ) -> ControlResult<&Connection> {
-        [&self.root.source, &self.root.retained]
-            .into_iter()
-            .find(|c| c.origin.runtime_connection_id() == id.as_str())
-            .map(Arc::as_ref)
-            .ok_or(StreamControlError::Authority)
+        self.root.incumbent(id).map(Arc::as_ref)
     }
     pub(in crate::canonical_media) fn principal(
         &self,

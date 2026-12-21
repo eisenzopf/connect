@@ -10,7 +10,7 @@ mod flow_facts;
 mod media_clock;
 mod media_snapshot;
 mod received_dtmf;
-mod signal_fixture;
+pub(super) mod signal_fixture;
 pub(super) use signal_fixture::provision_keys;
 pub(crate) use signal_fixture::TaskSessionHost;
 mod sip_signal;

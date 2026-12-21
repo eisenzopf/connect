@@ -891,6 +891,49 @@ impl Policy {
         Ok(())
     }
 
+    /// This connection is entering or holds a private consultation. A
+    /// returned or cancelled one no longer counts.
+    pub(in crate::canonical_media) fn in_private_audio(&self, id: &ConnectionId) -> bool {
+        use registry::Registration;
+        self.private_rtp.snapshot().get(id).is_some_and(|groups| {
+            groups
+                .iter()
+                .any(|group| group.staged() && !group.restored())
+        })
+    }
+
+    /// Register a real private group that never reached its Core cut. Its
+    /// detached seal and empty routes cannot admit a packet.
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn consult_for_test(
+        self: &Arc<Self>,
+        pair: [&Arc<Connection>; 2],
+    ) -> ControlResult<Box<dyn Any + Send>> {
+        let id = |c: &Connection| ConnectionId::from_string(c.origin.runtime_connection_id());
+        let staged = self.register_private_group(
+            PrivateGroup {
+                record: "private-for-test".into(),
+                primary: id(pair[0]),
+                members: pair.map(|c| (id(c), Member::new(c))).into(),
+                cut: Arc::new(CutVisibility {
+                    publication: PeerCutPublication::default(),
+                    staged: AtomicBool::new(true),
+                }),
+                restoration: Arc::new(ArcSwapOption::empty()),
+                routes: Published::new(BTreeMap::new()),
+                previous: std::sync::OnceLock::new(),
+                seal: Arc::new(NativePrivateConsultationSeal::detached_for_test(
+                    "private-for-test",
+                )),
+                successor: false,
+                alive: Arc::new(AtomicBool::new(true)),
+            },
+            None,
+            || true,
+        )?;
+        Ok(Box::new(staged))
+    }
+
     pub(crate) fn published_private_replacement(&self, id: &ConnectionId) -> Option<bool> {
         let groups = self.private_rtp.snapshot();
         let group = groups

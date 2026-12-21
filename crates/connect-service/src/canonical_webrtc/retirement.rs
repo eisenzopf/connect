@@ -40,6 +40,17 @@ impl Owned {
     }
 }
 
+fn unrecorded(id: Option<&ConnectionId>, cause: &str, retries: u64) {
+    tracing::warn!(
+        target: "connect_service::runtime_retention",
+        stage = "durable-retirement-unrecorded",
+        connection = ?id,
+        cause,
+        retries,
+        "RTC media is released but its retirement is not recorded; the next start settles it"
+    );
+}
+
 // Retirement retains only the original attempt identity after physical close.
 // A quarantined resource plan is single-owner Send state and must not be shared
 // merely to record an already observed retirement.
@@ -138,22 +149,23 @@ impl Runtime {
             }
             let settle = settle.clone();
             let budget = Duration::from_millis(500);
-            let remaining = cleanup_cutoff
-                .map(|cutoff| cutoff.saturating_duration_since(Instant::now()))
-                .unwrap_or(budget);
-            // The same bounded wait covers blocking-pool queueing, SQL and
-            // authority admission. It never renews the original stop cutoff.
-            let wait = AuthorityWait::new(remaining.min(budget));
+            let cutoff = cleanup_cutoff;
             let settled = crate::runtime_retention::spawn_blocking(
                 crate::runtime_retention::Kind::WebRtcRetirement,
                 move || {
+                    // The bounded wait covers SQL and authority admission. It
+                    // starts here, so a queued blocking pool cannot use it up,
+                    // and it never renews the original stop cutoff.
+                    let wait = AuthorityWait::new(cutoff.map_or(budget, |cutoff| {
+                        cutoff.saturating_duration_since(Instant::now()).min(budget)
+                    }));
                     let mut wake = NativeRecoveryWait::default();
                     let settled = settle(&wait, &mut wake);
                     (settled, wake)
                 },
             )
             .await;
-            let mut wake = None;
+            let mut wake;
             let code = match settled {
                 Ok((Ok(()), _)) => {
                     tracing::debug!(
@@ -182,13 +194,25 @@ impl Runtime {
                     );
                     return Err(error);
                 }
-                Ok((Err(error), released)) => {
-                    if error.code == "authority-busy" && released.blocked() {
-                        wake = Some(released);
-                    }
+                // Busy: the attempt left the release it lost to.
+                Ok((Err(error), released))
+                    if error.code == "authority-busy" && released.blocked() =>
+                {
+                    wake = released;
                     error.code
                 }
-                Err(_) => "join-error".into(),
+                // Nothing announces when storage returns, or when any other
+                // refusal without a release would end. The media and local
+                // custody are already released, so claim no retirement: the
+                // leg stays fenced and the next start settles it.
+                Ok((Err(error), _)) => {
+                    unrecorded(id, &error.code, cleanup_retries);
+                    return Err(error);
+                }
+                Err(_) => {
+                    unrecorded(id, "join-error", cleanup_retries);
+                    return Err(Error::storage());
+                }
             };
             cleanup_retries = cleanup_retries.saturating_add(1);
             // Diagnose the first refusal and code changes, at most eight rows
@@ -205,22 +229,14 @@ impl Runtime {
                 retry_diagnostics += 1;
             }
             previous_code = Some(code);
-            match wake.as_mut() {
-                // Busy: park on exactly the contended release. A stop narrows
-                // the wait to the custodian's stop cutoff, never a timer.
-                Some(released) => {
-                    let stops: &[&CancellationToken] = if cleanup_cutoff.is_some() {
-                        &[]
-                    } else {
-                        &[&self.stop]
-                    };
-                    super::recovery::park(released, stops, cleanup_cutoff).await;
-                }
-                // Storage-unavailable, a join error, or a busy result that
-                // recorded no contended lock has no release source; this keeps
-                // its previous bounded retry (left for a decision).
-                None => tokio::time::sleep(Duration::from_millis(200)).await,
-            }
+            // Park on exactly the contended release. A stop narrows the wait to
+            // the custodian's stop cutoff, never a timer.
+            let stops: &[&CancellationToken] = if cleanup_cutoff.is_some() {
+                &[]
+            } else {
+                &[&self.stop]
+            };
+            super::recovery::park(&mut wake, stops, cleanup_cutoff).await;
         }
     }
 }
@@ -357,21 +373,54 @@ mod tests {
         drop(held);
     }
 
+    /// Without a recorded release there is nothing to wait for, so a second
+    /// attempt is never made and no retirement is claimed.
     #[tokio::test]
-    async fn storage_unavailable_keeps_its_custody_and_retries() {
+    async fn a_refusal_without_a_release_or_a_lost_attempt_ends_the_custodian_unrecorded() {
         let (_directory, _store, runtime) = fixture();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        let recorded = runtime.record_retirement(None, move |_, _| {
-            match seen.fetch_add(1, Ordering::SeqCst) {
-                0 => Err(Error::storage()),
-                _ => Ok(()),
-            }
-        });
-        tokio::time::timeout(WATCHDOG, recorded)
-            .await
+        for refusal in [Some("storage-unavailable"), Some("authority-busy"), None] {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let seen = calls.clone();
+            let recorded = runtime.record_retirement(None, move |_, _| {
+                seen.fetch_add(1, Ordering::SeqCst);
+                let code = refusal.expect("the attempt itself is lost");
+                Err(Error::new(code, "no release is recorded"))
+            });
+            let error = tokio::time::timeout(WATCHDOG, recorded)
+                .await
+                .expect("a refusal without a release must end the custodian")
+                .unwrap_err();
+            assert_eq!(error.code, refusal.unwrap_or("storage-unavailable"));
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    /// Time spent queued for a blocking thread is not the attempt's own.
+    #[test]
+    fn a_queued_settlement_keeps_its_whole_wait() {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
             .unwrap()
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+            .block_on(async {
+                let (_directory, store, runtime) = fixture();
+                let (entered, running) = std::sync::mpsc::channel();
+                let busy = tokio::task::spawn_blocking(move || {
+                    entered.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(700));
+                });
+                running.recv_timeout(WATCHDOG).unwrap();
+                runtime
+                    .record_retirement(None, move |wait, _| {
+                        store
+                            .acquire_authority(&[scope(AuthorityMode::Write)], wait)
+                            .map(drop)
+                    })
+                    .await
+                    .expect("the queue must not use up the attempt");
+                busy.await.unwrap();
+            });
     }
 }

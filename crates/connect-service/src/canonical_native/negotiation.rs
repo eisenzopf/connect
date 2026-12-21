@@ -1,5 +1,6 @@
 //! Ordinary native transport negotiation, activation and readiness.
 use super::*;
+use crate::canonical_webrtc::recovery;
 
 impl Runtime {
     pub(super) async fn native_start(
@@ -404,24 +405,24 @@ impl Runtime {
                     .ready(self, &evidence.expected, &evidence.bindings)
                     .await?
             }
-            Attempt::Private(lease) => loop {
-                match self.media.store.complete_native_offer_with_peer(
-                    credential,
-                    lease,
-                    activation_proof.as_deref().ok_or_else(Error::forbidden)?,
-                    &evidence,
-                ) {
-                    Ok(record) => break record,
-                    Err(error)
-                        if error.code == "authority-busy"
-                            && Instant::now() < deadline
-                            && !a.invocation_cancellation().is_cancelled() =>
-                    {
-                        tokio::time::sleep(Duration::from_millis(5)).await
-                    }
-                    Err(error) => return Err(error),
-                }
-            },
+            Attempt::Private(lease) => {
+                let proof = activation_proof.as_deref().ok_or_else(Error::forbidden)?;
+                // Repeats only the same sealed observation, and only after
+                // the release of the lock that refused it.
+                recovery::retry(
+                    &[&a.invocation_cancellation()],
+                    deadline,
+                    Error::new("authority-busy", "Native offer completion did not settle"),
+                    || {
+                        let mut wake = connect_store::NativeRecoveryWait::default();
+                        let result = self.media.store.complete_native_offer_with_peer_recovering(
+                            credential, lease, proof, &evidence, &mut wake,
+                        );
+                        std::future::ready((result, wake))
+                    },
+                )
+                .await?
+            }
         };
         drop(invocation);
         drop(current);

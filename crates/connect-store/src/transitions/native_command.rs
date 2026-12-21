@@ -1212,17 +1212,20 @@ pub(super) fn recover(
         OperationState::Failed
     };
     let media = (row.native && effect.is_none()).then(|| Media::retired(&cmd, 0));
-    let problem = if row.native_stream && effect.is_none() {
-        Some(
-            serde_json::to_value(Error::new(
-                "expired",
-                "Native stream command expired before its effect",
-            ))
-            .map_err(err)?,
-        )
-    } else {
+    let problem = if effect.is_some() {
         None
-    };
+    } else if row.record.expires_at.is_some_and(|t| t > crate::now()) {
+        // Only the restart fence settles a command before its expiry.
+        Some(Error::new(
+            "interrupted",
+            "The server restarted before this command had an effect",
+        ))
+    } else {
+        row.native_stream
+            .then(|| Error::new("expired", "Native stream command expired before its effect"))
+    }
+    .map(|problem| serde_json::to_value(problem).map_err(err))
+    .transpose()?;
     commit(
         store,
         tx,
@@ -1277,6 +1280,28 @@ pub(super) fn due(c: &Connection, runtime: &str, limit: usize) -> Result<Vec<Str
             })
             .take(limit)
             .map(|r| r.record.record_id.clone())
+            .collect()
+    })?
+    .unwrap_or_default())
+}
+/// Commands another runtime owned that still lack a terminal, uncertain or
+/// retired outcome. The second value is false for a confirmed offer, which
+/// only an observed release can retire.
+pub(super) fn unsettled(c: &Connection, runtime: &str) -> Result<Vec<(String, bool)>> {
+    Ok(read(c, |s| {
+        s.records
+            .values()
+            .filter(|r| {
+                let owner = r.dispatch.as_ref().map_or(&r.base.runtime, |d| &d.runtime);
+                owner != runtime
+            })
+            .filter_map(|r| {
+                let open = !r.record.state.terminal() && r.record.state != OperationState::Unknown;
+                let confirmed = r.record.state == OperationState::Completed
+                    && matches!(r.base.source, Source::Offer { .. })
+                    && !r.retired;
+                (open || confirmed).then(|| (r.record.record_id.clone(), open))
+            })
             .collect()
     })?
     .unwrap_or_default())

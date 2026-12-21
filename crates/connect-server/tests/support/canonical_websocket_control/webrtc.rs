@@ -4,6 +4,8 @@ use super::*;
 mod admission;
 #[path = "webrtc/cleanup.rs"]
 mod cleanup;
+#[path = "webrtc/restart.rs"]
+mod restart;
 #[path = "webrtc/subscriptions.rs"]
 mod subscriptions;
 use connect_protocol::{
@@ -74,6 +76,9 @@ async fn provision_media_config(
     endpoint_id
 }
 async fn solo(f: &Fixture) -> String {
+    solo_with(f, "g.711-mu").await
+}
+async fn solo_with(f: &Fixture, codec: &str) -> String {
     let mut native = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut input = connect_client::conversations::CreateRequest::persistent(vec![]);
     input.tenant_id = Some("tnt_default".into());
@@ -92,7 +97,7 @@ async fn solo(f: &Fixture) -> String {
                 participants: vec![],
                 medium: "voice".into(),
                 intent: "conference".into(),
-                capabilities: json!({"audio":["g.711-mu"]}),
+                capabilities: json!({"audio":[codec]}),
             },
         })
         .await
