@@ -13,6 +13,15 @@ impl Connection {
         expected: &OwnerConnection,
         deadline: i64,
     ) -> Result<NativeMedia, Refusal> {
+        self.project_replacement_leg(expected, deadline, None)
+    }
+
+    pub(crate) fn project_replacement_leg(
+        &self,
+        expected: &OwnerConnection,
+        deadline: i64,
+        consultation: Option<&str>,
+    ) -> Result<NativeMedia, Refusal> {
         let actual = &self.original_view;
         let session = &actual.session;
         if expected.runtime_connection_id != actual.runtime_connection_id
@@ -23,7 +32,10 @@ impl Connection {
                 .is_some_and(|(_, generation)| *generation == expected.generation)
             || actual.connection.membership_epoch != session.actor.membership_epoch
             || actual.connection.participant_id != session.actor.participant_id
-            || actual.private_consultation.is_some()
+            || actual
+                .private_consultation
+                .as_deref()
+                .is_some_and(|original| Some(original) != consultation)
             || actual.handoff_preparation
             || actual.publication_suspended
         {

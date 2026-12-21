@@ -1,10 +1,10 @@
 //! Native controls retain exact wire intent and owned effect custody.
+mod catalog;
 pub(crate) mod control;
 pub(crate) mod end;
 mod selection;
 #[cfg(feature = "test-support")]
 pub(crate) mod selection_probe;
-mod catalog;
 mod subscription_resources;
 mod update;
 use connect_protocol::{
@@ -26,7 +26,7 @@ use crate::{
     StoreInvocationAuthority,
 };
 use connect_protocol::transitions::OperationState;
-pub(crate) use projection::{captured_projection, codec_bindings, gate_streams};
+pub(crate) use projection::{codec_bindings, committed_projection, gate_streams};
 use recording::settle_completed_native_end;
 pub(crate) use recording::{stream_recording_retryable, CapturedStreamOutcome};
 use rvoip_core::{ids::ConnectionId, ConnectionAdapter};

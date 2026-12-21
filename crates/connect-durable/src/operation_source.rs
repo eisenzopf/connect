@@ -53,6 +53,10 @@ pub struct OfferAuthority {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplacementAuthority {
+    /// A signed movement records the exact established private audience.
+    /// Earlier and public movements never acquire this scope on replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_consultation: Option<String>,
     /// Missing only before destination capture, or on records before v9.
     pub transport: Option<ReplacementTransport>,
     pub actor_participant_id: String,
@@ -86,6 +90,15 @@ impl ReplacementAuthority {
             && self.candidate_connection_id.is_some()
         {
             return Err(Error::Invalid("telephone cannot adopt a pending peer"));
+        }
+        if let Some(parent) = &self.private_consultation {
+            check::id(parent, "private consultation")?;
+            if self.transport != Some(ReplacementTransport::Native)
+                || self.video.is_some()
+                || self.candidate_connection_id.is_some()
+            {
+                return Err(Error::Invalid("private replacement scope"));
+            }
         }
         if let Some(reservation) = &self.video {
             if self
@@ -262,6 +275,7 @@ impl OperationSource {
                 + usize::from(a.transport.is_some())
                 + a.actor_participant_id.len()
                 + a.initiator_identity.len()
+                + a.private_consultation.as_ref().map_or(0, String::len)
                 + a.retained_identity.len()
                 + a.retained_connection_id.len()
                 + a.candidate_connection_id.as_ref().map_or(0, String::len);
@@ -334,6 +348,7 @@ impl OperationSource {
                         retained_connection_id: r.get(16)?,
                         candidate_connection_id: r.get(17)?,
                         video: crate::VideoReservation::read(r, 18)?,
+                        private_consultation: None,
                         transport: r.get(19)?,
                     }))
                 }

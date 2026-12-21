@@ -449,26 +449,23 @@ impl Directory {
         Ok(())
     }
 
-    // BEGIN alone does not imply a writer. A deferred status snapshot uses
-    // the live directory even after its first read. Only a writing connection
-    // can see a staged bootstrap change instead of the published grant.
-    fn writing_bootstrap(c: &Connection, credential: &str) -> Result<bool> {
-        Ok(!c.is_autocommit()
-            && c.transaction_state(Some(rusqlite::DatabaseName::Main))
-                .map_err(err)?
-                == rusqlite::TransactionState::Write
-            && super::grants::find(c, credential)?.is_none())
-    }
-
+    // Activation imports live bootstrap grants under their original generation.
+    // An installed writer reads the same grant as a reader, even in IMMEDIATE.
     pub(crate) fn metadata(
         c: &Connection,
         credential: &str,
         at: i64,
     ) -> Result<Option<CredentialMetadata>> {
-        if Self::writing_bootstrap(c, credential)? {
-            return Ok(None);
+        let found = Self::admission(c, credential, at)?;
+        if found.is_none()
+            && crate::authority_facts::active_owner(c)
+                .is_some_and(|owner| owner.session_writer.get().is_some())
+        {
+            // An absent or withdrawn grant must not be resurrected by a
+            // pre-mount credential row on a published read.
+            return Err(Error::unauthorized());
         }
-        Self::admission(c, credential, at)
+        Ok(found)
     }
 
     /// Read-only admission before any writer changes. Never use this
@@ -492,21 +489,11 @@ impl Directory {
             }
             Ok(Some(grant.tenant.clone()))
         })?;
-        if tenant.is_none() {
-            if let Some(index) = crate::operations::application::installed(c) {
-                // A revoked or retired resident grant must never fall through
-                // to a still-present bootstrap identity with the same id.
-                if index
-                    .credentials
-                    .withdrawn(&actor.identity_id, Some(&actor.credential_id))?
-                    || index.credentials.get(&actor.credential_id)?.is_some()
-                {
-                    return Err(Error::forbidden());
-                }
-            }
-        }
-        if tenant.is_some() && Self::writing_bootstrap(c, &actor.credential_id)? {
-            return Ok(None);
+        if tenant.is_none()
+            && crate::authority_facts::active_owner(c)
+                .is_some_and(|owner| owner.session_writer.get().is_some())
+        {
+            return Err(Error::forbidden());
         }
         Ok(tenant)
     }
@@ -637,11 +624,11 @@ impl Directory {
         &self,
         store: &Store,
         credential: &str,
-    ) -> Result<Option<(CredentialMetadata, RuntimeCredentialWitness)>> {
+    ) -> Result<(CredentialMetadata, RuntimeCredentialWitness)> {
         let active = self.0.read().map_err(err)?;
-        let Some(address) = active.ids.get(credential) else {
-            return Ok(None);
-        };
+        // This is the installed directory. Only the absence of the
+        // installation itself permits a standalone lookup.
+        let address = active.ids.get(credential).ok_or_else(Error::unauthorized)?;
         let grant = active.grants.get(address).ok_or_else(Error::storage)?;
         let at = now();
         if grant.until <= at {
@@ -653,7 +640,7 @@ impl Directory {
         {
             return Err(Error::forbidden());
         }
-        Ok(Some((grant.metadata(), grant.generation.clone())))
+        Ok((grant.metadata(), grant.generation.clone()))
     }
 
     pub(super) fn admit(

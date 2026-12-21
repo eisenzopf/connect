@@ -5,8 +5,18 @@ pub use crate::session_target::{Decision, TargetKey, TargetRecord};
 use crate::{
     check,
     session_invitees::{Slot, Slots},
-    Command, ConversationKey, Error, OperationRecord, PrincipalKey, Result, SessionKey,
+    session_journal::{expiry_key, Fact, Phase, SUBJECT_INVITATION},
+    Command, ConversationKey, Error, OpKey, OperationRecord, PrincipalKey, Result, SessionKey,
     MAX_MEMBERS,
+};
+use connect_orchestration::{
+    typed::{
+        connection_selection::{self as session, SessionEngagement as Engagement},
+        invitation::{self, Decision as Proposal},
+        participant_appearance::{self as appearance, Event, ParticipantAppearance as Appearance},
+        Refusal,
+    },
+    Effect,
 };
 use serde::{Deserialize, Serialize};
 
@@ -153,7 +163,9 @@ impl Action {
             } => {
                 check::id(invitation_id, "invitation ID")?;
                 offer.validate()?;
-                if targets.is_empty() || targets.len() >= MAX_MEMBERS {
+                // The generated reservation step distinguishes an initial
+                // solo intent from an empty additional invitation.
+                if targets.len() >= MAX_MEMBERS {
                     return Err(Error::Invalid("invitation offer"));
                 }
                 targets.sort_unstable();
@@ -173,12 +185,7 @@ impl Action {
 }
 
 impl Request {
-    pub(crate) fn validate_targets(
-        &self,
-        slots: &mut Slots,
-        op: i64,
-        revision: u64,
-    ) -> Result<bool> {
+    pub(crate) fn validate_targets(&self, slots: &mut Slots, op: i64, revision: u64) -> Result<()> {
         let actor = &self.original.actor;
         if revision > 0 && slots.get(&actor.principal).map(|s| &s.member) != Some(actor) {
             return Err(Error::Forbidden("not an original Session participant"));
@@ -225,30 +232,124 @@ impl Request {
                         },
                     );
                 }
-                Ok(false)
+                Ok(())
             }
-            Action::Decline { source, .. } => {
-                if !slots
-                    .get(&actor.principal)
-                    .is_some_and(|s| s.pending() && s.source == *source)
-                {
+            Action::Decline { .. } | Action::Cancel { .. } => Ok(()),
+        }
+    }
+
+    // The writer supplies the signed fact staged in this transaction.
+    // Recovery first reconstructs and verifies that same fact byte for byte.
+    pub(crate) fn apply_decision(
+        &self,
+        slots: &mut Slots,
+        engagement: Engagement,
+        current_actor: bool,
+        fact: &Fact,
+        decisions: &mut Vec<(OpKey, PrincipalKey)>,
+    ) -> Result<Engagement> {
+        let o = &self.original;
+        let correlated = fact.tenant_k == o.actor.principal.tenant().get()
+            && fact.conversation_k == Some(o.conversation.get())
+            && fact.session_k == Some(o.session.get())
+            && fact.actor_k == o.actor.principal.get()
+            && fact.revision
+                == self
+                    .base_revision
+                    .and_then(|r| r.checked_add(1))
+                    .map(|r| r as i64);
+        let applied = fact.subject_kind == SUBJECT_INVITATION
+            && fact.subject_k > 0
+            && fact.phase
+                == (Phase::Immediate {
+                    mutation_id: expiry_key(&o.operation_id)?,
+                    digest: o.digest,
+                });
+        let mut resolve =
+            |slot: &mut Slot, target: &Member, source: &Origin, event| -> Result<()> {
+                if !slot.pending() {
                     return Err(Error::Conflict("not the current invitation"));
                 }
-                Ok(slots.values().filter(|s| s.pending()).count() == 1)
+                let inputs = appearance::GuardValues {
+                    fact_current_authority: current_actor,
+                    event_invite_matches_fact_invite: slot.member == *target
+                        && slot.source == *source,
+                    event_custody_matches_fact_custody: correlated,
+                    event_applied_witness: applied,
+                    ..Default::default()
+                };
+                let decision = invitation::propose(Appearance::Invited, event, &inputs)
+                    .map_err(|_| Error::Conflict("not the current invitation"))?;
+                let (committed, expected) = match decision {
+                    Proposal::Reject => (Event::InviteRejectCommitted, Appearance::Rejected),
+                    Proposal::Cancel => (Event::InviteCancelCommitted, Appearance::Cancelled),
+                    Proposal::Accept => return Err(Error::Storage),
+                };
+                let (next, row) = appearance::step(
+                    appearance::State {
+                        participant_appearance: Appearance::Invited,
+                    },
+                    committed,
+                    &inputs,
+                )
+                .map_err(|_| Error::Storage)?;
+                if next.participant_appearance != expected || !row.effects.is_empty() {
+                    return Err(Error::Storage);
+                }
+                decisions.push((OpKey(slot.issue), slot.member.principal));
+                slot.resolved = Some(fact.subject_k);
+                Ok(())
+            };
+        let event = match &self.action {
+            Action::Decline { source, .. } => {
+                let slot = slots
+                    .get_mut(&o.actor.principal)
+                    .ok_or(Error::Conflict("not the current invitation"))?;
+                resolve(slot, &o.actor, source, Event::SessionReject)?;
+                session::Event::SessionAllRejected
             }
             Action::Cancel { pending, .. } => {
-                if !slots
-                    .values()
-                    .filter(|s| s.pending())
-                    .map(|slot| (&slot.member, &slot.source))
-                    .eq(pending
-                        .iter()
-                        .map(|target| (&target.member, &target.source)))
-                {
+                let mut targets = pending.iter();
+                for slot in slots.values_mut().filter(|s| s.pending()) {
+                    let target = targets
+                        .next()
+                        .ok_or(Error::Conflict("pending invitation set changed"))?;
+                    resolve(slot, &target.member, &target.source, Event::SessionCancel)?;
+                }
+                if targets.next().is_some() {
                     return Err(Error::Conflict("pending invitation set changed"));
                 }
-                Ok(true)
+                session::Event::SessionCancelCommitted
             }
+            Action::Issue { .. } => return Err(Error::Storage),
+        };
+        let inputs = session::GuardValues {
+            event_custody_matches_fact_custody: correlated,
+            event_applied_witness: applied,
+            fact_no_eligible_or_pending: !slots.values().any(Slot::pending),
+            ..Default::default()
+        };
+        let state = session::State {
+            session_engagement: engagement,
+            ..Default::default()
+        };
+        match session::step(state, event, &inputs) {
+            Ok((next, row))
+                if next.session_engagement == Engagement::Ending
+                    && row.effects
+                        == [Effect::AuthorityFenceSession, Effect::ExecutorJoinSession] =>
+            {
+                Ok(next.session_engagement)
+            }
+            // A rejection resolves its own target even when no Session
+            // ending row applies. Cancellation requires the ending row.
+            Err(Refusal::OutOfState | Refusal::GuardRejected("remainingSessionEmpty"))
+                if event == session::Event::SessionAllRejected =>
+            {
+                Ok(engagement)
+            }
+            Err(Refusal::OutOfState) => Err(Error::Conflict("Session invitation state")),
+            _ => Err(Error::Storage),
         }
     }
 }

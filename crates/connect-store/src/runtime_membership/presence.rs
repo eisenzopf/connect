@@ -138,22 +138,29 @@ impl Presence {
         }
     }
 
-    pub(crate) fn project(
-        self: &Arc<Self>,
-        view: &mut crate::PeerConnectionProjection,
-    ) -> Result<RoleGrant> {
+    pub(crate) fn require_active(&self) -> Result<()> {
         if !self.life.current() {
             return Err(Error::forbidden());
         }
         if self.suspended.load(Ordering::Acquire) {
+            crate::installation_ownership::native_work_membership(|| self.settlement());
             return Err(Error::new("authority-busy", "Session presence is changing"));
         }
+        Ok(())
+    }
+
+    pub(crate) fn project(
+        self: &Arc<Self>,
+        view: &mut crate::PeerConnectionProjection,
+    ) -> Result<RoleGrant> {
+        self.require_active()?;
         let roles = self.roles.load();
         view.presence_role.clone_from(&roles.presence);
         view.session.actor.role.clone_from(&roles.room);
         view.session.session.clone_from(&roles.session.session);
         view.session.conversation_revision = roles.session.conversation_revision;
         if !self.active() || !roles.grant.current() {
+            crate::installation_ownership::native_work_membership(|| self.settlement());
             return Err(Error::new("authority-busy", "Session role is changing"));
         }
         Ok(RoleGrant {

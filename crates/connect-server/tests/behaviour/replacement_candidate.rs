@@ -71,10 +71,7 @@ async fn assert_retired(target: &mut Target, pending_id: &str, cid: &str) {
     }
     // The retired provisional offer ("offer-replaced") is superseded.
     assert_eq!(retired.original()["payload"]["code"], 409);
-    assert_eq!(
-        retired.original()["payload"]["reason"],
-        "revision_conflict"
-    );
+    assert_eq!(retired.original()["payload"]["reason"], "revision_conflict");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

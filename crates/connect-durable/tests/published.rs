@@ -19,6 +19,7 @@ async fn publish(d: &Durable, fx: Fixture, key: i64, sid: &str, rev: u64, succes
                 connection_id: Some("old".into()),
                 expected_revision: Some(rev),
                 authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+                    private_consultation: None,
                     transport: Some(ReplacementTransport::Native),
                     actor_participant_id: "author".into(),
                     actor_epoch: 1,

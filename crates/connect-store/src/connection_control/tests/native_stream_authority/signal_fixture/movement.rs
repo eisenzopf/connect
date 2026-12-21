@@ -54,10 +54,9 @@ impl Pair {
 }
 
 impl Fixture {
-    // A live Rust roster and two observed offers precede mounting the
-    // replacement command owner. Do not bind the Session writer here, since
-    // binding it already fences every standalone replacement preparation.
-    pub(in crate::connection_control::tests) fn standalone_replacement_pair(
+    // The writer, live Rust roster and both observed offers precede the
+    // replacement command owner. This interval must not admit standalone work.
+    pub(in crate::connection_control::tests) fn pending_replacement_pair(
     ) -> (Arc<Self>, TransitionCommand, [Arc<NativeMediaOrigin>; 2]) {
         let pair = Pair::accepted();
         pair.publish("ready", 2, None);

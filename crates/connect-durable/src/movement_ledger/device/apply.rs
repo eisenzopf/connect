@@ -12,6 +12,7 @@ impl Ledger {
         let op = OpKey(f.subject_k);
         let ids = self.ids.as_ref().ok_or(BAD)?;
         let mut prior = Prior {
+            acceptance: None,
             op,
             before: self.by_key.get(&op).cloned(),
             effect: None,
@@ -81,6 +82,7 @@ impl Ledger {
                     return Err(BAD);
                 }
                 expected.push(seed.owner(ids, &row, &event)?);
+                prior.acceptance = Some(Admission::new(&row, seq, *event)?);
                 Original {
                     receipt: None,
                     row,
@@ -132,6 +134,7 @@ impl Ledger {
                         row.updated_at = f.occurred_ms;
                         row.finished_at = None;
                         expected.push(state.seed.owner(ids, row, &event)?);
+                        prior.acceptance = Some(Admission::new(row, original_seq, *event)?);
                     }
                     Change::Issue { effect } => {
                         let key = EffectKey(effect);

@@ -22,7 +22,7 @@ use std::{
 mod commands;
 #[path = "jobs.rs"]
 mod worker;
-pub(crate) use commands::{event, inbox, members, original, owner, saved, stage};
+pub(crate) use commands::{event, inbox, members, original, owner, saved, source_revision, stage};
 
 fn err<T>(_: T) -> Error {
     Error::storage()

@@ -299,10 +299,16 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
             Some(plan) => {
                 plan.current().map_err(|_| Refusal::forbidden())?;
                 (
-                    plan.source
-                        .project_for_replacement(&scope.source, deadline)?,
-                    plan.retained
-                        .project_for_replacement(&scope.retained, deadline)?,
+                    plan.source.project_replacement_leg(
+                        &scope.source,
+                        deadline,
+                        plan.private_consultation(),
+                    )?,
+                    plan.retained.project_replacement_leg(
+                        &scope.retained,
+                        deadline,
+                        plan.private_consultation(),
+                    )?,
                     view.connection.generation,
                 )
             }

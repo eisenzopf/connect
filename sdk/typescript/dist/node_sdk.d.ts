@@ -211,7 +211,7 @@ export declare class NodeClient {
     private restore;
     private fromReply;
     /** Internal to owned handles; public behavior remains typed, not raw JSON. */
-    [runOperation]<T, R>(saved: Json, expected: SdkOperationKind<T>, action: JsonObject, options: CanonicalRequestOptions, decode: (v: Json) => R, key: OperationKey, mutating?: boolean): Promise<R>;
+    [runOperation]<T, R>(saved: Json, expected: SdkOperationKind<T>, action: JsonObject, options: CanonicalRequestOptions, decode: (v: Json) => R, key: OperationKey, mutating?: boolean, observeError?: (value: JsonObject) => Json): Promise<R>;
     [sendMessage](id: ConversationId, input: {
         readonly messageId: MessageId;
         readonly to: {
@@ -286,6 +286,7 @@ export declare class SdkOperation<T> {
     readonly reference: SdkOperationReference<T>;
     private readonly kind;
     private readonly decode;
+    private readonly observeError;
     private observe;
     constructor(client: OperationOwner, reference: SdkOperationReference<T>, kind: SdkOperationKind<T>, saved: Json, decode: (value: Json) => T);
     private get saved();

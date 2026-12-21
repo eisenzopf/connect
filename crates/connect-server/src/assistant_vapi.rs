@@ -331,6 +331,7 @@ where
                     .is_err()
                     || tokio::time::Instant::now() >= until
                 {
+                    tracing::warn!(target: "connect_server::assistant_vapi", reason = %e.message, "Assistant metadata admission reached its deadline");
                     return Err(e);
                 }
             }
@@ -649,7 +650,7 @@ async fn run(
             let p = receipt.clone();
             move || s.record_native_assistant_closed(&p)
         })
-        .await?;
+        .await.inspect_err(|e| tracing::warn!(target: "connect_server::assistant_vapi", code = %e.code, "Recording confirmed provider cleanup failed"))?;
         provider_closed.store(true, Ordering::Release);
     } else {
         let receipt = Arc::new(end);

@@ -1,3 +1,4 @@
+import { OperationWatch } from "./operation_watch.js";
 import { BrowserDeadline } from "./browser_deadline.js";
 import { ConnectError } from "./errors.js";
 import type { WebRtcDecodedReadiness } from "./browser_webrtc_replacement.js";
@@ -81,6 +82,10 @@ export async function observeWebRtcDecodedReadiness(
         frameCount = 0,
         presented = 0,
         failed: Error | undefined;
+    // A local wake is retained across an in-flight stats read. It never
+    // supplies sample credit or changes the negotiated receiver identities.
+    const output = new OperationWatch(() => {});
+    const changed = () => output.notify();
     const run = <T,>(work: () => Promise<T>) =>
         budget.run(() => trackTask(work()), signal);
     const check = () => {
@@ -221,6 +226,9 @@ export async function observeWebRtcDecodedReadiness(
     });
     try {
         check();
+        audio.track.addEventListener?.("ended", changed);
+        video?.track.addEventListener?.("ended", changed);
+        peer.addEventListener?.("connectionstatechange", changed);
         context = new AudioContext({
             sampleRate: 48000,
             latencyHint: "interactive",
@@ -260,6 +268,7 @@ export async function observeWebRtcDecodedReadiness(
             } catch (error) {
                 failed = error instanceof Error ? error : unsupported();
             } finally {
+                if (failed || !video || frameCount) changed();
                 if (!stopped)
                     worklet?.port.postMessage({
                         type: "credit",
@@ -299,7 +308,10 @@ export async function observeWebRtcDecodedReadiness(
                     Number.isSafeInteger(metadata.presentedFrames) &&
                     metadata.presentedFrames > presented
                 ) {
-                    if (!stopped) frameCount++;
+                    if (!stopped) {
+                        frameCount++;
+                        if (sampleCount) changed();
+                    }
                     presented = metadata.presentedFrames;
                 } else if (stopped) {
                     // An unknown private presentation cannot supply a current
@@ -315,6 +327,17 @@ export async function observeWebRtcDecodedReadiness(
         for (;;) {
             check();
             checkRoles();
+            const wake = await output.waitForChange(budget.remaining(), signal);
+            if (wake === "cancelled")
+                throw new ConnectError("cancelled", "Browser wait cancelled");
+            if (wake === "deadline")
+                throw new ConnectError("timeout", "WebRTC participation timed out");
+            check();
+            checkRoles();
+            if (!sampleCount || (video && !frameCount)) continue;
+            // Coalesce callbacks already reflected in these counters. Any
+            // output during the asynchronous read stays latched for retry.
+            output.take();
             const report = await run(() => peer.getStats());
             check();
             checkRoles();
@@ -402,14 +425,12 @@ export async function observeWebRtcDecodedReadiness(
                         : null,
                 });
             }
-            await run(
-                () =>
-                    new Promise<void>((resolve) =>
-                        setTimeout(resolve, Math.min(20, budget.remaining())),
-                    ),
-            );
         }
     } finally {
+        output.close();
+        audio.track.removeEventListener?.("ended", changed);
+        video?.track.removeEventListener?.("ended", changed);
+        peer.removeEventListener?.("connectionstatechange", changed);
         // Observation detaches immediately. The native owner retains the muted
         // decoded graph through public startup and joins late cleanup without
         // extending the caller's original deadline.

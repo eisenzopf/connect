@@ -306,9 +306,37 @@ impl NativeMediaOrigin {
     ) -> Result<crate::NativeStreamProjection> {
         current_owner(store, self)?;
         let active = self.session_active().ok_or_else(Error::forbidden)?;
+        self.checked_projection(actor, device, key, active.view()?)
+    }
+
+    pub(in crate::peer_authority) fn session_dtmf_projection(
+        &self,
+        store: &Store,
+        actor: &Actor,
+        device: &str,
+        key: &str,
+    ) -> Result<crate::NativeStreamProjection> {
+        signal_owner(store, self)?;
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        // A newly granted signal direction cannot revive an old listener.
+        active.actor.require("dtmf.send")?;
+        actor.require("dtmf.send")?;
+        if active.actor.scope.recipients != actor.scope.recipients {
+            return Err(Error::forbidden());
+        }
+        self.checked_projection(actor, device, key, active.signal_facts()?.0)
+    }
+
+    fn checked_projection(
+        &self,
+        actor: &Actor,
+        device: &str,
+        key: &str,
+        connection: PeerConnectionProjection,
+    ) -> Result<crate::NativeStreamProjection> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
         if !self.credential_matches()
             || self.rtp_credential_projection.is_some()
-            || !active.current()
             || active.phase.load(Ordering::Acquire) != READY
             || self.binding.device.id != device
             || self.binding.key_id != key
@@ -317,7 +345,6 @@ impl NativeMediaOrigin {
         {
             return Err(Error::forbidden());
         }
-        let connection = active.view()?;
         if connection.connection.connection_id != self.connection_id()
             || connection.connection.membership_epoch != self.membership_epoch()
             || connection.connection.participant_id != self.participant_id()
@@ -360,9 +387,9 @@ impl NativeMediaOrigin {
         {
             return Err(Error::forbidden());
         }
-        self.session_signal_projection(
+        self.session_dtmf_projection(
             store,
-            actor,
+            &proof.metadata.actor,
             &proof.request.device.id,
             &proof.request.key_id,
         )

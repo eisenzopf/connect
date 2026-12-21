@@ -321,6 +321,50 @@ pub(crate) fn idle_page(index: &Index, after: i64) -> Result<Vec<(i64, String, i
     Ok(page)
 }
 
+impl Index {
+    /// A shared message may supplement one listener's original delivery.
+    /// Return only current appearances, and release the grant lock before
+    /// the caller takes the message index. Pre-installation message IDs are
+    /// disjoint and their shares belong to the ordinary history renderer.
+    pub(crate) fn message_grants(
+        &self,
+        cid: &str,
+        listeners: &[MemberView],
+    ) -> Result<HashMap<String, std::collections::HashSet<(String, u64)>>> {
+        let mut grants = HashMap::<String, std::collections::HashSet<_>>::new();
+        if listeners.is_empty() {
+            return Ok(grants);
+        }
+        let state = self.0.read().map_err(storage)?;
+        let room = state.rooms.get(cid).ok_or_else(Error::forbidden)?;
+        if room.grants.is_empty() {
+            return Ok(grants);
+        }
+        let active: std::collections::HashSet<_> = listeners
+            .iter()
+            .filter(|m| {
+                m.active
+                    && m.conversation_id == cid
+                    && room.members.get(&m.identity_id).is_some_and(|a| {
+                        a.member.active
+                            && a.member.participant_id == m.participant_id
+                            && a.member.membership_epoch == m.membership_epoch
+                    })
+            })
+            .map(|m| (m.participant_id.as_str(), m.membership_epoch))
+            .collect();
+        for (kind, id, pid, epoch) in room.grants.keys() {
+            if kind == ContentKind::Message.as_str() && active.contains(&(pid.as_str(), *epoch)) {
+                grants
+                    .entry(id.clone())
+                    .or_default()
+                    .insert((pid.clone(), *epoch));
+            }
+        }
+        Ok(grants)
+    }
+}
+
 /// History shares are attached to a participant appearance, not merely an
 /// identity. Re-admission must not extend a grant to a later appearance.
 pub(crate) fn session_history(

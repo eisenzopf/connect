@@ -15,7 +15,9 @@ struct F {
 impl F {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let s = Store::initialize_owned_for_test(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let s =
+            Store::initialize_owned_for_test(&tmp.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let owner = s.create_identity("root").unwrap().id;
         let peer = s.create_identity("peer").unwrap().id;
         let writer = crate::artifacts::bind_test_writer(&s, &[&owner, &peer]);

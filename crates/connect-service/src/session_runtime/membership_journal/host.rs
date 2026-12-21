@@ -29,7 +29,7 @@ pub(crate) struct Host {
 }
 
 /// The named fault point after an end's private attempt is committed.
-#[cfg(feature = "fault-injection")]
+#[cfg(any(test, feature = "fault-injection"))]
 pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
 
 impl Host {
@@ -93,6 +93,8 @@ impl Host {
         clock: Instant,
         journal: &Durable,
         fact: &mut Fact,
+        task: Option<&Fact>,
+        departures: &[String],
         current: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<Cost, Refusal> {
         use rvoip_core::{adapter::EndReason, ids::SessionId as CoreId, SessionState};
@@ -122,7 +124,7 @@ impl Host {
             .read(slot, |s| s.staged_end_confirmed(stamp))
             .map_err(|_| Refusal::Unavailable)?
         {
-            end_attempt::settle(journal, fact, stamp)?;
+            end_attempt::settle_bound(journal, fact, stamp, departures)?;
             return Ok(Cost::default());
         }
         let sid = CoreId::from_string(request.session_id.clone());
@@ -193,11 +195,20 @@ impl Host {
             }
         };
         let at_commit = current.clone();
-        let issue_cost =
-            end_attempt::issue(journal, fact, stamp, clock, release, move || at_commit()).await?;
+        let issue_cost = end_attempt::issue_bound(
+            journal,
+            fact,
+            stamp,
+            clock,
+            release,
+            task,
+            departures,
+            move || at_commit(),
+        )
+        .await?;
         // Test fault: hold an issued end, neither fenced nor settled, until the
         // server stops, as a crash between the two appends would leave it.
-        #[cfg(feature = "fault-injection")]
+        #[cfg(any(test, feature = "fault-injection"))]
         if connect_durable::fault::hit(END_AFTER_ISSUE, &request.operation_id) {
             runtime.stop.cancelled().await;
             return Err(Refusal::Unavailable);
@@ -277,7 +288,7 @@ impl Host {
                 )
             })
             .map_err(|_| Refusal::Unavailable)??;
-        end_attempt::settle(journal, fact, stamp)?;
+        end_attempt::settle_bound(journal, fact, stamp, departures)?;
         Ok(issue_cost)
     }
 
@@ -688,7 +699,16 @@ impl Writer {
             occurred_ms: now,
             initial,
             pending,
-            deadline: tick(self.clock).saturating_add(timeout.min(left as u64)),
+            // Only the caller's authority expires with the credential. An
+            // End still checks it at the private issue commit and disclosure,
+            // but a released Session must have time to settle (OPS-006).
+            deadline: tick(self.clock).saturating_add(
+                if matches!(request.action, Action::End { .. }) {
+                    timeout
+                } else {
+                    timeout.min(left as u64)
+                },
+            ),
         })
     }
 }

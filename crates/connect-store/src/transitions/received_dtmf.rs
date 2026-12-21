@@ -618,7 +618,10 @@ impl Store {
             targets,
         }))
     }
-    pub fn try_received_dtmf_read(&self, target: &ReceivedDtmfTarget) -> Result<ReceivedDtmfRead> {
+    pub fn try_received_dtmf_read(
+        &self,
+        target: &ReceivedDtmfTarget,
+    ) -> Result<Arc<ReceivedDtmfRead>> {
         self.try_received_dtmf_read_waiting(target, &mut crate::NativeRecoveryWait::default())
     }
 
@@ -626,7 +629,7 @@ impl Store {
         &self,
         target: &ReceivedDtmfTarget,
         wake: &mut crate::NativeRecoveryWait,
-    ) -> Result<ReceivedDtmfRead> {
+    ) -> Result<Arc<ReceivedDtmfRead>> {
         let pair = self.try_sip_native_signal_read_waiting(
             &target.source.phone,
             target.origin.clone(),
@@ -635,42 +638,51 @@ impl Store {
         )?;
         let c = wake.signal_sql(self)?;
         current(&c, self, target, &pair)?;
-        Ok(ReceivedDtmfRead {
+        Ok(Arc::new(ReceivedDtmfRead {
             _readers: target
                 .source
                 .receipt
                 .reader(target.origin.offer_record_id())?,
             pair,
             target: target.clone(),
-        })
+        }))
     }
     pub fn try_start_received_dtmf_write(
         &self,
-        read: &ReceivedDtmfRead,
+        read: &Arc<ReceivedDtmfRead>,
         frame: &str,
     ) -> Result<()> {
         self.try_start_received_dtmf_write_waiting(
             read,
             frame,
             &mut crate::NativeRecoveryWait::default(),
+            crate::session_signal::SignalReservation::direct(),
         )
     }
 
     pub fn try_start_received_dtmf_write_waiting(
         &self,
-        read: &ReceivedDtmfRead,
+        read: &Arc<ReceivedDtmfRead>,
         frame: &str,
         wake: &mut crate::NativeRecoveryWait,
+        reservation: Arc<crate::session_signal::SignalReservation>,
     ) -> Result<()> {
         id(frame)?;
         let c = wake.signal_sql(self)?;
         current(&c, self, &read.target, &read.pair)?;
         drop(c);
         let target = &read.target;
-        target
-            .source
-            .receipt
-            .start(self, target.origin.offer_record_id(), frame, "native")?;
+        // The blocking caller retains the actual reader through commit.
+        // A withdrawn job must never keep either authority interval alive.
+        let held = Arc::downgrade(read);
+        target.source.receipt.start(
+            self,
+            target.origin.offer_record_id(),
+            frame,
+            "native",
+            reservation,
+            move || held.upgrade().is_some_and(|r| r.current()),
+        )?;
         if !read.current() {
             return Err(Error::forbidden());
         }

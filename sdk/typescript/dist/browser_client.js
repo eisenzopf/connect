@@ -3,7 +3,7 @@ import { FROZEN_READ_KINDS } from "./browser_canonical_schema.js";
 import { validateBrowserCanonical } from "./browser_canonical_validation.js";
 import { canonicalTimestamp } from "./uctp_datetime.js";
 import { BrowserTasks } from "./browser_tasks.js";
-import { WebTransportControl, WebSocketControl, } from "./browser_control_transport.js";
+import { WebTransportControl, WebSocketControl, UnsentEnvelope, } from "./browser_control_transport.js";
 import { OperationWatches } from "./operation_watch.js";
 import { ConnectError, recoverableReadRefusal } from "./errors.js";
 import { canonicalJson, canonicalWireJson, jsonObject, parseCanonicalJson } from "./uctp_json.js";
@@ -129,6 +129,7 @@ export class BrowserClientOpenError extends ConnectError {
         });
     }
 }
+const maximumHeldBytes = 4 * 1_048_576;
 // Signed control and physical media share a transport lifetime. Only a
 // committed A/V owner can keep that lifetime through a local read deadline.
 const mediaOwners = new WeakMap();
@@ -458,25 +459,42 @@ export class BrowserClient {
     }
     async pump() {
         const codec = new EnvelopeReader();
+        // An ending connection discards what its stream still holds. Take each
+        // chunk as it arrives, so that a signed notice behind a frame still
+        // being verified is not lost with it. Handling stays in wire order.
+        let held = 0;
         for (;;) {
             // A lost stream rejects with the platform's own error type.
-            const { value, done } = await this.reader.read().catch((error) => {
+            const { value, done } = await this.reader.read().catch(async (error) => {
+                await this.handling;
                 throw error instanceof ConnectError
                     ? error
                     : new ConnectError("transport", "Canonical control stream failed");
             });
             if (done) {
-                codec.end();
+                await this.handling;
+                // A frame cut off here said nothing.
                 throw new ConnectError("transport", "Canonical control EOF");
             }
-            const handled = this.receive(codec.push(value));
-            this.handling = handled.catch(() => { });
-            await handled;
+            held += value.byteLength;
+            this.handling = this.handling
+                .then(() => this.failure ? undefined : this.receive(codec.push(value)))
+                .catch((error) => this.close(error))
+                .finally(() => { held -= value.byteLength; });
+            if (held > maximumHeldBytes)
+                await this.handling;
         }
     }
     async receive(frames) {
         for (const frame of frames) {
-            await verifyEnvelope(frame, this.options.server);
+            await verifyEnvelope(frame, this.options.server).catch((error) => {
+                // While opening, this refuses the peer's identity. Later it
+                // is no evidence that the server withdrew our authority:
+                // nobody is known to have said it.
+                throw this.auth
+                    ? new ConnectError("transport", "Unverifiable server envelope")
+                    : error;
+            });
             this.check();
             if (retiresAuthority(frame)) {
                 this.close(new BrowserAuthorityRetired(false));
@@ -662,40 +680,44 @@ export class BrowserClient {
             value.type === options.terminalType, options, false, true);
     }
     async replacementStatusRead(payload, scope, options, until) {
-        for (;;) {
-            this.check();
-            if (options.signal?.aborted)
-                throw new ConnectError("cancelled", "Original replacement status cancelled");
-            const remaining = until - performance.now();
-            if (remaining < 1)
-                throw new ConnectError("timeout", "Original replacement status deadline");
-            this.expireAbandonedReplies(Date.now());
-            if (this.abandonedReplies.size + this.pending.size >= 64)
-                throw new ConnectError("backpressure", "Original replacement recovery window exhausted");
-            try {
-                const frames = await this.exchange(envelope("operation.get", payload, scope), true, (value) => value.type === "ack" || value.type === "error" || value.type === options.terminalType, { ...options, timeoutMs: remaining }, false, true, until);
-                if (performance.now() >= until)
-                    throw new ConnectError("timeout", "Original replacement status deadline");
-                return frames;
-            }
-            catch (error) {
-                if (!recoverableReadRefusal(error))
-                    throw error;
+        // Register before submitting the first read. A notice may arrive
+        // while signing or before the server's refusal reaches this task.
+        const moved = this.watchOperation(String(payload.operation_id));
+        const expiry = this.authenticationExpiresAt;
+        if (expiry !== undefined)
+            until = Math.min(until, performance.now() + (expiry - Date.now()));
+        try {
+            for (;;) {
+                this.check();
                 if (options.signal?.aborted)
                     throw new ConnectError("cancelled", "Original replacement status cancelled");
-                this.check();
-                // Reuse the same non-retiring read bound. No continuation offer
-                // or transport failure enters this retry branch.
-                let timer;
+                const remaining = until - performance.now();
+                if (remaining < 1 || (expiry !== undefined && Date.now() >= expiry))
+                    throw new ConnectError("timeout", "Original replacement status deadline");
+                // This read covers every coalesced notice already received.
+                moved.take();
                 try {
-                    await this.bound(new Promise((resolve) => {
-                        timer = setTimeout(resolve, Math.min(20, Math.max(0, until - performance.now())));
-                    }), until, options.signal, false);
+                    const frames = await this.exchange(envelope("operation.get", payload, scope), true, (value) => value.type === "ack" || value.type === "error" || value.type === options.terminalType, { ...options, timeoutMs: remaining }, false, true, until);
+                    if (performance.now() >= until)
+                        throw new ConnectError("timeout", "Original replacement status deadline");
+                    return frames;
                 }
-                finally {
-                    clearTimeout(timer);
+                catch (error) {
+                    if (!recoverableReadRefusal(error))
+                        throw error;
+                    // Only a retained or subsequent notice can justify a
+                    // fresh read. Preserve the physical owner on local expiry.
+                    const wake = await moved.waitForChange(until - performance.now(), options.signal);
+                    this.check();
+                    if (wake === "deadline")
+                        throw new ConnectError("timeout", "Original replacement status deadline");
+                    if (wake !== "notice")
+                        throw new ConnectError("cancelled", "Original replacement status cancelled");
                 }
             }
+        }
+        finally {
+            moved.close();
         }
     }
     expireAbandonedReplies(now) {
@@ -741,13 +763,15 @@ export class BrowserClient {
             this.check();
             if (shouldSubmit && !shouldSubmit())
                 return;
+            // An ended stream takes no byte of this frame.
+            const open = this.writer.desiredSize !== null;
             try {
                 await this.writer.write(encodeEnvelope(signedFrame));
             }
             catch (error) {
                 // A received chunk may still hold the signed cause.
                 await this.handling;
-                throw this.retired(true) ??
+                throw this.retired(open && !(error instanceof UnsentEnvelope)) ??
                     (error instanceof ConnectError
                         ? error
                         : new ConnectError("transport", "Canonical control write failed"));

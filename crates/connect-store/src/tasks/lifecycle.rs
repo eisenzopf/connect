@@ -8,7 +8,7 @@ use connect_protocol::{
     },
     Error, Result,
 };
-use rusqlite::{params, Connection};
+use rusqlite::Connection;
 
 pub(super) fn create(
     c: &Connection,
@@ -19,11 +19,9 @@ pub(super) fn create(
 ) -> Result<TaskRecord> {
     authority::definition(c, actor, definition)?;
     super::sms::admit(c, definition)?;
-    let (retained,active):(u32,u32)=c.query_row("SELECT COUNT(*),COALESCE(SUM(state IN ('ready','running','waiting') AND expires_at>?1),0) FROM tasks",[timestamp],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
-    let (added, live) = super::journal::counts(c, timestamp)?;
-    if retained.saturating_add(added) >= MAX_RETAINED_TASKS
-        || active.saturating_add(live) >= MAX_ACTIVE_TASKS
-    {
+    crate::authority_facts::require_session_writer(c)?;
+    let (retained, active) = super::journal::counts(c, timestamp)?;
+    if retained >= MAX_RETAINED_TASKS || active >= MAX_ACTIVE_TASKS {
         return Err(Error::new(
             "capacity-exceeded",
             "Task admission capacity exceeded",
@@ -42,7 +40,6 @@ pub(super) fn create(
         updated_at: timestamp,
         reason: None,
     };
-    crate::authority_facts::require_session_writer(c)?;
     store
         .require_runtime_owner()?
         .facts()

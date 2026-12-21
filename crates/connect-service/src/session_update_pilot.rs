@@ -7,8 +7,8 @@ use connect_protocol::{Error, Result};
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
+        Arc, Mutex,
     },
 };
 use tokio::sync::mpsc;

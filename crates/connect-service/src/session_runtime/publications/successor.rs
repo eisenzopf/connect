@@ -44,7 +44,9 @@ impl Publications {
             return None;
         }
         let observation = series.cuts.get(*series.pending.get(record)?)?;
-        let Origin::Native(entry) = &observation.origin else { return None; };
+        let Origin::Native(entry) = &observation.origin else {
+            return None;
+        };
         let origin = entry.upgrade()?;
         (origin.offer_record_id() == record
             && origin.runtime_connection_id() == observation.runtime.as_str())

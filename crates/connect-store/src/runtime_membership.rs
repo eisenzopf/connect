@@ -166,6 +166,7 @@ struct Installed {
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
     refresh: Refresh,
+    settled: OnceLock<Generation>,
 }
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;
 
@@ -244,7 +245,10 @@ impl Index {
         // appearance refresh changes only the reported Session snapshot.
         let pending = directory.suspended.get(session_id);
         let observing = control && pending.is_some_and(|t| t.refresh == Refresh::Observation);
-        if pending.is_some() && !observing {
+        if let Some(ticket) = pending.filter(|_| !observing) {
+            crate::installation_ownership::native_work_membership(|| {
+                Some(ticket.settled.get_or_init(Generation::default).clone())
+            });
             return Err(Error::new(
                 "authority-busy",
                 "Session membership is changing",

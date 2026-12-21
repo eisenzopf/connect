@@ -334,6 +334,11 @@ impl DeliveryIndex {
             _ => {}
         }
         if body.terminal {
+            if end.is_some() && self.events.get().is_none() {
+                // A terminal fold cannot silently erase an outstanding
+                // public appearance, even if a prefix was omitted entirely.
+                session.replay.check_departed()?;
+            }
             session.replay.retire();
             if self.events.get().is_none() {
                 if let Some(event) = &end {

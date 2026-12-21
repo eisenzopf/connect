@@ -215,8 +215,10 @@ fn last_resource_free_lease_cannot_retain_or_close_store_connections() {
 
 fn actual_store() -> (tempfile::TempDir, Arc<Store>) {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Arc::new(Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default()).unwrap());
+    let store = Arc::new(
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
+            .unwrap(),
+    );
     (dir, store)
 }
 

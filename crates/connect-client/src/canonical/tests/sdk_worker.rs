@@ -54,7 +54,7 @@ pub(super) async fn emit(
         return operation_wait::emit(case, first, writer, reader, signer).await;
     }
     if let Traffic::Retired(case) = traffic {
-        return retirement::emit(case, first, writer, signer).await;
+        return retirement::emit(case, first, writer, reader, signer, ready).await;
     }
     assert_eq!(
         first.kind(),

@@ -58,8 +58,8 @@ pub(super) fn task(c: &Connection, actor: &Actor, id: &str) -> Result<StoredTask
 }
 pub(super) fn owner_epoch(c: &Connection, task: &StoredTask) -> Result<()> {
     let id = task.record.id.as_str();
-    let epoch: u64 = if let Some(epoch) = super::journal::epoch(c, id)? {
-        epoch
+    let epoch: u64 = if super::journal::installed(c).is_some() {
+        super::journal::epoch(c, id)?.ok_or_else(Error::forbidden)?
     } else {
         c.query_row(
             "SELECT owner_membership_epoch FROM tasks WHERE id=?1",

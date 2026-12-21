@@ -67,7 +67,7 @@ pub(super) async fn finish(
     prepared: OperationRecord,
     candidate: String,
     old_core: String,
-    target_core: String,
+    partner_core: String,
     cutoff: tokio::time::Instant,
     pause: connect_service::canonical_media_projection_fixture::ReplacementProjectionPause,
     mut owners: Vec<Owner>,
@@ -92,9 +92,13 @@ pub(super) async fn finish(
         pause_entered = true;
         let pending = status(&f, &credential, &command.operation_id).await;
         assert_eq!(pending.record_id, prepared.record_id);
-        assert_eq!(pending.state, OperationState::Preparing);
+        assert_eq!(pending.state, OperationState::Committing);
+        let (target_core, granted) = pause.pending_private_pair(
+            &candidate,&prepared.record_id,&group.record,&partner_core,
+        ).unwrap();
+        assert!(granted);
         assert!(pending.result.is_none());
-        unpublished(&f, &candidate, &prepared.record_id);
+        movement(&f, &command, &group.record, false);
         actual_routes(&f, &old_core, &target_core, true);
         assert_private_ancestry(&f, &group.record, &peers[1].id, &peers[2].id);
         owners.extend(observe(&f, &target_core, "target", cutoff.min(tokio::time::Instant::now() + Duration::from_secs(2))).await);
@@ -129,7 +133,7 @@ pub(super) async fn finish(
         assert_ne!(key, peers[3].config.as_ref().unwrap().signing_key_id);
         revoke_original_key(&f, key, cutoff).await;
         alive(independent.as_mut().unwrap(), cutoff).await;
-        unpublished(&f, &candidate, &prepared.record_id);
+        movement(&f, &command, &group.record, false);
         pause.release();
         tokio::time::timeout_at(cutoff, pause.left()).await.unwrap();
         let stopped = tokio::time::timeout_at(cutoff, wait_state(&f, &credential, &command.operation_id, true))
@@ -151,7 +155,7 @@ pub(super) async fn finish(
         exactly_one_capture(&f, &repeated, &old_core, &target_core, &group.record);
         stopped_without_ready(&f, &candidate, &repeated);
         drop(frozen);
-        committed = Some(stopped);
+        committed = Some((stopped,target_core));
     }).catch_unwind().await;
 
     // Retain the actual pause until its original worker has left, including
@@ -179,7 +183,7 @@ pub(super) async fn finish(
     // real Weak expiry now, never after server.shutdown could mask retention.
     let live_server_verdict = AssertUnwindSafe(async {
         assert!(pause_joined, "original post-Core movement pause did not join");
-        let stopped = committed.as_ref().expect("no verified same-root stopped result");
+        let (stopped,target_core) = committed.as_ref().expect("no verified same-root stopped result");
         let until = cutoff.min(tokio::time::Instant::now() + Duration::from_secs(3));
         loop {
             let retained = retained(&owners);

@@ -105,7 +105,7 @@ impl Snapshot {
             .map(|(_, cause)| *cause)
     }
 
-    fn left(
+    pub(super) fn left(
         view: &SessionSnapshot,
         pid: &str,
         epoch: u64,
@@ -511,15 +511,33 @@ impl Writer {
             .min(MAX_DELIVERIES / snapshot.members.len().max(1))
             .max(1);
         for batch in changes.chunks(maximum) {
-            self.append_observations(
-                &directory,
-                slot,
-                snapshot.generation,
-                snapshot.actor,
-                now,
-                batch.to_vec(),
-            )
-            .await?;
+            let append = |events| {
+                self.append_observations(
+                    &directory,
+                    slot,
+                    snapshot.generation,
+                    snapshot.actor,
+                    now,
+                    events,
+                )
+            };
+            if let Err(error) = append(batch.to_vec()).await {
+                // An old oversized room can report an exit and a fresh
+                // appearance in one wake. The refused join must not hold
+                // its already earned departures hostage.
+                if error == Refusal::Capacity {
+                    let count = batch
+                        .iter()
+                        .take_while(|event| {
+                            matches!(event.data, JournalData::SessionParticipantLeft(_))
+                        })
+                        .count();
+                    if count > 0 && count < batch.len() {
+                        append(batch[..count].to_vec()).await?;
+                    }
+                }
+                return Err(error);
+            }
         }
         {
             let mut q = events.lock();

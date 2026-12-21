@@ -12,6 +12,12 @@ struct State {
     rows: HashMap<String, (Keys, Row)>,
     approvals: HashMap<(String, String, String), String>,
     keys: HashSet<String>,
+    // Both original names and the key stay reserved after expiry, failure
+    // or tombstoning. Only an exact completed pair can identify a child.
+    completed: HashMap<String, String>,
+    historical_names: HashSet<(String, String, String)>,
+    revocations: HashMap<(String, String, String), (String, bool)>,
+    delegates: HashMap<String, HashSet<String>>,
     pending: HashMap<String, HashMap<String, i64>>,
 }
 #[derive(Default)]
@@ -58,22 +64,128 @@ impl Registry {
             .filter(|until| **until > at)
             .count() as u64)
     }
-    pub(super) fn restore_completed(&self, row: Row, keys: Keys) -> Result<()> {
+    pub(super) fn restore_history(
+        &self,
+        row: Row,
+        keys: Keys,
+        completion: Option<String>,
+    ) -> Result<()> {
         let mut s = self.0.write().map_err(err)?;
+        if let Some(record) = completion {
+            if row.state != "completed"
+                || row.credential.is_none()
+                || s.completed.insert(row.id.clone(), record).is_some()
+            {
+                return Err(Error::storage());
+            }
+        }
         let name = (
             row.tenant.clone(),
             row.issuer_identity.clone(),
             row.request.operation_id.clone(),
         );
-        if row.state != "completed"
-            || row.credential.is_none()
-            || !s.keys.insert(row.request.key_id.clone())
+        if row.state == "pending" {
+            // No matching pair. Its pending slot stays charged. It cannot
+            // authorize a grant through the historical completion map.
+            s.pending
+                .entry(row.request.identity_id.clone())
+                .or_default()
+                .insert(row.id.clone(), row.request.challenge_expires_at);
+        }
+        if !s.keys.insert(row.request.key_id.clone())
             || s.approvals.insert(name, row.id.clone()).is_some()
             || s.rows.insert(row.id.clone(), (keys, row)).is_some()
         {
             return Err(Error::storage());
         }
         Ok(())
+    }
+    pub(super) fn completed(&self, row: &Row, completed: bool) -> Result<String> {
+        if !completed || row.state != "completed" {
+            return Err(conflict());
+        }
+        let state = self.0.read().map_err(err)?;
+        if state.rows.get(&row.id).map(|(_, r)| r) != Some(row) {
+            return Err(conflict());
+        }
+        state
+            .completed
+            .get(&row.id)
+            .cloned()
+            .ok_or_else(|| Error::new("gone", "Enrollment receipt expired"))
+    }
+    pub(super) fn bootstrap(&self, c: &Connection) -> Result<()> {
+        let mut state = self.0.write().map_err(err)?;
+        let mut names = c.prepare("SELECT tenant_id,owner_id,operation_id,command_type,digest,state,tombstoned
+            FROM main.operations WHERE command_type IN ('enrollment.approve','enrollment.complete','enrollment.revoke')").map_err(err)?;
+        let mut rows = names.query([]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            let name = (
+                r.get(0).map_err(err)?,
+                r.get(1).map_err(err)?,
+                r.get(2).map_err(err)?,
+            );
+            if !state.historical_names.insert(name.clone()) {
+                return Err(Error::storage());
+            }
+            if r.get::<_, String>(3).map_err(err)? == "enrollment.revoke"
+                && r.get::<_, String>(5).map_err(err)? == "completed"
+            {
+                state
+                    .revocations
+                    .insert(name, (r.get(4).map_err(err)?, r.get(6).map_err(err)?));
+            }
+        }
+        let mut subjects = c
+            .prepare(
+                "SELECT d.issuer_credential_id,child.identity_id FROM user_delegations d
+            JOIN credentials child ON child.id=d.credential_id
+            JOIN client_enrollments e ON e.credential_id=d.issuer_credential_id",
+            )
+            .map_err(err)?;
+        let mut rows = subjects.query([]).map_err(err)?;
+        while let Some(r) = rows.next().map_err(err)? {
+            state
+                .delegates
+                .entry(r.get(0).map_err(err)?)
+                .or_default()
+                .insert(r.get(1).map_err(err)?);
+        }
+        Ok(())
+    }
+    pub(super) fn delegates(&self, issuer: &str) -> Result<HashSet<String>> {
+        Ok(self
+            .0
+            .read()
+            .map_err(err)?
+            .delegates
+            .get(issuer)
+            .cloned()
+            .unwrap_or_default())
+    }
+    pub(super) fn reserved_name(&self, tenant: &str, owner: &str, id: &str) -> Result<bool> {
+        Ok(self.0.read().map_err(err)?.historical_names.contains(&(
+            tenant.into(),
+            owner.into(),
+            id.into(),
+        )))
+    }
+    pub(super) fn revocation(
+        &self,
+        tenant: &str,
+        owner: &str,
+        id: &str,
+        digest: &str,
+    ) -> Result<bool> {
+        let state = self.0.read().map_err(err)?;
+        let name = (tenant.into(), owner.into(), id.into());
+        match state.revocations.get(&name) {
+            Some((saved, _)) if saved != digest => Err(conflict()),
+            Some((_, true)) => Err(Error::new("gone", "Enrollment revocation receipt expired")),
+            Some(_) => Ok(true),
+            None if state.historical_names.contains(&name) => Err(conflict()),
+            None => Ok(false),
+        }
     }
     pub(super) fn approve(&self, row: Row, keys: Keys, at: i64) -> Result<()> {
         let mut request = row.request.clone();

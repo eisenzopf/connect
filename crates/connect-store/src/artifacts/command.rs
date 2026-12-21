@@ -125,10 +125,10 @@ impl<'s, 'c> Transaction<'s, 'c> {
         let bound = owner.session_writer.get().ok_or_else(Error::storage)?;
         let writer = bound.durable.upgrade().ok_or_else(Error::storage)?;
         let mut deadline = effect.as_ref().map_or(i64::MAX, |v| v.deadline);
-        let mut group = match &pending {
+        let (mut group, proposal) = match &pending {
             Some(Pending::Artifact(a)) => {
                 deadline = deadline.min(a.deadline);
-                vec![a.decision.fact(Some(writer.ids()))?]
+                (vec![a.decision.fact(Some(writer.ids()))?], None)
             }
             Some(Pending::Application {
                 fact,
@@ -136,9 +136,9 @@ impl<'s, 'c> Transaction<'s, 'c> {
                 ..
             }) => {
                 deadline = deadline.min(*until);
-                crate::membership::journal::facts(fact.clone())?
+                crate::membership::journal::prepared(fact.clone())?
             }
-            None => Vec::new(),
+            None => (Vec::new(), None),
         };
         let mut charge = group
             .iter()
@@ -177,11 +177,12 @@ impl<'s, 'c> Transaction<'s, 'c> {
             }
             _ => None,
         };
-        let opening = crate::membership::journal::opening_rule::admit(
-            &group,
-            owner.current() && now() < deadline,
-            receipt.is_some(),
-        )?;
+        let current = owner.current() && now() < deadline;
+        let reserved = receipt.is_some();
+        let opening = crate::membership::journal::opening_rule::admit(&group, current, reserved)?;
+        let member =
+            crate::membership::journal::member_rule::admit(proposal, &tx, current, reserved)?;
+        let send = crate::messages::journal::rule::admit_staged(&group, current, reserved)?;
         writer
             .append_application_group(&tx, &group)
             .map_err(|e| match e {
@@ -219,6 +220,12 @@ impl<'s, 'c> Transaction<'s, 'c> {
                 if let Some(opening) = opening {
                     opening.commit(&group, seq)?;
                 }
+                if let Some(member) = member {
+                    member.commit(&group, seq)?;
+                }
+                if let Some(send) = send {
+                    send.commit(&group, seq)?;
+                }
                 apply(seq)?;
                 return bound.recall.committed(seq, &group);
             }
@@ -239,7 +246,9 @@ impl<'s, 'c> Transaction<'s, 'c> {
                     .expires_at
                     .map(|expiry| (expiry, u.metadata.received))
             }) {
-                state.payload_expiry.insert((expiry, d.id.clone()), size);
+                state
+                    .payload_expiry
+                    .insert((expiry, d.id.clone()), (size, d.revision));
             }
             state.memory.insert(piece.name.clone(), bytes);
         }
@@ -398,13 +407,12 @@ pub(crate) fn mutate(
                 store,
             )?;
             let mut state = reg.state.lock().map_err(io)?;
-            state.expire(at);
-            if state.reserved.saturating_add(*size) > store.limits.artifact_bytes {
-                return Err(Error::new(
-                    "capacity-exceeded",
-                    "Artifact capacity exceeded",
-                ));
-            }
+            state.expire(at)?;
+            let available = state
+                .reserved
+                .checked_add(*size)
+                .is_some_and(|v| v <= store.limits.artifact_bytes);
+            super::rules::begin(at < deadline, available, audience.contains(&d.owner))?;
             d.id = artifact.id.clone();
             d.action = Action::Begin {
                 metadata: artifact.clone(),
@@ -435,12 +443,21 @@ pub(crate) fn mutate(
                 deadline = deadline.min(expiry);
             }
         }
+        if !matches!(op, Operation::ArtifactFinish { .. } if a.state == "ready")
+            && !matches!(op, Operation::ArtifactDelete { .. } if a.state == "deleted")
+        {
+            let room = reg.state.lock().map_err(io)?.receipts.len() as u64;
+            super::rules::request(
+                op,
+                &a,
+                revision,
+                at,
+                at < deadline,
+                room < store.limits.operation_receipts,
+            )?;
+        }
         match op {
-            Operation::ArtifactAppend { offset, data, .. }
-            | Operation::ArtifactLinkAppend { offset, data, .. } => {
-                if a.state != "uploading" || a.received != *offset {
-                    return Err(conflict("Artifact upload offset or generation changed"));
-                }
+            Operation::ArtifactAppend { data, .. } | Operation::ArtifactLinkAppend { data, .. } => {
                 let (piece, memory) = store.uploads.range(&a, revision, data)?;
                 bytes = memory;
                 a.received += piece.size;
@@ -450,10 +467,9 @@ pub(crate) fn mutate(
                 if a.state == "ready" {
                     return Ok(a);
                 }
-                if a.state != "uploading" || a.received != a.size {
-                    return Err(conflict("Artifact is incomplete"));
-                }
-                store.uploads.verified_blob(&a, revision)?;
+                store
+                    .uploads
+                    .verified_blob(&a, revision, at, at < deadline)?;
                 a.state = "ready".into();
                 d.action = Action::Publish;
             }

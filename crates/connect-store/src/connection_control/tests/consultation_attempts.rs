@@ -1,12 +1,22 @@
 //! Controlled native plans/observations exercise custody; no Core media is run.
-use crate::changed_rows::Changed as _;
 fn fixture() -> (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
     connect_protocol::transitions::TransitionCommand,
     NativeConsultationOrigin,
 ) {
-    let (f, mut sources, command, origin) = super::consultation_reads::fixture();
+    fixture_with_deadline(None)
+}
+fn fixture_with_deadline(
+    ttl: Option<i64>,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    connect_protocol::transitions::TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    let (f, mut sources, command, origin) =
+        super::consultation_reads::fixture_with_deadline(Fixture::new(), false, 3, ttl);
     // Current custody requires a freshly registered, muted private physical leg.
     // Retire the controlled old public slot instead of adopting it as private.
     f.retire_offer(&sources[2]);
@@ -85,6 +95,38 @@ fn status(f: &Fixture) -> connect_protocol::transitions::OperationRecord {
             },
         )
         .unwrap()
+}
+
+impl Store {
+    /// Keep the exact signed sources and the issued attempt live while
+    /// testing recovery of a possible submission. No media callback runs.
+    pub(crate) fn with_submitted_consultation_for_test(
+        check: impl FnOnce(
+            &Store,
+            &str,
+            crate::PeerAuthorityRequest,
+            connect_protocol::transitions::OperationRecord,
+        ),
+    ) {
+        let (f, sources, command, origin) = fixture_with_deadline(Some(5));
+        let attempt = begin(&f, prepare(&f, &sources, &origin));
+        let pending = status(&f);
+        assert_eq!(pending.expires_at, Some(attempt.expires_at()));
+        assert_eq!(pending.effects.len(), 1);
+        assert_eq!(pending.effects[0].state, EffectState::Submitting);
+        assert_eq!(pending.effects[0].attempt, 1);
+        let mut read = f.enrolled_request(0, "consult-0");
+        read.command = crate::PeerCommand::Operation(crate::PeerOperationClaim {
+            action: OperationAction::Get {
+                operation_id: command.operation_id,
+            },
+            conversation_id: Some(command.conversation_id),
+            session_id: Some(command.session_id),
+            connection_id: command.connection_id,
+        });
+        check(&f.store, &f.admin, read, pending);
+        drop(attempt);
+    }
 }
 
 #[test]
@@ -392,14 +434,39 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
     let (f, sources, _, origin) = fixture();
     let receipt = capture(&f, &sources, &origin);
     let before = status(&f);
-    {
-        let c = f.store.connection().unwrap();
-        c.execute_batch(&format!("CREATE TRIGGER refuse_consult_record BEFORE INSERT ON journal WHEN NEW.operation_record_id='{}' BEGIN SELECT RAISE(FAIL,'controlled record failure'); END",origin.record_id())).unwrap();
-    }
+    let applied_count = || -> u64 {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM durable_journal_facts
+             WHERE subject_kind=?1 AND json_extract(CAST(body AS TEXT),'$.data.origin.id')=?2
+               AND json_type(CAST(body AS TEXT),'$.data.change.applied')='text'",
+                rusqlite::params![
+                    connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION,
+                    origin.record_id()
+                ],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_consult_record BEFORE INSERT ON durable_journal_facts
+         WHEN NEW.subject_kind={} AND json_extract(CAST(NEW.body AS TEXT),'$.data.origin.id')='{}'
+          AND json_type(CAST(NEW.body AS TEXT),'$.data.change.applied')='text'
+         BEGIN SELECT RAISE(ABORT,'controlled record failure'); END;",
+            connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION,
+            origin.record_id()
+        ))
+        .unwrap();
     assert!(f
         .store
         .record_native_consultation_applied(&receipt)
         .is_err());
+    assert_eq!(applied_count(), 0);
     assert_eq!(status(&f), before);
     f.store
         .execute(
@@ -419,7 +486,7 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
             },
         )
         .unwrap();
-    // The same controlled journal fault deliberately prevents cancellation too.
+    // Only the captured media observation failed. A later cancel must still be authoritative.
     f.store
         .connection()
         .unwrap()
@@ -452,6 +519,7 @@ fn native_consultation_captured_application_recovers_recording_failure_and_late_
             .unwrap(),
         result
     );
+    assert_eq!(applied_count(), 1);
     let c = f.store.connection().unwrap();
     assert_eq!(
         runtime_session_on(&c, "session").session.topology_revision,
@@ -638,7 +706,8 @@ fn native_consultation_scene_fences_outside_routes_without_issuing_private_recei
     let c = f.store.connection().unwrap();
     assert_eq!(
         c.query_row(
-            "SELECT json_extract(readiness_json,'$.stream_revision') FROM current_native_connections WHERE id=?1",
+            "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,
+                json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1",
             [outside.connection_id()],
             |r| r.get::<_, u64>(0)
         )
@@ -740,6 +809,22 @@ fn native_consultation_historical_application_uses_original_epoch_and_never_revi
     else {
         panic!()
     };
+    // The grant is fenced immediately, independently of physical cleanup.
+    // This controlled host has no engine to return a retirement signal.
+    // Supply the exact retained lease observation, as the real adapter does.
+    assert!(f
+        .store
+        .authorize_session_binding(&f.keys[0], &origin.request().session_id)
+        .is_err());
+    assert!(f
+        .store
+        .try_native_consultation_read(
+            &origin,
+            &sources[1],
+            &[sources[0].clone(), sources[2].clone()]
+        )
+        .is_err());
+    f.retire_offer(&sources[0]);
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let MembershipOutcome::Participant { participant, .. } = f
         .store
@@ -774,7 +859,16 @@ fn native_consultation_historical_application_uses_original_epoch_and_never_revi
         )
         .is_err());
     let c = f.store.connection().unwrap();
-    assert_eq!(c.query_row("SELECT recipient_epoch FROM journal WHERE operation_record_id=?1 ORDER BY sequence DESC LIMIT 1",[origin.record_id()],|r|r.get::<_,u64>(0)).unwrap(),1);
+    // A historical observation belongs to the issuing epoch. A newer
+    // appearance of the same identity must not inherit its delivery.
+    assert_eq!(c.query_row(
+        "SELECT d.membership_epoch FROM durable_journal_facts f JOIN durable_journal_deliveries d
+            ON d.seq=f.seq AND d.recipient_k=f.actor_k
+         WHERE f.subject_kind=?1 AND json_extract(CAST(f.body AS TEXT),'$.data.origin.id')=?2
+            AND json_type(CAST(f.body AS TEXT),'$.data.change.applied')='text'",
+        rusqlite::params![connect_durable::session_journal::SUBJECT_PRIVATE_CONSULTATION, origin.record_id()],
+        |r| r.get::<_,u64>(0),
+    ).unwrap(), 1);
     assert_eq!(
         c.query_row(
             "SELECT state FROM current_native_connections WHERE id=?1",
@@ -858,7 +952,7 @@ fn native_consultation_decoded_progress_requires_applied_custody_and_records_onc
     let record = status(&f);
     assert_eq!(record.state, OperationState::Preparing);
     assert!(record.result.is_none());
-    assert!(f.store.connection().unwrap().query_row("SELECT decoded_audio_observed FROM native_consultation_attempts WHERE operation_record_id=?1",[origin.record_id()],|r|r.get::<_,bool>(0)).unwrap());
+    assert!(f.store.connection().unwrap().query_row("SELECT decoded_audio_observed FROM issued_native_consultations WHERE operation_record_id=?1",[origin.record_id()],|r|r.get::<_,bool>(0)).unwrap());
     let before = (f.count("journal"), f.count("operation_effects"));
     f.store
         .record_native_consultation_decoded(&receipt)
@@ -872,8 +966,8 @@ fn native_consultation_decoded_progress_requires_applied_custody_and_records_onc
     assert!(f
         .change_fixture()
         .execute(
-            "UPDATE native_consultation_attempts SET decoded_audio_observed=0",
-            []
+            "UPDATE issued_native_consultations SET decoded_audio_observed=0 WHERE operation_record_id=?1",
+            [origin.record_id()]
         )
         .is_err());
 }
@@ -910,7 +1004,16 @@ fn native_consultation_actual_media_failure_preserves_applied_effect_and_records
         .record_native_consultation_interrupted(&receipt, "provider-says-success")
         .is_err());
     let c = f.store.connection().unwrap();
-    assert!(c.execute("UPDATE native_consultation_attempts SET media_failure=NULL WHERE operation_record_id=?1",[origin.record_id()]).is_err());
+    let failure =
+        || {
+            c.query_row(
+        "SELECT media_failure FROM issued_native_consultations WHERE operation_record_id=?1",
+        [origin.record_id()], |row| row.get::<_, String>(0),
+    ).unwrap()
+        };
+    assert_eq!(failure(), "remote-ended");
+    assert!(c.execute("UPDATE issued_native_consultations SET media_failure=NULL WHERE operation_record_id=?1",[origin.record_id()]).is_err());
+    assert_eq!(failure(), "remote-ended");
 }
 
 #[test]

@@ -335,7 +335,6 @@ impl Store {
     }
 }
 
-
 pub(crate) fn pending_bootstrap_operation(c: &Connection, conversation_id: &str) -> Result<bool> {
     // Only adopted rooms can have an ordinary operation. Its composite
     // foreign key requires a physical Conversation in the same tenant.

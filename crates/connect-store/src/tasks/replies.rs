@@ -30,38 +30,35 @@ pub(super) fn list(
     page_limit(limit, store.limits.page_size)?;
     let resource = format!("task-replies:{conversation}");
     let position = cursor::decode(c, &actor.identity_id, &resource, after)?;
-    let maximum: i64 = c
-        .query_row("SELECT COALESCE(MAX(sequence),0) FROM messages", [], |r| {
-            r.get(0)
-        })
-        .map_err(|_| Error::storage())?;
-    let maximum = addressed::maximum(c, maximum)?;
-    if position > maximum {
+    let bounds = addressed::history_bounds(c, conversation, position)?;
+    if position > bounds.maximum {
         return Err(Error::new(
             "invalid-request",
             "Cursor is newer than this conversation snapshot",
         ));
     }
-    let mut statement = c.prepare("SELECT m.sequence,j.id FROM visible_journal j JOIN messages m ON m.id=j.message_id WHERE j.recipient=?1 AND j.conversation_id=?2 AND j.kind='message' AND m.sender!=?1 AND (m.sender=?1 OR EXISTS(SELECT 1 FROM json_each(?5) WHERE value IN(m.sender,'*'))) AND m.sequence>?3 ORDER BY m.sequence LIMIT ?4").map_err(|_|Error::storage())?;
-    let rows = statement
-        .query_map(
-            params![
-                actor.identity_id,
-                conversation,
-                addressed::legacy_cursor(c, position, false)?,
-                limit,
-                serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?
-            ],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-        )
-        .map_err(|_| Error::storage())?;
     let mut items = Vec::new();
     let mut merged = addressed::reply_list(c, actor, conversation, position, limit as usize)?;
-    for row in rows {
-        let (sequence, id) = row.map_err(|_| Error::storage())?;
-        merged.push((addressed::legacy_cursor(c, sequence, true)?, id));
+    if let Some(prefix_after) = bounds.prefix_after {
+        let mut statement = c.prepare("SELECT m.sequence,j.id FROM visible_journal j JOIN messages m ON m.id=j.message_id WHERE j.recipient=?1 AND j.conversation_id=?2 AND j.kind='message' AND m.sender!=?1 AND (m.sender=?1 OR EXISTS(SELECT 1 FROM json_each(?5) WHERE value IN(m.sender,'*'))) AND m.sequence>?3 ORDER BY m.sequence LIMIT ?4").map_err(|_|Error::storage())?;
+        let rows = statement
+            .query_map(
+                params![
+                    actor.identity_id,
+                    conversation,
+                    prefix_after,
+                    limit,
+                    serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?
+                ],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .map_err(|_| Error::storage())?;
+        for row in rows {
+            let (sequence, id) = row.map_err(|_| Error::storage())?;
+            merged.push((addressed::legacy_rank(c, sequence)?, id));
+        }
+        merged.sort_by_key(|(seq, _)| *seq);
     }
-    merged.sort_by_key(|(seq, _)| *seq);
     let mut next = after.map(str::to_owned);
     let mut bytes = 0;
     for (sequence, id) in merged.into_iter().take(limit as usize) {

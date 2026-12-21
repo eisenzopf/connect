@@ -101,7 +101,9 @@ fn gate6_incompatible_state_refusal_preserves_files_and_requires_explicit_new_pa
     .unwrap();
         drop(c);
         let original = std::fs::read(&path).unwrap();
-        let error = Store::open_owned_for_test(&path, Limits::default()).err().unwrap();
+        let error = Store::open_owned_for_test(&path, Limits::default())
+            .err()
+            .unwrap();
         assert_eq!(error.code, "unsupported-schema");
         assert!(
             error.message.contains("backup") && error.message.contains("new Gate 6 state path")
@@ -117,8 +119,11 @@ fn gate6_incompatible_state_refusal_preserves_files_and_requires_explicit_new_pa
         );
         assert_eq!(Store::inspect_snapshot(&backup).unwrap(), before);
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        let fresh =
-            Store::initialize_owned_for_test(&dir.path().join("new-gate6.sqlite3"), Limits::default()).unwrap();
+        let fresh = Store::initialize_owned_for_test(
+            &dir.path().join("new-gate6.sqlite3"),
+            Limits::default(),
+        )
+        .unwrap();
         assert_ne!(fresh.installation_id().unwrap(), before.installation_id);
     }
 }

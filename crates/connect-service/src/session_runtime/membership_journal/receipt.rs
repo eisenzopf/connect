@@ -16,6 +16,7 @@ struct Receipt<P> {
     /// owner refusal if precommit was attempted but denied.
     precommit: Arc<OnceLock<Result<i64, Refusal>>>,
     facts: Arc<Vec<Fact>>,
+    parent: usize,
     publish: Option<P>,
     reply: Option<oneshot::Sender<ResultReply>>,
 }
@@ -68,7 +69,7 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
             self.finish(MembershipWrite::Unknown, Err(Refusal::Unavailable));
             return;
         }
-        let revision = self.facts[0].revision.unwrap_or_default() as u64;
+        let revision = self.facts[self.parent].revision.unwrap_or_default() as u64;
         self.finish(
             MembershipWrite::Committed,
             Ok(Outcome::Applied {
@@ -120,15 +121,19 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
             return;
         };
         let expected = self.facts.clone();
+        let parent = self.parent;
         let observed = journal
             .read(move |read| {
-                for (offset, fact) in expected.iter().enumerate() {
+                // Resolve the operation first. A missing prefix after
+                // a committed terminal result is never a rollback.
+                for offset in (parent..expected.len()).chain(0..parent) {
+                    let fact = &expected[offset];
                     let saved = match &fact.phase {
                         Phase::Immediate { mutation_id, .. }
                         | Phase::Admission { mutation_id, .. } =>
                             read.session_original(fact.tenant_k, fact.actor_k, mutation_id)?,
                         Phase::Settlement { original_seq, attempt_seq, terminal: true }
-                            if fact.subject_kind == SUBJECT_SESSION && offset == 0 => {
+                            if fact.subject_kind == SUBJECT_SESSION && offset == parent => {
                             let body: Body = serde_json::from_slice(&fact.body)
                                 .map_err(|_| Storage::Storage)?;
                             let last = read.session_result(
@@ -143,13 +148,13 @@ impl<P: FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static> 
                         _ => return Err(Storage::Storage),
                     };
                     let Some(entry) = saved else {
-                        return if offset == 0 {
+                        return if offset == parent {
                             Ok(false)
                         } else {
                             Err(Storage::Storage)
                         };
                     };
-                    if Some(entry.seq) != seq.checked_add(offset as i64) || entry.fact != *fact {
+                    if Some(entry.seq) != seq.checked_add(offset as i64 - parent as i64) || entry.fact != *fact {
                         return Err(Storage::Storage);
                     }
                 }
@@ -172,14 +177,33 @@ pub(super) async fn submit(
     stamp: MembershipStamp,
     mut fact: Fact,
     aggregate: Option<Fact>,
+    mut batch: Vec<Fact>,
+    current: impl Fn() -> bool + Send + 'static,
+    publish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,
+) -> ResultReply {
+    fact.deliveries
+        .sort_unstable_by_key(|delivery| delivery.recipient_k);
+    batch.push(fact);
+    batch.extend(aggregate);
+    submit_group(writer, slot, stamp, batch, None, current, publish).await
+}
+
+pub(super) async fn submit_group(
+    writer: &Writer,
+    slot: SlotRef,
+    stamp: MembershipStamp,
+    batch: Vec<Fact>,
+    join_witness: Option<[u8; 32]>,
     current: impl Fn() -> bool + Send + 'static,
     publish: impl FnOnce(SlotRef, Decision, i64) -> Result<(), Refusal> + Send + 'static,
 ) -> ResultReply {
     let (reply, wait) = oneshot::channel();
-    fact.deliveries
-        .sort_unstable_by_key(|delivery| delivery.recipient_k);
-    let mut batch = vec![fact];
-    batch.extend(aggregate);
+    // Both an installed Settlement and a standalone immediate End
+    // follow the paired Left rows. Only the Session fact proves release.
+    let parent = batch
+        .iter()
+        .take_while(|f| f.subject_kind == delivery::SUBJECT_LIFECYCLE)
+        .count();
     let facts = Arc::new(batch);
     let precommit = Arc::new(OnceLock::new());
     let clock = writer.clock;
@@ -191,6 +215,7 @@ pub(super) async fn submit(
         slot,
         precommit: precommit.clone(),
         facts: facts.clone(),
+        parent,
         publish: Some(publish),
         reply: Some(reply),
     };
@@ -200,7 +225,9 @@ pub(super) async fn submit(
         .journal
         .try_write_observed(
             move |tx| {
-                let appended = if facts.get(1).is_some_and(|f| {
+                let appended = if let Some(witness) = join_witness {
+                    tx.append_consultation_join(&facts, &witness)?
+                } else if facts.get(parent + 1).is_some_and(|f| {
                     f.subject_kind == connect_durable::session_journal::SUBJECT_TASK_EFFECT
                 }) {
                     tx.append_task_session(&facts).inspect_err(|error| {
@@ -213,7 +240,7 @@ pub(super) async fn submit(
                 } else {
                     tx.append_session_facts(&facts)?
                 };
-                let seq = appended.first().copied().ok_or(Storage::Storage)?;
+                let seq = appended.get(parent).copied().ok_or(Storage::Storage)?;
                 // Reserve before the final group boundary. Waiting for the
                 // Session shard or a later job cannot age a positive check.
                 let check = owner
@@ -258,6 +285,7 @@ pub(super) async fn lost_result(
             OnceLock::new()
         }),
         facts: Arc::new(vec![fact]),
+        parent: 0,
         publish: Some(move |slot, decision, _seq| {
             publish(slot, decision);
             Ok(())

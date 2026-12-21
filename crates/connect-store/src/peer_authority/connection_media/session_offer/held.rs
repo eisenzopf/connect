@@ -69,6 +69,18 @@ pub(crate) fn held_connection(
     Ok(Some(HeldConnection(origin)))
 }
 
+// The live server integration fixture needs the actual registered Arc for
+// synchronous controller admission. Copies cannot prove Core pair identity.
+#[cfg(feature = "test-support")]
+impl Store {
+    pub fn held_origin_for_test(&self, session: &str, id: &str) -> Result<Arc<NativeMediaOrigin>> {
+        let c = self.connection()?;
+        Ok(held_connection(&c, session, id)?
+            .ok_or_else(Error::forbidden)?
+            .0)
+    }
+}
+
 /// Who uses a connection of this Session, whichever of the two keeps it.
 pub(crate) fn connection_participant(c: &Connection, session: &str, id: &str) -> Result<String> {
     if let Some(live) = held_connection(c, session, id)? {
@@ -196,6 +208,85 @@ pub(in crate::peer_authority::connection_media) fn held_slot(
 }
 
 impl SessionOffers {
+    /// Only a confirmed, still-live private successor may carry a slot.
+    /// An earlier public replacement can be the original of a new pair.
+    pub(crate) fn private_ancestor(
+        &self,
+        session: &str,
+        connection: &str,
+    ) -> Result<Option<(String, String)>> {
+        crate::authority_facts::used_process_state();
+        let Some(now) = self.lookup(session, connection)? else {
+            return Ok(None);
+        };
+        let NativeMediaAdmission::Runtime(runtime) = &now.attempt else {
+            return Ok(None);
+        };
+        let Some(private) = &runtime.private else {
+            return Ok(None);
+        };
+        if now.session_active().is_none_or(|a| !a.data_ready())
+            || now.runtime_successor_current() != Some(true)
+            || now.connection_id() != connection
+            || crate::now() >= private.expires_at()
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Some((
+            private.consultation().into(),
+            private.primary.clone(),
+        )))
+    }
+
+    pub(crate) fn private_occupant(&self, session: &str, primary: &str) -> Result<Option<String>> {
+        crate::authority_facts::used_process_state();
+        let Some(id) = self.occupant(session, primary)? else {
+            return Ok(None);
+        };
+        if id != primary
+            && self
+                .private_ancestor(session, &id)?
+                .is_none_or(|(_, original)| original != primary)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(id))
+    }
+
+    /// Resolve private metadata only. Ended or Store-issued ports can be
+    /// needed during return. Media independently revalidates every member.
+    pub(crate) fn private_primary(
+        &self,
+        session: &str,
+        primary: &str,
+        port: &str,
+        generation: u64,
+        (participant, epoch): (&str, u64),
+    ) -> Result<Option<serde_json::Value>> {
+        let Some(id) = self.private_occupant(session, primary)? else {
+            return Ok(None);
+        };
+        let now = self.lookup(session, &id)?.ok_or_else(Error::forbidden)?;
+        if now.connection_id() != id
+            || now.participant_id() != participant
+            || now.membership_epoch() != epoch
+        {
+            return Err(Error::forbidden());
+        }
+        if id == primary {
+            if now.runtime_connection_id() != port || now.generation() != generation {
+                return Err(Error::forbidden());
+            }
+            return Ok(None);
+        }
+        if now.runtime_connection_id() == port || now.generation() <= generation {
+            return Err(Error::forbidden());
+        }
+        now.private_successor_capture()
+            .map(Some)
+            .ok_or_else(Error::forbidden)
+    }
+
     /// The revision a captured audience change starts from, when this exact
     /// receiver is still the published one. A late result records without it.
     pub(crate) fn receiver(

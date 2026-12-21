@@ -26,6 +26,7 @@ pub(super) use decision::Decision;
 pub(crate) mod epochs;
 mod handoff;
 pub(super) use handoff::confirms_handoff_leg;
+pub(crate) use handoff::consultation_leg;
 mod media;
 pub(crate) mod parent;
 mod progress;
@@ -1073,6 +1074,18 @@ pub(super) fn commit_with_history(
     if let Some(custody) = &custody {
         group.push(custody.fact.clone());
     }
+    let send = history
+        .as_ref()
+        .map(|h| {
+            h.admit(
+                group.get(1).ok_or_else(Error::storage)?,
+                owner.current()
+                    && cut.as_ref().is_some_and(|d| d.current())
+                    && crate::now() < next.base.expires,
+                receipt.is_some(),
+            )
+        })
+        .transpose()?;
     writer.append_application_group(&tx, &group).map_err(err)?;
     let mut state = index.entries.write().map_err(err)?;
     let commit = || {
@@ -1086,6 +1099,9 @@ pub(super) fn commit_with_history(
             return Err(Error::forbidden());
         }
         let seq = tx.commit().map_err(err)?;
+        if let Some(send) = send {
+            send.commit(&group[1..], seq.checked_add(1).ok_or_else(Error::storage)?)?;
+        }
         Ok((seq, seq))
     };
     let seq = if let Some(history) = history {

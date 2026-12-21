@@ -428,14 +428,7 @@ fn commit(
     let (tenant, actor, room) = scope
         .or_else(|| old.map(|p| (p.tenant, p.actor, p.room)))
         .ok_or_else(Error::storage)?;
-    let (installation, seq): (String, i64) = tx
-        .query_row(
-            "SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts)
-            FROM installation WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(err)?;
+    let (installation, seq) = crate::ephemeral_journal::application_address(&tx)?;
     let d = Decision {
         installation,
         seq,
@@ -766,4 +759,46 @@ pub(super) fn test_route_position(c: &Connection, id: &str) -> Result<(i64, i64)
 #[cfg(test)]
 pub(super) fn test_private_reason(c: &Connection, id: &str) -> Result<Option<String>> {
     Ok(get(c, id)?.ok_or_else(Error::storage)?.reason.clone())
+}
+
+/// Observe the actual admitted call's attempts, including a cleanup bound
+/// to that call's creation. No attempt can be borrowed from another call.
+#[cfg(test)]
+pub(super) fn test_effects(
+    c: &Connection,
+    invitation: Option<&str>,
+) -> Result<Vec<(String, Option<String>)>> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(err)?;
+    let mut attempts = Vec::new();
+    let label = |a: &Attempt| {
+        match a.state {
+            Status::Submitting => "submitting",
+            Status::Unknown => "unknown",
+            Status::Confirmed => "confirmed",
+            Status::Failed => "failed",
+        }
+        .to_owned()
+    };
+    for (id, call) in &state.by_id {
+        if invitation.is_some_and(|i| i != call.admission.source.invitation_record_id) {
+            continue;
+        }
+        if let Some(create) = &call.create {
+            attempts.push((label(create), None));
+        }
+        if let Some(end) = &call.end {
+            if call.create.is_none() {
+                return Err(Error::storage());
+            }
+            attempts.push((label(end), Some(id.clone())));
+        }
+    }
+    attempts.sort_by_key(|(_, id)| id.is_some());
+    Ok(attempts)
+}
+
+#[cfg(test)]
+pub(super) fn test_revision(c: &Connection, id: &str) -> Result<u64> {
+    Ok(get(c, id)?.ok_or_else(Error::storage)?.revision)
 }

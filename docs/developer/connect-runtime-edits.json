@@ -207,10 +207,10 @@
     {
       "area": "Browser operation status",
       "sources": [
-        "sdk/typescript/src/operation_watch.ts:41",
+        "sdk/typescript/src/operation_watch.ts:45",
         "sdk/typescript/src/operation_watch.ts:127",
-        "sdk/typescript/src/browser_sdk.ts:1585",
-        "sdk/typescript/src/browser_sdk.ts:2817"
+        "sdk/typescript/src/browser_sdk.ts:1587",
+        "sdk/typescript/src/browser_sdk.ts:2822"
       ],
       "edit": "Browser status and pre-cut video readiness now use registered notices, decoder events, disconnects and actual deadlines. Verify zero idle probes and bounded cancellation."
     },
@@ -218,8 +218,8 @@
       "area": "Managed incoming and cancellation",
       "sources": [
         "crates/connect-client/src/sdk/helper/managed.rs:250",
-        "sdk/typescript/src/sdk_helper.ts:298",
-        "sdk/python/connect_sdk/_sdk_helper.py:189"
+        "sdk/typescript/src/sdk_helper.ts:301",
+        "sdk/python/connect_sdk/_sdk_helper.py:190"
       ],
       "edit": "Replace IncomingPoll and its repeated capability refresh with one owned wait. Multiplex reader events and cancellation by request ID over a bounded control channel. Eliminate the Python 10 ms cancellation loop. Leave the command queue available to close, submit and revoke while a reader is parked."
     },

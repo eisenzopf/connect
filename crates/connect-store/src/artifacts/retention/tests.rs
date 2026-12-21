@@ -207,6 +207,15 @@ fn ephemeral_artifact_sweep_preserves_references_and_unrelated_admissions() {
     assert!(f.store.sweep_expired_artifact_payloads(1001).is_err());
     assert_eq!(f.store.sweep_expired_artifact_payloads(1).unwrap(), 1);
     assert_eq!(f.stored(&attachment), (linked.0, linked.1, 0));
+    let reg = f.store.artifact_registry().unwrap();
+    assert!(reg.state.lock().unwrap().uploads[&attachment.id].retired);
+    assert_eq!(
+        reg.metadata(&attachment.conversation_id, &attachment.id)
+            .unwrap()
+            .0
+            .state,
+        "unavailable"
+    );
     assert_eq!(f.stored(&partial), uploading);
     assert_eq!(f.store.sweep_expired_artifact_payloads(1).unwrap(), 1);
     assert_eq!(f.stored(&partial), (uploading.0, uploading.1, 0));
@@ -942,21 +951,32 @@ fn a_finish_proof_binds_its_digest_revision_and_worker() {
         .unwrap();
     let uploads = &f.store.uploads;
     assert_eq!(
-        uploads.verified_blob(&artifact, revision).unwrap().1,
+        uploads
+            .verified_blob(&artifact, revision, crate::now(), true)
+            .unwrap()
+            .1,
         revision
     );
     let mut declared = artifact.clone();
     declared.sha256 = "f".repeat(64);
     assert!(
-        uploads.verified_blob(&declared, revision).is_err(),
+        uploads
+            .verified_blob(&declared, revision, crate::now(), true)
+            .is_err(),
         "U8 digest"
     );
     assert!(
-        uploads.verified_blob(&artifact, revision + 1).is_err(),
+        uploads
+            .verified_blob(&artifact, revision + 1, crate::now(), true)
+            .is_err(),
         "U9 revision"
     );
     std::thread::scope(|scope| {
-        let foreign = scope.spawn(|| uploads.verified_blob(&artifact, revision).is_err());
+        let foreign = scope.spawn(|| {
+            uploads
+                .verified_blob(&artifact, revision, crate::now(), true)
+                .is_err()
+        });
         assert!(foreign.join().unwrap(), "worker");
     });
 }

@@ -70,12 +70,13 @@ pub use connection_media::{
     NativeEstablishedMedia, NativeEstablishedMediaFacts, NativeEstablishedReplacementPermit,
     NativeEstablishedRouteRequest, NativeHandoffRead, NativeHandoffSelection, NativeMediaOrigin,
     NativeMediaRead, NativeMediaSnapshot, NativeMediaSnapshotEpoch, NativeMediaSnapshotStamp,
-    NativePrivateConsultationSeal, NativeReconciliationRead, NativeReplacementActivation,
-    NativeReplacementInstallationGuard, NativeReplacementInstallationObservation,
-    NativeReplacementPacketProjection, NativeReplacementPreparationRead,
-    NativeReplacementSelection, NativeReplacementSourceOrigin, NativeReplacementSourceRead,
-    NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead, NativeSignalRead,
-    NativeVideoRestoreRead, SessionRoleMediaRead, SipAudienceOrigin, SipAudienceRead,
+    NativePrivateConsultationSeal, NativePrivateReplacement, NativeReconciliationRead,
+    NativeReplacementActivation, NativeReplacementInstallationGuard,
+    NativeReplacementInstallationObservation, NativeReplacementPacketProjection,
+    NativeReplacementPreparationRead, NativeReplacementSelection, NativeReplacementSourceOrigin,
+    NativeReplacementSourceRead, NativeReturnRead, NativeReturnSelection, NativeSessionCodecRead,
+    NativeSignalRead, NativeVideoRestoreRead, SessionRoleMediaRead, SipAudienceOrigin,
+    SipAudienceRead,
 };
 pub use native_data::NativeDataProjection;
 pub use native_streams::{NativeIceOrigin, NativeStreamProjection};

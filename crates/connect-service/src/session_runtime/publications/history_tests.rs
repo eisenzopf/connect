@@ -2,7 +2,7 @@
 use super::*;
 use crate::session_runtime::{
     durable_binding::DurableBinding,
-    durable_open::{test_config, test_provision_as, test_stored, TestStore, TEST_KEYS},
+    durable_open::{test_session_host, test_stored, TestStore, TEST_KEYS},
     durable_sink::{
         Accept, AcceptRecord, DurableSink, ExternalAttempt, Finish, JournalNote, OperationKey,
     },
@@ -101,16 +101,15 @@ fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoi
         .build()
         .unwrap();
     let world = TestStore::create(&path);
+    let service = runtime.block_on(test_session_host(world.store.clone()));
+    let d = service.canonical_runtime.get().unwrap().durable.clone();
     let scope = world.replacement_authority("old");
     let sid = session(&world, &scope.retained_identity);
     let before = revision(&world);
-    let d = Arc::new(durable::Durable::open(&path, test_config(1)).unwrap());
-    test_provision_as(&d, &runtime, &world.owner);
-    bind(Weak::new(), d.ids().clone(), &world.store).unwrap();
     let sink = DurableBinding::new(d.clone(), world.store.clone(), runtime.handle().clone());
     let record = AcceptRecord {
         key: OperationKey {
-            tenant: "tnt".into(),
+            tenant: "tnt_default".into(),
             owner: world.owner.clone(),
             operation: "move".into(),
             keys: TEST_KEYS,
@@ -184,11 +183,10 @@ fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoi
         );
     }
     let key = world.key.clone();
-    drop((world, sink));
-    Arc::try_unwrap(d).ok().unwrap().close();
-    let store = connect_store::Store::open(&path, connect_protocol::Limits::default()).unwrap();
-    let reopened = durable::Durable::open(&path, test_config(2)).unwrap();
-    bind(Weak::new(), reopened.ids().clone(), &store).unwrap();
+    drop((world, sink, service, d));
+    let store =
+        Arc::new(connect_store::Store::open(&path, connect_protocol::Limits::default()).unwrap());
+    let _restarted = runtime.block_on(test_session_host(store.clone()));
     let items = store
         .conversation_snapshot(&key, &cid, SnapshotQuery::default())
         .unwrap()
@@ -199,5 +197,4 @@ fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoi
     assert!(!items
         .iter()
         .any(|item| matches!(item, SnapshotItem::Connection(_))));
-    reopened.close();
 }

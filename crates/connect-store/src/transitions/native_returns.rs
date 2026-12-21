@@ -175,7 +175,6 @@ pub(super) fn admitted(
     actor: &Actor,
     request: &TransitionRequest,
     record: &str,
-    hash: &str,
 ) -> Result<Option<crate::transitions::private_execution::Pending>> {
     use crate::transitions::private_execution as execution;
     let TransitionIntent::ConsultReturn {
@@ -201,7 +200,7 @@ pub(super) fn admitted(
         },
     )?;
     if pending.is_none() {
-        c.execute("INSERT INTO native_consultation_returns(operation_record_id,consultation_record_id,credential_id,runtime_epoch,original_digest,context_selection_json,audience_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",params![record,consultation_record_id,actor.credential_id,store.runtime_epoch(),hash,crate::provisioning::canonical_json(&context.selection)?,crate::provisioning::canonical_json(&context.audience)?]).map_err(|_|Error::storage())?;
+        return Err(Error::storage());
     }
     Ok(execution::limit(
         pending,

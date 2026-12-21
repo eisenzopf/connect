@@ -430,9 +430,16 @@ impl Tx<'_> {
                 source.ok_or(Error::Invalid("missing movement scope"))?,
             );
         }
+        if authority.is_some_and(|scope| scope.private_consultation.is_some()) {
+            return Err(Error::Invalid(
+                "private replacement requires the movement journal",
+            ));
+        }
         if self.live.moves.lookup(name).is_some() {
             return Err(Error::Conflict("operation ID already in use"));
         }
+        self.check_store_owner(intent.owner.tenant, intent.owner.key, intent.operation_id)?;
+        let mixed = self.keys.shared_operations && self.live.originals.store.is_none();
         let now = now_ms();
         let op = self.keys.op.checked_add(1).ok_or(Error::Storage)?;
         // Ordinary appends let SQLite fill its integer primary key and
@@ -466,15 +473,9 @@ impl Tx<'_> {
             op,
         ];
         let (sql, args) = if explicit {
-            (
-                append!(",op_k", ",?24", self.keys.shared_operations),
-                values,
-            )
+            (append!(",op_k", ",?24", mixed), values)
         } else {
-            (
-                append!("", "", self.keys.shared_operations),
-                &values[..values.len() - 1],
-            )
+            (append!("", "", mixed), &values[..values.len() - 1])
         };
         let inserted = self
             .sql
@@ -492,6 +493,7 @@ impl Tx<'_> {
                 }
             }
             self.claim_original(name, crate::originals::Owner::Operation)?;
+            self.stage_physical(name);
             self.keys.legacy_high = op;
             self.keys.operation_tail_removed = false;
             self.keys.op = op;
@@ -1028,3 +1030,27 @@ impl Reads<'_> {
 
 pub(crate) const MOVE_KEY_COLLISION: &str =
     "EXISTS (SELECT 1 FROM durable_operations o WHERE o.op_k=f.subject_k)";
+
+/// Supply occupied names without retaining rows or outcome payloads.
+pub(crate) fn visit_original_names(
+    c: &Connection,
+    mut visit: impl FnMut(crate::originals::Name) -> Result<()>,
+) -> Result<()> {
+    let mut physical = c
+        .prepare("SELECT tenant_k,owner_k,operation_id FROM durable_operations")
+        .map_err(storage)?;
+    let mut rows = physical.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        let id = row
+            .get_ref(2)
+            .map_err(storage)?
+            .as_blob()
+            .map_err(|_| Error::Storage)?;
+        visit(crate::originals::Name::new(
+            row.get(0).map_err(storage)?,
+            row.get(1).map_err(storage)?,
+            id,
+        ))?;
+    }
+    Ok(())
+}

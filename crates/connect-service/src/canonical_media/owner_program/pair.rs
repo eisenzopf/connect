@@ -3,6 +3,7 @@
 use super::*;
 pub(in crate::canonical_media) struct Pair {
     pub(in crate::canonical_media) publication: PeerCutPublication,
+    private: Option<established_native::private_rtp::Reselection>,
     programs: Vec<(Arc<Routes>, Arc<Program>)>,
 }
 
@@ -24,13 +25,16 @@ impl Pair {
             return false;
         };
         let audio = &target.epoch.audio;
-        !self.publication.is_published() && audio.view.cut_pending(&audio.attempt)
+        use rvoip_core::staged_streams::PrivateAudioPublication;
+        !self.publication.is_published()
+            && audio.view.cut_pending(&audio.attempt)
+            && self.private.as_ref().is_none_or(|p| p.current())
     }
 
     pub(in crate::canonical_media) fn stage(
         held: &Invocation,
         attempt: &CutAttempt,
-        successor: &Arc<NativeMediaOrigin>,
+        target: &Arc<Connection>,
         edges: &[SelectedRtpEdge],
         ports: &[SelectedRtpPort],
     ) -> ControlResult<Self> {
@@ -40,12 +44,13 @@ impl Pair {
         let allocation = root.allocated.get().ok_or_else(denied)?;
         let successor = Successor::Native {
             physical: allocation.physical.clone().into(),
-            origin: successor.clone(),
+            origin: target.origin.clone(),
         };
         Self::stage_pair(
             root,
             attempt,
             successor,
+            Some(target),
             &start.principal,
             &start.routes,
             edges,
@@ -79,6 +84,7 @@ impl Pair {
             &bound.root,
             attempt,
             Successor::Telephone(Arc::downgrade(&bound.audio.line).into()),
+            None,
             bound.principal(&bound.root.candidate)?,
             &bound.audio.line.routes,
             edges,
@@ -87,10 +93,12 @@ impl Pair {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stage_pair(
         root: &owner_move::NativeMove,
         attempt: &CutAttempt,
         successor: Successor,
+        entry: Option<&Arc<Connection>>,
         principal: &AuthenticatedPrincipal,
         routes: &Arc<Routes>,
         edges: &[SelectedRtpEdge],
@@ -99,13 +107,37 @@ impl Pair {
     ) -> ControlResult<Self> {
         let denied = || StreamControlError::Authority;
         let view = root.retained.owner_view.get().ok_or_else(denied)?;
-        let expires = principal
+        let mut expires = principal
             .expires_at
             .ok_or_else(denied)?
             .min(root.retained.principal.expires_at.ok_or_else(denied)?);
         let mut pair = Self {
             publication: PeerCutPublication::default(),
             programs: Vec::new(),
+            private: None,
+        };
+        let private = if let Some(scene) = &root.private {
+            if edges.len() != 2
+                || edges
+                    .iter()
+                    .any(|e| e.source.binding.negotiated.requested.medium != Medium::Audio)
+            {
+                return Err(denied());
+            }
+            let runtime = root.runtime.upgrade().ok_or_else(denied)?;
+            let (transition, group) = scene.stage(
+                &runtime.media,
+                entry.ok_or_else(denied)?,
+                &root.retained,
+                pair.publication.clone(),
+            )?;
+            pair.private = Some(transition);
+            expires = expires.min(
+                chrono::DateTime::from_timestamp(scene.grant.expires_at(), 0).ok_or_else(denied)?,
+            );
+            Some(group)
+        } else {
+            None
         };
         let target = &root.candidate;
         let remote = ConnectionId::from_string(root.retained.origin.runtime_connection_id());
@@ -156,6 +188,7 @@ impl Pair {
                 .flatten();
             let direction = |track: &str| -> ControlResult<Arc<Direction>> {
                 let epoch = Arc::new(Direction {
+                    private: private.clone(),
                     publication: pair.publication.clone(),
                     attempt: attempt.clone(),
                     view: view.clone(),

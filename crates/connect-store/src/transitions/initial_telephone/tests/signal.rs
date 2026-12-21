@@ -100,10 +100,7 @@ fn initial_signal_codec_change_does_not_supply_or_remove_named_signal_permission
     let origin = connected(&f);
     // Changing current audio preferences can invalidate the old media codec.
     // It neither grants nor revokes this existing call's independent signal.
-    change_connection(&f, &[], true).execute(
-        "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
-        params![f.request.session_id, f.parts[1], json!({"audio":["g.711-a"]}).to_string()],
-    ).changed();
+    f.publish_phone(|member| member.accepted = Some(json!({"audio":["g.711-a"]})));
     assert!(f
         .store
         .try_initial_telephone_media_read(origin.clone())

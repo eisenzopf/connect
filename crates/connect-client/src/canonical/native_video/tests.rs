@@ -91,8 +91,16 @@ fn published_directions_match_the_negotiated_native_video_stream() {
         shared.verified(&epoch("offer", 1, true)).unwrap();
 
         let published = shared.published.load_full().unwrap();
-        assert_eq!(published.receives(7), receives, "{local} receive projection");
-        assert_eq!(published.publishes(7), publishes, "{local} publish projection");
+        assert_eq!(
+            published.receives(7),
+            receives,
+            "{local} receive projection"
+        );
+        assert_eq!(
+            published.publishes(7),
+            publishes,
+            "{local} publish projection"
+        );
         assert_eq!(published.active.contains_key(&(7, false)), receives);
         assert_eq!(published.active.contains_key(&(7, true)), publishes);
         assert!(!published.receives(8) && !published.publishes(8));

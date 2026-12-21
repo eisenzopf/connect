@@ -47,6 +47,9 @@ fn manage(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
     Ok(())
 }
 fn invitation(c: &Connection, id: &str, cid: &str) -> Result<InvitationView> {
+    if let Some(index) = journal::index(c) {
+        return index.invitation(cid, id).map(|(view, _)| view);
+    }
     let mut view=c.query_row("SELECT x.id,x.conversation_id,x.identity_id,x.expires_at,x.state,v.revision FROM membership_invitations x JOIN conversations v ON v.id=x.conversation_id WHERE x.id=?1 AND x.conversation_id=?2",params![id,cid],|r|Ok(InvitationView{invitation_id:r.get(0)?,conversation_id:r.get(1)?,identity_id:r.get(2)?,expires_at:r.get(3)?,state:r.get(4)?,conversation_revision:r.get(5)?})).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
     view.conversation_revision = journal::revision(c, cid, view.conversation_revision)?;
     Ok(view)
@@ -80,8 +83,7 @@ pub(crate) fn authorize(c: &Connection, actor: &Actor, request: &MembershipReque
                 audience::require(c, actor, &request.conversation_id, source.kind, &source.id)?;
             }
             for id in participants {
-                let identity:String=c.query_row("SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2 AND active=1",params![id,request.conversation_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
-                audience::member(c, &identity, &request.conversation_id, true)?;
+                let identity = journal::participant(c, &request.conversation_id, id)?.identity_id;
                 if !actor.permits_recipient(&identity) {
                     return Err(Error::forbidden());
                 }
@@ -141,13 +143,16 @@ pub(crate) fn authorize_replay(
             receipt,
             ..
         } => {
-            let active: bool = c
-                .query_row(
+            let active = if let Some(index) = journal::index(c) {
+                index.share_active(&conversation_id, &sharing_id)?
+            } else {
+                c.query_row(
                     "SELECT active FROM history_shares WHERE id=?1 AND conversation_id=?2",
                     params![sharing_id, conversation_id],
                     |r| r.get(0),
                 )
-                .map_err(|_| Error::storage())?;
+                .map_err(|_| Error::storage())?
+            };
             Ok(MembershipOutcome::Sharing {
                 sharing_id,
                 revision: revision(c, &conversation_id)?,

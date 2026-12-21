@@ -24,6 +24,7 @@ async fn begin(d: &Durable) -> (Arc<Accepted>, EffectKey) {
                 connection_id: Some("old".into()),
                 expected_revision: Some(5),
                 authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+                    private_consultation: None,
                     transport: Some(ReplacementTransport::Native),
                     actor_participant_id: "participant".into(),
                     actor_epoch: 1,

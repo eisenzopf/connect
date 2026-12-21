@@ -477,7 +477,8 @@ mod tests {
     fn mounted_create_plan_adopts_old_addresses_and_uses_no_sql_for_new_names() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("adopt.sqlite3"), Default::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("adopt.sqlite3"), Default::default())
+                .unwrap();
         let alice = store.create_identity("alice").unwrap().id;
         let bob = store.create_identity("bob").unwrap().id;
         let key = store

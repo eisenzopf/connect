@@ -130,6 +130,7 @@ fn now_ms() -> u64 {
 fn accept(sink: &DurableBinding, operation: &str, expires_at: Option<i64>) -> AcceptedRef {
     // The movement fixture has no live roster or media.
     let scope = durable::ReplacementAuthority {
+        private_consultation: None,
         transport: Some(connect_durable::ReplacementTransport::Native),
         actor_participant_id: "participant-idn".into(),
         actor_epoch: 1,

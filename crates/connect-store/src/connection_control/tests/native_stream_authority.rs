@@ -1009,7 +1009,16 @@ fn owned_job_can_prove_it_stopped_before_entering_engine_without_retiring_the_pa
 #[test]
 fn additive_upgrade_requires_settled_current_native_slots_and_preserves_their_bindings() {
     for completed in [false, true] {
-        let (f, _, parent) = parent(true, completed);
+        let (f, request, parent) = parent(true, completed);
+        // The test host has no physical engine. Observe the actual settled
+        // slot before reporting engagement, never the fixture input flag.
+        let projected = admit(&f, &request)
+            .and_then(|proof| f.store.project_native_stream_with_peer(&f.keys[0], &proof));
+        assert_eq!(projected.is_ok(), completed);
+        if let Ok(slot) = projected {
+            assert_eq!(slot.parent_record_id, parent);
+            f.engage_session();
+        }
         let before=f.store.connection().unwrap().query_row("SELECT generation,revision,state,readiness_json FROM current_native_connections WHERE id='connection-native'",[],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,u64>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?))).unwrap();
         let operation = Operation::SessionControl {
             request: Request {

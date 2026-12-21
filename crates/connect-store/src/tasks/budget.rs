@@ -69,10 +69,10 @@ pub(crate) fn fold(c: &Connection) -> Result<Fold> {
             Ok((sum(JOURNAL)?, sum(RECEIPTS)?, row.get(BYTES)?))
         })
         .map_err(|_| Error::storage())?;
-    let live = super::journal::outstanding(c)?;
+    let work = super::journal::installed(c);
     let with_live = |n: Option<u64>| {
-        n.and_then(|n| n.checked_add(live))
-            .ok_or_else(Error::storage)
+        let n = n.ok_or_else(Error::storage)?;
+        work.as_ref().map_or(Ok(n), |index| index.adjust_usage(n))
     };
     Ok(Fold {
         events: with_live(events)?,

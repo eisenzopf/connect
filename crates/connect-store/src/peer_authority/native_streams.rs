@@ -74,7 +74,7 @@ pub(super) fn project_validated(
     }
     if signal {
         let origin = store
-            .session_origins(&intent.conversation_id, &intent.session_id)?
+            .session_signal_origins(&intent.conversation_id, &intent.session_id)?
             .into_iter()
             .find(|origin| origin.connection_id() == intent.connection_id)
             .ok_or_else(Error::forbidden)?;
@@ -84,7 +84,7 @@ pub(super) fn project_validated(
             return Err(Error::forbidden());
         }
         return Ok((
-            origin.session_signal_projection(store, actor, device, key)?,
+            origin.session_dtmf_projection(store, actor, device, key)?,
             vec![],
         ));
     }
@@ -305,7 +305,7 @@ pub(super) fn projected_scopes(
             AuthorityMode::Read,
         )?);
     } else if intent.command == connect_protocol::native_streams::Command::Dtmf {
-        let origins = store.session_origins(&intent.conversation_id, &intent.session_id)?;
+        let origins = store.session_signal_origins(&intent.conversation_id, &intent.session_id)?;
         if origins.len() > store.limits.connections {
             return Err(Error::forbidden());
         }

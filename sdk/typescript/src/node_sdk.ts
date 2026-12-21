@@ -1176,6 +1176,7 @@ export class NodeClient {
         decode: (v: Json) => R,
         key: OperationKey,
         mutating = false,
+        observeError?: (value: JsonObject) => Json,
     ): Promise<R> {
         const k = kinds.get(expected);
         if (!k) invalid();
@@ -1189,6 +1190,7 @@ export class NodeClient {
             decode,
             key,
             mutating,
+            observeError,
         );
     }
     [sendMessage](
@@ -1831,6 +1833,12 @@ type OperationOwner = {
 };
 export class SdkOperation<T> {
     #observedRecord?: string;
+    private readonly observeError = (value: JsonObject): Json => {
+        if (this.#observedRecord !== undefined && value.recordId !== this.#observedRecord)
+            return protocol();
+        this.observe(value);
+        return freeze(value);
+    };
     private observe(value: Json): SdkOperationSnapshot {
         const observed = snapshot(value, this.reference);
         if (this.reference.command === codecCommand &&
@@ -1926,6 +1934,8 @@ export class SdkOperation<T> {
                 return s;
             },
             this.reference,
+            false,
+            this.observeError,
         );
     }
     wait(options: CanonicalRequestOptions): Promise<SdkCompletion<T>> {
@@ -1944,6 +1954,8 @@ export class SdkOperation<T> {
                 });
             },
             this.reference,
+            false,
+            this.observeError,
         );
     }
     cancel(
@@ -2092,6 +2104,7 @@ export function createAdministrativeOperations(
             decode,
             key,
             mutating = false,
+            observeError,
         ) {
             return helper.request(
                 { type: "administrative_operation", reference: saved, action },
@@ -2099,6 +2112,7 @@ export function createAdministrativeOperations(
                 decode,
                 key,
                 mutating,
+                observeError,
             );
         },
     };

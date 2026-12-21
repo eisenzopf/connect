@@ -158,6 +158,7 @@ impl Sender {
                 })?
         };
         let next = Arc::new(Direction {
+            private: None,
             publication: old.publication.clone(),
             attempt: old.attempt.clone(),
             view: old.view.clone(),

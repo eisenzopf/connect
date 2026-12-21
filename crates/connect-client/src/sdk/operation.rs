@@ -619,7 +619,9 @@ impl<T> Operation<T> {
                 // resubmitting the mutation or extending the wait.
                 Err(error)
                     if error.kind == ErrorKind::Application
-                        && error.certainty == Certainty::Refused
+                        && error.certainty == Certainty::ReadOnly
+                        && error.operation.as_ref() == Some(&self.reference.key)
+                        && error.observation.is_none()
                         && error
                             .problem
                             .as_ref()

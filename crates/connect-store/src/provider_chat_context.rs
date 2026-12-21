@@ -18,14 +18,7 @@ pub(crate) fn authority_policy(
         crate::audience::member(c, &owner.identity_id, &route.conversation_id, true)?;
     let peer_member =
         crate::audience::member(c, &delegate.identity_id, &route.conversation_id, true)?;
-    let revision: u64 = c
-        .query_row(
-            "SELECT revision FROM conversations WHERE id=?1",
-            [&route.conversation_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let revision = crate::membership::journal::revision(c, &route.conversation_id, revision)?;
+    let revision = crate::membership::provisioned_revision(c, &route.conversation_id)?;
     // Membership revisions alone do not change when a record is redacted or a
     // source crosses retention. Bind reusable remote memory to the actual
     // authorized record projection, including its visible retention boundary.
@@ -185,6 +178,11 @@ pub(crate) fn begin(
     if crate::messages::journal::providers::job(connection, job_id)?.is_some() {
         return Ok((Some(serialized), task_origin));
     }
+    // A claim selected before mount cannot create an ordinary delivery
+    // after the journal owner has adopted the insertion boundary.
+    if crate::messages::journal::index(connection).is_some() {
+        return Err(Error::forbidden());
+    }
     let id = format!("provider-job:{job_id}");
     let timestamp = crate::now();
     connection.execute(
@@ -244,8 +242,11 @@ pub(crate) fn export_task_selection(
                 &source.source_id,
             )?
         };
-        let private:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM private_content_sources WHERE kind=?1 AND source_id=?2 AND conversation_id=?3)",params![kind.as_str(),source.source_id,conversation],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if visible && !private && actor.is_none_or(|a| a.permits("context_view")) {
+        if visible
+            && actor.is_none_or(|a| a.permits("context_view"))
+            && (kind != connect_protocol::membership::ContentKind::Message
+                || crate::messages::journal::exportable(c, conversation, &source.source_id, None)?)
+        {
             if kind == connect_protocol::membership::ContentKind::Record {
                 if !owner.permits("record_get") || actor.is_some_and(|a| !a.permits("record_get")) {
                     continue;

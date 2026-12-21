@@ -308,3 +308,106 @@ fn a_consultation_cannot_hold_a_caller_whose_credential_was_withdrawn() {
     call.f.store.revoke(&admin, &call.f.keys[CALLER]).unwrap();
     assert!(call.ask("consult", AGENT, &caller).is_err());
 }
+
+#[test]
+fn private_context_uses_only_the_reserved_pair_and_loses_access_on_abandonment() {
+    use crate::transitions::private_execution::links::listeners;
+    thread_local! { static SQL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    let call = Call::new();
+    let consulted = call.consulted("connection-context");
+    let record = consulted.reserve("consult-context");
+    {
+        let mut c = call.f.store.connection().unwrap();
+        SQL.set(0);
+        c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+        let pair = listeners(&c, &call.f.cid, &record).unwrap();
+        assert!(refused(listeners(&c, "another-room", &record)));
+        assert!(refused(listeners(&c, &call.f.cid, "another-record")));
+        c.trace(None);
+        assert_eq!(SQL.get(), 0);
+        let expected = consulted
+            .private
+            .each_ref()
+            .map(|(pid, identity, epoch)| (identity, pid, epoch));
+        assert_eq!(pair, serde_json::to_string(&expected).unwrap());
+    }
+    let held = call.f.controlled_conversation_writer(AGENT);
+    consulted.open(&record, &held, || Ok(())).unwrap();
+    consulted.abandon(&record, &held);
+    drop(held);
+    let c = call.f.store.connection().unwrap();
+    assert!(refused(listeners(&c, &call.f.cid, &record)));
+}
+
+#[test]
+fn mounted_private_floors_and_admission_exclusions_use_no_sql() {
+    use crate::connection_control::private_consultation::replacement_lineage::floor;
+    use crate::transitions::private_execution::floor::conflicts;
+    thread_local! { static SQL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    let call = Call::new();
+    let consulted = call.consulted("connection-private");
+    let record = consulted.reserve("consult-private");
+    let issuer = &consulted.private[0].1;
+    let check = |open: bool| {
+        let mut c = call.f.store.connection().unwrap();
+        SQL.set(0);
+        c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+        assert!(floor(&c, "unrelated").unwrap().is_none());
+        let candidate = floor(&c, consulted.candidate).unwrap().unwrap();
+        assert!(candidate.candidate);
+        assert_eq!(candidate.record, record);
+        assert_eq!(candidate.partner, consulted.primary);
+        let primary = floor(&c, consulted.primary).unwrap();
+        assert_eq!(primary.is_some(), open);
+        if let Some(primary) = primary {
+            assert!(!primary.candidate);
+            assert_eq!(primary.record, record);
+            assert_eq!(primary.partner, consulted.candidate);
+            assert_eq!(primary.audience, candidate.audience);
+        }
+        assert!(floor(&c, consulted.retained).unwrap().is_none());
+        for (id, blocked) in [
+            (consulted.primary, open),
+            (consulted.retained, open),
+            (consulted.candidate, true),
+            ("unrelated", false),
+        ] {
+            let denied =
+                |op: &str, who: &str| conflicts(&c, id, op, who, None, None, false).unwrap();
+            assert_eq!(denied("other", issuer), blocked);
+            assert_eq!(denied("consult-private", "unrelated"), blocked);
+            assert!(!denied("consult-private", issuer));
+        }
+        c.trace(None);
+        assert_eq!(SQL.get(), 0);
+    };
+    check(false);
+    let held = call.f.controlled_conversation_writer(AGENT);
+    consulted.open(&record, &held, || Ok(())).unwrap();
+    drop(held);
+    check(true);
+    let held = call.f.controlled_conversation_writer(AGENT);
+    consulted.abandon(&record, &held);
+    drop(held);
+    check(false);
+}
+
+#[test]
+fn uncertain_private_submission_still_reserves_the_held_remote() {
+    use crate::transitions::private_execution::floor::conflicts;
+    let call = Call::new();
+    let consulted = call.consulted("connection-private");
+    let record = consulted.reserve("uncertain-private");
+    let held = call.f.controlled_conversation_writer(AGENT);
+    consulted.open(&record, &held, || Ok(())).unwrap();
+    consulted.begin(&record, &held);
+    consulted.abandon(&record, &held);
+    drop(held);
+    let c = call.f.store.connection().unwrap();
+    let denied =
+        |id| conflicts(&c, id, "other", &consulted.private[0].1, None, None, false).unwrap();
+    assert!(denied(consulted.retained));
+    assert!(denied(consulted.primary));
+    assert!(denied(consulted.candidate));
+    assert!(!denied("unrelated"));
+}

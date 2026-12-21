@@ -57,7 +57,7 @@ fn retained_voice_transport_blocks_revoke_then_captured_result_records_once_afte
     f.store.execute(&f.key.id, &call_start(&f, "dial")).unwrap();
     let job = f.store.claim_voice_job().unwrap().unwrap();
     let dispatch = f.store.begin_voice_dispatch(&job).unwrap().unwrap();
-    let other = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
+    let other = Store::open(f.store.path(), Limits::default()).unwrap();
     let actor = f.store.revalidate(&f.key.id).unwrap();
     let key = f.key.id.clone();
     let (sent, received) = mpsc::channel();
@@ -85,7 +85,7 @@ fn withdrawal_between_durable_admission_and_transport_read_never_issues_a_permit
     let (f, _) = call_setup();
     f.store.execute(&f.key.id, &call_start(&f, "dial")).unwrap();
     let job = f.store.claim_voice_job().unwrap().unwrap();
-    let other = Store::open_owned_for_test(f.store.path(), Limits::default()).unwrap();
+    let other = Store::open(f.store.path(), Limits::default()).unwrap();
     let (entered, ready) = mpsc::channel();
     let (release, wait) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -179,7 +179,8 @@ fn captured_voice_recording_outage_preserves_same_result_through_revoke_and_dupl
         ("in-progress".into(), Some("captured-remote-call".into()))
     );
     let foreign =
-        Store::initialize_owned_for_test(&f._dir.path().join("foreign.sqlite3"), Limits::default()).unwrap();
+        Store::initialize_owned_for_test(&f._dir.path().join("foreign.sqlite3"), Limits::default())
+            .unwrap();
     assert_eq!(
         foreign.record_voice_dispatch(&captured).unwrap_err().code,
         "forbidden"

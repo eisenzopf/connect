@@ -2,7 +2,9 @@
 //! admission captures these inputs. Core activation and physical media
 //! custody stay with the Session owner.
 use super::*;
+mod private;
 use connect_protocol::connection_control::PreparedConnection;
+pub use private::NativePrivateReplacement;
 
 /// Snapshot before the mutable public fields of a peer guard escape. There
 /// is no Store connection, authority guard or strong installation reference.
@@ -119,6 +121,7 @@ impl SignedSuccessor {
 /// Only the active generation fences survive installation. In particular,
 /// this origin does not keep the source call or the offer's guards alive.
 pub(super) struct ActiveSuccessor {
+    pub(super) private: Option<Arc<NativePrivateReplacement>>,
     pub(super) record: String,
     claimed_candidate: bool,
     pub(super) activated: session_offer::Successor,
@@ -171,6 +174,25 @@ impl Store {
         connection: &PreparedConnection,
         runtime_connection_id: &str,
     ) -> Result<Arc<NativeMediaOrigin>> {
+        self.runtime_successor_with_scope(
+            previous,
+            credentials,
+            session,
+            connection,
+            runtime_connection_id,
+            None,
+        )
+    }
+
+    pub fn runtime_successor_with_scope(
+        &self,
+        previous: &NativeMediaOrigin,
+        credentials: &RuntimeCredentialWitness,
+        session: &RuntimeSessionWitness,
+        connection: &PreparedConnection,
+        runtime_connection_id: &str,
+        private: Option<Arc<NativePrivateReplacement>>,
+    ) -> Result<Arc<NativeMediaOrigin>> {
         let target = &session.successor;
         if !credentials.same_admission(&target.combined)
             || !credentials.current_in(self)
@@ -180,6 +202,11 @@ impl Store {
             return Err(Error::forbidden());
         }
         let owner = current_owner(self, previous)?;
+        if private.as_ref().is_some_and(|p| {
+            target.claimed_candidate || !p.matches(&owner, previous, target.grant.retained())
+        }) {
+            return Err(Error::forbidden());
+        }
         let mut intent = target.intent.clone();
         // The signed marker names the private preparation. Ordinary media
         // retains every negotiated field and the exact original operation.
@@ -195,6 +222,7 @@ impl Store {
         )?;
         let origin = Arc::new(NativeMediaOrigin {
             attempt: NativeMediaAdmission::Runtime(Arc::new(ActiveSuccessor {
+                private,
                 record: target.record.clone(),
                 claimed_candidate: target.claimed_candidate,
                 activated: target.grant.prepare(

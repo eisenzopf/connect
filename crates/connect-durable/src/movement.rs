@@ -4,6 +4,7 @@
 //! to ordinary events in the transaction. Never queue work on a writer
 //! while holding that writer's SQLite file lock.
 pub(crate) mod history;
+pub(crate) mod store_originals;
 use crate::originals::{Name, Originals, Owner};
 use crate::session_journal::{append, Fact, Phase, SUBJECT_TASK_EFFECT, SUBJECT_TOPOLOGY_PROGRESS};
 use crate::session_journal::{SUBJECT_INCOMING_CONTACT, SUBJECT_PROVIDER_EFFECT};
@@ -77,6 +78,7 @@ pub(crate) fn private_contact(f: &Fact) -> bool {
 struct Head {
     high: i64,
     ordinary: bool,
+    store: Option<Arc<Mutex<store_originals::StoreOriginals>>>,
     // The ordered worker incorporates these claims before the next job.
     names: Vec<Name>,
     bindings: Vec<crate::provisioning::Assignment>,
@@ -144,6 +146,7 @@ impl Sequence {
         before: i64,
         after: i64,
         db: &rusqlite::Connection,
+        changes: &mut Vec<store_originals::Change>,
         commit: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         // Hold through COMMIT, including the outcome check. A second Store
@@ -153,13 +156,29 @@ impl Sequence {
             head.fenced = true;
             return Err(Error::Storage);
         }
+        let mut store = if changes.is_empty() {
+            None
+        } else {
+            Some(
+                head.store
+                    .as_ref()
+                    .ok_or(Error::Storage)?
+                    .lock()
+                    .map_err(|_| Error::Storage)?,
+            )
+        };
         if let Err(e) = commit() {
+            drop(store);
             // An active transaction still owns the SQLite writer lock and
             // the worker can attempt an explicit rollback. Otherwise the
             // acknowledgement is ambiguous until installation recovery.
             head.fenced = db.is_autocommit();
             return Err(e);
         }
+        if let Some(index) = store.as_mut() {
+            index.publish(changes);
+        }
+        drop(store);
         head.high = after;
         Ok(())
     }
@@ -210,12 +229,21 @@ impl<'c> MovementTransaction<'c> {
         if head.high.checked_add(1) != Some(claim.seq) {
             return Err(Error::Conflict("stale Session movement"));
         }
+        let mut store = match (claim.binding.as_ref(), &head.store) {
+            (Some(_), Some(index)) => Some(index.lock().map_err(|_| Error::Storage)?),
+            _ => None,
+        };
         if self.tx.commit().is_err() {
+            drop(store);
             head.fenced = true;
             drop(head);
             claim.wake.fence();
             return Err(Error::Storage);
         }
+        if let (Some(index), Some(binding)) = (store.as_mut(), claim.binding.as_ref()) {
+            index.publish_binding(binding);
+        }
+        drop(store);
         head.high = claim.seq + (claim.names.len() - 1) as i64;
         head.names.extend(claim.names);
         head.bindings.extend(claim.binding);
@@ -249,6 +277,19 @@ impl Durable {
     /// Borrow the same guarded sequence and publish its name with that commit.
     pub fn append_application(&self, tx: &MovementTransaction<'_>, fact: &Fact) -> Result<()> {
         self.append_application_group(tx, std::slice::from_ref(fact))
+    }
+
+    /// Position for an application payload that authenticates its own
+    /// sequence. Read only inside the Store's write transaction, before
+    /// staging its single group. The writer fence excludes any intervening
+    /// commit. This neither consumes a number nor enters the ordered worker.
+    pub fn next_application_sequence(&self, tx: &rusqlite::Connection) -> Result<i64> {
+        self.require_store_writer(tx)?;
+        self.sequence()
+            .head()?
+            .high
+            .checked_add(1)
+            .ok_or(Error::Storage)
     }
 
     pub fn append_application_group(
@@ -339,6 +380,7 @@ impl Durable {
                             .is_null())))
             || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_CONTROL
                 && !fact.is_private_decision()
+                && !fact.is_terminal_evidence()
                 && (fact.deliveries.len() != 1 || fact.deliveries[0].recipient_k != fact.actor_k))
             || (fact.subject_kind == crate::session_journal::SUBJECT_NATIVE_ATTEMPT
                 && (fact.deliveries.len() != 1
@@ -392,29 +434,17 @@ impl Durable {
         self.append_store_group(tx, facts, true)
     }
 
-    fn append_store_group(
-        &self,
-        tx: &MovementTransaction<'_>,
-        facts: &[Fact],
-        application: bool,
-    ) -> Result<()> {
+    fn require_store_writer(&self, tx: &rusqlite::Connection) -> Result<()> {
         let database = self.journal_database.as_ref().ok_or(Error::Storage)?;
-        if tx.attempted.replace(true)
-            || tx
-                .transaction_state(Some(DatabaseName::Main))
-                .map_err(crate::check::storage)?
-                != TransactionState::Write
+        if tx
+            .transaction_state(Some(DatabaseName::Main))
+            .map_err(crate::check::storage)?
+            != TransactionState::Write
         {
             return Err(Error::Invalid(
                 "expected one movement in a write transaction",
             ));
         }
-        let Some((fact, notices)) = facts.split_first() else {
-            return Err(Error::Invalid("empty movement"));
-        };
-        let Phase::Immediate { mutation_id, .. } = &fact.phase else {
-            return Err(Error::Invalid("missing Session movement original"));
-        };
         // memdb reports an empty filename. The Store additionally binds
         // the exact installed writer Arc, including its private VFS name.
         let memory = database
@@ -426,10 +456,34 @@ impl Durable {
             } else {
                 std::path::Path::new(path) != database.as_path()
             }
-        }) || (!application
+        }) {
+            return Err(Error::Invalid("unbound Session movement"));
+        }
+        Ok(())
+    }
+
+    fn append_store_group(
+        &self,
+        tx: &MovementTransaction<'_>,
+        facts: &[Fact],
+        application: bool,
+    ) -> Result<()> {
+        if tx.attempted.replace(true) {
+            return Err(Error::Invalid(
+                "expected one movement in a write transaction",
+            ));
+        }
+        self.require_store_writer(tx)?;
+        let Some((fact, notices)) = facts.split_first() else {
+            return Err(Error::Invalid("empty movement"));
+        };
+        let Phase::Immediate { mutation_id, .. } = &fact.phase else {
+            return Err(Error::Invalid("missing Session movement original"));
+        };
+        if !application
             && (fact.subject_kind != 7
                 || fact.session_k != Some(fact.subject_k)
-                || !mutation_id.starts_with("topology_")))
+                || !mutation_id.starts_with("topology_"))
         {
             return Err(Error::Invalid("unbound Session movement"));
         }
@@ -703,13 +757,19 @@ impl Durable {
         }
         let wake = self.movement_wake()?;
         let sequence = self.sequence().clone();
-        let (high, ordinary) = {
-            let head = sequence.head()?;
-            (head.high, head.ordinary)
-        };
         let binding = crate::provisioning::assignment(fact)?;
-        // STORE_DISJOINT in the fact INSERT checks both operation owners.
-        let (seq, _) = append(tx, high, facts, true, ordinary)?;
+        let (high, ordinary, mixed) = {
+            let head = sequence.head()?;
+            if let Some(index) = &head.store {
+                index.lock().map_err(|_| Error::Storage)?.external(
+                    facts,
+                    binding.as_ref(),
+                    &names,
+                )?;
+            }
+            (head.high, head.ordinary, head.store.is_none())
+        };
+        let (seq, _) = append(tx, high, facts, mixed, ordinary)?;
         tx.claim
             .set(Claim {
                 wake,

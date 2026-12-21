@@ -573,7 +573,7 @@ fn received_dtmf_metadata_owner_and_sql_seals_refuse_forged_provenance() {
     }
 }
 
-fn alter_open(c: &rusqlite::Connection, change: impl FnOnce(&mut serde_json::Value)) {
+pub(super) fn alter_open(c: &rusqlite::Connection, change: impl FnOnce(&mut serde_json::Value)) {
     let body: Vec<u8> = c
         .query_row(
             "SELECT body FROM durable_journal_facts WHERE subject_kind=?1 AND kind=2",

@@ -183,7 +183,9 @@ async fn repeated_snapshot_eviction_stops_after_two_read_only_restarts() {
     let (result, _, repeated_completed) = refresh(Case::Repeated, Duration::from_secs(3)).await;
     assert!(repeated_completed);
     let error = result.unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Conflict);
+    assert_eq!(error.kind, ErrorKind::ResyncRequired);
+    assert_eq!(error.certainty, crate::sdk::Certainty::ReadOnly);
+    assert!(error.operation.is_none());
     assert_eq!(error.problem.unwrap().reason, "resync_required");
 }
 #[tokio::test]
@@ -199,11 +201,17 @@ async fn snapshot_recovery_never_retries_initial_reads_authorization_or_unrelate
             ErrorKind::Conflict,
             "different-conflict",
         ),
-        (Case::InitialResync, ErrorKind::Conflict, "resync_required"),
+        (
+            Case::InitialResync,
+            ErrorKind::ResyncRequired,
+            "resync_required",
+        ),
     ] {
         let (result, _, _) = refresh(case, Duration::from_secs(3)).await;
         let error = result.unwrap_err();
         assert_eq!(error.kind, kind);
+        assert_eq!(error.certainty, crate::sdk::Certainty::ReadOnly);
+        assert!(error.operation.is_none());
         assert_eq!(error.problem.unwrap().reason, reason);
     }
 }

@@ -119,27 +119,46 @@ async fn try_open(
     assert!(connection_view.replaces.is_none());
     // Read the two actual installations' connection identities independently. Snapshots
     // alone cannot prove a fresh media binding or acceptance on the new listener.
-    let bound: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM connections old JOIN connections new
-         ON new.session_id=old.session_id AND new.participant_id=old.participant_id
-         AND new.membership_epoch=old.membership_epoch AND new.identity_id=old.identity_id
-         AND new.endpoint_id=old.endpoint_id JOIN native_connection_lifetimes live ON live.connection_id=new.id
-         WHERE old.id=?1 AND new.id=?2 AND new.id<>old.id AND new.identity_id=?3 AND new.session_id=?4
-         AND new.observed_runtime_id=?5 AND live.runtime_epoch=?5 AND live.retired=0 AND live.operation_record_id=?6)",
-         rusqlite::params![old_id,id,config.identity_id,SID,runtime,record.as_str()], |r| r.get(0)
-    ).unwrap();
-    assert!(bound, "{id} must be fresh on this boot, with the same authorized participant, endpoint and membership epoch");
-    let (old_physical, fresh_physical): (String,String) = db.query_row(
-        "SELECT old.runtime_connection_id,fresh.runtime_connection_id FROM connection_offers old JOIN connection_offers fresh WHERE old.connection_id=?1 AND fresh.connection_id=?2",
-        rusqlite::params![old_id,id], |r| Ok((r.get(0)?,r.get(1)?))
-    ).unwrap();
+    let snapshot = journal::Journal::scan(db);
+    let old = snapshot.offer(old_id, false);
+    let fresh = snapshot.offer(&id, true);
+    let prior = &old["change"]["admit"]["admission"];
+    let current = &fresh["change"]["admit"]["admission"];
+    assert_ne!(old_id, id);
+    assert_eq!(fresh["record"], record.as_str());
+    assert_ne!(fresh["record"], old["record"]);
+    assert_eq!(current["operation"], offer);
+    assert_eq!(current["issuer"], config.identity_id);
+    assert_eq!(current["device"], config.device_id);
+    assert_eq!(current["participant"], participant);
+    assert_eq!(current["conversation"], room);
+    assert_eq!(current["epoch"], json!(connection_view.membership_epoch));
+    assert_eq!(current["generation"], connection_view.generation);
+    assert_eq!(current["runtime"], runtime);
+    for key in [
+        "tenant",
+        "issuer",
+        "session",
+        "conversation",
+        "participant",
+        "epoch",
+    ] {
+        assert_eq!(prior[key], current[key], "changed offer binding {key}");
+    }
+    let old_offer = &prior["source"]["offer"];
+    let new_offer = &current["source"]["offer"];
+    assert_eq!(old_offer["endpoint"], new_offer["endpoint"]);
+    assert_eq!(new_offer["endpoint"], connection_view.endpoint_id.as_str());
+    let old_physical = old_offer["core"].as_str().unwrap();
+    let fresh_physical = new_offer["core"].as_str().unwrap();
+    assert!(!old_physical.is_empty() && !fresh_physical.is_empty());
     assert_ne!(old_physical, fresh_physical);
-    let (role, presence): (String, String) = db.query_row(
-        "SELECT p.role,p.state FROM session_participants p JOIN connections c
-         ON c.session_id=p.session_id AND c.participant_id=p.participant_id AND c.membership_epoch=p.membership_epoch
-         WHERE c.id=?1", [&id], |row| Ok((row.get(0)?,row.get(1)?)),
-    ).unwrap();
-    assert_eq!(presence, "present");
+    let roster = snapshot.roster();
+    let membership = roster.present(participant);
+    assert_eq!(membership["epoch"], current["epoch"]);
+    assert_eq!(membership["identity"], current["issuer"]);
+    let role = &membership["role"];
+    let presence = &membership["presence"];
     let stream = connection.stream_by_id(voice.parse().unwrap());
     let evidence = json!({
         "participant":participant, "identity":config.identity_id, "endpoint":connection_view.endpoint_id.as_str(),

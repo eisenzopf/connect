@@ -28,14 +28,19 @@ pub(crate) use task::{
     received_answer, reply_count, reply_event, reply_list, reply_lookup, reply_receipt,
     reply_record, reply_source, Reply,
 };
+mod prefix;
+pub(crate) use prefix::{read_message, reader_epochs};
 mod read;
 mod recall;
 pub(crate) use recall::recall_page;
 mod reports;
+pub(crate) mod rule;
 pub(crate) use reports::{older_page, report_allowed};
 #[cfg(test)]
 mod tests;
-pub(crate) use read::{event, history, legacy_cursor, maximum, preference, receipt_page};
+pub(crate) use read::{
+    event, history, history_bounds, legacy_rank, preference, receipt_page, since_rank,
+};
 
 type Appearance = (String, u64);
 fn storage<T>(_: T) -> Error {
@@ -173,6 +178,12 @@ struct State {
     originals: HashMap<(String, String), Arc<Change>>,
     public: BTreeMap<i64, Arc<Change>>,
     messages: HashMap<String, (i64, Arc<Change>)>,
+    // At installation the retired message writer has no further authority.
+    // Imported bodies remain separate from locally signed commands.
+    historical: HashMap<String, prefix::Imported>,
+    unaddressed: std::collections::HashSet<String>,
+    historical_high: i64,
+    historical_rooms: HashMap<String, BTreeMap<i64, String>>,
     history: HashMap<String, BTreeMap<i64, Arc<Change>>>,
     last_activity: HashMap<String, i64>,
     context: HashMap<String, i64>,
@@ -393,16 +404,8 @@ impl Index {
     ) -> Result<Arc<Self>> {
         let mut state = State::default();
         let mut sms = voice.take_sms_links()?;
-        let mut activity=c.prepare("SELECT conversation_id,MAX(accepted_at) FROM main.messages GROUP BY conversation_id").map_err(storage)?;
-        for row in activity
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(storage)?
-        {
-            let (cid, at) = row.map_err(storage)?;
-            state.last_activity.insert(cid, at);
-        }
-        drop(activity);
-        state.routes.load_historical_rooms(c)?;
+        state.restore_history(c)?;
+        state.routes.restore_history(c)?;
         state.bootstrap_reports(c)?;
         state.replies.restore_pending(c)?;
         // An invoking task publishes its effect before the receiving task's
@@ -497,7 +500,8 @@ impl Index {
                 if let Some(source) = &env.change.external {
                     source.verify(c)?;
                 }
-                state.check(&env.change)?;
+                let report = state.check(&env.change)?;
+                rule::restore(&entry, &env.change, report)?;
                 let incoming_sms = env.change.incoming.as_ref().is_some_and(|r| r.sms_contact);
                 if let Some((digest, id, tenant)) = sms.remove(&cursor) {
                     if !incoming_sms
@@ -559,23 +563,18 @@ impl State {
     fn flags(&self, key: &Appearance) -> (bool, bool) {
         self.preferences.get(key).copied().unwrap_or((true, false))
     }
-    fn decision(
-        &self,
-        id: &str,
-        key: &Appearance,
-        state: ClientReceiptState,
-    ) -> (Option<DeliveryState>, bool) {
-        let (delivery, read) = self.flags(key);
-        let receipt = match state {
-            ClientReceiptState::Read if read => Some(DeliveryState::Read),
-            _ if delivery => Some(DeliveryState::Delivered),
-            _ => None,
-        };
-        let prior = self.ranks.get(&(id.into(), key.clone())).map(|r| r.state);
-        let changed = receipt.is_some() && prior != Some(DeliveryState::Read) && prior != receipt;
-        (receipt, changed)
+    // Recovery must reproduce both the private answer and the public effect.
+    fn check(&self, v: &Change) -> Result<Option<rule::Report>> {
+        let report = self.check_candidate(v)?;
+        if report
+            .as_ref()
+            .is_some_and(|r| r.result() != (v.receipt, v.publish))
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(report)
     }
-    fn check(&self, v: &Change) -> Result<()> {
+    fn check_candidate(&self, v: &Change) -> Result<Option<rule::Report>> {
         if self.originals.contains_key(&v.key()?) {
             return Err(conflict());
         }
@@ -669,7 +668,9 @@ impl State {
                     self.replies.validate(reply, Some(v))?;
                 }
                 let id = v.message.as_ref().ok_or_else(Error::storage)?;
-                if self.messages.contains_key(id)
+                if self.historical.contains_key(id)
+                    || self.unaddressed.contains(id)
+                    || self.messages.contains_key(id)
                     || message.msg_id.as_ref().is_some_and(|s| s != id)
                     || v.legacy_anchor < self.anchors.last().copied().unwrap_or(0)
                 {
@@ -695,15 +696,7 @@ impl State {
             Operation::MessageReceipt {
                 message_id, state, ..
             } => {
-                self.check_report(v, message_id)?;
-                if self.decision(
-                    message_id,
-                    &(v.actor.participant.clone(), v.actor.epoch),
-                    *state,
-                ) != (v.receipt, v.publish)
-                {
-                    return Err(Error::forbidden());
-                }
+                return self.report(v, message_id, *state).map(Some);
             }
             Operation::ReceiptPreferencesSet { .. }
                 if !v.publish
@@ -717,7 +710,7 @@ impl State {
             }
             _ => return Err(Error::storage()),
         }
-        Ok(())
+        Ok(None)
     }
     fn install_extras(
         &mut self,
@@ -817,6 +810,72 @@ impl State {
         Ok(())
     }
 }
+/// Source authority is bound to the signed command and its addressed epochs.
+/// A user-chosen `voice_*` label does not turn an ordinary Send into a
+/// provider observation. This path never materializes the message body.
+pub(crate) fn message_source(
+    c: &Connection,
+    cid: &str,
+    id: &str,
+    kind: ContentKind,
+    member: Option<&MemberView>,
+) -> Result<Option<(String, bool)>> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    let Some((_, v)) = state.messages.get(id) else {
+        return Ok(state
+            .historical
+            .get(id)
+            .filter(|item| kind == ContentKind::Message && item.value.conversation_id == cid)
+            .map(|item| {
+                (
+                    item.value.sender.clone(),
+                    member.is_some_and(|m| item.matches(m)),
+                )
+            }));
+    };
+    if v.cid()? != cid {
+        return Ok(None);
+    }
+    let Operation::Send { message, .. } = &v.operation else {
+        return Err(Error::storage());
+    };
+    let transcript = matches!(
+        message.label.as_str(),
+        "voice_transcript" | "voice_transcript_correction"
+    );
+    let matches = match kind {
+        ContentKind::Message => true,
+        ContentKind::Transcript => v.observation.is_some() && transcript,
+        ContentKind::Observation => v.observation.is_some() && !transcript,
+        _ => false,
+    };
+    Ok(matches.then(|| {
+        (
+            v.actor.identity.clone(),
+            member.is_some_and(|m| v.recipients.iter().any(|a| a.matches(m))),
+        )
+    }))
+}
+/// A private transcript stays in the consultation that admitted it. Even
+/// an explicit history grant cannot give a provider a broader export scope.
+pub(crate) fn exportable(
+    c: &Connection,
+    cid: &str,
+    id: &str,
+    consultation: Option<&str>,
+) -> Result<bool> {
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    let Some((_, v)) = state.messages.get(id) else {
+        return Ok(false);
+    };
+    Ok(v.cid()? == cid
+        && v.transcript
+            .as_ref()
+            .is_none_or(|t| Some(t.root.as_str()) == consultation))
+}
+
 pub(crate) fn lookup(c: &Connection, cid: &str, id: &str) -> Result<Option<(i64, Message)>> {
     let Some(index) = index(c) else {
         return Ok(None);

@@ -43,6 +43,14 @@ test('replies, journal hints and full records are left to their owners',()=>{
  for(const frame of [notice('move',{in_reply_to:'r'}),notice('move',{},{journal_hint:true}),notice('move',{},{record_id:'record'}),{...notice('move'),type:'session.ended'}])assert.equal(all.accept(frame),false);
  assert.equal(all.accept(notice('nobody-waits')),true);
 });
+test('a crossed or malformed progress hint cannot release an operation waiter',()=>{
+ const all=new OperationWatches(),watch=all.watch('move');
+ for(const fields of [{operation_id:'foreign'},{revision:0.5},{revision:-1},{revision:'1'},{state:null},{extra:'unknown'}]){
+  assert.equal(all.accept(notice('move',{},fields)),false);
+  assert.equal(watch.take(),false);
+ }
+ watch.close();
+});
 test('a passed replay time never causes a busy loop',()=>{
  assert.equal(until(performance.now()-1),Infinity);assert.ok(until(performance.now()+50)>0);
 });

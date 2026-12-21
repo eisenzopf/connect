@@ -798,3 +798,58 @@ async fn movement_requires_a_provisioned_tenant_at_admission_and_recovery() {
     d.close();
     assert!(Durable::open(&path, config()).is_err());
 }
+
+#[tokio::test]
+async fn private_move_seals_its_parent_without_an_extra_write_or_a_replay_grant() {
+    let path = db("private-move");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    let claim = move |tx: &mut Tx<'_>, name: &'static str, transport| {
+        let mut scope = source();
+        let Some(OperationAuthority::Replacement(a)) = &mut scope.authority else {
+            unreachable!()
+        };
+        a.private_consultation = Some(name.to_owned());
+        a.transport = Some(transport);
+        tx.accept_with_source(
+            AcceptIntent {
+                session: None,
+                journal: Some(37),
+                ..intent(fx, b"move")
+            },
+            Some(&scope),
+        )
+    };
+    use ReplacementTransport::{Native, Webrtc};
+    assert!(d
+        .write(move |tx| claim(tx, "consult", Webrtc))
+        .await
+        .is_err());
+    let accepted_move = d
+        .write(move |tx| claim(tx, "consult", Native))
+        .await
+        .unwrap();
+    assert_eq!(accepted_move.cost.data_statements(), 1);
+    let original = accepted(accepted_move.value);
+    let key = original.op();
+    assert!(d.write(move |tx| admit(tx, fx)).await.is_err());
+    assert!(d.write(move |tx| claim(tx, "other", Native)).await.is_err());
+    d.close();
+    let d = installed(&path);
+    let recovered = d.read(move |r| r.operation_by_key(key)).await.unwrap();
+    assert_eq!(recovered.cost.data_statements(), 0);
+    let row = recovered.value.unwrap();
+    assert_eq!(
+        row.source
+            .as_deref()
+            .unwrap()
+            .replacement()
+            .unwrap()
+            .private_consultation
+            .as_deref(),
+        Some("consult")
+    );
+    assert_ne!(row.state, OperationState::Succeeded);
+    assert_eq!(count(&path, "durable_operations"), 0);
+    d.close();
+}

@@ -28,27 +28,26 @@ pub(super) fn request(
 ) -> Result<TaskRequest> {
     actor.require("task_create")?;
     let conversation = authorized_conversation(c, actor, &input.conversation_id)?;
-    let saved: Option<String> =
-        if let Some((_, value)) = super::journal::prior(c, actor, &input.request_id, None)? {
-            Some(storage::json(&value)?)
-        } else {
-            c.query_row(
-                "SELECT result_json FROM task_requests WHERE actor_id=?1 AND id=?2",
-                params![actor.identity_id, input.request_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-        };
+    let saved = if super::journal::installed(c).is_some() {
+        super::journal::prior(c, actor, &input.request_id, None)?.map(|(_, value)| value)
+    } else {
+        c.query_row(
+            "SELECT result_json FROM task_requests WHERE actor_id=?1 AND id=?2",
+            params![actor.identity_id, input.request_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|_| Error::storage())?
+        .map(|value| serde_json::from_str::<TaskOutcome>(&value).map_err(|_| Error::storage()))
+        .transpose()?
+    };
     let original = saved
-        .map(|value| {
-            match serde_json::from_str::<TaskOutcome>(&value).map_err(|_| Error::storage())? {
-                TaskOutcome::Record(record) => Ok(record),
-                _ => Err(Error::new(
-                    "request-conflict",
-                    "Logical task request already has different inputs",
-                )),
-            }
+        .map(|value| match value {
+            TaskOutcome::Record(record) => Ok(record),
+            _ => Err(Error::new(
+                "request-conflict",
+                "Logical task request already has different inputs",
+            )),
         })
         .transpose()?;
     let operations = [

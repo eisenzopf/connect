@@ -93,6 +93,14 @@ pub(super) fn require_epoch(
     if matches!(&origin.attempt, NativeMediaAdmission::Session(_)) {
         return current_owner(store, origin).map(|_| ());
     }
+    // A Session successor is registered by its activation owner. There
+    // is no Store offer or legacy credential row for that generation.
+    if let Some(live) = origin.runtime_successor_current() {
+        if !live || origin.credential_epoch != 0 || origin.rtp_credential_projection.is_some() {
+            return Err(Error::forbidden());
+        }
+        return current_owner(store, origin).map(|_| ());
+    }
     if let Some(projection) = &origin.rtp_credential_projection {
         return projection.require_current(store, c, origin);
     }

@@ -253,18 +253,16 @@ fn cold_replay_refuses_a_sealed_opening_from_the_wrong_issuer() {
         .unwrap();
     let replay = || History::default().matches_room(&c, seq + 1, &cid, &tenant, (owner, address));
     // Startup folds the same opening into the live room directory.
-    let starts = || {
-        Store::open(&db, Default::default())
-            .unwrap()
-            .bind_session_writer(&writer)
-    };
+    // Exercise a fresh installation for every replay. A previous writer
+    // refuses a second mount independently of the opening under test.
+    let installation = writer.installation_id();
+    drop(writer);
+    let ids = connect_durable::IdCodec::new(&[3; 32]).unwrap();
+    let starts = || Store::open_owned_for_test(&db, Default::default()).map(drop);
     let sealed = |opening: &serde_json::Value| {
         let mut canonical = serde_json::json!(["room-opening/v1", opening]);
         canonical.sort_all_objects();
-        let seal = writer.ids().close_witness(
-            &writer.installation_id(),
-            &serde_json::to_vec(&canonical).unwrap(),
-        );
+        let seal = ids.close_witness(&installation, &serde_json::to_vec(&canonical).unwrap());
         let body = serde_json::to_vec(&serde_json::json!({"opening":opening,"seal":seal})).unwrap();
         c.execute(
             "UPDATE durable_journal_facts SET body=?1 WHERE seq=?2",
@@ -320,11 +318,10 @@ fn cold_replay_compares_a_stored_room_with_its_exact_address() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::initialize(&dir.path().join("stored.sqlite3"), Default::default()).unwrap();
     let alice = store.create_identity("alice").unwrap().id;
-    let key = store
-        .issue(&alice, crate::Scope::operator(), crate::now() + 600)
-        .unwrap()
-        .id;
-    let cid = create(&store, &key, "stored-room");
+    // Import an address from before the journal owner existed. Running
+    // Create now would either require a host or produce a journal opening.
+    let cid = String::from("stored-room");
+    super::super::parent_schema::seed_prior_room(&store, &cid, &alice, None, false);
     let c = store.connection().unwrap();
     let (tenant, address): (String, i64) = c
         .query_row(

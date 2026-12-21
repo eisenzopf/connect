@@ -14,7 +14,9 @@ pub use initial_telephone::{
     PrivateInitialTelephonePhase, PrivateInitialTelephoneRuntimeObservation,
 };
 pub(crate) mod consultation_source;
-pub use consultation_source::{NativeConsultationOrigin, NativeConsultationTarget};
+pub use consultation_source::{
+    NativeConsultationOrigin, NativeConsultationTarget, RuntimeConsultationJoin,
+};
 pub(crate) mod handoff_control;
 pub(crate) mod handoff_model;
 mod handoff_source;
@@ -510,8 +512,7 @@ impl Store {
         if let Some(incarnation) = &sources.session_incarnation {
             Self::journal_session_owner_admission(&tx, &record, &actor.identity_id, incarnation)?;
         }
-        let private_execution =
-            native_returns::admitted(&tx, self, &actor, &request, &record, &hash)?;
+        let private_execution = native_returns::admitted(&tx, self, &actor, &request, &record)?;
         for (kind, id, generation) in resources {
             tx.execute("INSERT INTO operation_resources VALUES(?1,?2,?3,?4,?5) ON CONFLICT(tenant_id,resource_kind,resource_id) DO UPDATE SET operation_record_id=excluded.operation_record_id,fencing_generation=excluded.fencing_generation",params![record,tenant,kind,id,generation]).map_err(|_|Error::storage())?;
         }

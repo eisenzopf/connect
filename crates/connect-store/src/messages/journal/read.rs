@@ -1,77 +1,172 @@
 use super::*;
 use connect_protocol::events::{EventSource, JournalData, JournalEvent};
 
-/// A local append captures the last external message number. Its rank in
-/// the combined stream is independent of timestamps and future appends.
-pub(crate) fn maximum(c: &Connection, old: i64) -> Result<i64> {
-    let Some(index) = index(c) else {
-        return Ok(old);
-    };
-    let s = index.0.read().map_err(storage)?;
-    old.checked_add(s.anchors.len() as i64)
-        .ok_or_else(Error::storage)
+/// Cursors count all messages. Only the requested room's sealed prefix
+/// can contribute old rows to a page, even if other rooms have later rows.
+pub(crate) struct HistoryBounds {
+    pub maximum: i64,
+    pub prefix_after: Option<i64>,
 }
-pub(crate) fn legacy_cursor(c: &Connection, rank: i64, encode: bool) -> Result<i64> {
+
+impl State {
+    pub(super) fn history_bounds(&self, cid: &str, after: i64) -> Result<HistoryBounds> {
+        let maximum = self
+            .historical_high
+            .checked_add(self.anchors.len() as i64)
+            .ok_or_else(Error::storage)?;
+        let prefix_after = self.historical_rooms.get(cid).and_then(|rows| {
+            let (&high, _) = rows.last_key_value()?;
+            // Undo the interleaving of local sends at each external anchor.
+            let mut lo = 0;
+            let mut hi = self.anchors.len();
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if self.anchors[mid] + (mid as i64) < after {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let external = after - lo as i64;
+            (external < high).then_some(external)
+        });
+        Ok(HistoryBounds {
+            maximum,
+            prefix_after,
+        })
+    }
+}
+
+pub(crate) fn history_bounds(c: &Connection, cid: &str, after: i64) -> Result<HistoryBounds> {
+    if let Some(index) = index(c) {
+        return index.0.read().map_err(storage)?.history_bounds(cid, after);
+    }
+    let maximum = c
+        .query_row("SELECT COALESCE(MAX(sequence),0) FROM messages", [], |r| {
+            r.get(0)
+        })
+        .map_err(storage)?;
+    Ok(HistoryBounds {
+        maximum,
+        prefix_after: Some(after),
+    })
+}
+
+/// The caller has checked the current audience. Never pass a new name miss
+/// through to the retired table, or materialize a body to obtain its rank.
+pub(crate) fn since_rank(c: &Connection, cid: &str, id: &str) -> Result<i64> {
+    if let Some(index) = index(c) {
+        let s = index.0.read().map_err(storage)?;
+        if let Some((rank, change)) = s.messages.get(id) {
+            if change.cid()? != cid {
+                return Err(Error::forbidden());
+            }
+            return Ok(*rank);
+        }
+        let item = s
+            .historical
+            .get(id)
+            .filter(|item| item.value.conversation_id == cid)
+            .ok_or_else(Error::forbidden)?;
+        return s.legacy_rank(item.sequence);
+    }
+    let external = c
+        .query_row(
+            "SELECT sequence FROM messages WHERE id=?1 AND conversation_id=?2",
+            [id, cid],
+            |r| r.get(0),
+        )
+        .map_err(|_| Error::forbidden())?;
+    Ok(external)
+}
+
+pub(crate) fn legacy_rank(c: &Connection, rank: i64) -> Result<i64> {
     let Some(index) = index(c) else {
         return Ok(rank);
     };
     let s = index.0.read().map_err(storage)?;
-    if encode {
-        return rank
-            .checked_add(s.anchors.partition_point(|a| *a < rank) as i64)
-            .ok_or_else(Error::storage);
-    }
-    let mut lo = 0;
-    let mut hi = s.anchors.len();
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        if s.anchors[mid] + (mid as i64) < rank {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-    Ok(rank - lo as i64)
+    s.legacy_rank(rank)
 }
 
+impl State {
+    fn legacy_rank(&self, sequence: i64) -> Result<i64> {
+        sequence
+            .checked_add(self.anchors.partition_point(|a| *a < sequence) as i64)
+            .ok_or_else(Error::storage)
+    }
+}
+
+/// Return None only for the standalone SQL reader. The mounted reader
+/// merges both ordered sources before applying the page limit. A stale
+/// epoch or a revoked share must never consume a slot or advance a cursor.
 pub(crate) fn history(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     q: &HistoryQuery,
     after: i64,
+    prefix_after: Option<i64>,
     limit: usize,
-) -> Result<Vec<(i64, String)>> {
+) -> Result<Option<Vec<(i64, String)>>> {
     use std::ops::Bound::{Excluded, Unbounded};
     let Some(index) = index(c) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let member = audience::member(c, &actor.identity_id, cid, true)?;
     let s = index.0.read().map_err(storage)?;
-    let Some(rows) = s.history.get(cid) else {
-        return Ok(Vec::new());
+    let mut current = s
+        .history
+        .get(cid)
+        .into_iter()
+        .flat_map(|rows| rows.range((Excluded(after), Unbounded)))
+        .peekable();
+    let mut imported = prefix_after
+        .zip(s.historical_rooms.get(cid))
+        .into_iter()
+        .flat_map(|(start, rows)| rows.range((Excluded(start), Unbounded)));
+    let mut next_import = || {
+        imported
+            .next()
+            .map(|(&sequence, id)| s.legacy_rank(sequence).map(|rank| (rank, id)))
+            .transpose()
     };
+    let mut next = next_import()?;
     let mut result = Vec::new();
-    for (&rank, v) in rows.range((Excluded(after), Unbounded)) {
-        if q.since.is_some_and(|t| v.at < t)
-            || q.until.is_some_and(|t| v.at > t)
-            || (!v.recipients.iter().any(|m| m.matches(&member))
-                && !crate::membership::journal::shared(
-                    c,
-                    &member,
-                    ContentKind::Message,
-                    v.message.as_deref().ok_or_else(Error::storage)?,
-                )?)
-            || !actor.permits_recipient(&v.actor.identity)
+    while result.len() < limit {
+        let (rank, id, sender, at, original) = if let Some((rank, id)) =
+            next.filter(|(rank, _)| current.peek().is_none_or(|(local, _)| rank < *local))
+        {
+            let prior = s.historical.get(id).ok_or_else(Error::storage)?;
+            next = next_import()?;
+            (
+                rank,
+                id,
+                &prior.value.sender,
+                prior.value.accepted_at,
+                prior.matches(&member),
+            )
+        } else if let Some((&rank, v)) = current.next() {
+            (
+                rank,
+                v.message.as_ref().ok_or_else(Error::storage)?,
+                &v.actor.identity,
+                Some(v.at),
+                v.recipients.iter().any(|m| m.matches(&member)),
+            )
+        } else {
+            break;
+        };
+        if q.since.is_some_and(|t| at.is_none_or(|a| a < t))
+            || q.until.is_some_and(|t| at.is_none_or(|a| a > t))
+            || !actor.permits_recipient(sender)
+            || (!original
+                && !crate::membership::journal::shared(c, &member, ContentKind::Message, id)?)
         {
             continue;
         }
-        result.push((rank, v.message.clone().ok_or_else(Error::storage)?));
-        if result.len() == limit {
-            break;
-        }
+        result.push((rank, id.clone()));
     }
-    Ok(result)
+    Ok(Some(result))
 }
 pub(crate) fn preference(c: &Connection, member: &MemberView) -> Result<Option<(bool, bool)>> {
     let Some(index) = index(c) else {

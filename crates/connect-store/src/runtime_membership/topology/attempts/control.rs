@@ -8,8 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::transitions::private_execution as private;
 mod bridge;
+mod evidence;
 mod finished;
 pub(super) use bridge::{install, register};
+pub(crate) use evidence::{attributed, observe_terminal};
 pub(crate) use finished::finish;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -47,6 +49,7 @@ pub(crate) enum Change {
     Admit(Admission),
     Settle { problem: Option<serde_json::Value> },
     Decision(Decision),
+    Evidence(evidence::Observation),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,6 +80,7 @@ impl Control {
             Change::Admit(_) => self.progress.operation.clone(),
             Change::Decision(d) => d.operation.clone(),
             Change::Settle { .. } => self.event_id(),
+            Change::Evidence(e) => e.id.clone(),
         }
     }
     fn event_id(&self) -> String {
@@ -131,11 +135,15 @@ impl Control {
             },
             revision: Some(p.revision as i64),
             occurred_ms: self.at.checked_mul(1000).ok_or_else(Error::storage)?,
-            deliveries: vec![Delivery {
-                recipient_k: self.actor,
-                membership_epoch: Some(p.epoch.try_into().map_err(err)?),
-                projection: 1,
-            }],
+            deliveries: if matches!(self.change, Change::Evidence(_)) {
+                Vec::new()
+            } else {
+                vec![Delivery {
+                    recipient_k: self.actor,
+                    membership_epoch: Some(p.epoch.try_into().map_err(err)?),
+                    projection: 1,
+                }]
+            },
             body,
         })
     }
@@ -200,10 +208,13 @@ pub(crate) struct State {
     decisions: HashMap<String, (String, Arc<Decision>, i64, String)>,
     // Late answers about commands that finished in another owner's domain.
     finished: HashMap<String, Arc<finished::Finished>>,
+    observations: evidence::Observations,
     resources: HashMap<(String, String, String), (String, u64)>,
     open: BTreeSet<String>,
 }
 struct Update {
+    abort_original: bool,
+    observation: Option<evidence::Observation>,
     original: Arc<Original>,
     decision: Option<(Arc<Decision>, i64, String)>,
     added: bool,
@@ -351,6 +362,7 @@ impl State {
         let mut decision = None;
         let mut added = false;
         let mut released = false;
+        let mut abort_original = false;
         let mut next = match (&data.change, prior) {
             (Change::Admit(a), None)
                 if attempt.is_none()
@@ -461,6 +473,17 @@ impl State {
                     + attempt.map_or(0, |a| a.events.len() as u64)
                     + private.map_or(0, |v| v.steps);
                 let expected = match &data.change {
+                    Change::Evidence(e) => {
+                        self.observations.validate(e, base, p)?;
+                        return Ok(Update {
+                            abort_original: false,
+                            original: base.clone(),
+                            observation: Some(e.clone()),
+                            decision: None,
+                            added: false,
+                            released: false,
+                        });
+                    }
                     Change::Settle { problem } => {
                         if base.progress.state.terminal()
                             || base.progress.state == OperationState::Unknown
@@ -494,6 +517,23 @@ impl State {
                         }
                         decision = Some((Arc::new(d.clone()), data.at, data.event_id()));
                         if d.result["disposition"] == "already_terminal" {
+                            if d.command == "operation.reconcile" {
+                                let wire: serde_json::Value =
+                                    serde_json::from_str(&d.intent).map_err(err)?;
+                                let id = d.result["evidence_id"]
+                                    .as_str()
+                                    .ok_or_else(Error::storage)?;
+                                if wire["evidence_id"] != id
+                                    || wire["outcome"] != d.result["state_at_decision"]
+                                    || !self.observations.attributed(
+                                        &p.record,
+                                        id,
+                                        base.progress.state,
+                                    )
+                                {
+                                    return Err(Error::storage());
+                                }
+                            }
                             if !matches!(
                                 d.command.as_str(),
                                 "operation.cancel" | "operation.reconcile"
@@ -505,6 +545,8 @@ impl State {
                                 return Err(Error::storage());
                             }
                             return Ok(Update {
+                                abort_original: false,
+                                observation: None,
                                 original: base.clone(),
                                 decision,
                                 added: false,
@@ -514,23 +556,24 @@ impl State {
                         if d.command != "operation.cancel" || base.progress.state.terminal() {
                             return Err(Error::storage());
                         }
-                        let (state, disposition) =
-                            if started || base.progress.state == OperationState::Unknown {
-                                ("unknown", "reconciliation_required")
-                            } else {
-                                ("cancelled", "cancelled_before_commit")
-                            };
+                        let Cancellation {
+                            state: chosen,
+                            disposition,
+                            abort,
+                        } = cancel_outcome(
+                            base.progress.state,
+                            started,
+                            d.result["target_operation_id"] == p.operation,
+                        )?;
+                        let state = chosen.as_str();
                         if d.result["state_at_decision"] != state
                             || d.result["disposition"] != disposition
                         {
                             return Err(Error::storage());
                         }
+                        abort_original = abort;
                         result.cancelled = true;
-                        if started || base.progress.state == OperationState::Unknown {
-                            OperationState::Unknown
-                        } else {
-                            OperationState::Cancelled
-                        }
+                        chosen
                     }
                     _ => return Err(Error::storage()),
                 };
@@ -547,6 +590,8 @@ impl State {
         };
         next.events.push((p.revision, data.event_id()));
         Ok(Update {
+            abort_original,
+            observation: None,
             original: Arc::new(next),
             decision,
             added,
@@ -574,6 +619,10 @@ impl State {
                 );
             }
             self.open.insert(p.record.clone());
+        }
+        if let Some(e) = next.observation {
+            self.observations.publish(&p.record, e);
+            return;
         }
         if next.released {
             self.open.remove(&p.record);
@@ -918,7 +967,14 @@ fn stage(store: &Store, c: &Connection, d: Control) -> Result<Pending> {
     }
     if update.added || p.previous != 0 {
         notice(&p.record, &p.operation, p.state, p.revision)?;
-        if !update.added {
+        // adapter.abortOriginal invalidates the exact physical custodian's
+        // owner-operation guard at commit. The guard also closes on settlement
+        // or on a proved unsent cancellation. An already unknown attempt has
+        // no live custodian to stop again. Replay never dispatches an abort.
+        if update.abort_original
+            || update.released
+            || matches!(&signed.data.change, Change::Settle { .. })
+        {
             store
                 .authority_writer_boundary
                 .stage_handoff_control(&p.record)?;
@@ -973,6 +1029,97 @@ pub(crate) fn admit(
         },
     )
 }
+pub(crate) struct Cancellation {
+    pub(crate) state: OperationState,
+    pub(crate) disposition: &'static str,
+    abort: bool,
+}
+
+/// Evaluate both the request and the strongest proof available to the
+/// installed custodian. A local fence cannot certify remote non-application.
+pub(crate) fn cancel_outcome(
+    original: OperationState,
+    submitted: bool,
+    correlated: bool,
+) -> Result<Cancellation> {
+    use connect_orchestration::{
+        typed::connection_selection::{step, Event, GuardValues, OperationEffect as Phase, State},
+        Effect,
+    };
+    if original.terminal() || !correlated {
+        return Err(Error::storage());
+    }
+    let guards = GuardValues {
+        fact_current_authority: correlated,
+        event_custody_matches_fact_custody: correlated,
+        fact_no_submission: !submitted,
+        fact_possible_submission: submitted,
+        event_definitely_not_applied: !submitted,
+        ..GuardValues::default()
+    };
+    let state = State {
+        operation_effect: Phase::Pending,
+        ..State::default()
+    };
+    let (next, selected, abort) = if original == OperationState::Unknown {
+        // Reconstruct the already recorded completion. It cannot be cancelled
+        // back into pending, and cannot acquire a second abort privilege.
+        let (next, selected) =
+            step(state, Event::EffectCompletionUnknownTerminal, &guards).map_err(err)?;
+        (next, selected, false)
+    } else {
+        let event = if submitted {
+            Event::OperationCancelRequestSubmitted
+        } else {
+            Event::OperationCancelRequest
+        };
+        let (pending, request) = step(state, event, &guards).map_err(err)?;
+        if pending.operation_effect != Phase::Cancelling {
+            return Err(Error::storage());
+        }
+        let (answer, abort) = match request.effects {
+            [] if !submitted => (Event::EffectCompletionNotApplied, false),
+            [Effect::AdapterAbortOriginal] if submitted => (Event::EffectCompletionUnknown, true),
+            _ => return Err(Error::storage()),
+        };
+        let (next, selected) = step(pending, answer, &guards).map_err(err)?;
+        (next, selected, abort)
+    };
+    let (state, disposition) = match (next.operation_effect, selected.effects) {
+        (Phase::Cancelled, [Effect::JournalFinishOriginalOperation]) if !abort => {
+            (OperationState::Cancelled, "cancelled_before_commit")
+        }
+        (Phase::Unknown, [Effect::JournalFinishOriginalOperation]) => {
+            (OperationState::Unknown, "reconciliation_required")
+        }
+        _ => return Err(Error::storage()),
+    };
+    Ok(Cancellation {
+        state,
+        disposition,
+        abort,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn cancellation_needs_the_original_and_never_certifies_an_uncertain_effect() {
+    use OperationState::*;
+    for (prior, submitted, expected, abort) in [
+        (Accepted, false, Cancelled, false),
+        (Preparing, true, Unknown, true),
+        (Unknown, true, Unknown, false),
+        (Unknown, false, Unknown, false),
+    ] {
+        assert!(cancel_outcome(prior, submitted, false).is_err());
+        let result = cancel_outcome(prior, submitted, true).unwrap();
+        assert_eq!((result.state, result.abort), (expected, abort));
+    }
+    for settled in [Cancelled, Completed, Failed] {
+        assert!(cancel_outcome(settled, true, true).is_err());
+    }
+}
+
 pub(crate) fn settle(
     store: &Store,
     c: &Connection,
@@ -1046,7 +1193,7 @@ impl Pending {
         let debit = book.movement(
             &tx,
             store.limits.journal_events,
-            1,
+            self.fact.deliveries.len().try_into().map_err(err)?,
             u64::from(self.update.released),
         )?;
         writer
@@ -1273,7 +1420,7 @@ mod tests {
         };
         decision.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
         let update = state.prepare_step(&d, None, observed).unwrap();
-        assert!(!update.released);
+        assert!(!update.released && update.abort_original);
         state.publish(update);
         assert!(state.open.contains("opr_a"));
         assert!(state.originals["opr_a"].cancelled);
@@ -1318,7 +1465,7 @@ mod tests {
         };
         v.result = serde_json::json!({"target_operation_id":"a","state_at_decision":"unknown","disposition":"reconciliation_required"});
         let update = s.prepare(&d, Some(&attempt)).unwrap();
-        assert!(!update.released);
+        assert!(!update.released && update.abort_original);
         s.publish(update);
         assert!(s.open.contains("opr_a"));
         assert!(s.originals["opr_a"].cancelled);

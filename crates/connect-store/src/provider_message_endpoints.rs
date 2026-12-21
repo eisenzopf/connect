@@ -426,7 +426,11 @@ mod tests {
         fn new() -> Self {
             let tmp = tempfile::tempdir().unwrap();
             let s = Arc::new(
-                Store::initialize_owned_for_test(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap(),
+                Store::initialize_owned_for_test(
+                    &tmp.path().join("state.sqlite3"),
+                    Limits::default(),
+                )
+                .unwrap(),
             );
             for descriptor in [connect_connector_api::VAPI, connect_connector_api::TELNYX] {
                 let mut declaration =
@@ -563,11 +567,17 @@ mod tests {
                 .unwrap();
         }
         fn count(&self, table: &str) -> u64 {
-            self.s
-                .connection()
-                .unwrap()
+            let c = self.s.connection().unwrap();
+            let old: u64 = c
                 .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap()
+                .unwrap();
+            if table == "connector_receipt_events" {
+                assert_eq!(old, 0, "connector receipt wrote the retired table");
+                return crate::messages::journal::providers::test_projection(&c)
+                    .unwrap()
+                    .receipts;
+            }
+            old
         }
     }
     #[test]
@@ -658,12 +668,15 @@ mod tests {
             .unwrap()
             .is_none());
         assert_eq!(f.count("context_deliveries"), 0);
-        let state: String =
-            f.s.connection()
-                .unwrap()
-                .query_row("SELECT state FROM provider_jobs", [], |r| r.get(0))
+        let mounted =
+            crate::messages::journal::providers::test_projection(&f.s.connection().unwrap())
                 .unwrap();
-        assert_eq!(state, "cancelled");
+        assert_eq!(mounted.jobs.len(), 1);
+        let job = &mounted.jobs[0];
+        assert_eq!(job.state, "cancelled");
+        assert!(!job.admitted);
+        assert!(job.claim.is_none());
+        assert_eq!(f.count("provider_jobs"), 0);
     }
     #[test]
     fn endpoint_or_account_change_after_claim_refuses_before_io() {

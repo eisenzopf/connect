@@ -110,6 +110,80 @@ pub(in crate::transitions) fn confirms_handoff_leg(
     Ok(owner.current() && leg.confirms(cmd, media, binding, runtime, leaving))
 }
 
+/// Resolve the captured incarnation before applying current authority.
+/// A superseded credential may identify the original but cannot grant access.
+pub(crate) fn consultation_leg(
+    c: &Connection,
+    runtime: &str,
+    session: &str,
+    conversation: &str,
+    connection: &str,
+    core: &str,
+    appearance: (&str, u64),
+    generation: u64,
+    endpoint: &str,
+    device: &str,
+    key: &str,
+    original: &str,
+) -> Result<(String, String)> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let prepared =
+        crate::connection_control::preparation::get(c, connection)?.ok_or_else(Error::forbidden)?;
+    let v = &prepared.value;
+    if prepared.runtime_connection_id != core
+        || prepared.endpoint != endpoint
+        || v.connection_id != connection
+        || v.session_id != session
+        || v.conversation_id != conversation
+        || v.participant_id != appearance.0
+        || v.membership_epoch != appearance.1
+        || v.generation != generation
+        || v.endpoint_id != endpoint
+        || crate::runtime_membership::topology::withdrawn(&owner, connection, generation)?
+    {
+        return Err(Error::forbidden());
+    }
+    let index = commands(&owner).ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let entries = index.entries.read().map_err(err)?;
+    let media = entries.media.get(connection).ok_or_else(Error::forbidden)?;
+    let command = entries
+        .records
+        .get(&media.parent)
+        .ok_or_else(Error::forbidden)?;
+    let a = &command.base;
+    if a.issuer != prepared.owner
+        || a.tenant != prepared.tenant
+        || a.operation != prepared.operation_id
+        || a.session != session
+        || a.conversation != conversation
+        || !matches!(&a.source,Source::Offer{preparation,..} if preparation==&prepared.record)
+    {
+        return Err(Error::forbidden());
+    }
+    let rotations = index.rotations.read().map_err(err)?;
+    let binding = rotations.settled(&media.parent)?;
+    if original != a.credential && !rotations.attributed(&media.parent, original) {
+        return Err(Error::forbidden());
+    }
+    let credential = binding.map_or(a.credential.as_str(), |v| v.credential_id.as_str());
+    let leg = Leg {
+        connection_id: connection,
+        runtime_connection_id: core,
+        participant_id: appearance.0,
+        membership_epoch: appearance.1,
+        generation,
+        endpoint_id: endpoint,
+        credential_id: credential,
+        key_id: key,
+        device_id: device,
+    };
+    if !owner.current() || !leg.confirms(command, media, binding, runtime, false) {
+        return Err(Error::forbidden());
+    }
+    Ok((a.issuer.clone(), credential.into()))
+}
+
 impl Leg<'_> {
     fn confirms(
         &self,

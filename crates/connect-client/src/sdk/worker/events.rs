@@ -203,14 +203,16 @@ impl Driver {
                 ..Default::default()
             };
             let exchange = match peer
-                .begin_exchange("conversation.subscribe", payload(&source.cursor), scope)
+                .begin_exchange(
+                    "conversation.subscribe",
+                    payload(&source.cursor),
+                    scope,
+                    &mut false,
+                )
                 .await
             {
                 Ok(exchange) => exchange,
-                Err(error) => {
-                    let error = peer.with_owned_signaling_cause(error).await;
-                    return Err(Error::transport(error, None));
-                }
+                Err(error) => return Err(Error::transport(error, None)),
             };
             self.retired.push_back((
                 source.exchange.id.clone(),

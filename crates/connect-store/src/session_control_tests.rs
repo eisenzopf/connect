@@ -32,7 +32,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let owner = store.create_identity("host").unwrap().id;
         let admin = store
             .issue(&owner, Scope::operator(), crate::now() + 3600)
@@ -1968,10 +1969,13 @@ fn http_status_borrows_only_its_live_admission_without_reopening_sql() {
     use std::cell::Cell;
     thread_local! { static SQL: Cell<u64> = const { Cell::new(0) }; }
     let f = Fixture::new();
-    for (n, identity) in f.ids.iter().enumerate() {
-        f.store
-            .record_identity_durable_keys(identity, 1, (n + 1) as i64)
-            .unwrap();
+    for identity in &f.ids {
+        assert!(f
+            .store
+            .identity_durable_keys(identity)
+            .unwrap()
+            .keys
+            .is_some());
     }
     let admin = f
         .store
@@ -1997,9 +2001,8 @@ fn http_status_borrows_only_its_live_admission_without_reopening_sql() {
         .trace(Some(|_| SQL.set(SQL.get() + 1)));
     let (_, admission) = f.store.admit_http_credential(&token.token).unwrap();
     let admission = admission.unwrap();
-    // Identity discovery is one verifier read and at most one fresh read
-    // if a competing writer intersected admission.
-    assert!((1..=2).contains(&SQL.replace(0)));
+    // A mounted direct credential has its verifier and issuer in memory.
+    assert_eq!(SQL.replace(0), 0, "resident HTTP admission issued SQL");
     let get = |key: &str| {
         f.store
             .runtime_http_session_get(&admission, key, &claim, &f.cid, "session")

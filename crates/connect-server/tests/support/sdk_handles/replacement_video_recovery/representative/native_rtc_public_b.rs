@@ -5,8 +5,8 @@
 mod public_video_artifacts;
 use super::*;
 use connect_protocol::transitions::{OperationAction, OperationState};
-use futures_util::FutureExt;
 use connect_store::native_handoff_pilot_for_test::{mark, PilotRun};
+use futures_util::FutureExt;
 const MIXED: &str = "native-rtc-public-b-original";
 #[path = "native_rtc_public_b/postcut_terminal_write.rs"]
 mod postcut_terminal_write;
@@ -701,10 +701,17 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         Boundary::DelayedKeyframe => Some("video"),
         _ => None,
     };
-    let count_original_switch = drop_receiver_ack || revoke_pending_ack || fail_terminal_write || held_track.is_some()
-        || receiver_overlap || lose_target;
-    let hold_first_completion = drop_receiver_ack || revoke_pending_ack || fail_terminal_write
-        || drop_first_release || boundary == Boundary::FirstCompletion;
+    let count_original_switch = drop_receiver_ack
+        || revoke_pending_ack
+        || fail_terminal_write
+        || held_track.is_some()
+        || receiver_overlap
+        || lose_target;
+    let hold_first_completion = drop_receiver_ack
+        || revoke_pending_ack
+        || fail_terminal_write
+        || drop_first_release
+        || boundary == Boundary::FirstCompletion;
     assert_eq!(std::env::consts::ARCH, "aarch64");
     assert!(matches!(std::env::consts::OS, "linux" | "macos"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -765,7 +772,10 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
             .try_init()
             .is_ok();
     if count_original_switch {
-        assert!(control_trace_installed, "own direct Core publication observation during this isolated run");
+        assert!(
+            control_trace_installed,
+            "own direct Core publication observation during this isolated run"
+        );
     }
     eprintln!(
         "native-replacement-control-diagnostic subscriber_installed={control_trace_installed}"
@@ -1579,15 +1589,29 @@ async fn mixed_public_target(engine: &str, roundtrip: bool, boundary: Boundary) 
         }
     }
     if let Some(pilot) = &pilot {
-        eprintln!("connect-replace-baseline {}", serde_json::to_string(&pilot.report()).unwrap());
+        eprintln!(
+            "connect-replace-baseline {}",
+            serde_json::to_string(&pilot.report()).unwrap()
+        );
     }
     let joined = f.server.shutdown().await;
     if count_original_switch && work.is_ok() && cleanup.is_empty() && joined.is_ok() {
         let after_shutdown = publications.total();
-        let count_file = if drop_receiver_ack { "receiver-ack-final-switch-count" } else { "original-final-switch-count" };
-        publish_file(&directory,count_file,&json!({"operation_id":MIXED,
-            "core_publications_after_shutdown":after_shutdown,"browser_and_server_joined":true}));
-        assert_eq!(after_shutdown, 1, "no second switch during cleanup or under another operation");
+        let count_file = if drop_receiver_ack {
+            "receiver-ack-final-switch-count"
+        } else {
+            "original-final-switch-count"
+        };
+        publish_file(
+            &directory,
+            count_file,
+            &json!({"operation_id":MIXED,
+            "core_publications_after_shutdown":after_shutdown,"browser_and_server_joined":true}),
+        );
+        assert_eq!(
+            after_shutdown, 1,
+            "no second switch during cleanup or under another operation"
+        );
     }
     let artifact_result = retained_artifacts.save("after-original-cleanup-attempts");
     if joined.is_err() {

@@ -3,6 +3,7 @@
 //! bounded general notification registry. A cursor conveys no authority.
 use super::{Arc, Ordering, Result, Store};
 use crate::release_wait::{StoreRelease, StoreReleaseWait};
+use crate::runtime_membership::Generation;
 use event_listener::{Event, EventListener};
 use std::sync::atomic::AtomicU64;
 
@@ -36,6 +37,11 @@ pub struct NativeRecoveryWait(Option<Release>);
 enum Release {
     Local(EventListener),
     Exact(StoreReleaseWait),
+    AssistantWriter {
+        released: StoreReleaseWait,
+        _notice: crate::media_authorization::WriterNotice,
+    },
+    Membership(Generation),
     Journal(connect_durable::worker::WriterActivity),
     /// The guarded state already changed during the refused attempt.
     Changed,
@@ -45,6 +51,8 @@ enum Release {
 /// attempt's own later releases until the attempt returns.
 enum Recorded {
     Exact(StoreRelease),
+    AssistantWriter(StoreRelease, crate::media_authorization::WriterNotice),
+    Membership(Generation),
     Journal(connect_durable::worker::WriterActivity),
     Changed,
 }
@@ -52,7 +60,12 @@ impl Recorded {
     fn settle(self) -> Release {
         match self {
             Self::Exact(release) => Release::Exact(release.busy()),
+            Self::AssistantWriter(release, notice) => Release::AssistantWriter {
+                released: release.busy(),
+                _notice: notice,
+            },
             Self::Journal(activity) => Release::Journal(activity),
+            Self::Membership(settled) => Release::Membership(settled),
             Self::Changed => Release::Changed,
         }
     }
@@ -96,12 +109,61 @@ pub(crate) fn recheck<T>(
         return first;
     }
     crate::release_wait::note_refused(signal);
-    if !recording() {
+    if !recording() && !crate::release_wait::capturing(signal) {
         return first;
     }
     let released = StoreRelease::exact(signal);
+    let seen = signal.seen();
     let result = acquire();
+    if is_busy(&result) {
+        crate::release_wait::note_exact(signal, signal, seen);
+    }
     record(is_busy(&result).then_some(Recorded::Exact(released)));
+    result
+}
+
+/// The same for an admission that crosses several locks. `store_wide` only
+/// marks captures of this Store as refused by one of its locks. If the next
+/// try is refused elsewhere, the first lock was released, so follow the new
+/// one; after a few such moves the retry needs no further wait.
+pub(crate) fn recheck_lock<T, R>(
+    first: (Result<T>, Option<R>),
+    store_wide: &crate::wake::Signal,
+    signal: impl Fn(&R) -> Option<Arc<crate::wake::Signal>>,
+    mut acquire: impl FnMut() -> (Result<T>, Option<R>),
+) -> Result<T> {
+    let (mut result, mut refused) = first;
+    if !is_busy(&result) {
+        return result;
+    }
+    crate::release_wait::note_refused(store_wide);
+    if !recording() && !crate::release_wait::capturing(store_wide) {
+        return result;
+    }
+    let mut current = refused.as_ref().and_then(&signal);
+    for _ in 0..4 {
+        let Some(refusing) = current.take() else {
+            break;
+        };
+        let released = StoreRelease::exact(&refusing);
+        let seen = refusing.seen();
+        (result, refused) = acquire();
+        if !is_busy(&result) {
+            record(None);
+            return result;
+        }
+        current = refused.as_ref().and_then(&signal);
+        if current
+            .as_ref()
+            .is_some_and(|next| Arc::ptr_eq(next, &refusing))
+        {
+            crate::release_wait::note_exact(store_wide, &refusing, seen);
+            record(Some(Recorded::Exact(released)));
+            return result;
+        }
+    }
+    crate::release_wait::note_changed(store_wide);
+    changed();
     result
 }
 
@@ -109,6 +171,7 @@ pub(crate) fn recheck<T>(
 /// one that already happened after `seen` retries at once.
 pub(crate) fn expired(signal: &Arc<crate::wake::Signal>, seen: u64) {
     crate::release_wait::note_refused(signal);
+    crate::release_wait::note_expired(signal, seen);
     if recording() {
         record(Some(Recorded::Exact(StoreRelease::exact_since(
             signal, seen,
@@ -120,6 +183,17 @@ pub(crate) fn expired(signal: &Arc<crate::wake::Signal>, seen: u64) {
 /// already happened, so its retry needs no further wait.
 pub(crate) fn changed() {
     record(Some(Recorded::Changed));
+}
+
+/// A membership write can still be publishing after all SQL guards were
+/// released. Only a refused recording attempt needs a settlement latch.
+/// None means that the observed change finished before we could subscribe.
+pub(crate) fn membership(settlement: impl FnOnce() -> Option<Generation>) {
+    if recording() {
+        record(Some(
+            settlement().map_or(Recorded::Changed, Recorded::Membership),
+        ));
+    }
 }
 
 /// A refused BEGIN lost to this journal turn.
@@ -137,6 +211,44 @@ impl Store {
         let mut wake = NativeRecoveryWait::default();
         let result = wake.recording(work);
         (result, wake)
+    }
+
+    /// An idle media refresh can adopt a reader's shared descriptor before
+    /// that reader finishes. Keep only the publication exclusion of the last
+    /// refused resource while its release is armed, otherwise the descriptor
+    /// may never be released. A cancelled wait drops the exclusion too.
+    #[track_caller]
+    pub(crate) fn try_assistant_recording_writer(
+        &self,
+        scopes: &[crate::AuthorityScope],
+    ) -> Result<Arc<crate::AuthorityGuardSet>> {
+        if !recording() {
+            return self.try_acquire_authority(scopes);
+        }
+        let mut notice = None;
+        let result = recheck_lock(
+            self.authority.try_acquire_refused(scopes),
+            self.authority.release_signal(),
+            |refused| self.authority.refused_signal(refused),
+            || {
+                notice = None;
+                self.authority
+                    .try_acquire_with_notice(scopes, Some(&mut notice))
+            },
+        );
+        if let Some(notice) = notice.filter(|_| is_busy(&result)) {
+            RECORDING.with(|slot| {
+                if let Some(recorded) = slot.borrow_mut().as_mut() {
+                    *recorded = match recorded.take() {
+                        Some(Recorded::Exact(release)) => {
+                            Some(Recorded::AssistantWriter(release, notice))
+                        }
+                        other => other,
+                    };
+                }
+            });
+        }
+        result
     }
 
     /// One recorded BEGIN IMMEDIATE, rolled back. Lets a caller's tests make
@@ -217,15 +329,12 @@ impl NativeRecoveryWait {
         // Arm only around this admission, after any preceding stage
         // released its guards. Discard on success before doing SQL so
         // dropping our own guards can never rearm a failed scan.
-        let released = store.authority.native_recovery_release();
+        let released = store.release_notice();
         let result = store.acquire_authority(
             scopes,
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
         );
-        self.0 = result
-            .as_ref()
-            .is_err_and(|error| error.code == "authority-busy")
-            .then_some(Release::Local(released));
+        self.0 = is_busy(&result).then(|| Release::Exact(released.busy()));
         result
     }
 
@@ -267,10 +376,10 @@ impl NativeRecoveryWait {
         store: &Store,
         scopes: &[crate::AuthorityScope],
     ) -> Result<Arc<crate::AuthorityGuardSet>> {
-        self.immediate(
-            || store.authority.native_recovery_release(),
-            || store.try_acquire_authority(scopes),
-        )
+        let released = store.release_notice();
+        let result = store.try_acquire_authority(scopes);
+        self.0 = is_busy(&result).then(|| Release::Exact(released.busy()));
+        result
     }
 
     /// Only an actual contention owner may wake a retry. Failed SQL, revoked
@@ -286,8 +395,9 @@ impl NativeRecoveryWait {
         };
         match listener {
             Release::Local(event) => event.await,
-            Release::Exact(released) => released.await,
+            Release::Exact(released) | Release::AssistantWriter { released, .. } => released.await,
             Release::Journal(activity) => activity.released().await,
+            Release::Membership(settled) => settled.invalidated().await,
             Release::Changed => {}
         }
         self.0 = None;
@@ -384,8 +494,11 @@ mod tests {
     #[tokio::test]
     async fn dtmf_wait_retains_only_the_contended_lock_release_before_first_poll() {
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            Store::initialize_owned_for_test(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+        let store = Store::initialize_owned_for_test(
+            &temp.path().join("state.sqlite3"),
+            Default::default(),
+        )
+        .unwrap();
         let mut wake = NativeRecoveryWait::default();
         let until = std::time::Duration::from_secs(1);
 
@@ -433,8 +546,11 @@ mod tests {
     #[tokio::test]
     async fn a_recording_attempt_keeps_the_exact_sql_and_authority_release() {
         let temp = tempfile::tempdir().unwrap();
-        let store =
-            Store::initialize_owned_for_test(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+        let store = Store::initialize_owned_for_test(
+            &temp.path().join("state.sqlite3"),
+            Default::default(),
+        )
+        .unwrap();
         let until = std::time::Duration::from_secs(5);
         let mut wake = NativeRecoveryWait::default();
 
@@ -808,6 +924,65 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), wake.released())
             .await
             .expect("the holder's release wakes the waiter");
+    }
+
+    /// Each refused attempt first takes and then drops a guard set of its own.
+    /// Two waiters on one holder must not wake each other with those drops.
+    #[tokio::test]
+    async fn two_refused_waiters_never_wake_each_other_while_the_holder_stays() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let temp = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize(&temp.path().join("state.sqlite3"), Default::default()).unwrap();
+        let identity = |id: &str, mode| crate::AuthorityScope::identity(id, mode).unwrap();
+        let held = store
+            .try_acquire_authority(&[identity("contended", crate::AuthorityMode::Read)])
+            .unwrap();
+        let attempts = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let waiter = |index: usize| {
+            let (store, attempts) = (&store, &attempts);
+            let own = identity(["first", "second"][index], crate::AuthorityMode::Read);
+            let wanted = identity("contended", crate::AuthorityMode::Write);
+            async move {
+                loop {
+                    attempts[index].fetch_add(1, Ordering::Relaxed);
+                    let (result, mut wake) = Store::contended_attempt(|| {
+                        let _own = store.try_acquire_authority(std::slice::from_ref(&own))?;
+                        store.try_acquire_authority(std::slice::from_ref(&wanted))
+                    });
+                    if result.map(drop).is_ok() {
+                        return;
+                    }
+                    assert!(wake.blocked());
+                    wake.released().await;
+                    // Let the other waiter observe this wake before retrying.
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        let both = async { tokio::join!(waiter(0), waiter(1)) };
+        tokio::pin!(both);
+        tokio::select! { biased;
+            _ = &mut both => panic!("admitted while the holder stayed"),
+            _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+        }
+        let spent = attempts
+            .each_ref()
+            .map(|count| count.load(Ordering::Relaxed));
+        // Each waiter is woken only by the lock that refused it.
+        assert_eq!(
+            spent,
+            [1, 1],
+            "waiters woke each other: {spent:?} attempts under one holder"
+        );
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(5), &mut both)
+            .await
+            .expect("the holder's release admits both");
+        // One retry each for the holder's release, and one more for the
+        // waiter that the other's write then kept out.
+        let spent = attempts.each_ref().map(|c| c.load(Ordering::Relaxed));
+        assert!(spent.iter().sum::<usize>() <= 5, "{spent:?}");
     }
 
     #[test]

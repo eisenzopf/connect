@@ -67,12 +67,7 @@ impl Completion {
         };
         self.possible = true;
         let outcome = prepared
-            .commit(
-                &self.plan,
-                &successor.entry.origin,
-                &accepted.record_id,
-                &external,
-            )
+            .commit(&self.plan, &successor.entry, &accepted.record_id, &external)
             .await;
         let published = match outcome {
             Ok(Outcome::Moved(moved)) => moved,
@@ -87,6 +82,19 @@ impl Completion {
                 return;
             }
         };
+
+        #[cfg(feature = "test-support")]
+        if root.private.is_some() {
+            runtime
+                .media
+                .await_private_successor_for_test(
+                    &accepted.record_id,
+                    &successor.entry,
+                    root.deadline,
+                    &runtime.stop,
+                )
+                .await;
+        }
 
         let Ok(observation) = successor.install(&runtime, root, &published) else {
             // Physical publication is irreversible. Withhold a success

@@ -10,6 +10,8 @@ use crate::{Scope, Store};
 use connect_protocol::{Limits, Operation, Outcome};
 use std::sync::Arc;
 struct Fixture {
+    // A signed journal result alone does not own a live physical registration.
+    offers: Vec<crate::SessionOfferLease>,
     // The runtime test Session host; Session commands run there.
     _session_host: Option<crate::connection_control::TaskSessionHost>,
     dir: tempfile::TempDir,
@@ -45,10 +47,18 @@ impl Fixture {
         Self::limits(Limits::default())
     }
     fn limits(limits: Limits) -> Self {
+        Self::with_observations(limits, true, |_, _| {})
+    }
+    fn with_observations(
+        limits: Limits,
+        publish_retained: bool,
+        history: impl FnOnce(&Connection, &str),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), limits).unwrap(),
-        );
+        // The isolated adapter still owns a physical endpoint FK. Import
+        // those exact device and identity parents before claiming the writer.
+        // Room, Session and peer operations below all run with it installed.
+        let store = Store::initialize(&dir.path().join("state.sqlite3"), limits).unwrap();
         let mut ids = vec![];
         let mut keys = vec![];
         for alias in ["alice", "bob", "carol"] {
@@ -60,6 +70,35 @@ impl Fixture {
                     .id,
             );
             ids.push(id);
+        }
+        {
+            let scopes = ids
+                .iter()
+                .map(|id| crate::AuthorityScope::identity(id, crate::AuthorityMode::Write).unwrap())
+                .collect::<Vec<_>>();
+            let guard = store.try_acquire_authority(&scopes).unwrap();
+            let mut c = store.connection_with_authority(&guard).unwrap();
+            let tx = c.transaction().unwrap();
+            for n in 0..3 {
+                let device = format!("dev-{n}");
+                let ep = format!("ep-{n}");
+                tx.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES(?1,?2,'tnt_default','fixture','fixture')",params![device,ids[n]]).unwrap();
+                tx.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES(?1,?2,'tnt_default',?3,'quic',?4,'[\"audio\"]','verified','fixture-proof',?5)",params![ep,ids[n],device,format!("quic://localhost:{}",4444 + n),crate::now()]).unwrap();
+            }
+            // Historical SQL fixtures import their existing names before the
+            // mounted journal takes over the namespace.
+            history(&tx, &ids[0]);
+            tx.commit().unwrap();
+        }
+        let store = Arc::new(store.owned_for_test().unwrap());
+        for n in 0..3 {
+            peer_operations::enroll(
+                &store,
+                &keys[n],
+                &ids[n],
+                &format!("dev-{n}"),
+                &format!("offer-key-{n}"),
+            );
         }
         let Outcome::Conversation(conv) = store
             .execute(
@@ -134,35 +173,72 @@ impl Fixture {
                 },
             );
         }
-        // Trusted, isolated adapter rows. These qualify store fencing/transactions,
-        // not physical media readiness; no network or provider is contacted.
-        {
-            let scopes = {
-                let c = store.connection().unwrap();
-                crate::authority_admission::conversation_scopes(
-                    &c,
-                    &conv.id,
-                    crate::AuthorityMode::Write,
-                )
+        // The controlled adapter publishes the exact registration attached
+        // to each signed offer. Keep each lease through the test, as the
+        // Session owner does. These observations exercise Store custody only.
+        let offers = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    ["conn-alice", "conn-bob", "conn-carol"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, connection)| {
+                            let offer = connect_protocol::connection_control::OfferIntent {
+                                operation_id: format!("observe-{n}"),
+                                conversation_id: conv.id.clone(),
+                                session_id: session.id.clone(),
+                                connection_id: connection.into(),
+                                by_participant: Some(parts[n].clone()),
+                                expected_revision: None,
+                                offer: serde_json::json!({
+                                    "substrate":"quic", "capabilities":{},
+                                    "streams_offered":[{"id":"audio","kind":"audio",
+                                    "direction":"sendrecv","codec_preferences":["opus"]}]
+                                }),
+                            };
+                            let request = crate::PeerAuthorityRequest {
+                                credentials: vec![keys[n].clone()],
+                                device: crate::PeerDeviceClaim {
+                                    id: format!("dev-{n}"),
+                                    kind: "fixture".into(),
+                                    platform: "fixture".into(),
+                                },
+                                key_id: format!("offer-key-{n}"),
+                                algorithm: "EdDSA".into(),
+                                command: crate::PeerCommand::NativeConnectionOffer(offer),
+                            };
+                            let publish = n != 1 || publish_retained;
+                            let lease = runtime.block_on(
+                                store.register_offer_for_test(&keys[n], &request, publish),
+                            );
+                            let c = store.connection().unwrap();
+                            let held =
+                                crate::peer_authority::held_connection(&c, &session.id, connection);
+                            if publish {
+                                let held = held.unwrap().unwrap();
+                                assert_eq!(held.identity().unwrap(), ids[n]);
+                                assert_eq!(held.origin().participant_id(), parts[n]);
+                                assert_eq!(held.origin().generation(), 1);
+                                assert_eq!(held.endpoint(), format!("ep-{n}"));
+                            } else {
+                                assert!(held.unwrap().is_none());
+                            }
+                            lease
+                        })
+                        .collect()
+                })
+                .join()
                 .unwrap()
-            };
-            let writer = store
-                .acquire_authority(
-                    &scopes,
-                    &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
-                )
-                .unwrap();
-            let c = store.connection_with_authority(&writer).unwrap();
-            for n in 0..3 {
-                let device = format!("dev-{n}");
-                let ep = format!("ep-{n}");
-                let connection = ["conn-alice", "conn-bob", "conn-carol"][n];
-                c.execute("INSERT INTO devices(id,identity_id,tenant_id,kind,platform) VALUES(?1,?2,'tnt_default','fixture','fixture')",params![device,ids[n]]).unwrap();
-                c.execute("INSERT INTO endpoints(id,identity_id,tenant_id,device_id,transport,address,capabilities_json,verification_state,verification_evidence,verified_at) VALUES(?1,?2,'tnt_default',?3,'webrtc',?4,'[\"audio\"]','verified','fixture-proof',?5)",params![ep,ids[n],device,format!("https://fixture.invalid/{n}"),crate::now()]).unwrap();
-                c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json) VALUES(?1,?2,?3,1,?4,'tnt_default',?5,1,?6,?7,?8,'{\"ingress\":true,\"egress\":true}')",params![connection,session.id,parts[n],ids[n],ep,if n==2{"ready"}else{"active"},store.runtime_epoch(),crate::now()]).unwrap();
-            }
+        });
+        if publish_retained {
+            session_host.engage(&store, &keys[0], &conv.id, &session.id);
         }
         Self {
+            offers,
             _session_host: Some(session_host),
             dir,
             store,
@@ -173,6 +249,31 @@ impl Fixture {
             sid: session.id,
             rev: session.topology_revision,
         }
+    }
+    fn assert_consultation(&self, operation: &str, expected: Option<&str>) {
+        let c = self.store.connection().unwrap();
+        let original = native_control::find(&c, "tnt_default", &self.ids[0], operation).unwrap();
+        assert_eq!(original.as_deref(), expected);
+        let found = rows::find(&c, "tnt_default", &self.ids[0], operation).unwrap();
+        assert_eq!(
+            found.as_ref().map(|s| s.record.record_id.as_str()),
+            expected
+        );
+        let legacy: u64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM operations WHERE operation_id=?1",
+                [operation],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0);
+    }
+    fn republish(&self) {
+        self._session_host
+            .as_ref()
+            .unwrap()
+            .republish(&self.keys[0], &self.cid, &self.sid)
+            .unwrap();
     }
     fn request(&self, id: &str) -> TransitionRequest {
         TransitionRequest {

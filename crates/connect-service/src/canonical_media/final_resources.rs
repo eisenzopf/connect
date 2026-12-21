@@ -259,7 +259,9 @@ impl FinalResourceBank {
                     && proof.belongs_to(controller)
                     && proof.is_current()
             }),
-            Physical::RetainedSip(owner) => owner.is_current() && owner.names(connection, &r.concrete),
+            Physical::RetainedSip(owner) => {
+                owner.is_current() && owner.names(connection, &r.concrete)
+            }
         };
         (current
             && r.selected

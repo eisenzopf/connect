@@ -862,3 +862,39 @@ fn rejoining_before_the_deadline_still_requires_verified_flow_in_time() {
     assert!(m.public_flow(&mut s, &c("new"), ready).is_err());
     assert_eq!(s.public_participants(), 0);
 }
+
+#[test]
+fn pending_and_grace_refuse_roster_updates_without_mutating_the_target() {
+    let (mut m, mut s, _) = opened("alice", &["bob"]);
+    let alice = a("alice");
+    let target = p("alice");
+    let refuse = |m: &mut SessionMembership, s: &mut Session, rev| {
+        assert_eq!(
+            m.leave(s, &orig("leave"), &alice, Some(rev), &target),
+            Err(Refusal::WrongState)
+        );
+        assert_eq!(
+            m.set_role(
+                s,
+                &orig("role"),
+                &alice,
+                Some(rev),
+                &target,
+                Role::observer()
+            ),
+            Err(Refusal::WrongState)
+        );
+        assert_eq!(m.revision(), rev);
+        assert_eq!(m.state_of(&target), Some(PresenceState::Accepted));
+        assert_eq!(m.presence(&target).unwrap().role, Role::participant());
+    };
+    refuse(&mut m, &mut s, 0);
+    applied(m.accept(&mut s, &orig("accept"), &a("bob"), Some(0)));
+    m.attach(&mut s, &alice, c("device")).unwrap();
+    let generation = s.attachment(&c("device")).unwrap().generation;
+    m.public_flow(&mut s, &c("device"), generation).unwrap();
+    m.detach(&mut s, &c("device")).unwrap();
+    let grace = m.grace_timer().unwrap().clone();
+    refuse(&mut m, &mut s, 1);
+    assert_eq!(m.grace_timer(), Some(&grace));
+}

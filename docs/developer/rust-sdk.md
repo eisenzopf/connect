@@ -18,11 +18,13 @@ bounded waiting returns its typed completion; receipt completion does not prove
 recipient consumption or media readiness. The compiled starting example is in
 `crates/connect-client/src/sdk.rs`.
 
-`Operation::wait` and `wait_until_ready` continue reading the same original
-operation after a signed 503 status-read refusal, within the existing absolute
-deadline and cancellation signal. A single `status` call still returns that
-refusal. Other errors, including current authorization refusals and transport
-uncertainty, propagate to the caller; mutations are never resubmitted by waiting.
+`Operation::wait` and `wait_until_ready` arm an operation-specific listener
+before reading the original status. After a signed 503 they read again only
+when an `operation.updated` notice wakes that listener. The original deadline,
+authority expiry and cancellation still apply. If the deadline arrives first,
+the deadline error retains the last 503 problem. A single `status` call returns
+the signed 503 immediately with `Certainty::ReadOnly`. Current authorization
+denials and transport errors propagate. Waiting never resubmits the mutation.
 
 | Public control | Required precondition |
 | --- | --- |
@@ -58,8 +60,13 @@ reader with fixed page/byte ceilings. An expired or evicted continuation returni
 `409 state/resync_required` permits at most two fresh read attempts under the
 original deadline and cancellation signal. Each attempt discards the previous
 snapshot's partial facts; all attempts share the 256-request and 2 MiB limits.
-Initial-read resync refusals, current policy denials and unrelated conflicts propagate.
-This recovery never resubmits a mutation. The [signed recovery evidence](../evidence/gate-6/sdk-snapshot-resync-recovery.json)
+An initial resync or a third eviction returns `ErrorKind::ResyncRequired`
+with `Certainty::ReadOnly`. Current policy denials and unrelated conflicts
+propagate. A signed `503 authorization/authority_unavailable` on any page
+returns the original typed read-only problem immediately. Snapshots have no
+page-specific availability notice. The SDK discards partial facts and leaves
+the caller free to begin a fresh authorized read. This recovery never
+resubmits a mutation. The [signed recovery evidence](../evidence/gate-6/sdk-snapshot-resync-recovery.json)
 records the original counterexample and all 266 passing client library tests.
 
 Saved references contain original operation ID, command and scope, without
@@ -916,9 +923,6 @@ substrate queues are governed by the SDK separately. It is not the backend's Cor
 transport installation contract. The current public workflow is exercised in
 `crates/connect-server/tests/connector_media_stock.rs` using SDK provisioning,
 Session controls, native negotiation and actual codec bytes.
-
-Scoped snapshot readers may recover a signed `503` refusal whose category is `authorization` and reason is exactly `authority_unavailable`. The same `conversation.get` page is read again under the original timeout, cancellation, total request limit and cumulative byte bound. Each request obtains current authority; no grant survives the bounded wait and no mutation is replayed. Current policy denial, unrelated service errors and transport uncertainty remain terminal. Three new exact ARM signed QUIC cases verify initial and same-page recovery, terminal policy/unrelated refusals and the original deadline/cancellation. Fresh application workload verification remains required.
-
 
 Native video selected with `rtcp-pli-epoch/1` exposes authenticated receive history
 through `RtpPacket::video_epoch() -> Option<&VideoReceiveEpoch>`. Its epoch,

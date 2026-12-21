@@ -6,7 +6,7 @@ use crate::runtime_membership::Generation;
 pub(super) fn change(
     f: &Fixture,
     original: &RuntimeReplacement,
-    action: impl FnOnce(&rusqlite::Connection),
+    action: impl FnOnce(&Arc<crate::AuthorityGuardSet>),
 ) {
     let scopes = f
         .store
@@ -25,8 +25,7 @@ pub(super) fn change(
             crate::AuthorityScope::merged(&scopes)
         })
         .unwrap();
-    let c = f.store.connection_with_authority(&scopes).unwrap();
-    action(&c);
+    action(&scopes);
 }
 
 fn generation(f: &Fixture, original: &RuntimeReplacement) -> Generation {
@@ -56,27 +55,70 @@ fn allowed(f: &Fixture, original: &RuntimeReplacement) -> bool {
     signed
 }
 
-// Only Conversation provisioning uses this writer. Session membership
-// changes are published by the runtime owner after a confirmed receipt.
-pub(super) fn revoke(c: &rusqlite::Connection, original: &RuntimeReplacement) {
-    assert_eq!(
-        c.execute(
-            "UPDATE participants SET active=0 WHERE conversation_id=?1 AND participant_id=?2 AND active=1 AND membership_epoch=?3",
-            params![original.conversation, original.participant, original.epoch],
-        ).unwrap(),
-        1
-    );
+// The installed membership writer fences dependent Sessions in its
+// precommit step. Keep the actual guard until the test observes the fence.
+fn mutate(
+    store: &Store,
+    held: &Arc<crate::AuthorityGuardSet>,
+    admin: &str,
+    original: &RuntimeReplacement,
+    join: bool,
+) -> connect_protocol::Result<connect_protocol::membership::MembershipOutcome> {
+    let expected_revision =
+        crate::membership::provisioned_revision(&*store.connection()?, &original.conversation)?;
+    let change = if join {
+        MembershipAction::Add {
+            identity_id: original.owner.clone(),
+            kind: IdentityKind::Human,
+            role: "participant".into(),
+        }
+    } else {
+        MembershipAction::Remove {
+            participant_id: original.participant.clone(),
+            reason: None,
+        }
+    };
+    store.execute_membership_with_authority(
+        admin,
+        MembershipRequest {
+            operation_id: if join {
+                "rejoin".into()
+            } else {
+                "withdraw".into()
+            },
+            conversation_id: original.conversation.clone(),
+            expected_revision,
+            change,
+        },
+        held,
+    )
+}
+
+pub(super) fn revoke(
+    f: &Fixture,
+    held: &Arc<crate::AuthorityGuardSet>,
+    original: &RuntimeReplacement,
+) {
+    let connect_protocol::membership::MembershipOutcome::Participant { participant, .. } =
+        mutate(&f.store, held, &f.admin, original, false).unwrap()
+    else {
+        panic!("expected a withdrawal")
+    };
+    assert!(!participant.active);
+    assert_eq!(participant.participant_id, original.participant);
+    assert_eq!(participant.membership_epoch, original.epoch);
 }
 
 pub(super) fn rejoin(f: &Fixture, original: &RuntimeReplacement) {
-    change(f, original, |c| {
-        assert_eq!(
-            c.execute(
-                "UPDATE participants SET active=1,membership_epoch=membership_epoch+1 WHERE conversation_id=?1 AND participant_id=?2 AND active=0 AND membership_epoch=?3",
-                params![original.conversation, original.participant, original.epoch],
-            ).unwrap(),
-            1
-        );
+    change(f, original, |held| {
+        let connect_protocol::membership::MembershipOutcome::Participant { participant, .. } =
+            mutate(&f.store, held, &f.admin, original, true).unwrap()
+        else {
+            panic!("expected a readmission")
+        };
+        assert!(participant.active);
+        assert_eq!(participant.participant_id, original.participant);
+        assert_eq!(participant.membership_epoch, original.epoch + 1);
     });
     let mut next = roster(f, original, 2);
     assert_eq!(
@@ -108,24 +150,49 @@ fn rollback_preserves_but_commit_fences_before_the_writer_returns() {
     let prior = generation(&f, &original);
     let owner = f.store.require_runtime_owner().unwrap();
     let actor = f.store.revalidate(&f.user).unwrap();
-    change(&f, &original, |c| {
-        let tx = c.unchecked_transaction().unwrap();
-        revoke(&tx, &original);
-        tx.rollback().unwrap();
+    change(&f, &original, |held| {
+        // Inject the failure after the withdrawal fact, on the addressed
+        // insert. A rollback must preserve the exact live generation.
+        f.store
+            .connection_with_authority(held)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_withdrawal BEFORE INSERT ON durable_journal_deliveries
+             WHEN EXISTS(SELECT 1 FROM durable_journal_facts WHERE seq=NEW.seq
+                AND subject_kind={} AND mutation_id='withdraw')
+             BEGIN SELECT RAISE(ABORT,'refuse withdrawal delivery'); END;",
+                connect_durable::session_journal::SUBJECT_MEMBERSHIP
+            ))
+            .unwrap();
+        let failure = mutate(&f.store, held, &f.admin, &original, false)
+            .err()
+            .unwrap();
+        assert_eq!(failure.code, "storage-unavailable");
+        let c = f.store.connection_with_authority(held).unwrap();
+        c.execute_batch("DROP TRIGGER fail_withdrawal").unwrap();
+        assert_eq!(
+            c.query_row(
+                "SELECT count(*) FROM durable_journal_facts WHERE mutation_id='withdraw'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
         assert!(prior.current());
     });
     assert!(prior.current() && allowed(&f, &original));
     assert!(generation(&f, &original).same(&prior));
     change(&f, &original, |c| {
-        revoke(c, &original);
+        revoke(&f, c, &original);
         assert!(
             !prior.current(),
             "old grant still usable under committed writer"
         );
         let denied = owner.memberships.permit(&actor, &original).err().unwrap();
         assert_eq!(
-            denied.code, "authority-busy",
-            "no historical fallback under a dirty generation"
+            denied.code, "forbidden",
+            "committed withdrawal invalidates the resident generation before the writer returns"
         );
     });
     assert!(!allowed(&f, &original));
@@ -139,6 +206,71 @@ fn rollback_preserves_but_commit_fences_before_the_writer_returns() {
         !prior.current(),
         "revocation and regrant never revive held credentials"
     );
+}
+
+#[tokio::test]
+async fn assistant_read_waits_for_its_session_ticket_then_for_presence_publication() {
+    use crate::media_authorization::established::Key;
+    use crate::runtime_membership::Suspended;
+
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let actor = f.store.revalidate(&f.user).unwrap();
+    let presence = owner
+        .memberships
+        .presence_for_test(&original.session, &original.participant);
+    let mut next = roster(&f, &original, 2);
+    next.members
+        .retain(|m| m.member.participant_id != original.participant);
+    let suspend = |kind| {
+        let mut pending = Suspended::new();
+        let key = Key::new(kind, &original.session, None);
+        owner
+            .memberships
+            .suspend(&[key].into(), &mut pending)
+            .unwrap();
+        pending
+    };
+    let read = || Store::assistant_attempt(|| owner.memberships.permit(&actor, &original));
+    let observation = suspend("session-observation");
+    let (refusal, mut first) = read();
+    assert_eq!(refusal.err().unwrap().code, "authority-busy");
+    assert!(first.blocked());
+    let removal = suspend("session-participant");
+    // A newer ticket overtook this attempt before its first poll.
+    tokio::time::timeout(Duration::from_secs(1), first.released())
+        .await
+        .unwrap();
+    let (refusal, mut second) = read();
+    assert_eq!(refusal.err().unwrap().code, "authority-busy");
+    assert!(second.blocked());
+    let (refusal, mut media) = Store::assistant_attempt(|| presence.require_active());
+    assert_eq!(refusal.unwrap_err().code, "authority-busy");
+    assert!(media.blocked());
+    owner
+        .memberships
+        .settle(&f.store.connection().unwrap(), observation, true);
+    tokio::select! { biased;
+        _ = second.released() => panic!("stale ticket woke the new owner"),
+        _ = std::future::ready(()) => {}
+    }
+    owner
+        .memberships
+        .settle(&f.store.connection().unwrap(), removal, true);
+    tokio::time::timeout(Duration::from_secs(1), second.released())
+        .await
+        .unwrap();
+    tokio::select! { biased;
+        _ = media.released() => panic!("SQL release preceded roster publication"),
+        _ = std::future::ready(()) => {}
+    }
+    f.store.publish_runtime_roster(next).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), media.released())
+        .await
+        .unwrap();
+    let (loss, wake) = Store::assistant_attempt(|| presence.require_active());
+    assert_eq!(loss.unwrap_err().code, "forbidden");
+    assert!(!wake.blocked(), "loss of membership cannot be retried");
 }
 
 /// The commit that suspended a presence has already released SQL. Only the
@@ -156,7 +288,7 @@ fn installing_a_changed_roster_wakes_a_read_refused_for_the_suspended_presence()
         let mut next = roster(&f, &original, 2);
         next.members
             .retain(|entry| entry.member.participant_id != original.participant);
-        change(&f, &original, |c| revoke(c, &original));
+        change(&f, &original, |c| revoke(&f, c, &original));
         assert!(!presence.active(), "committed change did not suspend");
         // As a reader whose attempt starts now, after the commit's release.
         let scope = f.store.release_scope();
@@ -209,7 +341,7 @@ fn first_session_after_startup_is_indexed_and_does_not_evict_an_unrelated_grant(
 fn actor_revocation_and_rejoin_cannot_reuse_the_original_epoch() {
     let (f, mut original) = setup();
     let prior = generation(&f, &original);
-    change(&f, &original, |c| revoke(c, &original));
+    change(&f, &original, |c| revoke(&f, c, &original));
     assert!(!prior.current() && !allowed(&f, &original));
     rejoin(&f, &original);
     assert!(
@@ -228,7 +360,7 @@ fn terminal_history_is_authorized_independently_of_current_devices() {
     assert!(!prior.current());
     assert!(allowed(&f, &original));
     let ended = generation(&f, &original);
-    change(&f, &original, |c| revoke(c, &original));
+    change(&f, &original, |c| revoke(&f, c, &original));
     assert!(!ended.current() && !allowed(&f, &original));
 }
 
@@ -261,7 +393,7 @@ fn closed_replacement_history_requires_the_current_original_and_distinct_legs() 
     assert!(!allowed(&f, &original));
     original.retained = retained;
     assert!(allowed(&f, &original));
-    change(&f, &original, |c| revoke(c, &original));
+    change(&f, &original, |c| revoke(&f, c, &original));
     assert!(!current.current() && !allowed(&f, &original));
     assert_no_legacy(&f);
 }
@@ -271,7 +403,7 @@ fn closing_after_owner_withdrawal_cannot_revive_replacement_access() {
     let (f, original) = setup();
     let prior = generation(&f, &original);
     let mut ended = ended_roster(&f, &original);
-    change(&f, &original, |c| revoke(c, &original));
+    change(&f, &original, |c| revoke(&f, c, &original));
     assert!(!prior.current() && !allowed(&f, &original));
     ended.closed = true;
     actor_member(&mut ended, &original).member.active = false;
@@ -369,8 +501,12 @@ fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() 
     );
     let limits = f.store.limits().clone();
     let path = f.store.path().to_owned();
-    // Installation reserves the directory. Capacity is enforced per receipt.
-    Arc::get_mut(&mut f.store).unwrap().limits.sessions = 1;
+    // Installation copies the limits when the journal writer binds.
+    // Mutating a Store facade later cannot resize a live directory.
+    drop(f.store);
+    let mut limited = Store::open(&path, limits.clone()).unwrap();
+    limited.limits.sessions = 1;
+    f.store = Arc::new(limited.owned_for_test().unwrap());
     f.store.load_runtime_memberships().unwrap();
     f.store
         .publish_runtime_roster(roster(&f, &other, 1))
@@ -386,8 +522,9 @@ fn roster_capacity_refusal_preserves_siblings_and_a_later_valid_load_recovers() 
     assert!(!allowed(&f, &original), "no partially published Session");
     assert!(sibling.current() && allowed(&f, &other));
     drop(f.store);
-    f.store = Arc::new(Store::open_owned_for_test(&path, limits.clone()).unwrap());
-    Arc::get_mut(&mut f.store).unwrap().limits.participants = 1;
+    let mut limited = Store::open(&path, limits.clone()).unwrap();
+    limited.limits.participants = 1;
+    f.store = Arc::new(limited.owned_for_test().unwrap());
     f.store.load_runtime_memberships().unwrap();
     assert_eq!(
         f.store
@@ -432,10 +569,8 @@ fn joined_handle_updates_are_seen_by_the_runtime_without_a_second_installation()
             )
         })
         .unwrap();
-    let c = joined.connection_with_authority(&writer).unwrap();
-    revoke(&c, &original);
+    mutate(&joined, &writer, &f.admin, &original, false).unwrap();
     assert!(!current.current());
-    drop(c);
     drop(writer);
     assert!(!allowed(&f, &original));
 }
@@ -630,7 +765,7 @@ fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql(
     use connect_protocol::transitions::{OperationRecord, OperationState};
     use std::cell::Cell;
     thread_local! { static SQL: Cell<usize> = const { Cell::new(0) }; }
-    let (f, original) = unassigned();
+    let (f, original) = unloaded();
     let cid = &original.conversation;
     let earlier_expiry = crate::now() + 180;
     let earlier = f
@@ -644,18 +779,32 @@ fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql(
             earlier_expiry,
         )
         .unwrap();
-    f.identity_fixture_writer(&f.identity)
-        .execute(
-            "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
-            [&earlier.id],
+    // Bind the second credential to the original key via the installed
+    // provisioning owner. A SQL row alone cannot grant a resident proof.
+    let signing = f
+        .store
+        .resolve_peer_signing_key(&f.user, &original.tenant, "key", "EdDSA")
+        .unwrap();
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::SigningKey {
+                operation_id: "bind-earlier".into(),
+                identity_id: f.identity.clone(),
+                credential_id: earlier.id.clone(),
+                device_id: signing.device_id,
+                key_id: "key".into(),
+                algorithm: signing.algorithm,
+                public_key: URL_SAFE_NO_PAD.encode(signing.public_key),
+                not_before: signing.not_before,
+                expires_at: signing.expires_at,
+                expected_revision: Some(0),
+            },
         )
         .unwrap();
-    // This fixture reserves principal two for the caller.
-    let first = f.store.create_identity("initial").unwrap().id;
-    let _writer = crate::artifacts::bind_test_writer(
-        &f.store,
-        &[&first, &f.identity, &original.retained_owner],
-    );
+    f.store
+        .resolve_peer_signing_key(&earlier.id, &original.tenant, "key", "EdDSA")
+        .unwrap();
     f.store.load_runtime_memberships().unwrap();
     f.store
         .publish_runtime_roster(roster(&f, &original, 1))
@@ -803,9 +952,14 @@ fn resident_close_status_uses_the_same_pinned_roster_on_both_routes_without_sql(
 #[test]
 fn signed_close_releases_the_only_writer_before_join_and_honors_revocation() {
     let (f, original) = setup();
-    f.store
-        .record_identity_durable_keys(&original.retained_owner, 1, 3)
+    let peer_keys = f
+        .store
+        .identity_durable_keys(&original.retained_owner)
+        .unwrap()
+        .keys
         .unwrap();
+    assert_eq!(peer_keys.0, original.durable_keys.0);
+    assert_ne!(peer_keys.1, original.durable_keys.1);
     let media: Arc<dyn crate::RuntimeSessionMedia> =
         Arc::new(Observed(roster(&f, &original, 1).session, None));
     f.store

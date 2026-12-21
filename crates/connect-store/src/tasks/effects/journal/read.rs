@@ -137,9 +137,17 @@ impl EffectIndex {
             }
             high = sequence;
             let earlier = state.anchors.partition_point(|a| *a < sequence);
-            let rank = sequence.checked_add(earlier as i64).ok_or_else(Error::storage)?;
+            let rank = sequence
+                .checked_add(earlier as i64)
+                .ok_or_else(Error::storage)?;
             event.sequence = rank as u64;
-            if state.inbox.entry(event.task_id.clone()).or_default().insert(rank, event).is_some() {
+            if state
+                .inbox
+                .entry(event.task_id.clone())
+                .or_default()
+                .insert(rank, event)
+                .is_some()
+            {
                 return Err(Error::storage());
             }
         }
@@ -152,14 +160,13 @@ impl EffectIndex {
         Ok(())
     }
     pub(crate) fn anchor(&self) -> Result<i64> {
-        self.0.read().map_err(err)?.ordinary_high.ok_or_else(Error::storage)
+        self.0
+            .read()
+            .map_err(err)?
+            .ordinary_high
+            .ok_or_else(Error::storage)
     }
-    pub(crate) fn page(
-        &self,
-        task: &str,
-        after: i64,
-        limit: u32,
-    ) -> Result<(i64, Vec<TaskEvent>)> {
+    pub(crate) fn page(&self, task: &str, after: i64, limit: u32) -> Result<(i64, Vec<TaskEvent>)> {
         let s = self.0.read().map_err(err)?;
         let ordinary = s.ordinary_high.ok_or_else(Error::storage)?;
         let events = s

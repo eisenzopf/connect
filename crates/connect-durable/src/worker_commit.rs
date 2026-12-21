@@ -335,14 +335,23 @@ impl State {
                 && self
                     .published
                     .sequence
-                    .commit_group(bounds.0.session_seq, self.keys.session_seq, db, || {
-                        Self::execute(db, "COMMIT")?;
-                        #[cfg(test)]
-                        if tests::LOSE_COMMIT_ACK.replace(false) {
-                            return Err(Error::Storage);
-                        }
-                        Ok(())
-                    })
+                    .commit_group(
+                        bounds.0.session_seq,
+                        self.keys.session_seq,
+                        db,
+                        &mut self.live.originals.pending,
+                        || {
+                            Self::execute(db, "COMMIT")?;
+                            #[cfg(test)]
+                            if tests::LOSE_COMMIT_ACK.replace(false) {
+                                return Err(Error::Storage);
+                            }
+                            // Publish only after the outer COMMIT, while
+                            // readers and writers still share the head lock.
+                            self.published.devices.committed(&mut undo_all);
+                            Ok(())
+                        },
+                    )
                     .is_ok();
             if !committed {
                 let rolled_back = Self::rollback_proven(db, attempted);
@@ -753,6 +762,7 @@ mod tests {
                     connection_id: Some("old".into()),
                     expected_revision: Some(1),
                     authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+                        private_consultation: None,
                         transport: Some(ReplacementTransport::Native),
                         actor_participant_id: "actor".into(),
                         actor_epoch: 2,

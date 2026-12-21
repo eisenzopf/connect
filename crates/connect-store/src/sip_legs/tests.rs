@@ -14,8 +14,10 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize_owned_for_test(&dir.path().join("sip.sqlite3"), Limits::default()).unwrap();
-        store.telephone_fixture().unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("sip.sqlite3"), Limits::default())
+                .unwrap();
+        assert!(store.has_session_journal());
         crate::identity::test_installation(store.path());
         let create = |name| {
             let identity = store.create_identity(name).unwrap().id;
@@ -176,7 +178,7 @@ fn mounted_sip_restart_preserves_original_without_reauthorizing_a_claim() {
     let db = f.store.path().to_owned();
     drop(f.store);
     f.store = Store::open_owned_for_test(&db, Limits::default()).unwrap();
-    f.store.telephone_fixture().unwrap();
+    assert!(f.store.has_session_journal());
     assert!(!f.store.sip_dispatch_allowed(&job).unwrap());
     assert!(f.store.claim_sip_leg_job().unwrap().is_none());
     assert_eq!(
@@ -223,9 +225,10 @@ fn mounted_sip_failed_append_cannot_publish_work_and_tampering_stops_replay() {
         1
     );
     drop(c);
-    if let Ok(store) = Store::open_owned_for_test(&db, Limits::default()) {
-        assert!(store.telephone_fixture().is_err());
-    }
+    assert!(
+        Store::open_owned_for_test(&db, Limits::default()).is_err(),
+        "authenticated recovery must reject the changed call"
+    );
 }
 
 #[test]
@@ -294,7 +297,7 @@ fn mounted_sip_late_authoritative_end_resolves_uncertain_start_even_after_restar
             let db = f.store.path().to_owned();
             drop(f.store);
             f.store = Store::open_owned_for_test(&db, Limits::default()).unwrap();
-            f.store.telephone_fixture().unwrap();
+            assert!(f.store.has_session_journal());
             assert_eq!(f.store.recover_sip_legs().unwrap(), 0);
         }
         let uncertain = f.status(&leg.id);

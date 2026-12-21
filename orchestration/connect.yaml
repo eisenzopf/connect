@@ -9670,6 +9670,130 @@
         "contracts/connect-operations.md"
       ],
       "proof": "COS-T07"
+    },
+    {
+      "id": "ORCH-SESSION-UPDATE/leave-negotiating",
+      "family": "ORCH-SESSION-UPDATE",
+      "on": "session.update:leave",
+      "from": {
+        "Session.update": [
+          "idle"
+        ],
+        "Session.engagement": [
+          "negotiating"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "compatible"
+      ],
+      "assign": {
+        "Session.update": "preparing"
+      },
+      "emit": [
+        "authority.withdrawAppearance"
+      ],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-SESSION-UPDATE/role-negotiating",
+      "family": "ORCH-SESSION-UPDATE",
+      "on": "session.update:role",
+      "from": {
+        "Session.update": [
+          "idle"
+        ],
+        "Session.engagement": [
+          "negotiating"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "compatible"
+      ],
+      "assign": {
+        "Session.update": "preparing"
+      },
+      "emit": [
+        "authority.installRoleDelta"
+      ],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-SESSION-UPDATE/upgrade-negotiating",
+      "family": "ORCH-SESSION-UPDATE",
+      "on": "session.update:upgrade",
+      "from": {
+        "Session.update": [
+          "idle"
+        ],
+        "Session.engagement": [
+          "negotiating"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "compatible"
+      ],
+      "assign": {
+        "Session.update": "preparing"
+      },
+      "emit": [
+        "adapter.prepareSessionParameters"
+      ],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-SESSION-UPDATE/renegotiate-negotiating",
+      "family": "ORCH-SESSION-UPDATE",
+      "on": "session.update:renegotiate",
+      "from": {
+        "Session.update": [
+          "idle"
+        ],
+        "Session.engagement": [
+          "negotiating"
+        ]
+      },
+      "guards": [
+        "currentAuthority",
+        "currentRevision",
+        "compatible"
+      ],
+      "assign": {
+        "Session.update": "preparing"
+      },
+      "emit": [
+        "adapter.prepareSessionParameters"
+      ],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "proof": "COS-T02"
     }
   ],
   "facts": {

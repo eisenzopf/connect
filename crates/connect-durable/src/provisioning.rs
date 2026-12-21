@@ -12,15 +12,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 // its numeric owner never commit separately.
 #[derive(Default)]
 pub(crate) struct Addresses {
-    tenants: std::collections::HashMap<String, i64>,
-    principals: std::collections::HashMap<(i64, String), i64>,
+    pub(crate) tenants: std::collections::HashMap<String, i64>,
+    pub(crate) principals: std::collections::HashMap<(i64, String), i64>,
     names: std::collections::HashMap<i64, String>,
 }
 pub(crate) struct Assignment {
-    tenant: i64,
-    principal: i64,
-    tenant_id: String,
-    id: String,
+    pub(crate) tenant: i64,
+    pub(crate) principal: i64,
+    pub(crate) tenant_id: String,
+    pub(crate) id: String,
 }
 
 pub(crate) fn assignment(f: &crate::session_journal::Fact) -> Result<Option<Assignment>> {
@@ -165,9 +165,12 @@ pub(crate) fn seed(c: &Connection, keys: &mut Keys) -> Result<()> {
 }
 
 impl Tx<'_> {
-    /// Rule P1: provision a tenant. One INSERT; a known `tenant_id` is
+    /// Rule P1: provision a tenant during standalone setup. One INSERT; a known `tenant_id` is
     /// refused with a conflict.
     pub fn provision_tenant(&mut self, id: &str) -> Result<TenantKey> {
+        if self.live.store_identities {
+            return Err(Error::Forbidden("installation owns provisioning"));
+        }
         check::id(id, "tenant_id")?;
         if self.live.originals.addresses.tenants.contains_key(id) {
             return Err(Error::Conflict("tenant is already provisioned"));
@@ -186,13 +189,17 @@ impl Tx<'_> {
             _ => return Err(Error::Storage),
         }
         self.keys.tenant = key;
+        self.stage_tenant(key, id);
         self.bytes += id.len() + 8;
         Ok(TenantKey(key))
     }
 
-    /// Rule P2: provision a principal within its tenant. One INSERT; a known
+    /// Rule P2: provision a principal during standalone setup within its tenant. One INSERT; a known
     /// `(tenant, principal_id)` is refused with a conflict.
     pub fn provision_principal(&mut self, tenant: TenantKey, id: &str) -> Result<PrincipalKey> {
+        if self.live.store_identities {
+            return Err(Error::Forbidden("installation owns provisioning"));
+        }
         check::id(id, "principal_id")?;
         check::assigned(tenant.0, self.keys.tenant, "tenant key")?;
         if self
@@ -218,6 +225,9 @@ impl Tx<'_> {
                 return Err(Error::Conflict("principal is already provisioned"))
             }
             _ => return Err(Error::Storage),
+        }
+        if let Err(e) = self.stage_principal(tenant.0, key, id) {
+            return self.poison(e);
         }
         self.keys.principal = key;
         self.live.originals.principals.insert(key, tenant.0);
@@ -318,4 +328,40 @@ impl Reads<'_> {
             .optional()
             .map_err(storage)
     }
+}
+
+/// Stream only public addresses during the one-way Store cutover.
+pub(crate) fn visit_tenant_names(
+    c: &Connection,
+    mut visit: impl FnMut(i64, &str) -> Result<()>,
+) -> Result<()> {
+    let mut tenants = c
+        .prepare("SELECT tenant_k,tenant_id FROM durable_tenants")
+        .map_err(storage)?;
+    let mut rows = tenants.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        visit(
+            row.get(0).map_err(storage)?,
+            &row.get::<_, String>(1).map_err(storage)?,
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn visit_principal_names(
+    c: &Connection,
+    mut visit: impl FnMut(i64, i64, &str) -> Result<()>,
+) -> Result<()> {
+    let mut people = c
+        .prepare("SELECT tenant_k,principal_k,principal_id FROM durable_principals")
+        .map_err(storage)?;
+    let mut rows = people.query([]).map_err(storage)?;
+    while let Some(row) = rows.next().map_err(storage)? {
+        visit(
+            row.get(0).map_err(storage)?,
+            row.get(1).map_err(storage)?,
+            &row.get::<_, String>(2).map_err(storage)?,
+        )?;
+    }
+    Ok(())
 }

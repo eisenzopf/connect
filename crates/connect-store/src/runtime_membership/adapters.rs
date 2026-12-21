@@ -63,6 +63,22 @@ pub(crate) fn ready(c: &Connection, cid: &str, sid: &str) -> Result<Arc<SessionP
     Ok(view)
 }
 
+pub(crate) fn participant_kind(
+    c: &Connection,
+    sid: &str,
+    pid: &str,
+    epoch: u64,
+) -> Result<(String, connect_protocol::provisioning::IdentityKind)> {
+    inspect(c, sid, |s| {
+        let member = s
+            .original
+            .get(pid)
+            .filter(|m| m.epoch == epoch && m.active && !m.left)
+            .ok_or_else(Error::forbidden)?;
+        Ok((member.identity.clone(), member.kind.clone()))
+    })
+}
+
 pub(crate) fn present(
     c: &Connection,
     sid: &str,

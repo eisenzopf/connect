@@ -100,7 +100,7 @@ test('B readiness optional keyframe counter follows current convention and repla
  await fixture(async f=>{
   f.stats.rtp.keyFramesDecoded=0;const pending=f.begin();let ready=false;void pending.then(()=>ready=true);await f.started();f.frame();
   while(!f.calls())await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));assert.equal(ready,false,'A present zero keyframe count cannot be treated as absent');
-  f.stats.rtp.keyFramesDecoded=1;const lease=await pending;assert.equal(lease.readiness.public_video_readiness.decoded_keyframes,1);await lease.release();
+  f.stats.rtp.keyFramesDecoded=1;f.frame(2);const lease=await pending;assert.equal(lease.readiness.public_video_readiness.decoded_keyframes,1);await lease.release();
  });
  const originalPerformance=Object.getOwnPropertyDescriptor(globalThis,'performance');let now=0;
  Object.defineProperty(globalThis,'performance',{configurable:true,value:{now:()=>now}});
@@ -147,3 +147,27 @@ test('B readiness cancellation and original report rejection retain exact failur
   await assert.rejects(lease.release(),error=>error===failure);assert.equal(f.elements[0].srcObject,null);
  });
 });
+
+test('B receiver silence does not refresh stats and owner retirement wakes the wait',()=>fixture(async f=>{
+ const pending=f.begin();
+ await f.started();
+ await new Promise(resolve=>setTimeout(resolve,45));
+ assert.equal(f.calls(),1);
+ f.close();
+ await assert.rejects(pending,{code:'closed'});
+ assert.equal(f.elements[0].srcObject,null);
+}));
+test('B receiver retains output delivered during an incomplete stats read',()=>fixture(async f=>{
+ let release,reading;
+ const started=new Promise(resolve=>reading=resolve);
+ f.behavior(()=>new Promise(resolve=>{release=resolve;reading();}));
+ const pending=f.begin();
+ await started;
+ f.frame();
+ f.behavior(undefined);
+ release(new Map());
+ const lease=await pending;
+ assert.equal(lease.readiness.public_video_readiness.decoded_frames,1);
+ assert.equal(f.calls(),2);
+ await lease.release();
+}));

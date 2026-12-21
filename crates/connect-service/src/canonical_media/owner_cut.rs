@@ -80,9 +80,18 @@ impl NativeMove {
                 .await?
             }
         };
-        if plan.media().private_predecessor().is_some() {
-            return Err(Error::forbidden());
-        }
+        let plan = match (&self.private, plan.media().private_predecessor()) {
+            (None, None) => plan,
+            (Some(pair), Some(parent))
+                if pair.grant.consultation() == parent
+                    && pair.handle.primary_connection() == &plan.media().request().source
+                    && pair.current() =>
+            {
+                plan.with_private_consultation(&pair.handle)
+                    .map_err(|_| Error::forbidden())?
+            }
+            _ => return Err(Error::forbidden()),
+        };
         let held = Invocation {
             root: self.clone(),
             phase: HeldPhase::Commit(plan.clone()),

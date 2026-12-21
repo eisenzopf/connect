@@ -554,7 +554,13 @@ impl Store {
         if !["delivered", "failed"].contains(&state) {
             return Err(Error::new("invalid-request", "Invalid delivery state"));
         }
-        let current = installed::sms_job(&*self.connection()?, provider_id, routes)?;
+        let (current, mounted) = {
+            let c = self.connection()?;
+            (
+                installed::sms_job(&c, provider_id, routes)?,
+                crate::messages::journal::index(&c).is_some(),
+            )
+        };
         if let Some(job) = current {
             return installed::delivery(self, &job, event_id, digest, provider_id, state, pair);
         }
@@ -563,9 +569,12 @@ impl Store {
             .transpose()
             .map_err(|_| Error::storage())?;
         let (source, target) = pair.unwrap_or(("", ""));
-        if crate::participant_routes::bindings::installed(&*self.connection()?).is_some()
-            && pair.is_some()
-        {
+        if mounted {
+            // Without a current job only a signed number pair can bind this
+            // observation. An unknown external ID cannot reserve a global final.
+            if pair.is_none() {
+                return Err(Error::forbidden());
+            }
             let mut c = self.connection()?;
             let tx = c
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -596,6 +605,12 @@ impl Store {
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
+        if crate::messages::journal::index(&tx).is_some() {
+            return Err(Error::new(
+                "authority-unavailable",
+                "SMS ownership changed during admission",
+            ));
+        }
         self.require_runtime_query(&tx, &authority, TARGETS, &[&provider_id, &scope])?;
         let mut statement = tx.prepare("SELECT DISTINCT r.id FROM connector_routes r WHERE r.connector='telnyx' AND (?2 IS NULL OR r.id IN (SELECT value FROM json_each(?2))) AND (EXISTS(SELECT 1 FROM provider_jobs j WHERE j.route_id=r.id AND j.provider_id=?1) OR (r.source=?3 AND r.target=?4))").map_err(|_| Error::storage())?;
         let ids = statement
@@ -642,19 +657,6 @@ impl Store {
             }
         }
 
-        if let [id] = ids.as_slice() {
-            if crate::messages::journal::index(&tx).is_some() &&
-                !tx.query_row::<bool,_,_>("SELECT EXISTS(SELECT 1 FROM provider_jobs WHERE route_id=?1 AND provider_id=?2)",
-                    params![id,provider_id],|r|r.get(0)).map_err(|_|Error::storage())?{
-                if installed::sms_job(&tx,provider_id,routes)?.is_some(){
-                    return Err(Error::new("authority-unavailable","SMS dispatch was bound during admission"))
-                }
-                let tx=crate::artifacts::Transaction::new(self,tx);
-                let accepted=installed::early::admit(self,&tx,id,provider_id,event_id,digest,state)?;
-                tx.commit()?;
-                return Ok(accepted)
-            }
-        }
         if !admit_event(&tx, event_id, digest, self.limits.operation_receipts)? {
             return Ok(false);
         }
@@ -706,14 +708,22 @@ pub(crate) fn sms_final_key(
             .map_err(|_| Error::storage())?;
         bound
     };
-    Ok(if bound {
+    Ok(format!(
+        "{}:{state}",
+        sms_final_name(route, provider, bound)
+    ))
+}
+/// Bound endpoints use the exact route and external identifier. Only
+/// unbound predecessors used the provider-wide namespace.
+pub(crate) fn sms_final_name(route: &str, provider: &str, bound: bool) -> String {
+    if bound {
         format!(
-            "telnyx-final-route:{}:{state}",
+            "telnyx-final-route:{}",
             event_digest(format!("{route}\0{provider}").as_bytes())
         )
     } else {
-        format!("telnyx-final:{provider}:{state}")
-    })
+        format!("telnyx-final:{provider}")
+    }
 }
 pub(crate) fn sms_final_receipt(
     job: &str,

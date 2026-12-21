@@ -14,6 +14,12 @@ const tick=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const requests=f=>f.sent.filter(frame=>frame.type==='operation.get');
 const read=(client,options={},body={operation_id:'move'},saved=scope)=>client.requestReplacementContinuation('operation.get',body,saved,{timeoutMs:500,...options});
 const refuse=(peer,frame,problem=auth)=>peer.emit('error',problem,frame.id,frame);
+const movement=(peer,operation_id='move')=>peer.emit('operation.updated',{operation_id,state:'preparing',revision:2},undefined,{operation_id});
+async function refuseWithMovement(peer,frame,problem=auth){
+ // The notice can precede the refusal. The signed read still owns the result.
+ await movement(peer,frame.payload.operation_id);
+ await refuse(peer,frame,problem);
+}
 async function status(peer,frame,state='completed',overrides={}){
  await peer.emit('operation.updated',{operation_id:frame.payload.operation_id??frame.operation_id,record_id:'record',command_type:'connection.replace',state,revision:3,native_replacement_prepared:true,...overrides},frame.id,frame);
  await peer.emit('ack',{},frame.id,frame);
@@ -33,7 +39,7 @@ for(const transport of ['websocket','webtransport'])for(const algorithm of ['EdD
   assert.ok(sent.every(frame=>frame.payload.operation_id==='move'&&frame.cid==='room'&&frame.sid==='session'&&frame.connid==='source'&&frame.signature));
   assert.equal(f.sent.filter(frame=>frame.type==='connection.replace'||frame.type==='connection.offer').length,0);
   assert.equal(f.sent.filter(frame=>frame.type==='auth.response').length,1);assert.equal(f.sockets.length+f.transports.length,1);assert.equal(client.closed,false);
- },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1)await refuse(peer,frame,problem);else await status(peer,frame);return true;},{transport,algorithm});
+ },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1)await refuseWithMovement(peer,frame,problem);else await status(peer,frame);return true;},{transport,algorithm});
 });
 
 test('R03 low allocation retries status before its sole original submission',async()=>{
@@ -46,7 +52,7 @@ test('R03 low allocation retries status before its sole original submission',asy
   assert.equal(gets,2);assert.equal(offers,1);assert.equal(attempted,1);
   assert.equal(f.sent.filter(frame=>frame.type==='connection.replace').length,0);
  },async({peer,frame})=>{
-  if(frame.type==='operation.get'){assert.equal(attempted,0);assert.equal(offers,0);if(++gets===1)await refuse(peer,frame);else await status(peer,frame,'preparing');return true;}
+  if(frame.type==='operation.get'){assert.equal(attempted,0);assert.equal(offers,0);if(++gets===1)await refuseWithMovement(peer,frame);else await status(peer,frame,'preparing');return true;}
   if(frame.type==='connection.offer'){offers++;assert.equal(attempted,1);assert.equal(frame.payload.replacement_preparation.profile,'connect-replacement-preparation-v1');await status(peer,frame,'preparing');return true;}
   return false;
  });
@@ -57,7 +63,7 @@ for(const code of [401,403])test(`R04 current signed${code} after503 stops fresh
  await control(async({client,f})=>{
   await assert.rejects(read(client),error=>error.code==='refused'&&error.problem?.code===code);
   assert.equal(requests(f).length,2);assert.equal(client.closed,false);
- },async({peer,frame})=>{if(frame.type!=='operation.get')return false;await refuse(peer,frame,++count===1?auth:{code,category:'auth',reason:'forbidden'});return true;});
+ },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1)await refuseWithMovement(peer,frame);else await refuse(peer,frame,{code,category:'auth',reason:'forbidden'});return true;});
 });
 
 test('R04 actual credential withdrawal is rechecked without reenrollment',async()=>{
@@ -66,7 +72,7 @@ test('R04 actual credential withdrawal is rechecked without reenrollment',async(
   withdraw=()=>f.setCredential('withdrawn');
   await assert.rejects(read(client),error=>error.code==='refused'&&error.problem?.code===401);
   assert.equal(requests(f).length,2);assert.equal(f.sent.filter(frame=>frame.type==='auth.response').length,1);
- },async({peer,frame})=>{if(frame.type!=='operation.get')return false;withdraw();await refuse(peer,frame);return true;});
+ },async({peer,frame})=>{if(frame.type!=='operation.get')return false;withdraw();await refuseWithMovement(peer,frame);return true;});
 });
 
 for(const type of ['connection.offer','connection.replace'])test(`R05 signed503 never retries ${type}`,async()=>{
@@ -118,12 +124,50 @@ test('N03 ordinary operation.get remains one-shot outside original continuation'
 });
 
 test('B01 repeated503 cannot renew original budget or retire physical media',async()=>{
+ let reads=0;
  await control(async({client,f})=>{
   const abort=new AbortController(),watchdog=setTimeout(()=>abort.abort(),1200);
   try{await assert.rejects(read(client,{timeoutMs:160,signal:abort.signal}),{code:'timeout'});}finally{clearTimeout(watchdog);}
-  assert.ok(requests(f).length>=2);assert.equal(abort.signal.aborted,false);assert.equal(client.closed,false);
+  assert.equal(requests(f).length,2);assert.equal(abort.signal.aborted,false);assert.equal(client.closed,false);
   assert.equal(f.sent.filter(frame=>frame.type==='connection.offer'||frame.type==='connection.end').length,0);
- },async({peer,frame})=>{if(frame.type!=='operation.get')return false;await refuse(peer,frame);return true;});
+ },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++reads===1)await refuseWithMovement(peer,frame);else await refuse(peer,frame);return true;});
+});
+
+test('quiet replacement refusal ignores unrelated notices until its original deadline',async()=>{
+ await control(async({client,f})=>{
+  await assert.rejects(read(client,{timeoutMs:160}),{code:'timeout'});
+  assert.equal(requests(f).length,1);
+  assert.equal(client.closed,false);
+ },async({peer,frame})=>{
+  if(frame.type!=='operation.get')return false;
+  await refuse(peer,frame);
+  await movement(peer,'unrelated');
+  return true;
+ });
+});
+
+test('matching movement after a refusal wakes a fresh signed read only once',async()=>{
+ let count=0,parked;
+ const waiting=new Promise(resolve=>parked=resolve);
+ await control(async({client,f})=>{
+  const subscribe=client.watchOperation.bind(client);
+  client.watchOperation=(...args)=>{
+   const watch=subscribe(...args),wait=watch.waitForChange.bind(watch);
+   watch.waitForChange=(...args)=>{const wake=wait(...args);parked();return wake;};
+   return watch;
+  };
+  const pending=read(client);
+  await Promise.race([waiting,pending.then(()=>assert.fail('read completed without a movement'))]);
+  assert.equal(requests(f).length,1);
+  await movement(f.socket());
+  const frames=await pending;
+  assert.equal(frames[0].payload.state,'completed');
+  assert.equal(requests(f).length,2);
+ },async({peer,frame})=>{
+  if(frame.type!=='operation.get')return false;
+  if(++count===1)await refuse(peer,frame);else await status(peer,frame);
+  return true;
+ });
 });
 
 test('B02 already-aborted read sends nothing',async()=>{
@@ -161,14 +205,14 @@ test('B04 mutation of caller arguments cannot change original logical read',asyn
   await read(client,options,payload,saved);
   assert.ok(requests(f).every(frame=>frame.payload.operation_id==='move'&&frame.connid==='source'));
   assert.equal(requests(f).length,2);
- },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1){mutate();await refuse(peer,frame);}else await status(peer,frame);return true;});
+ },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1){mutate();await refuseWithMovement(peer,frame);}else await status(peer,frame);return true;});
 });
 
 test('S01 unavailable read followed by current failed state never fabricates completion',async()=>{
  let count=0;
  await control(async({client,f})=>{
   const result=await read(client);assert.equal(result[0].payload.state,'failed');assert.equal(requests(f).length,2);
- },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1)await refuse(peer,frame);else await status(peer,frame,'failed');return true;});
+ },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1)await refuseWithMovement(peer,frame);else await status(peer,frame,'failed');return true;});
 });
 
 test('C01 timeout and late signed reply remain tied to original request IDs',async()=>{
@@ -181,5 +225,5 @@ test('C01 timeout and late signed reply remain tied to original request IDs',asy
    const current=await read(client);assert.equal(current[0].payload.state,'completed');assert.equal(client.closed,false);
    assert.equal(requests(f).length,3);assert.equal(new Set(requests(f).map(frame=>frame.id)).size,3);
   }finally{stop();}
- },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1)await refuse(peer,frame);else if(count===2)late={peer,frame};else await status(peer,frame);return true;});
+ },async({peer,frame})=>{if(frame.type!=='operation.get')return false;if(++count===1)await refuseWithMovement(peer,frame);else if(count===2)late={peer,frame};else await status(peer,frame);return true;});
 });

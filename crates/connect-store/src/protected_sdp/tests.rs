@@ -162,7 +162,7 @@ fn description(version: u64, tag: &str, local: bool) -> String {
 
 // Only the observed engine outcome is controlled. The Store admits the peer,
 // takes the actual attempt and commits all metadata through its normal path.
-fn committed_ice() -> (tempfile::TempDir, IdCodec, String) {
+pub(super) fn committed_ice() -> (tempfile::TempDir, IdCodec, String) {
     use crate::PeerCommand;
     use connect_protocol::native_streams::{Command, Intent};
     let original = description(1, "initial", false);

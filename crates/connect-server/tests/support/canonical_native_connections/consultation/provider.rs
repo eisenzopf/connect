@@ -137,19 +137,7 @@ impl Bridge {
     async fn context_ready(&mut self) -> connect_protocol::Result<()> {
         match self {
             Self::Manual(b) => b.context_ready().await,
-            Self::Automatic { .. } => loop {
-                match self.status() {
-                    PrivateVapiStatus::ContextReady => return Ok(()),
-                    PrivateVapiStatus::Stopped { problem } => {
-                        return Err(connect_protocol::Error::new(
-                            problem.as_deref().unwrap_or("gone"),
-                            "Configured initialization stopped",
-                        ))
-                    }
-                    _ => {}
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            },
+            Self::Automatic { host, record, .. } => host.context_ready(record).await,
         }
     }
     async fn shutdown(self) -> connect_protocol::Result<()> {
@@ -342,6 +330,123 @@ async fn discard_queued_audio(client: &mut CanonicalClient) {
         }
     }
 }
+async fn consultation_applied(
+    f: &Fixture,
+    credential: &str,
+    command: &TransitionCommand,
+    record: &str,
+) {
+    use connect_protocol::transitions::{EffectState, OperationAction};
+    let mut changes = f.server.store.movement_cursor().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            changes.begin_scan();
+            let store = f.server.store.clone();
+            let key = credential.to_owned();
+            let operation_id = command.operation_id.clone();
+            let current = tokio::task::spawn_blocking(move || {
+                store.execute_operation_action(&key, OperationAction::Get { operation_id })
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(current.record_id, record);
+            if current.effects.iter().any(|effect| {
+                effect.provider == "native-consultation"
+                    && effect.correlation_key == record
+                    && effect.state == EffectState::Confirmed
+            }) {
+                return;
+            }
+            assert!(
+                !current.state.terminal(),
+                "audience not applied: {:?}",
+                current.state
+            );
+            changes.changed().await;
+        }
+    })
+    .await
+    .expect("native audience was never confirmed");
+}
+
+fn provider_closed(database: impl AsRef<std::path::Path>, record: &str) -> bool {
+    let c = rusqlite::Connection::open(database).unwrap();
+    c.query_row(
+        "SELECT EXISTS(SELECT 1 FROM durable_journal_facts
+         WHERE subject_kind=39 AND mutation_id GLOB 'private_exec_provider_*'
+         AND json_extract(CAST(body AS TEXT),'$.provider.origin.id')=?1
+         AND json_type(CAST(body AS TEXT),'$.provider.observation.closed')='text')",
+        [record],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+// TX-010 commits both ordinary Session receipts and their private binding
+// together. Read the ordered facts independently of the live Session view.
+fn assert_configured_join(
+    fixture: &Fixture,
+    command: &TransitionCommand,
+    parent: &str,
+    endpoint: &str,
+    delegate: &str,
+) {
+    let db = rusqlite::Connection::open(&fixture.config.database).unwrap();
+    let mut statement = db.prepare(
+        "SELECT b.body, i.body, a.body FROM durable_journal_facts b
+         JOIN durable_journal_facts i ON i.seq=b.seq-2 AND i.subject_kind=7
+         JOIN durable_journal_facts a ON a.seq=b.seq-1 AND a.subject_kind=7
+         WHERE b.subject_kind=39 AND b.mutation_id GLOB 'private_exec_link_*_1'
+           AND json_extract(CAST(b.body AS TEXT),'$.step.origin.id')=?1
+           AND i.tenant_k=b.tenant_k AND a.tenant_k=b.tenant_k
+           AND i.conversation_k=b.conversation_k AND a.conversation_k=b.conversation_k
+           AND i.session_k=a.session_k AND i.actor_k=b.actor_k AND a.actor_k<>i.actor_k
+           AND i.kind=1 AND a.kind=1 AND b.kind=1
+           AND i.terminal=1 AND a.terminal=1 AND b.terminal=1
+           AND i.revision=?2 AND a.revision=?3
+           AND i.mutation_id=json_extract(CAST(b.body AS TEXT),'$.step.link.joined.invite')
+           AND a.mutation_id=json_extract(CAST(b.body AS TEXT),'$.step.link.joined.accept')
+           AND EXISTS (SELECT 1 FROM durable_journal_deliveries WHERE seq=i.seq AND recipient_k=a.actor_k)
+           AND EXISTS (SELECT 1 FROM durable_journal_deliveries WHERE seq=a.seq AND recipient_k=a.actor_k)
+           AND NOT EXISTS (SELECT 1 FROM durable_journal_deliveries WHERE seq=b.seq)"
+    ).unwrap();
+    let base = command.expected_revision;
+    let mut rows = statement
+        .query(rusqlite::params![parent, base + 1, base + 2])
+        .unwrap();
+    let row = rows
+        .next()
+        .unwrap()
+        .expect("missing authenticated consultation receipts");
+    let body = |i: usize| {
+        serde_json::from_slice::<serde_json::Value>(row.get_ref(i).unwrap().as_blob().unwrap())
+            .unwrap()
+    };
+    let (binding, invite, accept) = (body(0), body(1), body(2));
+    assert!(rows.next().unwrap().is_none());
+    let link = &binding["step"]["link"]["joined"];
+    assert_eq!(link["endpoint"], endpoint);
+    assert_eq!(link["base"], base);
+    assert_eq!(link["effective"], base + 2);
+    assert_eq!(accept["issuer"]["identity"], delegate);
+    assert_eq!(accept["issuer"]["participant"], link["participant"]);
+    assert_eq!(accept["issuer"]["epoch"], link["epoch"]);
+    assert_eq!(
+        invite["request"]["action"]["participants"],
+        json!([link["participant"]])
+    );
+    for (data, kind, revision) in [(&invite, "invite", base), (&accept, "accept", base + 1)] {
+        let request = &data["request"];
+        assert_eq!(request["operation_id"], link[kind]);
+        assert_eq!(request["action"]["kind"], kind);
+        assert_eq!(request["conversation_id"], command.conversation_id);
+        assert_eq!(request["session_id"], command.session_id);
+        assert_eq!(request["expected_revision"], revision);
+        assert_eq!(data["revision"], revision + 1);
+    }
+}
+
 async fn record_membership(
     f: &Fixture,
     cid: &str,
@@ -759,27 +864,31 @@ pub(super) async fn case(
             &mut primary_sequence,
         ))
         .await;
-        command.expected_revision = rusqlite::Connection::open(&f.config.database)
+        command.expected_revision = f
+            .server
+            .store
+            .session_view(&context_key, &cid, &command.session_id)
             .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+            .topology_revision;
     }
     let profile=PrivateVapiProfile{observations:if mode==Case::AutomaticAiCaller {Some(observation_sources::configuration(&f,&context_key))}else{None},api_base:format!("{base}/").parse().unwrap(),websocket_origin:format!("{}/",fixture.websocket_base.clone().unwrap_or_else(||base.replace("http:","ws:"))).parse().unwrap(),loopback_fixture:true,model:"designated-fixture-model".into(),application_prompt:"You are the application's private consultant. Keep the discussion within this private call.".into()};
     if mode == Case::AutomaticJoin {
-        let revision: u64 = rusqlite::Connection::open(&f.config.database)
+        let revision = f
+            .server
+            .store
+            .session_view(&context_key, &cid, &command.session_id)
             .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let participant = public_config.identity_id.clone();
-        let pid:String=rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT participant_id FROM participants WHERE conversation_id=?1 AND identity_id=?2",[&cid,&participant],|r|r.get(0)).unwrap();
+            .topology_revision;
+        let pid = f
+            .server
+            .store
+            .membership_snapshot(&context_key, &cid)
+            .unwrap()
+            .participants
+            .into_iter()
+            .find(|p| p.active && p.identity_id == public_config.identity_id)
+            .unwrap()
+            .participant_id;
         public
             .session_command(Request {
                 operation_id: "consultant-leaves-before-invitation".into(),
@@ -1002,11 +1111,19 @@ pub(super) async fn case(
             "configured join initialization refused: {ready:?}; runtime={:?}",
             f.server.service.canonical_runtime_snapshot()
         );
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let (base,effective,children):(u64,u64,u64)=c.query_row("SELECT j.base_revision,j.effective_revision,(SELECT COUNT(*) FROM operations o WHERE o.record_id IN (j.invite_record_id,j.accept_record_id) AND o.state='completed') FROM native_consultation_joins j WHERE j.operation_record_id=?1",[&record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-        assert_eq!(base, command.expected_revision);
-        assert_eq!(effective, base + 2);
-        assert_eq!(children, 2);
+        assert_configured_join(
+            &f,
+            &command,
+            &record_id,
+            &native_endpoint,
+            &private_config.identity_id,
+        );
+        let session = f
+            .server
+            .store
+            .session_view(&context_key, &cid, &command.session_id)
+            .unwrap();
+        assert_eq!(session.topology_revision, command.expected_revision + 2);
     }
     if mode == Case::AutomaticMissingContext {
         assert!(ready.is_err());
@@ -1120,7 +1237,7 @@ pub(super) async fn case(
         assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.private_audio.load(Ordering::SeqCst), 0);
-        assert!(rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT closed_at IS NOT NULL FROM private_provider_contexts WHERE operation_record_id=?1",[record_id.as_str()],|r|r.get::<_,bool>(0)).unwrap());
+        assert!(provider_closed(&f.config.database, &record_id));
         assert!(f
             .server
             .store
@@ -1132,7 +1249,15 @@ pub(super) async fn case(
     } else {
         ready.unwrap();
         if mode.automatic() {
-            assert_eq!(rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT context_credential_id FROM private_provider_contexts WHERE operation_record_id=?1",[&record_id],|r|r.get::<_,String>(0)).unwrap(),credential.id);
+            let db = rusqlite::Connection::open(&f.config.database).unwrap();
+            let context_credential: String = db.query_row(
+                "SELECT json_extract(CAST(body AS TEXT),'$.provider.observation.reserve.credential')
+                 FROM durable_journal_facts WHERE subject_kind=39 AND mutation_id GLOB 'private_exec_provider_*'
+                 AND json_extract(CAST(body AS TEXT),'$.provider.origin.id')=?1
+                 AND json_type(CAST(body AS TEXT),'$.provider.observation.reserve')='object'",
+                [&record_id], |r| r.get(0)
+            ).unwrap();
+            assert_eq!(context_credential, credential.id);
             let Bridge::Automatic { host, .. } = &bridge else {
                 unreachable!()
             };
@@ -1215,21 +1340,7 @@ pub(super) async fn case(
         assert!(export
             .to_string()
             .contains("authorized provider history marker"));
-        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let applied:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_attempts WHERE operation_record_id=?1 AND applied_json IS NOT NULL)",[record_id.as_str()],|r|r.get(0)).unwrap();
-            drop(c);
-            if applied {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < until,
-                "native audience never applied: {:?}",
-                bridge.status()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        consultation_applied(&f, &credential.id, &command, &record_id).await;
         // Discard pre-cutover packets before beginning the marked isolation probe.
         for client in clients.iter_mut().chain(std::iter::once(&mut public)) {
             discard_queued_audio(client).await;
@@ -1344,38 +1455,31 @@ pub(super) async fn case(
             }
         }
         println!("private-provider packet probe: sent={source_packets} received={primary_packets} marked={received}");
-        if received <= 10 {
-            let c = rusqlite::Connection::open(&f.config.database).unwrap();
-            let facts:(String,bool,bool,bool,bool)=c.query_row("SELECT o.state,n.started,n.applied_json IS NOT NULL,n.decoded_audio_observed,p.closed_at IS NOT NULL FROM operations o JOIN native_consultation_attempts n ON n.operation_record_id=o.record_id JOIN private_provider_contexts p ON p.operation_record_id=o.record_id WHERE o.record_id=?1",[&record_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
-            println!(
-                "private-provider failure: {facts:?}; runtime={:?}; provider_input_frames={}",
-                f.server.service.canonical_runtime_snapshot(),
-                fixture.private_audio.load(Ordering::SeqCst)
-            );
-        }
-        assert!(
-            received > 10,
-            "provider audio never reached primary: {:?}",
-            bridge.status()
-        );
         let input_frames = fixture.private_audio.load(Ordering::SeqCst);
-        println!(
-            "private-provider-audio marker frames: primary={input_frames} provider={received}"
-        );
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let native_state:(String,bool)=c.query_row("SELECT o.state,n.decoded_audio_observed FROM operations o JOIN native_consultation_attempts n ON n.operation_record_id=o.record_id WHERE o.record_id=?1",[record_id.as_str()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
-        drop(c);
-        assert!(input_frames>10,"primary audio frames {input_frames}; provider frames {received}; native {native_state:?}; bridge {:?}",bridge.status());
-        let c = rusqlite::Connection::open(&f.config.database).unwrap();
-        let state: String = c
-            .query_row(
-                "SELECT state FROM operations WHERE record_id=?1",
-                [record_id.as_str()],
-                |r| r.get(0),
+        let store = f.server.store.clone();
+        let key = credential.id.clone();
+        let operation_id = command.operation_id.clone();
+        let observed = tokio::task::spawn_blocking(move || {
+            store.execute_operation_action(
+                &key,
+                connect_protocol::transitions::OperationAction::Get { operation_id },
             )
-            .unwrap();
-        assert_eq!(state, "completed");
-        drop(c);
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(observed.record_id, record_id);
+        assert!(
+            received > 10 && input_frames > 10,
+            "primary={input_frames} provider={received} state={:?} bridge={:?} runtime={:?}",
+            observed.state,
+            bridge.status(),
+            f.server.service.canonical_runtime_snapshot()
+        );
+        assert_eq!(
+            observed.state,
+            connect_protocol::transitions::OperationState::Completed
+        );
         // Drive the actual primary/provider audio before awaiting projection;
         // the pending coordinator still needs decoded input and original readers.
         if mode == Case::AutomaticAiCaller {
@@ -1428,7 +1532,13 @@ pub(super) async fn case(
             assert_eq!(error.code, "private-context-required");
             println!("actual private assistant context: pair history exported only through its own acknowledged private purpose");
         }
-        let private_messages:u64=c.query_row("SELECT COUNT(*) FROM messages m JOIN private_content_sources p ON p.source_id=m.id AND p.kind='message' WHERE p.operation_record_id=?1 AND m.body LIKE '%private provider transcript marker%'",[record_id.as_str()],|r|r.get(0)).unwrap();
+        let private_messages: u64 = c.query_row(
+            "SELECT COUNT(*) FROM durable_journal_facts
+             WHERE subject_kind=21 AND mutation_id GLOB 'private_voice_*'
+             AND json_extract(CAST(body AS TEXT),'$.change.transcript.root')=?1
+             AND json_extract(CAST(body AS TEXT),'$.change.operation.message.body') LIKE '%private provider transcript marker%'",
+            [record_id.as_str()], |r| r.get(0)
+        ).unwrap();
         assert_eq!(private_messages, 1);
         drop(c);
         let primary_history = clients[1]
@@ -1652,7 +1762,7 @@ pub(super) async fn case(
             assert_eq!(fixture.creations.load(Ordering::SeqCst), 1);
             assert_eq!(fixture.exports.load(Ordering::SeqCst), 1);
             assert_eq!(fixture.ended.load(Ordering::SeqCst), 1);
-            assert!(rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT closed_at IS NOT NULL FROM private_provider_contexts WHERE operation_record_id=?1",[&record_id],|r|r.get::<_,bool>(0)).unwrap());
+            assert!(provider_closed(&f.config.database, &record_id));
             let _ = public.shutdown().await;
             for client in clients {
                 let _ = client.shutdown().await;
@@ -1660,14 +1770,13 @@ pub(super) async fn case(
             server.abort();
             return;
         }
-        let revision = rusqlite::Connection::open(&f.config.database)
+        let owner = f.server.store.authenticate(&f.client.credential).unwrap();
+        let revision = f
+            .server
+            .store
+            .session_view(&owner.credential_id, &cid, &command.session_id)
             .unwrap()
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id='native-session'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+            .topology_revision;
         let candidate = format!("pvc_{}", record_id.as_str());
         let mut retired = vec![candidate.as_str()];
         if mode == Case::AutomaticRemoteEof {
@@ -1747,7 +1856,10 @@ pub(super) async fn case(
                 Case::ProviderEnded | Case::SocketLost | Case::AutomaticProviderCloseRecordOutage
             ))
         );
-        assert_eq!(rusqlite::Connection::open(&f.config.database).unwrap().query_row("SELECT closed_at IS NOT NULL FROM private_provider_contexts WHERE operation_record_id=?1",[record_id.as_str()],|r|r.get::<_,bool>(0)).unwrap(),mode!=Case::SocketLost);
+        assert_eq!(
+            provider_closed(&f.config.database, &record_id),
+            mode != Case::SocketLost
+        );
         if mode == Case::AutomaticPrimaryEof {
             let primary = clients.pop().unwrap();
             let remote = clients.pop().unwrap();

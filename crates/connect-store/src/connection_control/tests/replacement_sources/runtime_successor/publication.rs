@@ -6,8 +6,8 @@ use connect_protocol::replacement_activation::{
     NativeActivationAudience, NativeActivationBoundary, NativeSequenceCut, PROFILE,
 };
 
-mod fixture;
 mod controls;
+mod fixture;
 use fixture::Move;
 
 #[tokio::test]

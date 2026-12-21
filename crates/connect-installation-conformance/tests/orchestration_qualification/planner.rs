@@ -4,10 +4,10 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 use tracing::{
-    Event, Subscriber,
     field::{Field, Visit},
+    Event, Subscriber,
 };
-use tracing_subscriber::{Layer, filter::Targets, layer::Context, prelude::*};
+use tracing_subscriber::{filter::Targets, layer::Context, prelude::*, Layer};
 
 #[derive(Clone, Default, Debug)]
 pub(super) struct Counts {
@@ -82,12 +82,16 @@ pub(super) fn observe() -> &'static Planners {
         // Keep failure-only control diagnostics separate from original-keyed
         // planner counters and from packet-path tracing.
         let mut targets = Targets::new()
-            .with_target("connect_service::canonical_consultation", tracing::Level::DEBUG)
+            .with_target(
+                "connect_service::canonical_consultation",
+                tracing::Level::DEBUG,
+            )
             .with_target("rvoip_core::replacement_commit", tracing::Level::DEBUG);
         if std::env::var("CONNECT_COS05_TRACE_HANDOFF").as_deref() == Ok("1") {
             // Scope the additional output to control operations. Their stage,
             // original and error distinguish preflight retries from physical custody.
-            targets = targets.with_target("connect_service::canonical_handoff", tracing::Level::DEBUG);
+            targets =
+                targets.with_target("connect_service::canonical_handoff", tracing::Level::DEBUG);
         }
         let diagnostics = tracing_subscriber::fmt::layer()
             .with_ansi(false)
@@ -181,7 +185,7 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             if fields.phase == "plan-after-handoff" {
                 assert!(!fields.record.is_empty() && !fields.predecessor.is_empty());
                 self.0
-                    .0
+                     .0
                     .lock()
                     .unwrap()
                     .entry(fields.record)
@@ -194,7 +198,13 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
         if event.metadata().target() == "connect_service::canonical_handoff" {
             super::successive_reserved_stale::observed(&fields.record, &fields.phase);
             if fields.phase == "physical-published-pending-ledger" {
-                self.0.0.lock().unwrap().entry(fields.record.clone()).or_default().physical_publications += 1;
+                self.0
+                     .0
+                    .lock()
+                    .unwrap()
+                    .entry(fields.record.clone())
+                    .or_default()
+                    .physical_publications += 1;
             }
             if matches!(
                 fields.phase.as_str(),
@@ -219,7 +229,7 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
                 && fields.detail == "Incoming native audio is not ready for handoff"
             {
                 self.0
-                    .0
+                     .0
                     .lock()
                     .unwrap()
                     .entry(fields.record)
@@ -232,7 +242,7 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             !fields.record.is_empty(),
             "planner must record its durable original ID"
         );
-        let mut counts = self.0.0.lock().unwrap();
+        let mut counts = self.0 .0.lock().unwrap();
         let original = counts.entry(fields.record).or_default();
         match fields.lane.as_str() {
             "rust" => original.rust_scenes += 1,
@@ -336,7 +346,8 @@ impl<S: Subscriber> Layer<S> for NativeLifetimes {
                 .unwrap()
                 .insert(connection.clone());
             super::successive_reserved_stale::observed(
-                connection, super::successive_reserved_stale::PHYSICAL_CLOSED,
+                connection,
+                super::successive_reserved_stale::PHYSICAL_CLOSED,
             );
         }
         eprintln!("native-custodian-lifetime {}", serde_json::json!(fields.0));

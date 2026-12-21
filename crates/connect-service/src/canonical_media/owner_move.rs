@@ -31,6 +31,7 @@ pub(crate) struct NativeMove {
     pub(super) retirement_handed_off: AtomicBool,
     pub(super) watch: super::owner_revocation::Watch,
     pub(super) video: Option<Box<super::owner_video::Video>>,
+    pub(super) private: Option<established_native::private_rtp::PrivateMove>,
     pub(crate) source: Arc<Connection>,
     pub(crate) retained: Arc<Connection>,
     pub(crate) endpoint: Arc<VerifiedEndpoint>,
@@ -144,7 +145,25 @@ impl NativeMove {
             .map_or(30, |t| t.account.route.policy.timeout_seconds);
         let deadline = Instant::now() + std::time::Duration::from_secs(u64::from(window));
         let expected_revision = request.expected_revision;
+        let private_audio = authority.transport == Some(ReplacementTransport::Native)
+            && provisional.is_none()
+            && authority.candidate_connection_id.is_none()
+            && !matches!(
+                &request.intent,
+                connect_protocol::transitions::TransitionIntent::Replace { video: Some(_), .. }
+            );
+        let private = established_native::private_rtp::PrivateMove::capture(
+            runtime,
+            admission.slot,
+            &source,
+            &retained,
+            private_audio,
+        )?;
+        if let Some(pair) = &private {
+            authority.private_consultation = Some(pair.grant.consultation().to_owned());
+        }
         let plan = Arc::new(Self {
+            private,
             runtime: Arc::downgrade(runtime).into(),
             retiring: AtomicBool::new(false),
             retirement_handed_off: AtomicBool::new(false),
@@ -200,8 +219,10 @@ impl NativeMove {
         let membership = self.membership.clone();
         let endpoint = self.endpoint.clone();
         let deadline = self.deadline;
+        let private = self.private.as_ref().map(|p| p.witness());
         move || {
             Instant::now() < deadline
+                && private.as_ref().is_none_or(|current| current())
                 && controller.current()
                 && membership.current()
                 && !endpoint.withdrawn()
@@ -211,7 +232,8 @@ impl NativeMove {
 
     pub(crate) fn current(&self) -> Result<Arc<Runtime>> {
         let runtime = self.runtime.upgrade().ok_or_else(Error::forbidden)?;
-        if self.cancel.is_cancelled()
+        if self.private.as_ref().is_some_and(|p| !p.current())
+            || self.cancel.is_cancelled()
             || Instant::now() >= self.deadline
             || self.credential.actor.expires_at <= chrono::Utc::now().timestamp()
             || !self.controller.current()
@@ -274,6 +296,10 @@ impl NativeMove {
             return Err(Error::forbidden());
         }
         Ok(())
+    }
+
+    pub(crate) fn private_consultation(&self) -> Option<&str> {
+        self.private.as_ref().map(|p| p.grant.consultation())
     }
 
     pub(crate) fn retirement_started(&self) -> bool {

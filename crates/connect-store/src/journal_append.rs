@@ -87,7 +87,7 @@ pub(crate) const APPEND_SQL: &str = concat!("INSERT INTO journal(id,recipient,co
  WITH n AS MATERIALIZED (SELECT key AS position,value->>'id' AS id,value->>'recipient' AS recipient,value->>'conversation_id' AS conversation_id,value->>'kind' AS kind,
   value->>'message_id' AS message_id,value->>'session_json' AS session_json,value->>'artifact_json' AS artifact_json,value->>'call_json' AS call_json,
   value->>'data_json' AS data_json,value->>'source_json' AS source_json,value->>'operation_record_id' AS operation_record_id,
-  value->>'resource_revision' AS resource_revision,value->>'recipient_participant_id' AS recipient_participant_id,
+  value->>'resource_revision' AS resource_revision,value->>'room_revision' AS room_revision,value->>'recipient_participant_id' AS recipient_participant_id,
   value->>'recipient_epoch' AS recipient_epoch,COALESCE(value->>'observed_at',0) AS observed_at FROM json_each(?1)),
  d AS MATERIALIZED (SELECT n.*,
   (SELECT p.participant_id FROM participants p WHERE p.conversation_id=n.conversation_id AND p.identity_id=n.recipient AND p.active=1) AS member,
@@ -105,7 +105,7 @@ pub(crate) const APPEND_SQL: &str = concat!("INSERT INTO journal(id,recipient,co
   WHEN json_extract(n.data_json,'$.source_kind')='session' AND n.operation_record_id IS NULL THEN COALESCE(json_extract(n.data_json,'$.session.revision'),n.resource_revision)
   WHEN json_extract(n.data_json,'$.source_kind')='sip_leg' THEN (SELECT state_revision FROM sip_legs WHERE id=json_extract(n.data_json,'$.source_id'))
   WHEN json_extract(n.data_json,'$.source_kind')='context_delivery' THEN (SELECT state_revision FROM context_deliveries WHERE id=json_extract(n.data_json,'$.source_id'))
-  ELSE COALESCE(n.resource_revision,(SELECT revision FROM conversations WHERE id=n.conversation_id)) END AS derived_revision,
+  ELSE COALESCE(n.resource_revision,n.room_revision,(SELECT revision FROM conversations WHERE id=n.conversation_id)) END AS derived_revision,
   json_object('kind',CASE
   WHEN json_extract(n.data_json,'$.receipt') IS NOT NULL THEN json_extract(n.data_json,'$.receipt.provenance')
   WHEN n.kind LIKE 'operation_%' THEN 'operation-ledger'
@@ -221,10 +221,11 @@ fn addressed(c: &Connection, rows: &[JournalRow<'_>]) -> Result<Option<Vec<serde
                 }
             }
             if row.resource_revision.is_none() {
-                value["resource_revision"] =
-                    crate::membership::journal::room(c, row.conversation_id)?
-                        .revision
-                        .into();
+                // Keep a room fallback separate from the writer's resource revision.
+                // It must never stand in for an absent Session or its source proof.
+                value["room_revision"] = crate::membership::journal::room(c, row.conversation_id)?
+                    .revision
+                    .into();
             }
             Ok(value)
         })
@@ -243,10 +244,18 @@ fn insert_batch(
         insert
             .query_map(params, |r| r.get::<_, i64>(0))
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
-            .map_err(|_error| {
+            .map_err(|error| {
                 // Callers see one storage error. Name the refusing check here.
                 #[cfg(test)]
-                eprintln!("journal append refused: {_error}");
+                eprintln!("journal append refused: {error}");
+                if error.to_string().contains("participant parent mismatch") {
+                    // The recipient is not a current member of the room the
+                    // bound writer knows, or no writer is bound yet.
+                    tracing::error!(
+                        check = "journal-recipient-parent",
+                        "Journal append refused: recipient has no bound room membership"
+                    );
+                }
                 Error::storage()
             })?
     };

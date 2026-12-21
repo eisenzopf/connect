@@ -16,6 +16,17 @@ impl Published {
     ) -> Result<(), Refusal> {
         use connect_orchestration::typed::presence::AppearanceChange;
         let (id, epoch, change) = match &self.data {
+            JournalData::SessionStarted(v) => {
+                return runtime
+                    .turn(slot, now, |s| {
+                        s.confirm_member_start(
+                            &v.session.conversation_id,
+                            &v.session.id,
+                            v.session.topology_revision,
+                        )
+                    })
+                    .map_err(|_| Refusal::Unavailable)?;
+            }
             JournalData::SessionParticipantJoined(v) => (
                 &v.participant.participant_id,
                 v.membership_epoch,
@@ -166,7 +177,7 @@ impl Published {
             deliveries,
         })
     }
-    fn fold(&self, live: &mut Live) -> Result<(), Refusal> {
+    pub(super) fn fold(&self, live: &mut Live) -> Result<(), Refusal> {
         if live.terminal {
             return Err(Refusal::Ended);
         }
@@ -242,7 +253,7 @@ impl Published {
 }
 
 impl Writer {
-    pub(super) async fn append_observations(
+    pub(in crate::session_runtime::membership_journal) async fn append_observations(
         &self,
         directory: &Arc<Directory>,
         slot: SlotRef,
@@ -270,7 +281,9 @@ impl Writer {
             self.runtime.read_membership(slot, |roster| {
                 events
                     .iter()
-                    .try_for_each(|event| event.verify_join(roster, Some(directory)))
+                    .try_for_each(|event| event.verify_join(roster, Some(directory)))?;
+                self.delivery
+                    .reserve_end(directory, roster, &[], first, &events)
             })??;
         }
         let facts = Arc::new(
@@ -377,10 +390,12 @@ impl Writer {
                         .get_mut(&sid)
                         .ok_or(Refusal::Unavailable)?,
                 )?;
+                if matches!(&event.data, JournalData::SessionStarted(_)) {
+                    committed_start(confirmed)?;
+                }
                 event.confirm_appearance(&self.runtime, slot, tick(self.clock))?;
                 match &event.data {
                     JournalData::SessionStarted(v) => {
-                        committed_start(confirmed)?;
                         self.views.project_lifecycle(
                             &sid,
                             v.session.topology_revision,

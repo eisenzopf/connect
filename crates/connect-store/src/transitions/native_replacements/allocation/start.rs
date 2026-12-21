@@ -682,7 +682,10 @@ impl NativeReplacementSceneRead {
     pub fn has_current_source(&self, id: &str) -> bool {
         self.current()
             && (self.existing(id, None).is_some()
-                || self.cut_routes.as_ref().is_some_and(|routes| routes.supports_sip_source(id))
+                || self
+                    .cut_routes
+                    .as_ref()
+                    .is_some_and(|routes| routes.supports_sip_source(id))
                 || (id == self.media.source.context().source_runtime_connection_id
                     && self.media.source.source().telephone().is_some()))
     }
@@ -690,7 +693,11 @@ impl NativeReplacementSceneRead {
         if !self.current() {
             return false;
         }
-        if self.cut_routes.as_ref().is_some_and(|routes| routes.permits_sip_pair(target, source)) {
+        if self
+            .cut_routes
+            .as_ref()
+            .is_some_and(|routes| routes.permits_sip_pair(target, source))
+        {
             return true;
         }
         let phone = &self.media.source.context().source_runtime_connection_id;
@@ -889,7 +896,8 @@ impl Store {
                     .last()
                     .ok_or_else(Error::forbidden)?,
             )?;
-            let mut audience_sources = audience::origins(self, c, sources, &target, &prepared.record)?;
+            let mut audience_sources =
+                audience::origins(self, c, sources, &target, &prepared.record)?;
             let mut telephone_pairs = std::collections::BTreeMap::new();
             if let Some(phone) = source.source().telephone() {
                 audience::telephone_origin(c, phone, &mut audience_sources)?;

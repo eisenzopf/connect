@@ -30,15 +30,13 @@ impl Store {
         }
         let intent = intent(issuer, &request)?;
         let saved_digest = digest(&intent);
-        let prior = index
-            .as_ref()
-            .map(|i| {
-                i.enrollment_rows
-                    .approval(&tenant, &actor.identity_id, &request.operation_id)
-            })
-            .transpose()?
-            .flatten();
-        let existing=match prior{Some(id)=>Some(id),None=>tx.query_row("SELECT id FROM client_enrollments WHERE tenant_id=?1 AND issuer_identity_id=?2 AND approve_operation_id=?3",params![tenant,actor.identity_id,request.operation_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?};
+        let existing = if let Some(index) = &index {
+            index
+                .enrollment_rows
+                .approval(&tenant, &actor.identity_id, &request.operation_id)?
+        } else {
+            tx.query_row("SELECT id FROM client_enrollments WHERE tenant_id=?1 AND issuer_identity_id=?2 AND approve_operation_id=?3",params![tenant,actor.identity_id,request.operation_id],|r|r.get(0)).optional().map_err(|_|Error::storage())?
+        };
         let mut proofs = vec![];
         let row = if let Some(id) = existing {
             let row = load(&tx, &id)?;
@@ -50,10 +48,15 @@ impl Store {
             } else if row.state != "pending" || row.request.challenge_expires_at <= crate::now() {
                 return Err(Error::new("gone", "Enrollment is no longer pending"));
             }
-            check_operation(&tx, &row, row.state == "completed")?;
-            let live=journal::checked(&tx,&row,row.state=="completed")?.is_some() || tx.query_row("SELECT NOT tombstoned AND command_type='enrollment.approve' AND state='completed' AND digest=?4 FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,request.operation_id,saved_digest],|r|r.get(0)).optional().map_err(|_|Error::storage())?.unwrap_or(false);
-            if !live {
-                return Err(Error::new("gone", "Enrollment approval receipt expired"));
+            if row.state != "completed" {
+                check_operation(&tx, &row, false)?;
+            }
+            // A mounted check already validates both original receipts.
+            if index.is_none() {
+                let live: bool = tx.query_row("SELECT NOT tombstoned AND command_type='enrollment.approve' AND state='completed' AND digest=?4 FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",params![tenant,actor.identity_id,request.operation_id,saved_digest],|r|r.get(0)).optional().map_err(|_|Error::storage())?.unwrap_or(false);
+                if !live {
+                    return Err(Error::new("gone", "Enrollment approval receipt expired"));
+                }
             }
             row
         } else {
@@ -61,40 +64,43 @@ impl Store {
             if !crate::tasks::budget::receipts(&tx, self.limits.operation_receipts, 2)? {
                 return Err(capacity());
             }
-            let pending: u64 = if index.is_some() {
-                0
+            let pending: u64 = if let Some(i) = &index {
+                i.enrollment_rows
+                    .pending(&request.identity_id, crate::now())?
             } else {
                 tx.query_row("SELECT COUNT(*) FROM client_enrollments WHERE identity_id=?1 AND state='pending' AND challenge_expires_at>?2",params![request.identity_id,crate::now()],|r|r.get(0)).map_err(|_|Error::storage())?
             };
-            let active = index
-                .as_ref()
-                .map(|i| {
-                    i.enrollment_rows
-                        .pending(&request.identity_id, crate::now())
-                })
-                .transpose()?
-                .unwrap_or(0);
-            if pending + active >= 32 {
+            if pending >= 32 {
                 return Err(capacity());
             }
             for id in [&request.operation_id, &request.completion_operation_id] {
-                crate::operations::reject_control_id(&tx, &actor, id)?;
-                let used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3)",params![tenant,actor.identity_id,id],|r|r.get(0)).map_err(|_|Error::storage())?;
-                if used
-                    || crate::operations::application::find(&tx, &tenant, &actor.identity_id, id)?
+                reject_control(&tx, &actor, id)?;
+                let used = if let Some(i) = &index {
+                    // The grouped append's original-name reservation excludes
+                    // all other physical names, including post-mount writers.
+                    i.enrollment_rows
+                        .reserved_name(&tenant, &actor.identity_id, id)?
+                        || i.resources.legacy_admin(&tenant, &actor.identity_id, id)?
+                        || crate::operations::application::find(
+                            &tx,
+                            &tenant,
+                            &actor.identity_id,
+                            id,
+                        )?
                         .is_some()
-                {
+                } else {
+                    tx.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3)",params![tenant,actor.identity_id,id],|r|r.get(0)).map_err(|_|Error::storage())?
+                };
+                if used {
                     return Err(conflict());
                 }
             }
-            let key_used:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM peer_signing_keys WHERE key_id=?1) OR EXISTS(SELECT 1 FROM client_enrollments WHERE key_id=?1)",[&request.key_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if let Some(i) = &index {
-                if i.enrollment_rows.reserved(&request.key_id)?
+            let key_used = if let Some(i) = &index {
+                i.enrollment_rows.reserved(&request.key_id)?
                     || i.resources.signing(&request.key_id)?.is_some()
-                {
-                    return Err(conflict());
-                }
-            }
+            } else {
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM peer_signing_keys WHERE key_id=?1) OR EXISTS(SELECT 1 FROM client_enrollments WHERE key_id=?1)",[&request.key_id],|r|r.get(0)).map_err(|_|Error::storage())?
+            };
             if key_used {
                 return Err(conflict());
             }

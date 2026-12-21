@@ -258,7 +258,7 @@ async fn receipt_reads_reject_foreign_malformed_repeating_unbounded_and_refused_
         .unwrap_err();
     assert_eq!(
         (e.kind, e.certainty),
-        (sdk::ErrorKind::Authentication, sdk::Certainty::Refused)
+        (sdk::ErrorKind::Authentication, sdk::Certainty::ReadOnly)
     );
     assert!(!format!("{e:?}").contains("private server detail"));
     finish(&client, host, http).await;

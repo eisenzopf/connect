@@ -710,6 +710,18 @@ pub(crate) async fn settle(
 pub(crate) struct Flight {
     pub(crate) state: Mutex<(bool, usize)>,
     pub(crate) changed: tokio::sync::Notify,
+    closed: CancellationToken,
+}
+
+// Core may cancel or drop this waiter during a blocking journal admission.
+// Only the pending reservation can be withdrawn. A job past its final guard
+// still holds PendingFlight and the actual reader until commit or rollback.
+struct PendingReservation(Arc<connect_store::session_signal::SignalReservation>);
+
+impl Drop for PendingReservation {
+    fn drop(&mut self) {
+        self.0.withdraw();
+    }
 }
 struct PendingFlight(Option<Arc<Flight>>);
 
@@ -729,7 +741,16 @@ impl Flight {
     pub(crate) async fn reserve(
         self: &Arc<Self>,
         wake: &mut connect_store::NativeRecoveryWait,
-        action: impl FnOnce(&mut connect_store::NativeRecoveryWait) -> Result<()> + Send + 'static,
+        deadline: Instant,
+        stop: &CancellationToken,
+        physical: &CancellationToken,
+        phone: Option<&crate::canonical_sip_signal::SipLeg>,
+        action: impl FnOnce(
+                &mut connect_store::NativeRecoveryWait,
+                Arc<connect_store::session_signal::SignalReservation>,
+            ) -> Result<()>
+            + Send
+            + 'static,
     ) -> std::result::Result<Result<()>, DtmfWriteError> {
         {
             let mut state = self.state.lock().map_err(|_| DtmfWriteError::Refused)?;
@@ -739,16 +760,59 @@ impl Flight {
             state.1 += 1;
         }
         let ticket = PendingFlight(Some(self.clone()));
+        let closed = self.closed.clone();
+        let shutdown = stop.clone();
+        let detached = physical.clone();
+        // Do not keep a retired telephone allocation alive in the writer.
+        // Its physical incarnation can end independently of native IO.
+        use crate::canonical_sip_signal::SipLeg;
+        let initial = match phone {
+            Some(SipLeg::Initial(leg)) => Some(leg.cancel.clone()),
+            _ => None,
+        };
+        let established = match phone {
+            Some(SipLeg::Established(policy)) => Some(Arc::downgrade(policy)),
+            _ => None,
+        };
+        let phone_retired = async {
+            match phone {
+                Some(SipLeg::Initial(leg)) => leg.cancel.cancelled().await,
+                Some(SipLeg::Established(policy)) => policy.established_signal_retired().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let pending = PendingReservation(connect_store::session_signal::SignalReservation::new(
+            deadline.into_std(),
+            move || {
+                !closed.is_cancelled()
+                    && !shutdown.is_cancelled()
+                    && !detached.is_cancelled()
+                    && initial.as_ref().is_none_or(|token| !token.is_cancelled())
+                    && established.as_ref().is_none_or(|weak| {
+                        weak.upgrade()
+                            .is_some_and(|policy| policy.established_signal_current())
+                    })
+            },
+        ));
+        let admission = pending.0.clone();
         let mut waiter = std::mem::take(wake);
-        let (mut ticket, waiter, result) = tokio::task::spawn_blocking(move || {
-            let result = action(&mut waiter);
+        let work = tokio::task::spawn_blocking(move || {
+            let result = action(&mut waiter, admission);
             (ticket, waiter, result)
-        })
-        .await
-        .map_err(|_| DtmfWriteError::Refused)?;
+        });
+        let (mut ticket, waiter, result) = tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = stop.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = physical.cancelled() => return Err(DtmfWriteError::Refused),
+            _ = phone_retired => return Err(DtmfWriteError::Refused),
+            done = work => done.map_err(|_| DtmfWriteError::Refused)?,
+        };
         *wake = waiter;
         if result.is_ok() {
-            if self.state.lock().map_err(|_| DtmfWriteError::Refused)?.0 {
+            if self.state.lock().map_err(|_| DtmfWriteError::Refused)?.0
+                || Instant::now() >= deadline
+            {
                 return Err(DtmfWriteError::Refused);
             }
             // The caller transfers the count directly to its IO lease
@@ -759,6 +823,7 @@ impl Flight {
     }
     pub(crate) fn close(&self) {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).0 = true;
+        self.closed.cancel();
     }
     pub(crate) async fn stopped(&self) {
         loop {
@@ -896,6 +961,11 @@ impl Policy {
                 .core
                 .native_dtmf_audience_fence(disclosure, actual)
                 .map_err(|_| DtmfWriteError::Refused)?;
+            // The existing frame lease includes writer admission. A lock wake
+            // must not restart it or extend the original route deadline.
+            let mut deadline = self.deadline.min(
+                Instant::now() + connect_store::session_signal::SignalReservation::FRAME_LEASE,
+            );
             'reservation: loop {
                 let mut wake = connect_store::NativeRecoveryWait::default();
                 let read = loop {
@@ -906,7 +976,7 @@ impl Policy {
                         .map_err(|_| DtmfWriteError::Refused)?
                         .0
                         || runtime.stop.is_cancelled()
-                        || Instant::now() >= self.deadline
+                        || Instant::now() >= deadline
                         || self.target.physical.is_cancelled()
                     {
                         return Err(DtmfWriteError::Refused);
@@ -916,9 +986,9 @@ impl Policy {
                         .store
                         .try_native_dtmf_read_waiting(target, &mut wake)
                     {
-                        Ok(v) => break Arc::new(v),
+                        Ok(v) => break v,
                         Err(e) if e.code == "authority-busy" => {
-                            if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                            if !wait::released(&mut wake, &runtime.stop, deadline).await {
                                 return Err(DtmfWriteError::Refused);
                             }
                         }
@@ -988,11 +1058,8 @@ impl Policy {
                         );
                         DtmfWriteError::Refused
                     })?;
-                let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
-                    .ok_or(DtmfWriteError::Refused)?
-                    - chrono::Utc::now())
-                .to_std()
-                .map_err(|_| DtmfWriteError::Refused)?;
+                deadline = deadline.min(wait::expiry(read.expires_at()));
+
                 let current = Arc::downgrade(&read);
                 let stop = runtime.stop.clone();
                 let physical = self.target.physical.clone();
@@ -1004,9 +1071,21 @@ impl Policy {
                 let frame_id = frame.id().to_owned();
                 let reserved = self
                     .flight
-                    .reserve(&mut wake, move |wake| {
-                        store.try_start_native_dtmf_write_waiting(&reservation, &frame_id, wake)
-                    })
+                    .reserve(
+                        &mut wake,
+                        deadline,
+                        &runtime.stop,
+                        &self.target.physical,
+                        None,
+                        move |wake, admission| {
+                            store.try_start_native_dtmf_write_waiting(
+                                &reservation,
+                                &frame_id,
+                                wake,
+                                admission,
+                            )
+                        },
+                    )
                     .await?;
                 match reserved {
                     Ok(()) => (),
@@ -1016,7 +1095,7 @@ impl Policy {
                         drop(source_owner);
                         drop(target_owner);
                         drop(read);
-                        if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                        if !wait::released(&mut wake, &runtime.stop, deadline).await {
                             return Err(DtmfWriteError::Refused);
                         }
                         continue 'reservation;
@@ -1032,7 +1111,7 @@ impl Policy {
                         _owners: (source_owner, target_owner),
                         flight: self.flight.clone(),
                     },
-                    Instant::now() + remaining.min(Duration::from_millis(200)),
+                    deadline,
                     move || {
                         current.upgrade().is_some_and(|r| r.current())
                             && !stop.is_cancelled()

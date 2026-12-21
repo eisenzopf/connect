@@ -1,4 +1,4 @@
-//! Fixed SQL projection and durable receipts; never bearer plaintext.
+//! Task reads and durable receipts. A mounted miss is authoritative.
 use crate::{Actor, Store};
 use connect_protocol::{
     tasks::{TaskEventData, TaskOutcome, TaskRecord, TaskState},
@@ -19,47 +19,47 @@ fn decode<T: DeserializeOwned>(value: String) -> rusqlite::Result<T> {
     serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)
 }
 pub(super) fn load(c: &Connection, id: &str) -> Result<StoredTask> {
-    if let Some((record, credential_id, _)) = super::journal::task(c, id)? {
+    if super::journal::installed(c).is_some() {
+        let (record, credential_id, _) =
+            super::journal::task(c, id)?.ok_or_else(Error::forbidden)?;
         return Ok(StoredTask {
             record,
             credential_id,
         });
     }
-    let mut task = load_base(c, id)?;
+    let mut task = c
+        .query_row(&format!("{BASE} WHERE id=?1"), [id], decode_task)
+        .optional()
+        .map_err(|_| Error::storage())?
+        .ok_or_else(Error::forbidden)?;
     crate::messages::journal::reply_record(c, &mut task.record)?;
     Ok(task)
 }
-fn load_base(c: &Connection, id: &str) -> Result<StoredTask> {
-    c.query_row(
-        "SELECT id, owner_id, credential_id, conversation_id, scope_json, state,
-                revision, expires_at, initiating_event_id, created_at, updated_at, reason
-         FROM tasks WHERE id=?1",
-        [id],
-        |row| {
-            let state = serde_json::from_value(serde_json::Value::String(row.get(5)?))
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-            Ok(StoredTask {
-                credential_id: row.get(2)?,
-                record: TaskRecord {
-                    id: row.get(0)?,
-                    owner_id: row.get(1)?,
-                    conversation_id: row.get(3)?,
-                    scope: decode(row.get(4)?)?,
-                    state,
-                    revision: row.get(6)?,
-                    expires_at: row.get(7)?,
-                    initiating_event_id: row.get(8)?,
-                    created_at: row.get(9)?,
-                    updated_at: row.get(10)?,
-                    reason: row.get(11)?,
-                },
-            })
+
+pub(super) const BASE: &str = "SELECT id,owner_id,credential_id,conversation_id,scope_json,state,
+     revision,expires_at,initiating_event_id,created_at,updated_at,reason,owner_membership_epoch
+     FROM tasks";
+
+pub(super) fn decode_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredTask> {
+    Ok(StoredTask {
+        credential_id: row.get(2)?,
+        record: TaskRecord {
+            id: row.get(0)?,
+            owner_id: row.get(1)?,
+            conversation_id: row.get(3)?,
+            scope: decode(row.get(4)?)?,
+            state: serde_json::from_value(serde_json::Value::String(row.get(5)?))
+                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+            revision: row.get(6)?,
+            expires_at: row.get(7)?,
+            initiating_event_id: row.get(8)?,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+            reason: row.get(11)?,
         },
-    )
-    .optional()
-    .map_err(|_| Error::storage())?
-    .ok_or_else(Error::forbidden)
+    })
 }
+
 pub(super) fn digest<T: Serialize>(value: &T) -> Result<String> {
     let mut canonical = serde_json::to_value(value).map_err(|_| Error::storage())?;
     if canonical.get("task_profile").is_some()
@@ -86,8 +86,8 @@ pub(super) fn saved(
     if let Some(prior) = crate::messages::journal::reply_receipt(c, actor, id, intent)? {
         return Ok(Some(prior));
     }
-    if let Some(prior) = super::journal::prior(c, actor, id, Some(intent))? {
-        return Ok(Some(prior));
+    if super::journal::installed(c).is_some() {
+        return super::journal::prior(c, actor, id, Some(intent));
     }
     let row: Option<(String, String, String)> = c
         .query_row(

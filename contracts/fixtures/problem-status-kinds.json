@@ -17,6 +17,16 @@
     {"code": 502, "category": "provider", "reason": "upstream_failed", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
     {"code": 503, "category": "state", "reason": "session_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
     {"code": 503, "category": "storage", "reason": "storage_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
-    {"code": 504, "category": "timeout", "reason": "deadline_exceeded", "kind": "deadline", "keyed": "uncertain", "unkeyed": "read-only"}
+    {"code": 504, "category": "timeout", "reason": "deadline_exceeded", "kind": "deadline", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 409, "category": "conflict", "reason": "revision_conflict", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "operation_cancelled", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "resource_expired", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "conversation_closed", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "record_view_changed", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 409, "category": "state", "reason": "resource_closed", "kind": "conflict", "keyed": "refused", "unkeyed": "read-only"},
+    {"code": 503, "category": "authorization", "reason": "authority_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 503, "category": "state", "reason": "temporarily_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 503, "category": "storage", "reason": "record_delivery_unavailable", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"},
+    {"code": 503, "category": "state", "reason": "operation_pending", "kind": "application", "keyed": "uncertain", "unkeyed": "read-only"}
   ]
 }

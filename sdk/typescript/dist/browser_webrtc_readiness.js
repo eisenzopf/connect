@@ -1,3 +1,4 @@
+import { OperationWatch } from "./operation_watch.js";
 import { ConnectError } from "./errors.js";
 /** Readiness comes from this new RTC receiver's decoded PCM and video output.
  * ICE, DTLS, RTP counters, and an SDP answer cannot satisfy it on their own.
@@ -30,6 +31,10 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
     };
     checkRoles();
     let context, source, worklet, gain, playout, picture, frameCallback, stopped = false, decoderSinksStopped = false, decoderSinksRetained = false, audioAdopted = false, videoAdopted = false, sampleCount = 0, frameCount = 0, presented = 0, failed;
+    // A local wake is retained across an in-flight stats read. It never
+    // supplies sample credit or changes the negotiated receiver identities.
+    const output = new OperationWatch(() => { });
+    const changed = () => output.notify();
     const run = (work) => budget.run(() => trackTask(work()), signal);
     const check = () => {
         if (failed)
@@ -175,6 +180,9 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
     });
     try {
         check();
+        audio.track.addEventListener?.("ended", changed);
+        video?.track.addEventListener?.("ended", changed);
+        peer.addEventListener?.("connectionstatechange", changed);
         context = new AudioContext({
             sampleRate: 48000,
             latencyHint: "interactive",
@@ -207,6 +215,8 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                 failed = error instanceof Error ? error : unsupported();
             }
             finally {
+                if (failed || !video || frameCount)
+                    changed();
                 if (!stopped)
                     worklet?.port.postMessage({
                         type: "credit",
@@ -243,8 +253,11 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                     Number.isFinite(metadata.mediaTime) &&
                     Number.isSafeInteger(metadata.presentedFrames) &&
                     metadata.presentedFrames > presented) {
-                    if (!stopped)
+                    if (!stopped) {
                         frameCount++;
+                        if (sampleCount)
+                            changed();
+                    }
                     presented = metadata.presentedFrames;
                 }
                 else if (stopped) {
@@ -261,6 +274,18 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
         for (;;) {
             check();
             checkRoles();
+            const wake = await output.waitForChange(budget.remaining(), signal);
+            if (wake === "cancelled")
+                throw new ConnectError("cancelled", "Browser wait cancelled");
+            if (wake === "deadline")
+                throw new ConnectError("timeout", "WebRTC participation timed out");
+            check();
+            checkRoles();
+            if (!sampleCount || (video && !frameCount))
+                continue;
+            // Coalesce callbacks already reflected in these counters. Any
+            // output during the asynchronous read stays latched for retry.
+            output.take();
             const report = await run(() => peer.getStats());
             check();
             checkRoles();
@@ -337,10 +362,13 @@ export async function observeWebRtcDecodedReadiness(peer, audio, video, budget, 
                         : null,
                 });
             }
-            await run(() => new Promise((resolve) => setTimeout(resolve, Math.min(20, budget.remaining()))));
         }
     }
     finally {
+        output.close();
+        audio.track.removeEventListener?.("ended", changed);
+        video?.track.removeEventListener?.("ended", changed);
+        peer.removeEventListener?.("connectionstatechange", changed);
         // Observation detaches immediately. The native owner retains the muted
         // decoded graph through public startup and joins late cleanup without
         // extending the caller's original deadline.

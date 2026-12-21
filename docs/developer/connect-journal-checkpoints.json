@@ -12,10 +12,10 @@
     "contracts/connect-events.md:11",
     "crates/connect-durable/migrations/013_session_journal.sql:4",
     "crates/connect-durable/migrations/013_session_journal.sql:40",
-    "crates/connect-durable/src/session_journal.rs:661",
-    "crates/connect-durable/src/session_journal.rs:727",
-    "crates/connect-durable/src/session_journal.rs:1079",
-    "crates/connect-durable/src/session_journal.rs:1146"
+    "crates/connect-durable/src/session_journal.rs:663",
+    "crates/connect-durable/src/session_journal.rs:729",
+    "crates/connect-durable/src/session_journal.rs:1108",
+    "crates/connect-durable/src/session_journal.rs:1218"
   ],
   "flows": {
     "invite": {
@@ -111,15 +111,15 @@
         "orchestration/connect.yaml:5872",
         "contracts/native-codec-profile.md:31",
         "contracts/connect-operations.md:74",
-        "contracts/openapi-canonical-http.json:280",
+        "contracts/openapi-canonical-http.json:331",
         "contracts/native-codec-profile.md:65",
         "contracts/native-codec-profile.md:74",
         "contracts/native-codec-profile.md:81",
         "contracts/sdk-gate-6-api.json:566",
         "orchestration/connect.yaml:5965",
         "orchestration/connect.yaml:5996",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:729",
-        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:182",
+        "crates/connect-service/src/session_runtime/membership_journal.rs:841",
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:181",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:68",
         "crates/connect-service/src/canonical_session_codecs/aggregate/journal.rs:110"
       ],
@@ -167,7 +167,7 @@
         "orchestration/connect.yaml:5356",
         "orchestration/connect.yaml:5537",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:756"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:930"
       ],
       "variants": [
         {
@@ -741,14 +741,20 @@
         "contracts/connect-transitions.md:193",
         "contracts/connect-transitions.md:215",
         "contracts/connect-transitions.md:153",
-        "contracts/connect-transitions.md:263"
+        "contracts/connect-transitions.md:263",
+        "crates/connect-store/src/transitions/consultation_source/join.rs:276",
+        "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:10",
+        "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:39",
+        "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:191",
+        "crates/connect-durable/src/session_journal/consultation.rs:138",
+        "crates/connect-store/src/transitions/private_execution/links/replay.rs:90"
       ],
       "variants": [
         {
           "id": "private",
           "branch": "Consultation with a later authorized private switch",
           "scope": "command",
-          "why": "Reserve before private preparation. Bind the switch when the actual leg is ready and settle only from its witness. Count the separately signed muted candidate, configured AI invitation and acceptance batch, and any provider IO independently.",
+          "why": "Reserve before preparation, bind the switch to a ready leg and settle only from its witness. Count the muted candidate and provider IO independently. If the configured assistant must join, one additional append groups its invitation and acceptance with their private parent. That append uses one fact INSERT and one addressed delivery INSERT. An already joined assistant skips it.",
           "checkpoints": [
             {
               "phase": "accept",
@@ -969,7 +975,7 @@
         "external"
       ],
       "refs": [
-        "contracts/connect-uctp.md:185",
+        "contracts/connect-uctp.md:199",
         "orchestration/connect.yaml:3214",
         "orchestration/connect.yaml:3257"
       ],
@@ -1145,7 +1151,7 @@
         "contracts/native-signals-profile.md:500",
         "crates/connect-store/src/session_signal.rs:347",
         "crates/connect-store/src/session_signal.rs:535",
-        "crates/connect-store/src/session_signal.rs:582"
+        "crates/connect-store/src/session_signal.rs:595"
       ],
       "variants": [
         {
@@ -1302,8 +1308,8 @@
         "identity"
       ],
       "refs": [
-        "contracts/connect-uctp.md:393",
-        "contracts/connect-uctp.md:403"
+        "contracts/connect-uctp.md:407",
+        "contracts/connect-uctp.md:417"
       ],
       "variants": [
         {

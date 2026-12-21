@@ -70,8 +70,7 @@ pub(crate) fn pending_owner(
                 .filter(|a| {
                     matches!(a.medium, Medium::Audio | Medium::Video | Medium::Data)
                         && remote.iter().any(|b| {
-                            b.medium == a.medium
-                                && a.formats.iter().any(|f| b.formats.contains(f))
+                            b.medium == a.medium && a.formats.iter().any(|f| b.formats.contains(f))
                         })
                 })
                 .map(|c| c.medium)
@@ -409,7 +408,13 @@ impl TargetPolicy {
         if !source.current() {
             return Err(StreamControlError::Authority);
         }
-        let owner = pending_owner(&self.principal, &self.pending, &self.profile, &self.plan, target)?;
+        let owner = pending_owner(
+            &self.principal,
+            &self.pending,
+            &self.profile,
+            &self.plan,
+            target,
+        )?;
         Ok((owner, old))
     }
     pub(super) fn current_owner(

@@ -44,6 +44,7 @@ impl Request {
                 expected_revision: Some(1),
                 authority: Some(d::OperationAuthority::Replacement(
                     d::ReplacementAuthority {
+                        private_consultation: None,
                         transport: Some(d::ReplacementTransport::Native),
                         actor_participant_id: "actor".into(),
                         actor_epoch: 1,

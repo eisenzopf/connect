@@ -3,6 +3,31 @@
 use super::*;
 
 impl Session {
+    /// Fold the confirmed SessionStarted receipt in source order. A roster
+    /// acceptance or a device attachment cannot supply this observation.
+    pub fn confirm_member_start(
+        &mut self,
+        conversation: &str,
+        session: &str,
+        revision: u64,
+    ) -> Result<(), Refusal> {
+        self.with_membership(|owner, routes| {
+            let live = owner.current()?;
+            live.require_routes(routes)?;
+            if live.conversation.as_str() != conversation || live.session.as_str() != session {
+                return Err(Refusal::WrongScope);
+            }
+            if live.revision() != revision {
+                return Err(Refusal::StaleRevision);
+            }
+            if live.started || live.phase != Phase::Accepted || live.joining.is_some() {
+                return Err(Refusal::WrongState);
+            }
+            owner.live.started = true;
+            Ok(())
+        })
+    }
+
     /// Fold the confirmed lifecycle receipt in source order on publication
     /// and recovery. A disconnected participant can still reconnect under
     /// its original grant until a fresh invitation actually commits.

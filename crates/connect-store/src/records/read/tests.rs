@@ -740,54 +740,49 @@ fn readiness_refuses_stale_revision_deleted_content_foreign_scope_and_unavailabl
 #[test]
 fn readiness_document_cutoff_and_unavailable_metadata_refuse_before_retention_worker_mutates_bytes()
 {
-    let f = Fixture::new(false);
-    let source = f.query().conversation_id;
-    let writer = f
-        .store
-        .acquire_authority(
-            &[AuthorityScope::conversation(&source, AuthorityMode::Write).unwrap()],
-            &AuthorityWait::new(Duration::from_secs(2)),
-        )
-        .unwrap();
-    let c = f.store.connection_with_authority(&writer).unwrap();
-    let actor = crate::identity::actor_from_connection(&c, &f.credential).unwrap();
-    let original: Vec<u8> = c
-        .query_row(
-            "SELECT manifest FROM session_records WHERE uuid=?1",
-            [&f.uuid],
-            |r| r.get(0),
-        )
-        .unwrap();
     for change in 0..3 {
-        let mut manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        // Store three independently authorized originals. Changing a manifest
+        // after sealing would test corruption instead of readiness policy.
+        let dir = tempfile::tempdir().unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Limits::default())
+                .unwrap();
+        let room = crate::records::fixture::Room::new(&store);
+        let original = room.pending(&store);
         let until = crate::now() + if change == 1 { -1 } else { 30 };
-        manifest["sources"][0]["metadata_retention"] =
-            json!({"kind":"until","until":chrono::DateTime::from_timestamp(until,0).unwrap()});
+        let mut manifest = json!({"policy":"connect-session-metadata-v1","sources":[
+            {"id":"document","target":{"kind":"document"},"metadata_retention":{"kind":"until","until":chrono::DateTime::from_timestamp(until,0).unwrap()}},
+            {"id":"session.outcome"},{"id":"session.capture"},{"id":"appearance.0"},{"id":"appearance.1"}]});
         if change == 2 {
             manifest["sources"][0]["state"] = json!("metadata-unavailable");
         }
-        let raw = serde_json::to_vec(&manifest).unwrap();
-        c.execute(
-            "UPDATE session_records SET manifest=?2,manifest_hash=?3 WHERE uuid=?1",
-            params![f.uuid, raw, hash(&raw)],
-        )
-        .changed();
+        assert!(store.finalize_record_intent(&original.uuid,|i| {
+            let body=json!({"uuid":i.uuid,"parties":[{"connect_participant_id":room.a},{"connect_participant_id":room.b}],"analysis":[{"body":{"state":"ended"}},{"body":{"appearance_omissions":0,"connection_omissions":0,"audience_omissions":0}}]});
+            Ok((RecordBytes{uuid:i.uuid.clone(),body:serde_json::to_vec(&body).unwrap(),manifest:serde_json::to_vec(&manifest).unwrap()},room.epochs()))
+        }).unwrap());
+        let query = RecordFetchIntent {
+            conversation_id: room.scope.conversation_id,
+            session_id: room.scope.session_id,
+            uuid: Some(original.uuid.clone()),
+            url: None,
+        };
+        let c = store.connection().unwrap();
+        let actor = crate::identity::actor_from_connection(&c, &room.key).unwrap();
         if change == 0 {
             assert_eq!(
-                crate::records::readiness::expiry(&c, &f.query()).unwrap(),
+                crate::records::readiness::expiry(&c, &query).unwrap(),
                 Some(until)
             );
-            crate::records::readiness::scopes(&c, &actor, &f.query()).unwrap();
+            crate::records::readiness::scopes(&c, &actor, &query).unwrap();
         } else {
-            assert!(crate::records::readiness::scopes(&c, &actor, &f.query()).is_err());
+            assert!(crate::records::readiness::scopes(&c, &actor, &query).is_err());
         }
         assert_eq!(
-            c.query_row(
-                "SELECT revision FROM session_records WHERE uuid=?1",
-                [&f.uuid],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
+            crate::records::objects::current(&c, &original.uuid)
+                .unwrap()
+                .unwrap()
+                .handle
+                .revision,
             1
         );
     }

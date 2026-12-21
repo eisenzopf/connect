@@ -182,38 +182,33 @@ fn initial_terminal_insert_freezes_only_original_prescribed_session_audience() {
 }
 #[test]
 fn outcome_slot_remains_available_at_the_ordinary_record_capacity() {
-    let f = Fixture::new();
-    {
-        let mut c = f.writer();
-        let tx = c.transaction().unwrap();
-        for index in 0..MAX_RECORDS - 1 {
-            tx.execute("INSERT INTO session_records(uuid,tenant_id,conversation_id,session_id,location,revision,body,manifest,body_hash,manifest_hash) VALUES(?1,'tnt_default','conv_one','sess_one',?2,1,X'7B7D',X'7B7D','fixture','fixture')",params![format!("fixture_{index}"),format!("fixture:{index}")]).unwrap();
-        }
-        tx.commit().unwrap();
-    }
-    f.end("ended");
-    let original = f.pending();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ephemeral-state");
+    let owner = Store::acquire_ephemeral_ownership(&path).unwrap();
+    let store = Store::initialize_ephemeral(&path, Limits::default(), &owner).unwrap();
+    let room = crate::records::fixture::Room::new(&store);
+    room.publish(&store, false);
+    objects::fill_ordinary_prefix(&store, &room).unwrap();
+    let original = room.pending(&store);
     let mut other = original.clone();
     other.uuid = uuid::Uuid::new_v4().to_string();
     assert_eq!(
-        f.store
+        store
             .put_record(&other.scope, encoded(&other).0)
             .err()
             .unwrap()
             .code,
         "capacity-exceeded"
     );
-    assert!(f
-        .store
+    assert!(store
         .put_record(&original.scope, encoded(&original).0)
         .is_err());
-    assert!(f
-        .store
-        .finalize_record_intent(&original.uuid, |i| Ok(encoded(i)))
+    assert!(store
+        .finalize_record_intent(&original.uuid, |i| Ok((encoded(i).0, room.epochs())))
         .unwrap());
     assert_eq!(
-        f.store
-            .list_records("tnt_default", "conv_one", None)
+        store
+            .list_records(&room.scope.tenant_id, &room.scope.conversation_id, None)
             .unwrap()
             .len(),
         MAX_RECORDS
@@ -285,28 +280,29 @@ fn pending_discovery_and_atomic_ready_journal_survive_reopen_without_duplicate_f
 }
 #[test]
 fn readiness_journal_capacity_refusal_rolls_back_bytes_and_retries_original_intent() {
-    let f = Fixture::new();
-    f.end("ended");
-    let original = f.pending();
-    let c = f.store.connection().unwrap();
-    let old: u64 = c
-        .query_row("SELECT count(*) FROM journal", [], |r| r.get(0))
-        .unwrap();
-    drop(c);
-    let path = f.store.path().to_owned();
-    drop(f.store);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
+    let room = crate::records::fixture::Room::new(&store);
+    let original = room.pending(&store);
+    let old = crate::session_control::ending::budget::durable_usage(&store).0;
+    drop(store);
     let mut limits = Limits::default();
-    limits.journal_events = old.saturating_add(1);
+    limits.journal_events = old + 1;
     let store = Store::open_owned_for_test(&path, limits).unwrap();
+    // Service restart restores the exact terminal roster before finalization.
+    assert_eq!(room.pending(&store).uuid, original.uuid);
+    let before = Store::inspect_snapshot(&path).unwrap();
     assert_eq!(
         store
-            .finalize_record_intent(&original.uuid, |i| Ok(encoded(i)))
+            .finalize_record_intent(&original.uuid, |i| Ok((encoded(i).0, room.epochs())))
             .unwrap_err()
             .code,
         "capacity-exceeded"
     );
+    assert_eq!(Store::inspect_snapshot(&path).unwrap(), before);
     assert!(store
-        .list_records("tnt_default", "conv_one", None)
+        .list_records(&room.scope.tenant_id, &room.scope.conversation_id, None)
         .unwrap()
         .is_empty());
     assert_eq!(
@@ -315,9 +311,14 @@ fn readiness_journal_capacity_refusal_rolls_back_bytes_and_retries_original_inte
     );
     drop(store);
     let store = Store::open_owned_for_test(&path, Limits::default()).unwrap();
+    assert_eq!(room.pending(&store).uuid, original.uuid);
     assert!(store
-        .finalize_record_intent(&original.uuid, |i| Ok(encoded(i)))
+        .finalize_record_intent(&original.uuid, |i| Ok((encoded(i).0, room.epochs())))
         .unwrap());
+    assert_eq!(
+        crate::session_control::ending::budget::durable_usage(&store).0,
+        old + 2
+    );
 }
 
 #[test]

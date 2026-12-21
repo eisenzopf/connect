@@ -649,6 +649,29 @@ async fn revoked_signed<T>(
     error
 }
 
+/// Observe the terminal notice through the client's local invitation
+/// inbox. These clients have no incoming calls. One read after the notice
+/// must fail locally without a new reply from the server.
+async fn retired(client: &sdk::Client, view: &sdk::Conversation, call: &str) {
+    let mut inbox = client.incoming_invitations(options());
+    let Err(end) = inbox.next().await else {
+        panic!("{call} expected a retired inbox");
+    };
+    assert_eq!(end.kind, sdk::ErrorKind::Authentication, "{call}");
+    assert_eq!(end.certainty, sdk::Certainty::Refused, "{call}");
+    assert!(end.problem.is_none());
+    let query = sdk::MessageHistoryQuery {
+        limit: Some(1),
+        ..Default::default()
+    };
+    let Err(error) = view.history(query, options()).await else {
+        panic!("{call} revoked credential read history");
+    };
+    assert_eq!(error.kind, sdk::ErrorKind::Authentication, "{call}");
+    assert_eq!(error.certainty, sdk::Certainty::Refused, "{call}");
+    assert!(error.problem.is_none(), "{call} must fail locally");
+}
+
 async fn revoke(f: &Fixture, credential: &str) {
     let store = f.server.store.clone();
     let admin = store.authenticate(&f.admin).unwrap();
@@ -749,8 +772,31 @@ async fn revoked_credentials_cannot_replay_revision_6_originals_on_either_route(
     revoke(&f, &closer.credential).await;
 
     // Signed route, on the clients that issued the originals.
-    assert!(matches!(view.history(query(), options()).await,
-        Err(e) if e.kind == sdk::ErrorKind::Authentication && e.certainty == sdk::Certainty::Refused));
+    // Either the authenticated denial arrives first (a keyless read),
+    // or the signed retirement notice has already closed the client.
+    let Err(error) = view.history(query(), options()).await else {
+        panic!("revoked credential read history before retirement");
+    };
+    let status = error.problem.as_ref().map(|problem| problem.code);
+    assert_eq!(error.kind, sdk::ErrorKind::Authentication, "{error:?}");
+    assert!(error.observation.is_none() && error.operation.is_none());
+    assert!(
+        matches!(
+            (status, error.certainty),
+            (Some(401 | 403), sdk::Certainty::ReadOnly) | (None, sdk::Certainty::Refused)
+        ),
+        "unexpected history denial {status:?} {:?}",
+        error.certainty
+    );
+    // A replay sent before the notice would rightly be uncertain. These are
+    // known to be unsent, so each must be refused.
+    retired(&peer, &view, "message.history").await;
+    retired(
+        &closing,
+        &closing.conversation_by_id(room.id().clone()),
+        "closer history",
+    )
+    .await;
     let replayed = view
         .report_read(id.clone(), at.to_rfc3339(), mutation("revoked-read"))
         .await;

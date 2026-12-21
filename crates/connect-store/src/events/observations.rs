@@ -6,6 +6,7 @@ pub(crate) mod memory;
 mod work;
 use crate::AuthorityGuardSet;
 use std::sync::Arc;
+pub(crate) use work::Contracts;
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ROUTES: usize = 128;
 const TTL: i64 = 30;
@@ -43,6 +44,7 @@ struct Route {
     memory: Option<memory::Memory>,
     activity: Option<Arc<dyn SessionObservationActivity>>,
     work: Option<crate::TaskObservationBinding>,
+    requires_activity: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 struct Stored {
     sequence: i64,
@@ -394,7 +396,7 @@ impl Store {
         if selected.windows(2).any(|v| v[0] == v[1]) || !selected.contains(&(pid.clone(), epoch)) {
             return Err(invalid());
         }
-        let route = Route {
+        let mut route = Route {
             credential: credential.into(),
             actor: actor.identity_id.clone(),
             cid,
@@ -410,11 +412,12 @@ impl Store {
             memory,
             activity,
             work,
+            requires_activity: None,
         };
         if !route_current(&tx, &route, self)? {
             return Err(Error::forbidden());
         }
-        work::contract(self, &tx, &route)?;
+        work::check_correlation(&tx, &route)?;
         let mut buffer = self
             .events
             .observations
@@ -469,9 +472,10 @@ impl Store {
         }
         let key = uuid::Uuid::new_v4().to_string();
         current(&tx, &actor)?;
+        // Publish restrictions only after the authority snapshot commits,
+        // under the same route lock. A refused registration leaves no pin.
         tx.commit().map_err(|_| Error::storage())?;
-        // A refused/failed registration must not leave a retained activity
-        // restriction behind under an otherwise retryable correlation.
+        route.requires_activity = work::contract(self, &route)?;
         buffer.routes.insert(key.clone(), route);
         Ok(SessionObservationSource {
             key,

@@ -64,7 +64,7 @@ fn resources(
     token: &PreparedManagedCut,
     held: &Invocation,
     issued: &CutPlan,
-    successor: &Arc<NativeMediaOrigin>,
+    successor: &Arc<Connection>,
 ) -> ControlResult<(FinalResourceBank, Pair)> {
     let requirements = token.try_final_replacement_packet_requirements()?;
     let start = &held.started()?.start;
@@ -100,7 +100,7 @@ impl Prepared {
     pub(super) async fn commit(
         self,
         issued: &CutPlan,
-        successor: &Arc<NativeMediaOrigin>,
+        successor: &Arc<Connection>,
         record: &str,
         attempt: &ExternalAttempt,
     ) -> Result<Outcome> {

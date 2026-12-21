@@ -647,6 +647,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "connect-orchestration",
  "connect-protocol",
  "parking_lot",
  "quinn",
@@ -742,6 +743,7 @@ name = "connect-durable"
 version = "0.1.0"
 dependencies = [
  "connect-durable",
+ "connect-orchestration",
  "hmac",
  "rusqlite",
  "serde",
@@ -766,6 +768,7 @@ dependencies = [
  "connect-store",
  "futures-util",
  "hex",
+ "hmac",
  "rcgen",
  "rusqlite",
  "rvoip-uctp",

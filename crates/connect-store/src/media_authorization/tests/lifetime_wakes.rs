@@ -38,3 +38,78 @@ fn original_lifetime_wakes_on_publish_withdraw_and_refresh_but_not_delivery() {
     drop(current);
     watcher.shutdown().unwrap();
 }
+
+#[test]
+fn empty_and_dormant_worker_parks_until_activation_then_enforces_original_scope() {
+    let f = Fixture::new();
+    let parked = f.registry.wait_started.listen();
+    let mut watcher = f.registry.start_watcher(Duration::from_millis(1)).unwrap();
+    assert!(parked.wait_timeout(Duration::from_secs(1)).is_some());
+    let quiet = f.registry.wait_started.listen();
+    assert!(
+        quiet.wait_timeout(Duration::from_millis(25)).is_none(),
+        "empty registry woke without an event"
+    );
+    let manager = f.manager.clone();
+    let owner = f.owner.clone();
+    let scope = f.scope.clone();
+    let expires = Instant::now() + Duration::from_secs(5);
+    let armed = f.registry.wait_started.listen();
+    f.registry.enable_after_writer_boundary().unwrap();
+    assert!(armed.wait_timeout(Duration::from_secs(1)).is_some());
+    let registered = f.registry.wait_started.listen();
+    let handle = f
+        .registry
+        .try_register_dormant_with_hints(std::slice::from_ref(&f.scope), move || {
+            Prepared::new(
+                Arc::new(Facts {
+                    owner: owner.clone(),
+                    revision: 1,
+                }),
+                manager.try_acquire(std::slice::from_ref(&scope))?,
+                expires,
+            )
+        })
+        .unwrap();
+    assert!(registered.wait_timeout(Duration::from_secs(1)).is_some());
+    let quiet = f.registry.wait_started.listen();
+    assert!(
+        quiet.wait_timeout(Duration::from_millis(25)).is_none(),
+        "a dormant name scheduled a kernel probe"
+    );
+    let published = handle.changes();
+    f.registry.try_activate_dormant(&handle).unwrap();
+    assert!(published.wait_timeout(Duration::from_secs(1)).is_some());
+    let lease = handle.admit().unwrap();
+    let stamp = lease.stamp();
+    let revoked = handle.changes();
+    f.manager.with_external_probe_writer_for_test(&f.scope, || {
+        assert!(revoked.wait_timeout(Duration::from_secs(1)).is_some());
+        assert!(!lease.current());
+        assert!(handle.admit_original(stamp).is_err());
+    });
+    drop(lease);
+    watcher.shutdown().unwrap();
+}
+
+#[test]
+fn unhinted_transient_retry_uses_its_deadline_without_a_registration_or_writer_change() {
+    let f = Fixture::new();
+    let attempts = f.refreshes.clone();
+    let handle: Handle<Facts> = f
+        .registry
+        .register(move || {
+            if attempts.fetch_add(1, Ordering::AcqRel) == 0 {
+                Err(busy())
+            } else {
+                Err(Error::forbidden())
+            }
+        })
+        .unwrap();
+    let refused = handle.changes();
+    let mut watcher = f.start();
+    assert!(refused.wait_timeout(Duration::from_secs(1)).is_some());
+    assert_eq!(handle.observe().err().unwrap().code, "forbidden");
+    assert_eq!(f.refreshes.load(Ordering::Acquire), 2);
+    watcher.shutdown().unwrap();
+}

@@ -245,6 +245,7 @@ struct Rows {
     sessions: BTreeMap<String, session_context::Receipt>,
     by_id: BTreeMap<String, Arc<Row>>,
     operations: BTreeMap<(String, String), String>,
+    prior_operations: BTreeSet<(String, String)>,
     children: BTreeMap<String, Vec<String>>,
     references: BTreeMap<String, String>,
     deadlines: BTreeSet<(i64, String)>,
@@ -254,7 +255,7 @@ struct Rows {
     contexts: BTreeMap<Scope, BTreeMap<String, BTreeMap<i64, String>>>,
 }
 #[derive(Default)]
-pub(crate) struct Index(RwLock<Rows>);
+pub(crate) struct Index(RwLock<Rows>, i64);
 impl Index {
     pub(crate) fn releases(&self) -> Result<Vec<(String, String, String)>> {
         let rows = self.0.read().map_err(err)?;
@@ -302,9 +303,13 @@ pub(crate) fn find(c: &Connection, owner: &str, op: &str) -> Result<Option<Arc<R
         return Ok(None);
     };
     let rows = index.0.read().map_err(err)?;
+    let key = (owner.to_owned(), op.to_owned());
+    if rows.prior_operations.contains(&key) {
+        return Err(conflict());
+    }
     Ok(rows
         .operations
-        .get(&(owner.into(), op.into()))
+        .get(&key)
         .and_then(|k| rows.by_id.get(k))
         .cloned())
 }
@@ -364,8 +369,40 @@ impl Store {
         Ok(())
     }
 }
+/// The pre-cutover namespace is immutable after mount. Carry its insertion
+/// boundary and the occupied operation names into the new owner once. Neither
+/// an old provider handle nor a model selection is a live capability.
+fn import_prior(c: &Connection, rows: &mut Rows) -> Result<i64> {
+    let boundary: i64 = c
+        .query_row(
+            "SELECT coalesce(max(sequence),0) FROM context_deliveries",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if boundary < 0 {
+        return Err(Error::storage());
+    }
+    let mut names = c
+        .prepare(
+            "SELECT owner_id,operation_id FROM native_assistant_providers
+        UNION ALL SELECT owner_id,operation_id FROM native_assistant_context_updates",
+        )
+        .map_err(err)?;
+    for row in names
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(err)?
+    {
+        if !rows.prior_operations.insert(row.map_err(err)?) {
+            return Err(Error::storage());
+        }
+    }
+    Ok(boundary)
+}
+
 pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
     let mut rows = Rows::default();
+    let prior = import_prior(c, &mut rows)?;
     let mut after = 0;
     let mut installation = None;
     loop {
@@ -402,7 +439,7 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
             after = entry.seq;
         }
     }
-    Ok(Arc::new(Index(RwLock::new(rows))))
+    Ok(Arc::new(Index(RwLock::new(rows), prior)))
 }
 
 fn append(
@@ -423,14 +460,7 @@ fn append(
         .or_else(|| receipt.map(|p| p.keys))
         .or_else(|| old.map(|p| (p.tenant, p.actor, p.room)))
         .ok_or_else(Error::storage)?;
-    let (installation, seq): (String, i64) = tx
-        .query_row(
-            "SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts)
-            FROM installation WHERE singleton=1",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(err)?;
+    let (installation, seq) = crate::ephemeral_journal::application_address(&tx)?;
     let d = Decision {
         installation,
         seq,
@@ -508,15 +538,13 @@ fn scope(tx: &Connection, source: &Target) -> Result<(i64, i64, i64, Vec<i64>)> 
     Ok((tenant, actor, room, principals))
 }
 
+pub(crate) fn prior_context_end(c: &Connection) -> Result<i64> {
+    installed(c).map(|index| index.1).ok_or_else(Error::storage)
+}
+
 fn context_anchor(c: &Connection) -> Result<i64> {
-    let last: i64 = c
-        .query_row(
-            "SELECT COALESCE(MAX(sequence),0) FROM context_deliveries",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(err)?;
-    last.checked_add(crate::messages::journal::providers::context_count(c)?)
+    prior_context_end(c)?
+        .checked_add(crate::messages::journal::providers::context_count(c)?)
         .ok_or_else(Error::storage)
 }
 

@@ -75,6 +75,11 @@ interface Route {
     lastReport: number;
     clockProfile: boolean;
     assembler?: Vp8Assembler;
+    videoDeadline?: {
+        at: number;
+        timer: ReturnType<typeof setTimeout>;
+    };
+    recoveryDue?: number;
     order?: BrowserVideoOrder;
     video?: BrowserVideoEpochs;
     publisherSsrc?: number;
@@ -107,7 +112,7 @@ export declare class BrowserMediaPeer {
     private readonly feedbackWrites;
     private readonly stopEvents;
     private readonly stopLifetime;
-    private readonly timer;
+    private awaitingFeedbackCapacity;
     private stopped;
     private sending;
     private readonly mtu;
@@ -138,7 +143,15 @@ export declare class BrowserMediaPeer {
     private currentVideoRoute;
     private installVideoNotice;
     private applyVideoNotice;
+    private cancelVideoDeadline;
+    /** Idle routes have no timer. Packet ages, one deferred key request
+     * and expiry of an unsent write all keep their original deadlines. */
+    private armVideoDeadline;
+    private expireAssemblies;
     private requestVideoRecovery;
+    /** Observe shared capacity once, outside the media drain. A queued
+     * feedback request cannot delay a newly available audio/video packet. */
+    private watchFeedbackCapacity;
     private writeVideoFeedback;
     private applyVideoControl;
     private event;
@@ -181,7 +194,6 @@ export declare class BrowserMediaPeer {
     private transition;
     private completed;
     private replacementStatus;
-    private completedReplacement;
     private state;
     nativeActivationBoundary(id: string): NativeActivationBoundary | undefined;
     streams(id: string): Readonly<MediaBinding>[];

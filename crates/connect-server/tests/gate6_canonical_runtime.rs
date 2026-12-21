@@ -777,6 +777,28 @@ async fn invalid_preflight_has_no_transport_effect_and_signing_expiry_closes_nat
     assert!(RunningCanonicalServer::start(f.config).await.is_err());
 }
 
+/// Start the freshly built helper once, before any SDK clock runs. The first
+/// launch of a new binary can take several seconds on macOS, and an SDK counts
+/// it against the caller's own deadline.
+async fn warm_connect_helper() {
+    static WARM: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+    WARM.get_or_init(|| async {
+        let status = tokio::time::timeout(
+            Duration::from_secs(60),
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_connect"))
+                .arg("--version")
+                .kill_on_drop(true)
+                .stdout(std::process::Stdio::null())
+                .status(),
+        )
+        .await
+        .expect("the helper starts")
+        .unwrap();
+        assert!(status.success());
+    })
+    .await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn installed_canonical_cli_serves_signed_sdk_and_sigterm_releases_installation() {

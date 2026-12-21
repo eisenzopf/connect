@@ -34,7 +34,9 @@ import { type Scope } from "./uctp_wire.js";
 import type { SdkId, SdkRevision, ConversationId, IdentityId, ParticipantId, OperationId, SessionId, ConnectionId, StreamId, MessageId } from "./sdk_identity.js";
 export type { SdkId, SdkRevision, ConversationId, IdentityId, ParticipantId, OperationId, SessionId, ConnectionId, StreamId, MessageId, } from "./sdk_identity.js";
 export declare class BrowserSdkError extends CanonicalError {
-    constructor(kind: CanonicalErrorKind, certainty: Certainty, operation?: BrowserOperationReference, problem?: CanonicalError["problem"]);
+    /** The recorded end of this operation, with the server's reason. */
+    readonly observation?: BrowserOperationSnapshot;
+    constructor(kind: CanonicalErrorKind, certainty: Certainty, operation?: BrowserOperationReference, problem?: CanonicalError["problem"], observation?: BrowserOperationSnapshot);
 }
 export declare function sdkId<K extends string>(value: string): SdkId<K>;
 export declare function sdkRevision<K extends string>(value: number): SdkRevision<K>;

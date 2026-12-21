@@ -84,11 +84,15 @@ export declare class ConnectError extends Error {
         "not-submitted" | "refused" | "uncertain" | "recorded" | "read-only";
     readonly operation?: OperationKey;
     readonly problem?: CanonicalProblem;
+    /** Node preserves frozen helper JSON. Browser exposes its typed snapshot. */
+    readonly observation?: Json | OperationSnapshot;
 }
 export interface OperationSnapshot {
     readonly key: OperationKey;
     readonly state: OperationState;
     readonly revision: number;
+    readonly recordId?: string;
+    readonly replacementPrepared?: boolean; // Browser reservation only.
     readonly cancelRequested?: boolean;
     readonly expiresAt?: number;
     readonly problem?: Json;

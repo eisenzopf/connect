@@ -4,7 +4,6 @@ use super::*;
 use connect_orchestration::compiler::{
     supports_native_handoff_recovery, MODEL_HASH, MODEL_VERSION,
 };
-use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest, Sha256};
 
 const WRITER: &str = "CONNECT_COS05_WRITER_EXECUTABLE";
@@ -82,17 +81,15 @@ pub(super) fn compiled() -> Value {
 }
 
 pub(super) fn original_pin(db: &Path, original: &str, incarnation: &str, model: &Value) -> Value {
-    let reader = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let (id, data, digest): (String, String, String) = reader
-        .query_row(
-            "SELECT id,data_json,digest FROM operation_observations WHERE operation_record_id=?1
-         AND source='native-session-owner-admission' AND source_event_id=?1",
-            [original],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .expect("the original must have a durable Session-owner admission binding");
+    let snapshot = journal::Journal::read(db);
+    let original_rows = snapshot.successor(original);
+    let admission = original_rows[0];
+    let pin = &admission.body["change"]["admit"]["model"];
+    let digest = pin[0].as_str().expect("missing native owner model digest");
+    let data = pin[1].as_str().expect("missing native owner admission");
+    let id = journal::event_id("native_control", original, admission.revision);
     assert_eq!(hex::encode(Sha256::digest(data.as_bytes())), digest);
-    let fact: Value = serde_json::from_str(&data).unwrap();
+    let fact: Value = serde_json::from_str(data).unwrap();
     assert_eq!(fact["incarnation"], incarnation);
     assert_eq!(fact["model_version"], model["version"]);
     assert_eq!(fact["model_sha256"], model["sha256"]);

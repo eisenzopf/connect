@@ -33,7 +33,8 @@ async def phase(expected):
 def failure(error):
     if isinstance(error, SdkError):
         return {"kind": error.kind, "certainty": error.certainty,
-                "observation": error.observation is not None}
+                "observation": error.observation is not None,
+                "answered": error.problem is not None}
     return {"error": str(error)}
 
 
@@ -45,6 +46,18 @@ async def outcome(work):
         return {"accepted": True}
     except Exception as error:  # every refusal is reported, never retried
         return failure(error)
+
+
+async def watch_end(client):
+    """The solo Session has no invitees. An idle inbox wakes when local authority ends."""
+    async with client.incoming_invitations(OPTIONS) as inbox:
+        return await outcome(inbox.next)
+
+
+def validate_end(value):
+    if (value.get("kind") != "authentication" or value.get("certainty") != "refused"
+            or value.get("answered") is not False or value.get("observation") is not False):
+        raise RuntimeError(f"expected a local authority retirement, got {value}")
 
 
 async def main(spec):
@@ -78,8 +91,11 @@ async def main(spec):
         page = await view.history(MessageHistoryQuery(limit=1), OPTIONS)
         read = await view.report_read(spec["message_id"], spec["read_at"], mutation(tag + "-read"))
         read_reference, read_done = read.reference_json(), await read.wait(OPTIONS)
+        watches = [asyncio.create_task(watch_end(client)) for client in (peer, owner)]
         close = await closing.close(close_input, mutation(tag + "-close"))
         close_reference, close_done = close.reference_json(), await close.wait(OPTIONS)
+        if any(watch.done() for watch in watches):
+            raise RuntimeError("inbox ended before revocation")
         emit({"phase": "allowed", "history": [m.message_id for m in page.messages],
               "read_record": read_done.snapshot.record_id,
               "read_message": read_done.value.message_id,
@@ -88,8 +104,12 @@ async def main(spec):
               "close_record": close_done.snapshot.record_id, "closed_id": close_done.value.id})
 
         await phase("revoked")
+        for event in await asyncio.gather(*watches):
+            validate_end(event)
+        peer_end = [await outcome(lambda: view.history(MessageHistoryQuery(limit=1), OPTIONS))]
+        owner_end = [await outcome(lambda: closing.history(MessageHistoryQuery(limit=1), OPTIONS))]
         refusals = {
-            "history": await outcome(lambda: view.history(MessageHistoryQuery(limit=1), OPTIONS)),
+            "history": peer_end[0],
             "read_replay": await outcome(lambda: view.report_read(
                 spec["message_id"], spec["read_at"], mutation(tag + "-read"))),
             "close_replay": await outcome(lambda: closing.close(close_input, mutation(tag + "-close"))),
@@ -121,7 +141,7 @@ async def main(spec):
                     await client.close(OPTIONS)
                 except SdkError:
                     pass
-        emit({"phase": "revoked", "refusals": refusals, "fresh": fresh})
+        emit({"phase": "revoked", "peer_end": peer_end, "owner_end": owner_end, "refusals": refusals, "fresh": fresh})
     finally:
         for client in (peer, owner):
             try:

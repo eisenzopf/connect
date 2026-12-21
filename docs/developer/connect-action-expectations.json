@@ -1,14 +1,14 @@
 {
   "format": "connect/action-expectations/1",
   "model_table_sha256": "13450133ef845001fc74caab8697d33268d882a0b946be39469fb5f46c3ac721",
-  "yaml_sha256": "f055a124377bba3655f5eb84abda724d306e7a4d0c32e01736144256bb60c313",
+  "yaml_sha256": "e8640b1a2aacd75a75be8cd71a5c6cd598d58babf9ac6f7ad824918667a2b437",
   "sdk_revision": 7,
   "actions": {
     "Conversation.open": {
       "contract": [
         "contracts/connect-control-v1.md:204",
         "contracts/openapi-canonical-http.json:2436",
-        "contracts/connect-uctp.md:423",
+        "contracts/connect-uctp.md:437",
         "contracts/connect-events.md:11",
         "contracts/connect-operations.md:70"
       ],
@@ -33,8 +33,8 @@
     "Conversation.continue": {
       "contract": [
         "contracts/connect-control-v1.md:204",
-        "contracts/connect-uctp.md:202",
-        "contracts/connect-uctp.md:204",
+        "contracts/connect-uctp.md:216",
+        "contracts/connect-uctp.md:218",
         "contracts/connect-transitions.md:131"
       ],
       "rules": [],
@@ -87,7 +87,7 @@
     "Conversation.close": {
       "contract": [
         "contracts/uctp-gate-6-requirements.json:4347",
-        "contracts/connect-uctp.md:423",
+        "contracts/connect-uctp.md:437",
         "contracts/openapi-events.json:2524",
         "contracts/connect-uctp.md:80",
         "contracts/sdk-gate-6-api.json:451"
@@ -144,7 +144,7 @@
     },
     "Message.receive": {
       "contract": [
-        "contracts/connect-uctp.md:185",
+        "contracts/connect-uctp.md:199",
         "contracts/connect-events.md:20",
         "contracts/connect-audiences.md:34",
         "contracts/connect-audiences.md:42",
@@ -226,7 +226,7 @@
     },
     "Session.upgrade": {
       "contract": [
-        "contracts/connect-uctp.md:215",
+        "contracts/connect-uctp.md:229",
         "contracts/sdk-gate-6-api.json:440",
         "contracts/openapi-canonical-http.json:260",
         "contracts/openapi-canonical-http.json:267"
@@ -235,7 +235,9 @@
         "ORCH-SESSION-UPDATE/upgrade",
         "ORCH-SESSION-UPDATE/renegotiate",
         "ORCH-SESSION-UPDATE/applied",
-        "ORCH-SESSION-UPDATE/failed"
+        "ORCH-SESSION-UPDATE/failed",
+        "ORCH-SESSION-UPDATE/upgrade-negotiating",
+        "ORCH-SESSION-UPDATE/renegotiate-negotiating"
       ],
       "boundary": "Session policy and negotiated changes on each live Connection have separate outcomes.",
       "must": "Preserve the SID and enforce the expected topology revision. Expose live codec reconciliation separately when applicable.",
@@ -285,7 +287,7 @@
     "Participant.join": {
       "contract": [
         "contracts/connect-audiences.md:8",
-        "contracts/connect-uctp.md:205",
+        "contracts/connect-uctp.md:219",
         "contracts/connect-events.md:98",
         "contracts/openapi-canonical-http.json:645"
       ],
@@ -320,11 +322,13 @@
     "Participant.leave": {
       "contract": [
         "contracts/connect-audiences.md:9",
-        "contracts/connect-uctp.md:215",
-        "contracts/connect-events.md:103"
+        "contracts/connect-uctp.md:229",
+        "contracts/connect-events.md:103",
+        "contracts/connect-transitions.md:338"
       ],
       "rules": [
         "ORCH-SESSION-UPDATE/leave",
+        "ORCH-SESSION-UPDATE/leave-negotiating",
         "ORCH-PRESENCE/leave",
         "ORCH-MEMBER/remove",
         "ORCH-MEMBER/commit-remove",
@@ -417,7 +421,7 @@
     },
     "Connection.establish": {
       "contract": [
-        "contracts/connect-uctp.md:210",
+        "contracts/connect-uctp.md:224",
         "contracts/connect-transitions.md:21",
         "contracts/native-lifecycle-profile.md:25",
         "contracts/native-lifecycle-profile.md:73"
@@ -858,7 +862,7 @@
   },
   "sources": {
     "contracts/agent-observations-profile.md": "2d84787fcaca83b23b154d377654f3eac8134142d00369d41c1fd320408e445b",
-    "contracts/application-http-dispatch.json": "40bc33dcf12d7bff214d07f9dcd837f6845fbcc41b3013ceea2a4427fa5c98c2",
+    "contracts/application-http-dispatch.json": "1d1fd546db27dc09842fa900e2f4087b9333381a03589d2bad7a41b194ac922a",
     "contracts/atomic-media-subscriptions.md": "853291c3381463c883125d1074ceee1975bfd512b6a8b4590ae0902542c27ea2",
     "contracts/connect-audiences.md": "cbf1c844f6db5c9ee5dc4230a9d67f55cbc20063f50945dda093ca67182670af",
     "contracts/connect-control-v1.md": "faa8fc35679a6cade063b9c4c5a5d36926d0bb4586334c8ea570bbfcda4539f7",
@@ -869,8 +873,8 @@
     "contracts/connect-records.md": "fa2e6354b24e3e8f1454b5696cba7766fc8bfc9c946102c2de4a0a2e611af5ca",
     "contracts/connect-task-access-v1.md": "0a1ece5af39804024d2ec1537e00bef9dac88fd7ac3632dc7f4af82410a3fe74",
     "contracts/connect-task-v1.md": "7eba70da25b02fd23b0b9d57343c3b990dce0d60defa256f9de23d9a88dc4b67",
-    "contracts/connect-transitions.md": "a57869143cfa71597f74e75bf82cd3dda37df4f77f37e567e30dd443301c1068",
-    "contracts/connect-uctp.md": "95564597f24cc47ade41d23da1171d29c1ed92c47a8a41933e1ea99a9173916c",
+    "contracts/connect-transitions.md": "940aec53d3077dbd302841f4f42995d536718ba5eb29a410cd42691ec9031c78",
+    "contracts/connect-uctp.md": "70a5ed7e25a40c271506b3724a473a489e3f94dd666cd8d2a6c6e632e7e6ecf0",
     "contracts/connection-handoff.md": "12c2dcdea40863383d046ead820f3c356c5cea426dbf55b14e2d2f62d6d5cbe0",
     "contracts/connectors/contribution-kit-v2.md": "5eab195268f1dbc38a7b789272ced9d1a7babf7514a3b4385965514e6fbb86e8",
     "contracts/connectors/host-context-v1.md": "5843fb02d0311b08f9ef739221cc9d913d66f33ff530d4a2aec90a35bc9e97cf",
@@ -879,6 +883,7 @@
     "contracts/connectors/profile-v2.md": "c9a1b320489953a0aefef7d52f32321d7e07b52fa66f50161052503d047c5057",
     "contracts/contact-pairing-v1.md": "9b24dc03575b6d992a673b9d6c2a6565e77a3ef750b6d3522389a091b7ed1be4",
     "contracts/device-replacement.md": "de0fe7fbe1965a67ef74e74a3e27cd4ec3a1f6ca450b547f42745b887b2b9c8a",
+    "contracts/fixtures/problem-status-kinds.json": "d1564c6164cdda0aacf6eb1ae46dec699a485fad28c40daee7bc91b9ae665ae4",
     "contracts/fixtures/artifact_append.json": "689a4ba0edd37f0b943e8b97d79b574958fa7dfd0960a536cb0d8703ca7c9a6d",
     "contracts/fixtures/artifact_begin.json": "02633b3e41e461875a3691aff18c2bf90369dc7e5d08de43452838fbf8366e5e",
     "contracts/fixtures/artifact_delete.json": "33a9c53da31555362e0ee6d34dfd53703aa4f84ca4f5e9b923fadd37ba11361d",
@@ -980,9 +985,9 @@
     "contracts/native-media-profile.md": "d3812b50bafe714f3f48753149c1419a767460364d07c52085169afd17f6aa17",
     "contracts/native-requests-profile.md": "0367f12278b498f2b056d73e5a1f56a83cc25dc201a8870567948f0e0c37586f",
     "contracts/native-signals-profile.md": "7e1125186ba3fa159ff7a033268b402b471a3d5032eb95ea0ce69df2a3eb19e9",
-    "contracts/openapi-application-http.json": "0bcf9a8d1d0471612ee2b6c891d14db3e3b39232694bb84e035e58dd4a5912a6",
+    "contracts/openapi-application-http.json": "5b9275d1ebf86f84614dbc1af698c7284d441e5d0be47c940c8a63cc48ee8ddc",
     "contracts/openapi-attachments.json": "d991d68e0b50456928a110ac6dc7b58e9210e9c9d09b657b3be40b969f35c685",
-    "contracts/openapi-canonical-http.json": "24a6191b2e7599119df91dbed2c29ed173bf868285abd4013245f9f5db40396f",
+    "contracts/openapi-canonical-http.json": "4b305f218e7cdfda07394a56d0d563db97daae8f6c0543e9e65d8efba30582a0",
     "contracts/openapi-context.json": "04edd01183d47c3844a0620937e7bfd809b7e0d092261a17ab157ee767edc9e8",
     "contracts/openapi-conversations.json": "91c85900303ff4dca6cc41941dc7366fc06284af8f134057dba4b93fcb032d0c",
     "contracts/openapi-enrollment.json": "ad188b86f94575a6f3d9d5b087e645abe7332717604d63c25ac120d35609b268",
@@ -1005,14 +1010,14 @@
     "contracts/schemas/webrtc-public-video-1.schema.json": "642afe5f7c164ef0be193a5a0a0ad2b765a01c770af2c0b63235ba6bab2467bf",
     "contracts/schemas/webrtc-public-video-bridge-1.schema.json": "4c1e06a53d423a1e30a6c2c4e406c791b7e5b80f9bc6155345c2045569847b4b",
     "contracts/sdk-api/README.md": "2cf84ab7c66568fcd37884a7bb7d1e93ad3c7bb93f0584d0e17f9c6ff578a7ec",
-    "contracts/sdk-api/python/contract.py": "ebdf0d57b591326d1cc2c8143f924352ce289194acd72209ad4b6c9dc767fbb8",
+    "contracts/sdk-api/python/contract.py": "92e90c5401265a18d7d8d8e645ae9607b99d1c8bc291eee5cab69a48ea863077",
     "contracts/sdk-api/python/negative.py": "1d532cadbf1738c5aed643ac2dcacf60914f60f6abcaf715b75c6543e367c5d0",
     "contracts/sdk-api/python/outline.py": "556df4a36656e9ded6d71d8e73c558ca47b8c91438d0c4db4591f5ad4dbc1b10",
-    "contracts/sdk-api/rust/contract.rs": "6bb11c898b0b17bd496f1004e22d78324caa692af5581c99a42569befdcbf339",
+    "contracts/sdk-api/rust/contract.rs": "7f4bc569d0b4096aba3d6b445f3660a8a1d66b2fdaeb5cab2a417d087b6821d4",
     "contracts/sdk-api/rust/negative.rs": "26f949a3401e53c25d9a649df79559e99e705e4ed3c8bea14dd7fbfa2bc7f97c",
     "contracts/sdk-api/rust/outline.rs": "5e082c3f60f88ce803b5bf884bdd5e0258eadd20c778a216418e762efefd1742",
     "contracts/sdk-api/typescript/browser.tsconfig.json": "0bbb4b46d4a74fbd787a13c85e60459e6054db4f261ad62a97c39fae4e7bcc37",
-    "contracts/sdk-api/typescript/contract.ts": "20a4f2b5daecbd9d31db9d77b0017b8bafcf21e0a1387032a19617bdbe0eb34e",
+    "contracts/sdk-api/typescript/contract.ts": "022cc900ff07e624eaaeb534423005638ab432360672211a0883069db77a8dc7",
     "contracts/sdk-api/typescript/negative.ts": "284001c2bf193ae72ee1713d541a7a29d8d740df13ce9eda4681ce78d80f156f",
     "contracts/sdk-api/typescript/node.tsconfig.json": "8758e6bdb14d4ba1f11ee54d05a28c29047347fcb5e1fd152e7073fbde5f14b5",
     "contracts/sdk-api/typescript/outline.ts": "d29674ab0a05715cdea4742fd25c03ae749e9804f73a862d9f346ac0432abccf",
@@ -1027,8 +1032,8 @@
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "batch_checks_sha256": "07171d649b55da4ecb434a21a0dce9aadd1df305da403258417719feaafa39f8",
-  "journal_sha256": "5979779ed49e785ce3829fedf017119f4e2cf97a03a8a0c2e79cd30e8e414323",
+  "batch_checks_sha256": "a6622f8fd77bfc438681e4ebf2122f80bf315d17a3901a5157d0492c524e5e09",
+  "journal_sha256": "e0ae07d4077c0655367d327d71279b6238f65f0426a78041f1d257e219841aaa",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [

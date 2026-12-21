@@ -63,7 +63,12 @@ const RAW_SQL: &str = "INSERT INTO journal(id,recipient,conversation_id,kind,mes
 /// The exact text of a trigger in its historical migration.
 fn historical_trigger(migration: &str, name: &str) -> String {
     let start = migration.find(&format!("CREATE TRIGGER {name} ")).unwrap();
-    let end = start + migration[start..].find("\nEND;").unwrap() + "\nEND;".len();
+    let terminator = if name == "journal_fact_immutable" {
+        " END;"
+    } else {
+        "\nEND;"
+    };
+    let end = start + migration[start..].find(terminator).unwrap() + terminator.len();
     migration[start..end].to_owned()
 }
 
@@ -80,6 +85,12 @@ fn former_triggers() -> String {
         historical_trigger(
             include_str!("../../migrations/027_event_provenance.sql"),
             "journal_fact_metadata",
+        ),
+        // Migration 156 forbids all post-insert changes. Restore the original
+        // guard as well as its derivation trigger for this historical comparison.
+        historical_trigger(
+            include_str!("../../migrations/027_event_provenance.sql"),
+            "journal_fact_immutable",
         ),
     ]
     .map(|sql| {

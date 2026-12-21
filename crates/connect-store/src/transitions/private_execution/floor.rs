@@ -2,6 +2,7 @@
 //! own consultation records. The Session owner's connections have no rows to
 //! join, so their media admission asks here instead of a content-floor view.
 use super::*;
+use crate::connection_control::private_consultation::replacement_lineage::Floor;
 use crate::runtime_membership::topology::attempts::control as native_control;
 
 impl State {
@@ -75,4 +76,177 @@ pub(crate) fn partner(owner: &InstallationOwnership, slot: &[String]) -> Result<
         }
     }
     Ok(partner)
+}
+
+/// Imported names still need their standalone proofs. For all other names,
+/// including misses, the installed writer owns the complete private directory.
+pub(crate) fn mounted(c: &Connection, id: &str) -> Result<bool> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(false);
+    };
+    let Some(writer) = owner.session_writer.get() else {
+        return Ok(false);
+    };
+    crate::authority_facts::used_process_state();
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(!writer.prior_operations.prior_private(id)
+        && !writer.originals.routing.physical.prior_candidate(id)?)
+}
+
+struct Claim {
+    floor: Floor,
+    session: String,
+    started: Option<bool>,
+}
+
+fn claims(c: &Connection, id: &str) -> Result<Vec<Claim>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let inherited = match owner.session_offers.successor_session(id)? {
+        Some(session) => owner.session_offers.private_ancestor(&session, id)?,
+        None => None,
+    };
+    let mut claims = Vec::new();
+    {
+        let state = writer.private_executions.0.read().map_err(err)?;
+        let mut add = |origin: &Origin, leg: &links::Candidate, started: Option<bool>| {
+            claims.push(Claim {
+                session: origin.session.clone(),
+                started,
+                floor: Floor {
+                    record: origin.id.clone(),
+                    partner: if started.is_some() {
+                        leg.connection.clone()
+                    } else {
+                        leg.primary.clone()
+                    },
+                    candidate: started.is_none(),
+                    audience: leg.audience.clone(),
+                },
+            });
+        };
+        // A reservation restricts its candidate for the whole history. Only a
+        // prepared, still-unreturned attempt can restrict the public primary.
+        if let Some((origin, leg)) = state.links.issued_candidate(id) {
+            add(origin, leg, None);
+        }
+        for (record, _) in state.links.consulted_by(id) {
+            if let Some(started) = state.holding(record) {
+                let (origin, _, leg) = state.links.binding(record).ok_or_else(Error::forbidden)?;
+                add(origin, leg, Some(started));
+            }
+        }
+        if let Some((record, primary)) = inherited {
+            let (origin, _, leg) = state.links.binding(&record).ok_or_else(Error::forbidden)?;
+            if leg.primary != primary || id == primary {
+                return Err(Error::forbidden());
+            }
+            if let Some(started) = state.holding(&record) {
+                add(origin, leg, Some(started));
+            }
+        }
+    }
+    // Never acquire the control or Session locks under the private directory.
+    let mut open = Vec::new();
+    for mut claim in claims {
+        if let Some(started) = claim.started {
+            let state =
+                native_control::state(&owner, &claim.floor.record)?.ok_or_else(Error::forbidden)?;
+            if over(state, started) {
+                continue;
+            }
+        } else if let Some(now) = owner
+            .session_offers
+            .private_occupant(&claim.session, &claim.floor.partner)?
+        {
+            if now != claim.floor.partner {
+                let (record, original) = owner
+                    .session_offers
+                    .private_ancestor(&claim.session, &now)?
+                    .ok_or_else(Error::forbidden)?;
+                if record != claim.floor.record || original != claim.floor.partner {
+                    return Err(Error::forbidden());
+                }
+                claim.floor.partner = now;
+            }
+        }
+        open.push(claim);
+    }
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(open)
+}
+
+pub(crate) fn content(c: &Connection, id: &str) -> Result<Option<Floor>> {
+    let mut items = claims(c, id)?;
+    if items.len() > 1 {
+        return Err(Error::forbidden());
+    }
+    Ok(items.pop().map(|claim| claim.floor))
+}
+
+/// The public primary, private candidate and held remote each exclude a
+/// competing consultation. Only the same issuer's original or the exact
+/// predecessor consumed by a confirmed Session handoff can release a claim.
+pub(crate) fn conflicts(
+    c: &Connection,
+    id: &str,
+    operation: &str,
+    issuer: &str,
+    consumed: Option<&str>,
+    released: Option<&str>,
+    scoped: bool,
+) -> Result<bool> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let same = |record: &str| -> Result<bool> {
+        let parent = native_control::parent(c, record)?.ok_or_else(Error::forbidden)?;
+        Ok(parent.progress.operation == operation && parent.progress.issuer == issuer)
+    };
+    let direct = claims(c, id)?;
+    if !scoped && direct.len() > 1 {
+        return Err(Error::forbidden());
+    }
+    for claim in direct {
+        if consumed != Some(claim.floor.record.as_str()) && !same(&claim.floor.record)? {
+            return Ok(true);
+        }
+    }
+    let held = {
+        let state = writer.private_executions.0.read().map_err(err)?;
+        state
+            .remotes
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|record| {
+                state
+                    .holding(record)
+                    .map(|started| (record.clone(), started))
+            })
+            .collect::<Vec<_>>()
+    };
+    let released: HashSet<String> = released
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(err)?
+        .unwrap_or_default();
+    for (record, started) in held {
+        if !released.contains(&record)
+            && !over(
+                native_control::state(&owner, &record)?.ok_or_else(Error::forbidden)?,
+                started,
+            )
+            && !same(&record)?
+        {
+            return Ok(true);
+        }
+    }
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(false)
 }

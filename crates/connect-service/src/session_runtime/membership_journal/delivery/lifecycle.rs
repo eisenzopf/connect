@@ -10,7 +10,7 @@ use connect_protocol::events::{
     SessionParticipantJoined, SessionParticipantLeft, SessionSnapshot, SessionStarted,
 };
 use connect_session_runtime::{
-    membership::{GraceTimer, PresenceState},
+    membership::{GraceTimer, PresenceState, SessionMember, SessionMembership},
     ConnectionId,
 };
 use serde_json::Value;
@@ -125,6 +125,13 @@ impl Live {
                     _ => false,
                 })
                 .cloned(),
+        }
+    }
+    pub(super) fn check_departed(&self) -> Result<(), Refusal> {
+        if self.joined.is_empty() {
+            Ok(())
+        } else {
+            Err(Refusal::Conflict)
         }
     }
     pub(super) fn retire(&mut self) {
@@ -406,6 +413,259 @@ impl Published {
 }
 
 impl DeliveryIndex {
+    // A later End addresses everyone whose epoch is still open, including
+    // former participants. Reserve a departure for every invitation that
+    // could become public and every already published, unpaired appearance.
+    // The candidate is a preview only. Recovery and shrinking operations
+    // must still be able to fold older, larger rosters.
+    pub(in crate::session_runtime::membership_journal) fn reserve_end(
+        &self,
+        directory: &Directory,
+        roster: &SessionMembership,
+        proposed: &[SessionMember],
+        view: &SessionSnapshot,
+        observations: &[Published],
+    ) -> Result<(), Refusal> {
+        let mut audience = BTreeMap::new();
+        let mut appearances = self
+            .events
+            .get()
+            .and_then(|events| {
+                events
+                    .lock()
+                    .sessions
+                    .get(&view.id)
+                    .map(|live| live.joined.clone())
+            })
+            .unwrap_or_default();
+        for event in observations {
+            if let JournalData::SessionParticipantLeft(left) = &event.data {
+                if appearances.get(&left.participant_id) == Some(&left.membership_epoch) {
+                    appearances.remove(&left.participant_id);
+                }
+            }
+        }
+        let staged = proposed
+            .iter()
+            .map(|grant| grant.participant.as_str())
+            .collect::<BTreeSet<_>>();
+        for (id, presence) in roster.presences() {
+            // A validated invitation may replace an older appearance
+            // of this participant. Count only the resulting grant.
+            if staged.contains(id.as_str())
+                || presence.state == PresenceState::Removed
+                || presence.epoch <= roster.closed_epoch(id)
+            {
+                continue;
+            }
+            let member = directory.member(presence.identity.as_str())?;
+            if member.participant != id.as_str() || member.epoch != presence.epoch {
+                return Err(Refusal::StaleEpoch);
+            }
+            audience.insert(member.principal, member);
+            if matches!(
+                presence.state,
+                PresenceState::Accepted | PresenceState::Invited
+            ) {
+                appearances.insert(member.participant.clone(), member.epoch);
+            }
+        }
+        for grant in proposed {
+            let member = directory.member(grant.identity.as_str())?;
+            if member.participant != grant.participant.as_str() || member.epoch != grant.epoch {
+                return Err(Refusal::StaleEpoch);
+            }
+            audience.insert(member.principal, member);
+            appearances.insert(member.participant.clone(), member.epoch);
+        }
+        let shared = directory
+            .history
+            .get(&view.id)
+            .into_iter()
+            .flatten()
+            .filter(|reader| !audience.contains_key(&reader.principal))
+            .map(|reader| reader.principal)
+            .collect::<BTreeSet<_>>();
+        let deliveries = audience
+            .len()
+            .saturating_mul(appearances.len() + 1)
+            .saturating_add(shared.len());
+        end_attempt::capacity(appearances.len(), deliveries, true, 0)?;
+        let Some((pid, _)) = appearances.iter().max_by_key(|(id, _)| id.len()) else {
+            return Ok(());
+        };
+
+        // The two appends have different limits on the same departures.
+        // The issue carries JSON strings. Settlement carries a whole fact
+        // per Left, including its mutation ID and every addressed delivery.
+        // Measure one wide representative with the real encoder. Allocating
+        // or encoding the full Cartesian product on every join is unnecessary.
+        let mut snapshot = view.clone();
+        snapshot.revision = u64::MAX;
+        snapshot.topology_revision = i64::MAX as u64;
+        snapshot.updated_at = i64::MAX;
+        let departure = Published {
+            members: audience.into_values().cloned().collect(),
+            data: JournalData::SessionParticipantLeft(SessionParticipantLeft {
+                fact_id: format!("spf_{}", "f".repeat(32)),
+                session: snapshot,
+                participant_id: pid.clone(),
+                membership_epoch: u64::MAX,
+                left_at: i64::MAX,
+                reason: Departure::Ended.reason().into(),
+            }),
+            terminal: false,
+            loss_deadline_ms: None,
+            retention: None,
+            lineage: Vec::new(),
+        };
+        let row = departure.seal(
+            [directory.tenant_k, directory.conversation_k, 1],
+            1,
+            i64::MAX,
+        )?;
+        let body = std::str::from_utf8(&row.body).map_err(|_| Refusal::InvalidRequest)?;
+        let escaped = serde_json::to_vec(body)
+            .map_err(|_| Refusal::InvalidRequest)?
+            .len();
+        let per_left = row.append_bytes().max(escaped.saturating_add(1));
+        let shared_bytes = serde_json::to_string(&directory.history.get(&view.id))
+            .map_err(|_| Refusal::InvalidRequest)?;
+        let shared_bytes = serde_json::to_vec(&shared_bytes)
+            .map_err(|_| Refusal::InvalidRequest)?
+            .len();
+        // Allow another addressed envelope for the parent and reserve room
+        // for both the command and a paired Task. freeze and issue_bound
+        // check the actual command, witnesses, effects and release legs.
+        let metadata = 2 * connect_protocol::tasks::TASK_CONTEXT_BYTES;
+        let bytes = per_left
+            .saturating_mul(appearances.len() + 1)
+            .saturating_add(shared_bytes)
+            .saturating_add(shared.len().saturating_mul(32))
+            .saturating_add(metadata);
+        end_attempt::capacity(appearances.len(), deliveries, true, bytes)
+    }
+
+    // Installing a physical owner moves committed appearances into its
+    // event queue. A standalone writer keeps them in the restored index.
+    // Preparing and publishing End must always use the same location.
+    fn with_appearances<T>(
+        &self,
+        sid: &str,
+        use_live: impl FnOnce(&mut Live) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        if let Some(events) = self.events.get() {
+            let mut queue = events.lock();
+            return use_live(queue.sessions.get_mut(sid).ok_or(Refusal::WrongScope)?);
+        }
+        let mut index = self.index.lock().map_err(|_| Refusal::Unavailable)?;
+        let session = index.sessions.get_mut(sid).ok_or(Refusal::WrongScope)?;
+        use_live(&mut session.replay)
+    }
+
+    // Session End holds the directory receipt permit. A lifecycle writer
+    // cannot change the committed appearances until this decision publishes.
+    // Never infer a join from an invitation, accepted roster or physical flow.
+    pub(in crate::session_runtime::membership_journal) fn end_departures(
+        &self,
+        admission: &Admission,
+        views: &projection::Views,
+        request: &Request,
+        intent: &connect_session_runtime::membership::Intent,
+    ) -> Result<Vec<Published>, Refusal> {
+        let sid = request.session_id.as_str();
+        let appearances = self.with_appearances(sid, |live| {
+            Ok(live
+                .joined
+                .iter()
+                .map(|(pid, epoch)| {
+                    let cause = live
+                        .departures
+                        .get(pid)
+                        .filter(|(recorded, _)| recorded == epoch)
+                        .map_or(Departure::Ended, |(_, cause)| *cause);
+                    (pid.clone(), *epoch, cause)
+                })
+                .collect::<Vec<_>>())
+        })?;
+        if appearances.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Avoid constructing a quadratic audience that cannot fit even
+        // before charging shared readers, Task effects and encoded bytes.
+        end_attempt::capacity(
+            appearances.len(),
+            (appearances.len() + 1).saturating_mul(intent.audience.len()),
+            false,
+            0,
+        )?;
+        let view = views.session(sid).ok_or(Refusal::Unavailable)?;
+        let audience = intent
+            .audience
+            .iter()
+            .map(|id| admission.directory.member(id.as_str()).cloned())
+            .collect::<Result<Vec<_>, _>>()?;
+        appearances
+            .into_iter()
+            .map(|(pid, epoch, cause)| {
+                let mut data = reconcile::Snapshot::left(
+                    &view,
+                    &pid,
+                    epoch,
+                    admission.occurred_ms / 1000,
+                    cause,
+                );
+                if let JournalData::SessionParticipantLeft(left) = &mut data {
+                    // A retry of a proven release must reproduce the signed prefix.
+                    let id = serde_json::to_vec(&(
+                        "session.end/left/v1",
+                        admission.directory.tenant_k,
+                        sid,
+                        admission.actor.identity.as_str(),
+                        &request.operation_id,
+                        &pid,
+                        epoch,
+                    ))
+                    .map_err(|_| Refusal::InvalidRequest)?;
+                    left.fact_id = format!("spf_{}", hex::encode(&Sha256::digest(id)[..16]));
+                }
+                Ok(Published {
+                    data,
+                    members: audience.clone(),
+                    terminal: false,
+                    loss_deadline_ms: None,
+                    retention: None,
+                    lineage: Vec::new(),
+                })
+            })
+            .collect()
+    }
+
+    pub(in crate::session_runtime::membership_journal) fn publish_end_departures(
+        &self,
+        sid: &str,
+        departures: Vec<Published>,
+        seq: i64,
+    ) -> Result<(), Refusal> {
+        if departures.is_empty() {
+            return Ok(());
+        }
+        self.with_appearances(sid, |live| {
+            for event in &departures {
+                event.fold(live)?;
+            }
+            live.check_departed()?;
+            live.published_through = seq - 1;
+            Ok(())
+        })?;
+        if let Some(events) = self.events.get() {
+            for event in departures {
+                events.announce(event);
+            }
+        }
+        Ok(())
+    }
+
     /// Record one fact as the Session's current one, as its commit does.
     #[cfg(test)]
     pub(in super::super) fn remember_for_test(&self, sid: &str, event: &Published) {
@@ -432,7 +692,8 @@ impl DeliveryIndex {
         let Some(live) = queue.sessions.get(&session.id) else {
             return false;
         };
-        event.terminal == live.terminal
+        (event.terminal == live.terminal
+            || matches!(&event.data, JournalData::SessionParticipantLeft(_)))
             && live.get(id).is_some_and(|stored| stored.data == event.data)
     }
 }

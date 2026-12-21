@@ -1,7 +1,7 @@
 //! Current operation provenance without constructing a public status page.
 //! The private row never escapes as a reply or retained authorization grant.
 use super::*;
-use crate::transitions::{admission, peer};
+use crate::transitions::{admission, handoff_control, native_control, peer};
 use crate::{AuthorityMode, AuthorityScope, PeerOperationClaim};
 use std::collections::BTreeSet;
 
@@ -106,23 +106,34 @@ fn current_scopes(
                 )?);
             }
         }
-        for identity in
-            crate::transitions::handoff_control::identities(c, &current.record.record_id)?
-        {
+        let record = &current.record.record_id;
+        // Only a physical original can have physical members or a SQL
+        // decision edge. Journal decisions inherit their target's readers
+        // on the next iteration, under the same depth and cycle limits.
+        let (members, next) = if let Some(target) = native_control::decision(c, record)? {
+            (Vec::new(), Some(target))
+        } else if let Some(ids) = handoff_control::journal_members(c, record)? {
+            (ids, None)
+        } else if crate::operations::application::get(c, record)?.is_some() {
+            // The typed projection below retains the receipt's own frozen
+            // identities and attachment owners, including outside this room.
+            crate::authority_facts::used_process_state();
+            (Vec::new(), None)
+        } else {
+            // Standalone and pre-mount records still carry their original
+            // membership and decision links in the imported tables.
+            let members = handoff_control::historical_identities(c, record)?;
+            let decision = crate::authority_facts::row(
+                c,
+                "SELECT /*rows of operation ?1*/ target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
+                rusqlite::params![record],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )?;
+            (members, decision)
+        };
+        for identity in members {
             sources.push(AuthorityScope::identity(&identity, AuthorityMode::Read)?);
         }
-        let next = if let Some(target) =
-            crate::transitions::native_control::decision(c, &current.record.record_id)?
-        {
-            Some(target)
-        } else {
-            crate::authority_facts::row(
-            c,
-            "SELECT /*rows of operation ?1*/ target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
-            rusqlite::params![&current.record.record_id],
-            |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?)),
-        )?
-        };
         if let Some((_, action)) = &next {
             if current.ledger || current.record.command_type != format!("operation.{action}") {
                 return Err(Error::forbidden());

@@ -177,6 +177,14 @@ impl NativePrivateConsultationSeal {
             })
     }
 
+    pub(in crate::peer_authority::connection_media) fn binds_pair(
+        &self,
+        selection: &str,
+        audience: &str,
+    ) -> bool {
+        self.selection == selection && self.audience == audience
+    }
+
     pub fn record_id(&self) -> &str {
         &self.record
     }

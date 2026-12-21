@@ -189,6 +189,8 @@ impl Uploads {
         &self,
         artifact: &Artifact,
         current_revision: u64,
+        now: i64,
+        current: bool,
     ) -> Result<(String, u64)> {
         let proofs = self.proofs.lock().map_err(|_| Error::storage())?;
         let proof = proofs
@@ -202,6 +204,14 @@ impl Uploads {
                     && p.revision == current_revision
             })
             .ok_or_else(Error::storage)?;
+        super::rules::verification(
+            artifact,
+            current_revision,
+            now,
+            current,
+            proof.revision,
+            &proof.blob,
+        )?;
         Ok((proof.blob.clone()?, proof.revision))
     }
 }
@@ -279,9 +289,9 @@ impl Store {
                 return Ok(None);
             }
             let tenant = crate::transitions::authority::tenant(&c, &actor)?;
-            Ok(Some((artifact, revision, tenant)))
+            Ok(Some((artifact, revision, tenant, actor.expires_at)))
         })();
-        let (artifact, revision, tenant) = match snapshot {
+        let (artifact, revision, tenant, actor_until) = match snapshot {
             Ok(Some(snapshot)) => snapshot,
             Ok(None) => return Ok(None),
             Err(e) if e.code != "storage-unavailable" => return Ok(None),
@@ -289,6 +299,17 @@ impl Store {
         };
         let key = (self.path.clone(), artifact.id.clone());
         let reservation = self.uploads.reserve(key, tenant)?;
+        // This permit owns the bounded IO slot. No worker may hash or
+        // stage bytes before the generated transition accepts its offset.
+        let at = crate::now();
+        super::rules::request(
+            operation,
+            &artifact,
+            revision,
+            at,
+            at < actor_until,
+            reservation.key.1 == artifact.id,
+        )?;
         if let Some((at, data)) = range {
             let result = stage(self, &artifact, at, data);
             self.uploads.staged.lock().map_err(io)?.insert(

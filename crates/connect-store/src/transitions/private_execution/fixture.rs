@@ -164,7 +164,8 @@ impl Consulted<'_> {
                     effect: format!("effect-{}", uuid::Uuid::new_v4()),
                     digest: hex::encode(Sha256::digest(plan.as_bytes())),
                     plan,
-                    selection: "{}".into(),
+                    selection: serde_json::json!({"remote":{"connection_id":self.retained}})
+                        .to_string(),
                     worker: self.store.transition_runtime.clone(),
                     until,
                 },

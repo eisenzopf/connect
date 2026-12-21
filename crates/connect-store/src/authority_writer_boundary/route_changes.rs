@@ -242,6 +242,18 @@ impl State {
         Ok(())
     }
 
+    /// History access changes must wake authorization readers on commit.
+    /// No participant generation changed, so the current Session and its
+    /// native media remain valid. Rollback clears the pending notice.
+    pub(crate) fn stage_history_access(&self) -> Result<()> {
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        if !slot.active || slot.failed || slot.owner.is_none() {
+            return Err(Error::storage());
+        }
+        slot.pending_changes.session_authority = true;
+        Ok(())
+    }
+
     /// The installed grant reducer has no participant UPDATE to trigger these
     /// invalidations. Use the same precommit suspension and rollback settlement.
     pub(crate) fn stage_membership(&self, cid: &str, affected: &[&str]) -> Result<()> {

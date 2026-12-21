@@ -13,8 +13,13 @@ fn safe(value: &Value, call: &str) {
     assert_ne!(value["observation"], true, "{call} disclosed the original");
 }
 
-/// Definite, never uncertain: refused after submission, or refused while a
-/// new connection opens (not-submitted / read-only).
+/// The one answer for a read, and for a call never sent, on the retired peer.
+fn refused(value: &Value) -> bool {
+    value["kind"] == "authentication" && value["certainty"] == "refused"
+}
+
+/// Definite, never uncertain, for a fresh connection: refused after submission,
+/// or refused while it opens (not-submitted / read-only).
 fn definite(value: &Value) -> bool {
     value["kind"] == "authentication"
         && ["refused", "not-submitted", "read-only"]
@@ -163,6 +168,22 @@ async fn installed_chrome_revision_6_methods_and_solo_admission_with_revoked_rep
     assert_eq!(r["allowed"]["read_participant"], solo["target"]);
     assert_eq!(r["allowed"]["closed_id"], cid);
     let mut indefinite = Vec::new();
+    for side in ["peer_end", "owner_end"] {
+        let reads = r[side].as_array().expect("reads until the end");
+        for value in reads {
+            safe(value, &format!("browser {side}"));
+            // A read changes nothing: sent or not, it is refused.
+            if !refused(value) {
+                indefinite.push(format!("{side}: {value}"));
+            }
+        }
+        assert_eq!(
+            reads.last().unwrap()["answered"],
+            false,
+            "{side}: the client never reported its own end"
+        );
+    }
+    // Both clients know their authority ended, so none of these was sent.
     for call in [
         "history",
         "read_replay",
@@ -172,7 +193,7 @@ async fn installed_chrome_revision_6_methods_and_solo_admission_with_revoked_rep
     ] {
         let value = &r["revoked"][call];
         safe(value, &format!("browser open {call}"));
-        if !definite(value) {
+        if !refused(value) || value["answered"] != false {
             indefinite.push(format!("{call}: {value}"));
         }
     }

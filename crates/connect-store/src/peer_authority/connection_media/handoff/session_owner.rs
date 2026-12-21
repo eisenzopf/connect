@@ -437,9 +437,14 @@ impl NativeSessionOwner {
     /// incoming speaker roles/routes, and the retained endpoint's route peers.
     /// Other accepted Session members keep their original local view.
     pub fn published_handoff_members(&self) -> Option<[(&str, u64); 3]> {
-        self.published().then(|| self.endpoints().map(|endpoint| (
-            endpoint.source.participant_id(), endpoint.source.membership_epoch(),
-        )))
+        self.published().then(|| {
+            self.endpoints().map(|endpoint| {
+                (
+                    endpoint.source.participant_id(),
+                    endpoint.source.membership_epoch(),
+                )
+            })
+        })
     }
 
     /// The original speaker role transfers to the incoming participant in the
@@ -513,7 +518,7 @@ impl NativeSessionOwner {
         selection: &NativeHandoffSelection,
         plan: &serde_json::Value,
     ) -> Result<()> {
-        use serde_json::{Value, json};
+        use serde_json::{json, Value};
         let context = self.require_selection(selection)?;
         let role = &self.outgoing.view.presence_role;
         if !plan.as_object().is_some_and(|o| o.len() == 7)
@@ -696,17 +701,15 @@ mod tests {
         assert!(state.reserve(original("two"), 2).is_err());
         assert!(!state.cut("one", "plan", 3, || false, |v| *v).unwrap());
         assert!(state.cut("one", "plan", 4, || true, |v| *v).unwrap());
-        assert!(
-            state
-                .cut(
-                    "one",
-                    "plan",
-                    5,
-                    || panic!("second physical effect"),
-                    |_: &()| true
-                )
-                .is_err()
-        );
+        assert!(state
+            .cut(
+                "one",
+                "plan",
+                5,
+                || panic!("second physical effect"),
+                |_: &()| true
+            )
+            .is_err());
         assert!(state.published);
     }
     #[test]
@@ -757,17 +760,15 @@ mod tests {
             state.reserve(original("one"), 1).unwrap();
             state.revoked = revoked;
             let now = if revoked { 3 } else { 60 };
-            assert!(
-                state
-                    .cut(
-                        "one",
-                        "plan",
-                        now,
-                        || panic!("withdrawn authority"),
-                        |_: &()| true
-                    )
-                    .is_err()
-            );
+            assert!(state
+                .cut(
+                    "one",
+                    "plan",
+                    now,
+                    || panic!("withdrawn authority"),
+                    |_: &()| true
+                )
+                .is_err());
         }
     }
 }

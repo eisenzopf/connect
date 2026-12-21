@@ -97,6 +97,21 @@ pub(crate) fn stored(c: &Connection, id: &str, cid: &str, sid: &str) -> Result<O
         return Ok(None);
     };
     let s = v.state.read().map_err(err)?;
+    if let Some(audience) = s.prior_ready.get(id) {
+        let d = s.current.get(id).ok_or_else(Error::storage)?;
+        return Ok(
+            (d.scope.session_id == sid && d.scope.conversation_id == cid).then(|| {
+                (
+                    RecordAvailability::Ready {
+                        session_id: sid.into(),
+                        uuid: id.into(),
+                        revision: 1,
+                    },
+                    audience.clone(),
+                )
+            }),
+        );
+    }
     Ok(s.notices
         .get(id)
         .filter(|n| n.scope.session_id == sid && n.scope.conversation_id == cid)
@@ -246,6 +261,17 @@ pub(crate) fn event(
 }
 pub(crate) fn inventory(c: &Connection) -> Result<Vec<crate::SnapshotBlob>> {
     let mut objects = BTreeMap::new();
+    // Inline bootstrap generations have no external file. A later
+    // replacement still needs a predecessor and must enter the snapshot.
+    let mut prior = c
+        .prepare("SELECT uuid FROM main.session_records")
+        .map_err(err)?;
+    for id in prior
+        .query_map([], |r| r.get::<_, String>(0))
+        .map_err(err)?
+    {
+        objects.insert(id.map_err(err)?, None);
+    }
     let mut cursor = 0;
     loop {
         let page =

@@ -80,8 +80,10 @@ export function problem(value) {
         throw new Error();
     return { code: Number(p.code), category: p.category, reason: p.reason };
 }
-export function refused(p, key) {
-    const kind = p.code === 401 || p.code === 403
+/** The kind of a public problem: by reason first, then status, the same in
+ * every SDK (contracts/fixtures/problem-status-kinds.json). */
+export function problemKind(p) {
+    return p.code === 401 || p.code === 403
         ? "authentication"
         : p.reason === "resync_required"
             ? "resync-required"
@@ -96,15 +98,21 @@ export function refused(p, key) {
                             : p.code === 504
                                 ? "deadline"
                                 : "application";
-    // A server failure on a keyed mutation may have taken effect: only 501
-    // says the command was not installed. The Rust SDK decides the same way.
+}
+/** A server failure on a keyed mutation may have taken effect: only 501 says
+ * the command was not installed, and reconciliation_required says the server
+ * cannot tell. Every SDK decides the same way. */
+export function problemUncertain(p) {
+    return ((p.code >= 500 && p.code !== 501) ||
+        p.reason === "reconciliation_required");
+}
+export function refused(p, key) {
     const certainty = !key
         ? "read-only"
-        : (p.code >= 500 && p.code !== 501) ||
-            p.reason === "reconciliation_required"
+        : problemUncertain(p)
             ? "uncertain"
             : "refused";
-    return new CanonicalError(kind, certainty, key, p);
+    return new CanonicalError(problemKind(p), certainty, key, p);
 }
 export function checkScope(frame, scope, assigned) {
     if (!scope.sid &&

@@ -52,11 +52,13 @@ impl Store {
         &self,
         scopes: &[AuthorityScope],
     ) -> Result<Arc<AuthorityGuardSet>> {
-        // A recording attempt keeps the release of exactly these scopes.
-        crate::installation_ownership::native_work_recheck(
-            self.authority.try_acquire(scopes),
+        // A recording attempt keeps the release of the exact lock file that
+        // refused it, never that of another refused attempt.
+        crate::installation_ownership::native_work_recheck_lock(
+            self.authority.try_acquire_refused(scopes),
             self.authority.release_signal(),
-            || self.authority.try_acquire(scopes),
+            |refused| self.authority.refused_signal(refused),
+            || self.authority.try_acquire_refused(scopes),
         )
     }
     pub fn authority_covers(&self, guard: &AuthorityGuardSet, scopes: &[AuthorityScope]) -> bool {

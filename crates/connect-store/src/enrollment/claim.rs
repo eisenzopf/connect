@@ -238,9 +238,11 @@ impl Store {
                 .is_some_and(|owner| owner.session_writer.get().is_some())
         {
             let child = &value.credential;
-            let keys=tx.query_row("SELECT durable_tenant_k,durable_principal_k FROM identities WHERE id=?1 AND tenant_id=?2 AND revoked=0",
-                params![child.identity_id,tenant], |r|Ok(r.get::<_,Option<i64>>(0)?.zip(r.get(1)?)))
-                .map_err(|_|Error::storage())?;
+            let keys = Some(crate::identity::directory::keys(
+                &tx,
+                &child.identity_id,
+                &tenant,
+            )?);
             Some(crate::CredentialMetadata {
                 actor: Actor {
                     identity_id: child.identity_id.clone(),

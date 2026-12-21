@@ -200,6 +200,9 @@ fn bound(c: &Connection, context: &AssistantProviderContext) -> Result<()> {
     if let Some(row) = journal::get(c, &context.delivery)? {
         return installed::check(c, context, &row);
     }
+    if journal::installed(c).is_some() {
+        return Err(Error::forbidden());
+    }
     let same:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_providers p WHERE delivery_id=?1 AND attempt_id=?2 AND context_credential_id=?3 AND connection_id=?4 AND generation=?5 AND endpoint_id=?6 AND runtime_epoch=?7 AND EXISTS(SELECT 1 FROM native_assistant_initializations i WHERE i.delivery_id=p.delivery_id)=?8 AND p.ready_record_id IS ?9 AND (?10 IS NULL OR p.ready_sequence=?10))",params![context.delivery,context.attempt,context.credential,context.origin.connection_id(),context.origin.generation(),context.endpoint,context.runtime,context.initialization,context.ready_sequence.map(|_|context.origin.offer_record_id()),context.ready_sequence],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !same {
         return Err(Error::forbidden());
@@ -290,7 +293,7 @@ impl Store {
         };
         // A caller retaining the original IO Read must defer immediately, not
         // park a writer behind itself. Custody retains the same receipt to retry.
-        let held = self.assistant_authority(&needed)?;
+        let held = self.try_assistant_recording_writer(&needed)?;
         let c = self.assistant_connection()?;
         c.bind_mutation_authority(self, &held, &needed)?;
         let current = assistant_recording_scopes(&c, context)?;
@@ -517,7 +520,9 @@ impl Store {
             })?;
             return Ok(context);
         }
-        let existing = tx
+        let initialization = timing == AssistantProviderTiming::Initialization;
+        if journal::installed(&tx).is_none() {
+            let existing = tx
             .query_row(
                 "SELECT delivery_id,attempt_id,connection_id,generation,endpoint_id,runtime_epoch,
                     context_credential_id,ready_record_id,ready_sequence
@@ -539,52 +544,52 @@ impl Store {
             )
             .optional()
             .map_err(|_| Error::storage())?;
-        let initialization = timing == AssistantProviderTiming::Initialization;
-        if let Some((
-            delivery,
-            attempt,
-            connection,
-            generation,
-            saved_endpoint,
-            runtime,
-            saved_credential,
-            saved_record,
-            saved_sequence,
-        )) = existing
-        {
-            let saved_initialization:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_initializations WHERE delivery_id=?1)",[&delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if saved_credential != credential
-                || connection != origin.connection_id()
-                || generation != origin.generation()
-                || saved_endpoint != endpoint
-                || runtime != self.runtime_epoch()
-                || saved_initialization != initialization
-                || saved_record.as_deref() != ready_sequence.map(|_| origin.offer_record_id())
-                || ready_sequence.is_some_and(|sequence| sequence != saved_sequence)
-            {
-                return Err(Error::new(
-                    "conflict",
-                    "Logical assistant request is already bound to another destination",
-                ));
-            }
-            return Ok(AssistantProviderContext {
-                origin,
-                ready_sequence,
-                credential,
-                endpoint,
+            if let Some((
                 delivery,
                 attempt,
+                connection,
+                generation,
+                saved_endpoint,
                 runtime,
-                initialization,
-                routing,
-            });
-        }
-        let used_update:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates WHERE owner_id=?1 AND operation_id=?2)",params![facts.actor.identity_id,operation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if used_update {
-            return Err(Error::new(
-                "conflict",
-                "Logical operation is already a context update",
-            ));
+                saved_credential,
+                saved_record,
+                saved_sequence,
+            )) = existing
+            {
+                let saved_initialization:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_initializations WHERE delivery_id=?1)",[&delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
+                if saved_credential != credential
+                    || connection != origin.connection_id()
+                    || generation != origin.generation()
+                    || saved_endpoint != endpoint
+                    || runtime != self.runtime_epoch()
+                    || saved_initialization != initialization
+                    || saved_record.as_deref() != ready_sequence.map(|_| origin.offer_record_id())
+                    || ready_sequence.is_some_and(|sequence| sequence != saved_sequence)
+                {
+                    return Err(Error::new(
+                        "conflict",
+                        "Logical assistant request is already bound to another destination",
+                    ));
+                }
+                return Ok(AssistantProviderContext {
+                    origin,
+                    ready_sequence,
+                    credential,
+                    endpoint,
+                    delivery,
+                    attempt,
+                    runtime,
+                    initialization,
+                    routing,
+                });
+            }
+            let used_update:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates WHERE owner_id=?1 AND operation_id=?2)",params![facts.actor.identity_id,operation_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+            if used_update {
+                return Err(Error::new(
+                    "conflict",
+                    "Logical operation is already a context update",
+                ));
+            }
         }
         let view = crate::context::view_for_audience_scope_at(
             self,

@@ -17,7 +17,8 @@ use std::{
 
 mod native_work;
 pub(crate) use native_work::{
-    changed as native_work_changed, expired as native_work_expired, recheck as native_work_recheck,
+    changed as native_work_changed, expired as native_work_expired,
+    membership as native_work_membership, recheck_lock as native_work_recheck_lock,
 };
 pub use native_work::{NativeRecoveryWait, NativeWorkCursor};
 
@@ -101,6 +102,9 @@ pub struct InstallationOwnership {
     pub(crate) replacement_admission: OnceLock<Arc<dyn crate::RuntimeReplacementAdmission>>,
     pub(crate) session_media: OnceLock<Weak<dyn crate::RuntimeSessionMedia>>,
     pub(crate) session_offers: crate::peer_authority::SessionOffers,
+    // Shared by joined Store handles. Replacement ownership starts a fresh
+    // epoch and must re-establish custody before creating a source.
+    pub(crate) observation_contracts: crate::events::observations::Contracts,
     pub(crate) session_activation: Mutex<()>,
     pub(crate) identities: OnceLock<Arc<crate::identity::directory::Directory>>,
     pub(crate) startup_record_policy: Mutex<Option<connect_protocol::record_retention::Policy>>,
@@ -207,6 +211,7 @@ impl InstallationOwnership {
             replacement_admission: Default::default(),
             session_media: Default::default(),
             session_offers: Default::default(),
+            observation_contracts: Default::default(),
             session_activation: Default::default(),
             identities: Default::default(),
             startup_record_policy: Default::default(),
@@ -998,11 +1003,13 @@ impl Store {
         crate::packet_policy_probe::note_sql();
         #[cfg(feature = "test-support")]
         crate::native_handoff_pilot_for_test::taken_by(std::panic::Location::caller());
+        let mut turn = crate::wake::Turn::new(&self.sql_released);
         loop {
             wait.check()?;
             let seen = self.sql_released.seen();
             match self.try_connection() {
                 Ok(connection) => {
+                    turn.taken();
                     wait.check()?;
                     return Ok(connection);
                 }
@@ -1011,12 +1018,44 @@ impl Store {
                     crate::authority_admission::observe_primary_sql_wait();
                     // Only this process locks this connection; its guard
                     // notifies on release.
-                    wait.block(&self.sql_released, seen)?;
+                    wait.block_turn(&self.sql_released, seen, &mut turn)?;
                 }
                 Err(error) => return Err(error),
             }
         }
     }
+    /// A local administrative Get may observe an already mounted
+    /// installation through a query-only connection. Do not attach that
+    /// owner to the administrative command handle or initiate recovery.
+    pub(crate) fn inspect_installed_operation<T>(
+        &self,
+        read: impl FnOnce(&rusqlite::Connection) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if !matches!(self.runtime_ownership, Binding::Administration) {
+            return Ok(None);
+        }
+        let owner = owners()
+            .lock()
+            .map_err(|_| Error::storage())?
+            .get(&fingerprint(&self.path)?)
+            .and_then(Weak::upgrade);
+        let Some(owner) = owner.filter(|o| o.session_writer.get().is_some()) else {
+            return Ok(None);
+        };
+        if owner.epoch != self.runtime_epoch {
+            return Err(Error::forbidden());
+        }
+        owner.check(&self.path)?;
+        let c = crate::database::Database::file(&self.path)
+            .bind_session_owner(Some(&owner))
+            .reader(authority_fences::DEFAULT_WAIT)?;
+        let _facts =
+            crate::authority_facts::Interval::begin(&c, Some(&owner)).ok_or_else(Error::storage)?;
+        let value = read(&c)?;
+        owner.check(&self.path)?;
+        Ok(Some(value))
+    }
+
     pub(crate) fn checked_runtime_owner(&self) -> Result<CheckedRuntimeOwner<'_>> {
         Ok(CheckedRuntimeOwner {
             store: self,

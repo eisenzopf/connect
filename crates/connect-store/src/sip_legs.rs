@@ -13,6 +13,16 @@ pub(crate) mod journal;
 mod termination;
 mod worker;
 pub(crate) use commands::{members, original, owner, saved, stage};
+pub(crate) fn source_revision(c: &Connection, cid: &str, id: &str) -> Result<i64> {
+    let index = required(c)?;
+    let state = index.read()?;
+    Ok(state
+        .legs
+        .get(id)
+        .filter(|r| r.scope.cid == cid)
+        .ok_or_else(Error::forbidden)?
+        .revision)
+}
 pub use termination::SipConnectionEnd;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

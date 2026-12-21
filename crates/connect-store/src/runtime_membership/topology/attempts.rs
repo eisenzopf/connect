@@ -316,6 +316,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         )
         .map_err(err)?;
     if present {
+        let mut joining = Vec::new();
         let mut after = 0;
         loop {
             let page = connect_durable::session_journal::native_attempts(c, after).map_err(err)?;
@@ -324,6 +325,10 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
             }
             for entry in page {
                 after = entry.seq;
+                crate::Store::observe_consultation_step(&mut joining, &entry, None)?;
+                if entry.fact.subject_kind == 7 {
+                    continue;
+                }
                 if entry.fact.subject_kind
                     == connect_durable::session_journal::SUBJECT_NATIVE_DATA_WRITE
                 {
@@ -394,6 +399,9 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                 }
                 records.insert(p.record.clone(), Arc::new(next));
             }
+        }
+        if !joining.is_empty() {
+            return Err(Error::storage());
         }
     }
     commands.restore_budget(owner)?;

@@ -211,11 +211,29 @@ impl Store {
         &self,
         route: Arc<dyn RuntimeReplacementAdmission>,
     ) -> Result<()> {
+        self.install_replacement_route(route, || {})
+    }
+
+    pub(crate) fn install_replacement_route(
+        &self,
+        route: Arc<dyn RuntimeReplacementAdmission>,
+        on_contention: impl FnOnce(),
+    ) -> Result<()> {
         let owner = self.require_runtime_owner()?;
-        let _activation = owner
-            .session_activation
-            .lock()
-            .map_err(|_| Error::storage())?;
+        let _activation = match owner.session_activation.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                on_contention();
+                owner
+                    .session_activation
+                    .lock()
+                    .map_err(|_| Error::storage())?
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err(Error::storage()),
+        };
+        if !owner.current() {
+            return Err(Error::forbidden());
+        }
         owner
             .replacement_admission
             .set(route)

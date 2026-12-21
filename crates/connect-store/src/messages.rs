@@ -44,12 +44,32 @@ pub(crate) fn recipients(
     Ok(members)
 }
 
+fn stored_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<Message> {
+    Ok(Message {
+        id: r.get(0)?,
+        conversation_id: r.get(1)?,
+        sender: r.get(2)?,
+        body: r.get(3)?,
+        sender_participant_id: r.get(4)?,
+        content_type: r.get(5)?,
+        body_encoding: if r.get::<_, String>(6)? == "base64" {
+            BodyEncoding::Base64
+        } else {
+            BodyEncoding::Utf8
+        },
+        label: r.get(7)?,
+        in_reply_to_msg: r.get(8)?,
+        accepted_at: r.get(9)?,
+        audience: vec![],
+        attachments: vec![],
+    })
+}
 
 pub(crate) fn get(c: &Connection, cid: &str, id: &str) -> Result<Message> {
-    if let Some((_, message)) = journal::lookup(c, cid, id)? {
+    if let Some(message) = journal::read_message(c, cid, id)? {
         return Ok(message);
     }
-    let mut message=c.query_row("SELECT id,conversation_id,sender,body,sender_participant_id,content_type,body_encoding,label,in_reply_to_msg_id,accepted_at FROM messages WHERE id=?1 AND conversation_id=?2",params![id,cid],|r|Ok(Message{id:r.get(0)?,conversation_id:r.get(1)?,sender:r.get(2)?,body:r.get(3)?,sender_participant_id:r.get(4)?,content_type:r.get(5)?,body_encoding:if r.get::<_,String>(6)?=="base64"{BodyEncoding::Base64}else{BodyEncoding::Utf8},label:r.get(7)?,in_reply_to_msg:r.get(8)?,accepted_at:r.get(9)?,audience:vec![],attachments:vec![]})).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+    let mut message=c.query_row("SELECT id,conversation_id,sender,body,sender_participant_id,content_type,body_encoding,label,in_reply_to_msg_id,accepted_at FROM messages WHERE id=?1 AND conversation_id=?2",params![id,cid],stored_message).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
     let mut st=c.prepare("SELECT participant_id,membership_epoch FROM message_audiences WHERE message_id=?1 ORDER BY participant_id").map_err(|_|Error::storage())?;
     message.audience = st
         .query_map([id], |r| {

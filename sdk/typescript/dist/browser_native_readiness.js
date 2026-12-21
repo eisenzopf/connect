@@ -2,7 +2,7 @@ import { nativeActivation, nativeEgressIdentity, } from "./browser_native_activa
 import { ConnectError } from "./errors.js";
 import { canonicalJson, jsonObject, parseCanonicalJson, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
-import { until as remaining } from "./operation_watch.js";
+import { OperationWatch, until as remaining } from "./operation_watch.js";
 import { replacementFrame, replacementReceipt, } from "./browser_replacement.js";
 const copy = (v) => parseCanonicalJson(new TextEncoder().encode(canonicalJson(v)));
 const positive = (v) => Number.isSafeInteger(v) && Number(v) > 0;
@@ -47,6 +47,8 @@ export class BrowserNativeReadiness {
     refused = false;
     stopped = false;
     completed = false;
+    decoder;
+    movement;
     revision = -1;
     terminalDiagnosticLogged = false;
     targetGeneration;
@@ -184,6 +186,7 @@ export class BrowserNativeReadiness {
             this.audioSamples = 0;
         this.audio = { ...value, identity: { ...value.identity } };
         this.audioSamples += value.samples;
+        this.decoded();
     }
     videoDecoded(value) {
         if (!this.observing || !this.videoStreamId)
@@ -208,6 +211,16 @@ export class BrowserNativeReadiness {
         this.videoFrames++;
         if (value.key)
             this.videoKeys++;
+        this.decoded();
+    }
+    decoded() {
+        if (this.audioSamples >= requiredAudioSamples &&
+            (!this.videoStreamId || this.videoKeys > 0))
+            this.decoder?.notify();
+    }
+    /** Re-evaluate the installed route without granting decoder credit. */
+    routeChanged() {
+        this.decoder?.notify();
     }
     sameCurrent(current) {
         const audio = this.frozenAudio ?? this.audio?.identity, video = this.frozenVideo ??
@@ -283,6 +296,8 @@ export class BrowserNativeReadiness {
     }
     close() {
         this.stopped = true;
+        this.decoder?.close();
+        this.movement?.close();
         this.audio = this.video = undefined;
     }
     /** One terminal metadata row, before caller cleanup; never an eligibility input. */
@@ -364,11 +379,6 @@ export class BrowserNativeReadiness {
             currentObservedAt = performance.now();
             return value;
         };
-        const pause = async () => {
-            check();
-            await new Promise((resolve) => setTimeout(resolve, Math.min(10, Math.max(1, until - performance.now()))));
-            check();
-        };
         // The decoder's own readiness is local; only the status waits for news.
         const news = async () => {
             check();
@@ -423,10 +433,35 @@ export class BrowserNativeReadiness {
                         Math.min(1000, 50 * 2 ** (attempts - 1));
             }
         };
+        if (this.movement)
+            throw new ConnectError("conflict", "Original readiness already in progress");
         const moved = client.watchOperation(this.root.operationId);
+        this.movement = moved;
         try {
-            while (!this.freeze(check()))
-                await pause();
+            // Arm before checking current routes. A decoded output arriving
+            // during a check stays latched, independently of operation news.
+            // Only one deadline is active, always the original offer cutoff.
+            const decoder = new OperationWatch(() => { });
+            this.decoder = decoder;
+            let detach;
+            try {
+                detach = client.onClose(() => decoder.close());
+                for (;;) {
+                    decoder.take();
+                    if (this.freeze(check()))
+                        break;
+                    const cause = await decoder.waitForChange(until - performance.now(), signal);
+                    if (cause === "closed")
+                        throw new ConnectError("closed", "Original native readiness owner closed");
+                    if (cause === "deadline")
+                        throw new ConnectError("timeout", "Original native readiness deadline expired");
+                }
+            }
+            finally {
+                this.decoder = undefined;
+                decoder.close();
+                detach?.();
+            }
             await send();
             for (;;) {
                 check();
@@ -501,6 +536,7 @@ export class BrowserNativeReadiness {
             throw definitive ?? error;
         }
         finally {
+            this.movement = undefined;
             moved.close();
             this.logTerminal(until, observedCurrent, currentObservedAt, this.audio, this.video);
         }

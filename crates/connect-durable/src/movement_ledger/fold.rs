@@ -89,6 +89,7 @@ impl Ledger {
             return Err(BAD);
         }
         let mut prior = Prior {
+            acceptance: None,
             op,
             before: self.by_key.get(&op).cloned(),
             effect: None,
@@ -578,6 +579,7 @@ impl Ledger {
                                 .get("cancel")
                                 .is_none();
                         if !settlement
+                            && !f.is_terminal_evidence()
                             && !continuation
                             && !native_message
                             && f.subject_kind != crate::session_journal::SUBJECT_NATIVE_DATA_WRITE
@@ -749,7 +751,10 @@ impl Ledger {
                     }
                     _ => {}
                 }
-                ledger.apply(entry.seq, f, change, installation)?;
+                let prior = ledger.apply(entry.seq, f, change, installation)?;
+                if let Some(value) = prior.acceptance {
+                    ledger.devices.publish(value);
+                }
                 deliveries = deliveries
                     .checked_add(f.deliveries.len() as u64)
                     .ok_or(BAD)?;

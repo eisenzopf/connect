@@ -33,18 +33,21 @@ impl Store {
         let mut bytes = 0u64;
         let mut count = 0;
         while count < limit {
-            let Some(((expiry, _), size)) = state.payload_expiry.first_key_value() else {
+            let Some(((expiry, id), (size, armed))) = state.payload_expiry.first_key_value() else {
                 break;
             };
             bytes = bytes.saturating_add(*size);
             if *expiry > at || (count != 0 && bytes > 16 * 1024 * 1024) {
                 break;
             }
+            let upload = state.uploads.get(id).ok_or_else(Error::storage)?;
+            super::rules::expiry(&upload.metadata, upload.revision, *armed, id, *expiry, at)?;
             let ((_, id), _) = state
                 .payload_expiry
                 .pop_first()
                 .ok_or_else(Error::storage)?;
-            let u = state.uploads.get(&id).ok_or_else(Error::storage)?;
+            let u = state.uploads.get_mut(&id).ok_or_else(Error::storage)?;
+            u.retired = true;
             let names = u.pieces.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
             for name in names {
                 state.memory.remove(&name);

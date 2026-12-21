@@ -36,10 +36,12 @@ def tracker_counts(gaps):
     return len(rows), len(rows) - len(open_items), len(open_items), sum(g['priority'] == 1 for g in open_items)
 
 
-def tracker_summary(gaps):
-    total, corrected, remaining, p1 = tracker_counts(gaps)
+def tracker_summary(gaps, active):
+    total, corrected, remaining, _ = tracker_counts(gaps)
+    pending = {code for code, row in active.items() if row.get('coding') != 'Verified'}
+    p1 = sum(g['id'] in pending and g['priority'] == 1 for g in gaps)
     return (f'{corrected} of {total} findings have source corrections. '
-            f'{remaining} remain open, including {p1} P1s.')
+            f'{remaining} await source changes. {len(pending)} batch items await sign-off, including {p1} P1s.')
 
 
 def check_batch_scope(active):
@@ -73,7 +75,7 @@ def check_batch_closure(workstreams, active, gaps, index):
             require('verification' not in row, f'Unexpected sign-off on unfinished {code}')
             continue
         require(code in corrected and row.get('next') is None, f'Work still pending on {code}')
-        require(row['checks'] or code == 'ALIGN-035', f'Missing batch checks for {code}')
+        require(row['checks'], f'Missing batch checks for {code}')
         pending = [case for case in row['checks'] if index.get(case, {}).get('status') != 'Passed']
         require(not pending, f'Pending batch checks for {code} ' + ', '.join(pending))
         record = row.get('verification')
@@ -125,8 +127,8 @@ def check_tracker_links(gaps, index, write):
             targets = set(re.findall(r'#row-(RT-\d+)', before))
             require(targets <= workstreams.keys(), 'Unknown linked workstream')
             check_batch_closure(workstreams, active, gaps, index)
-        summary = tracker_summary(gaps)
-        after, count = re.subn(r'\d+ of \d+ findings have source corrections\. \d+ remain open, including \d+ P1s\.',
+        summary = tracker_summary(gaps, active)
+        after, count = re.subn(r'\d+ of \d+ findings have source corrections\. \d+ (?:remain open|await source changes\. \d+ batch items await sign-off), including \d+ P1s\.',
                                summary, before)
         require(count == 1 and 'connect-runtime-edit-plan.html#gaps' in after,
                 'Missing migration tracker link or summary in ' + str(file))
@@ -479,14 +481,27 @@ def check_changes(index, changes, changed=None):
     if changed is not None:
         require(changed == set(changes['sha256']), f'Unmapped edit or stale baseline {sorted(changed ^ set(changes['sha256']))}')
     removed = changes.get('removed_fixtures', {})
-    require(set(removed) <= set(changes['sha256']), 'Missing fixture deletion in the product review')
+    retired = changes.get('retired_sources', {})
+    require(not set(removed) & set(retired), 'Ambiguous removal')
+    moved = 'crates/connect-service/src/canonical_replacement/movement/'
+    # The old timer loop was eliminated. The live Commit owner takes over.
+    # Only the exact migration may use this exception to the fixture rule.
+    if retired:
+        prior = moved + 'commit_admission.rs'
+        successor = moved + 'managed_final.rs'
+        require(set(retired) == {prior} and retired[prior]['owner'] == successor and
+                'fn commit_prepared_native_cut(' in (ROOT / successor).read_text() and
+                'mod commit_admission' not in (ROOT / (moved[:-1] + '.rs')).read_text(),
+                'Unexpected production retirement or missing Commit owner')
+    removed = removed | retired
+    require(set(removed) <= set(changes['sha256']), 'Missing deletion in the product review')
     for path, digest in hashes.items():
         if path in removed:
             # A deletion must name the original fixture content and a reviewed
             # replacement. It may never be disguised as an empty source file.
             prior = removed[path]
-            require(path.startswith('crates/connect-store/src/') and '..' not in Path(path).parts
-                    and ('/tests/' in path or '_tests/' in path) and path.endswith('.rs')
+            require((path in retired or (path.startswith('crates/connect-store/src/') and
+                    ('/tests/' in path or '_tests/' in path))) and '..' not in Path(path).parts and path.endswith('.rs')
                     and not (ROOT / path).exists() and not (ROOT / path).is_symlink()
                     and re.fullmatch('[a-f0-9]{64}', prior['original'])
                     and prior['owner'] in reviewed and prior['owner'] not in removed
@@ -639,7 +654,7 @@ def spread(values):
 
 
 def reviewed_sources(paths, changes):
-    removed = changes.get('removed_fixtures', {})
+    removed = changes.get('removed_fixtures', {}) | changes.get('retired_sources', {})
     current = files([path for path in paths if path not in removed])
     migrations = ''.join('<p>Removed <code>' + esc(path) + '</code>. See ' + source(removed[path]['owner']) + '.</p>'
                          for path in paths if path in removed)
@@ -664,8 +679,19 @@ def verify_original_fixtures(changes):
         if path in removed:
             require(names == cases, f'Unmapped removed tests in {path} {cases - names}')
 
+def fixture_regressions(ledger, active, register):
+    by_name = {path + '#' + case: code for code, (path, case) in references(register).items()}
+    assigned = set(active['ALIGN-034']['checks'])
+    owners = {name for port in ledger['ports'] for name in port['owners']}
+    missing = sorted(name for name in owners if by_name.get(name) not in assigned)
+    require(not missing, f'Unverified fixture replacement outside ALIGN-034 {missing}')
+    return {name: by_name[name] for name in owners}
+
+
 def session_fixture_ports():
+
     ledger = read('session-fixture-ports')
+    owners = fixture_regressions(ledger, read('runtime-active-batch'), read('validation-ids'))
     require(ledger['finding'] == 'ALIGN-034' and ledger['baseline'] == '22e9ac8d6',
             'Session fixture migration needs its original scope')
     rows = []
@@ -686,15 +712,17 @@ def session_fixture_ports():
                                        + re.escape(name) + r')\s*\(', source_text))
             require(len(matches) == 1, f'Expected a single executable test in {target}')
             line = source_text.count('\n', 0, matches[0].start(1)) + 1
-            destinations.append(f'<a href="../../{esc(owner)}#L{line}">{esc(name)}</a>')
+            code = owners[target]
+            destinations.append(f'<a href="validation/proof.html#{code}">{code}</a> · '
+                                f'<a href="../../{esc(owner)}#L{line}">{esc(name)}</a>')
         require(destinations and len(set(destinations)) == len(destinations), f'Missing or repeated owner for {before}')
         rows.append(row(f'<code>{esc(symbol)}</code><br>{esc(path)}', '<br>'.join(destinations)))
     require(len(rows) == 77, 'Review the complete invitation and native fixture inventory')
     return ('<details id="fixture-ports"><summary>Review ' + str(len(rows)) +
             ' Session test migrations for ALIGN-034</summary>'
             '<p>Original names refer to commit <code>22e9ac8d6</code>. Several SQL-specific assertions now share '
-            'an owner scenario. Links identify the replacement checks. Equivalence, execution and independent '
-            'review remain open. The earlier isolated run does not qualify these cases.</p>' +
+            f'an owner scenario. All {len(owners)} distinct replacements are required by ALIGN-034. '
+            'Check each execution result and the independent reviews before accepting equivalence.</p>' +
             table(['Original Store test', 'Current checks'], rows) + '</details>')
 
 
@@ -760,7 +788,7 @@ def active_batch(gaps, index):
             disposition = 'Verified'
             signoff = item['verification']
             evidence += details('Independent review', esc(', '.join(signoff['reviewers'])) + files(signoff['evidence']))
-        rows.append(row(f'<span id="batch-{code}">P{priority}</span> ' + link(code) + '<br>' + esc(item['title']) + '<br>' + mapping,
+        rows.append(row(f'<span id="batch-{code}">P{priority}</span> ' + link(code) + '<br>' + esc(item['title']) + '<br>' + mapping + f'<br><a href="connect-runtime-batch-reviews.html#{code}">Both reviews</a>',
                         '<strong>' + esc(disposition) + '</strong><br>' + esc(item['edits']) + details('Review source', '<p>Implementation by ' + esc(item['implementation']) + '</p>' + files(item['sources'])),
                         evidence, esc(item['remaining'])))
     return progress + table(['Finding', 'Changes in this batch', 'Checks by ID', 'Remaining work'], rows) + session_fixture_ports()
@@ -957,6 +985,17 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
 
 
 def self_test(data):
+    ledger = read('session-fixture-ports')
+    selected = read('runtime-active-batch')
+    register = read('validation-ids')
+    owners = fixture_regressions(ledger, selected, register)
+    selected['ALIGN-034']['checks'].remove(next(iter(owners.values())))
+    try:
+        fixture_regressions(ledger, selected, register)
+    except ValueError:
+        pass
+    else:
+        raise ValueError('Accepted a migrated fixture without its named regression')
     active = read('runtime-active-batch')
     closed = {f'RT-{i}': 'done' for i in range(14)}
     gaps = [dict(id=code, source_corrected=True) for code in sorted(ACTIVE_BATCH)]

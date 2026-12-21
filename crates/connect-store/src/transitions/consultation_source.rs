@@ -3,6 +3,7 @@ use super::*;
 use std::sync::Weak;
 mod join;
 mod target;
+pub use join::RuntimeConsultationJoin;
 pub(crate) use join::{admission_revision, effective_revision};
 pub use target::NativeConsultationTarget;
 

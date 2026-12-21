@@ -11,7 +11,9 @@ fn insert_opaque(f: &Fixture, intent: &AcceptRecord, outcome: durable::Outcome<'
                 session_id: request.session,
                 connection_id: request.connection,
                 expected_revision: request.expected_revision,
-                authority: request.authority.map(durable::OperationAuthority::Replacement),
+                authority: request
+                    .authority
+                    .map(durable::OperationAuthority::Replacement),
             };
             let intent = durable::AcceptIntent {
                 owner: owner_key(&request.key),
@@ -120,11 +122,13 @@ fn a_record_for_another_command_owner_or_operation_cannot_be_projected_as_a_repl
     let mut wrong = record.clone();
     let source = std::sync::Arc::make_mut(wrong.source.as_mut().unwrap());
     let actual = source.replacement().unwrap();
-    source.authority = Some(durable::OperationAuthority::Offer(durable::OfferAuthority {
-        actor_participant_id: actual.actor_participant_id.clone(),
-        actor_epoch: actual.actor_epoch,
-        initiator_identity: actual.initiator_identity.clone(),
-    }));
+    source.authority = Some(durable::OperationAuthority::Offer(
+        durable::OfferAuthority {
+            actor_participant_id: actual.actor_participant_id.clone(),
+            actor_epoch: actual.actor_epoch,
+            initiator_identity: actual.initiator_identity.clone(),
+        },
+    ));
     assert!(project(&wrong).is_err());
     let mut missing = record.clone();
     std::sync::Arc::make_mut(missing.source.as_mut().unwrap()).authority = None;

@@ -138,6 +138,11 @@ fn request(change: &ConfirmedTopology) -> Result<MembershipRequest> {
         actor: membership::Actor::member(IdentityId::new(&change.issuer).map_err(refused)?),
         expected: Some(change.base),
         deadline: u64::MAX,
-        action: MembershipAction::ConfirmTopology { handoff },
+        // This fixture stages the decision directly. There is no published
+        // media cut whose reserved revision could be consumed.
+        action: MembershipAction::ConfirmTopology {
+            handoff,
+            reservation: None,
+        },
     })
 }

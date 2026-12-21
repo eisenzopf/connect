@@ -90,22 +90,16 @@ fn installed_initial_sip_reauthorizes_role_and_fences_only_loss_of_its_selected_
         };
         let first = enroll(Instant::now() + Duration::from_secs(2), install);
         let first_epoch = first.packet_epoch();
-        let sql = change_connection(&f, &[1], true);
-        sql.execute(
-            "UPDATE session_participants SET role='observer' WHERE session_id=?1 AND participant_id=?2",
-            params![f.request.session_id, f.parts[1]],
-        ).changed();
-        drop(sql);
+        f.publish_phone(|m| m.role = "observer".into());
         assert!(!first_epoch.current() && first.is_terminal());
         let second = enroll(Instant::now() + Duration::from_secs(2), install);
         assert_eq!(second.admit().unwrap(), "observer");
         let second_epoch = second.packet_epoch();
         let apply_codecs = |audio: &str| {
-            let sql = change_connection(&f, &[1], true);
-            sql.execute(
-                "UPDATE session_presence_capabilities SET capabilities_json=?3 WHERE session_id=?1 AND participant_id=?2",
-                params![f.request.session_id, f.parts[1], audio],
-            ).changed();
+            f.publish_phone(|m| {
+                m.role = "observer".into();
+                m.accepted = Some(serde_json::from_str(audio).unwrap());
+            });
         };
         apply_codecs(r#"{"audio":["g.711-mu","g.711-a"]}"#);
         apply_codecs(r#"{"audio":["g.711-mu"]}"#);

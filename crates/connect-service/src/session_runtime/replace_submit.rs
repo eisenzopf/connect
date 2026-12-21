@@ -254,6 +254,7 @@ pub(crate) fn admission(
             conversation: old.conversation.to_string(),
             conversation_k,
             authority: Some(super::durable_sink::ReplacementAuthority {
+                private_consultation: None,
                 transport: None,
                 actor_participant_id: participant.as_str().to_owned(),
                 actor_epoch: old.membership_epoch.ok_or_else(Error::forbidden)?,
@@ -318,7 +319,15 @@ fn finish_fields(
     outcome: Option<&Finish>,
 ) -> (Option<serde_json::Value>, Option<serde_json::Value>) {
     match outcome {
-        Some(Finish::Completed { result_json }) => (serde_json::from_str(result_json).ok(), None),
+        Some(Finish::Completed { result_json }) => {
+            // Keep the sealed physical tuples and credential IDs in the
+            // movement journal. Expose only the protocol activation proof.
+            let mut result = serde_json::from_str::<serde_json::Value>(result_json).ok();
+            if let Some(fields) = result.as_mut().and_then(serde_json::Value::as_object_mut) {
+                fields.remove("private_successor");
+            }
+            (result, None)
+        }
         Some(
             finish @ (Finish::Failed { .. } | Finish::ExpiredAfterTeardown | Finish::Interrupted),
         ) => (None, Some(serde_json::json!({ "code": finish.code() }))),
@@ -521,3 +530,23 @@ pub(super) fn decision_id(cancel: &str, target: &str) -> String {
 #[cfg(test)]
 #[path = "replace_submit_tests.rs"]
 mod tests;
+
+#[test]
+fn private_movement_evidence_stays_out_of_the_sdk_reply() {
+    let result = serde_json::json!({
+        "private_successor": {"target":{"credential_id":"restricted"}},
+        "native_activation": {"audience":{"scope":"private-consultation","original_operation":"consult"}},
+        "activation_state":"ready"
+    });
+    let done = Finish::Completed {
+        result_json: result.to_string(),
+    };
+    let (wire, problem) = finish_fields(Some(&done));
+    assert!(problem.is_none());
+    assert_eq!(
+        wire,
+        Some(serde_json::json!({
+            "native_activation": result["native_activation"],"activation_state":"ready"
+        }))
+    );
+}

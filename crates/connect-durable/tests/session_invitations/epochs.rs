@@ -5,9 +5,9 @@ async fn readmission_cannot_adopt_an_earlier_invitation_or_its_cancellation_scop
     let path = db("invitation-epoch");
     let d = open(&path);
     let mut f = Context::new(&d, 3).await;
-    let request = f.open();
+    let request = f.on_accepted_session(&d).await;
     let mut old = targets(&exercise(&d, &request, 2).await);
-    let original = f.cancel(0, old.clone());
+    let original = f.cancel(1, old.clone());
     let mut membership = MemberWrite {
         conversation: f.fx.conversation,
         principal: f.people[1].principal,
@@ -31,18 +31,28 @@ async fn readmission_cannot_adopt_an_earlier_invitation_or_its_cancellation_scop
     let second = f.request(
         "reinvite",
         0,
-        Some(0),
+        Some(1),
         issue("sinv_epoch2", vec![f.people[1].clone()]),
     );
     let new = exercise(&d, &second, 2).await;
     assert_eq!(new.audience[1].epoch, 2);
-    assert!(submit(&d, &f.cancel(1, old.clone())).await.is_err());
+    assert!(submit(&d, &f.cancel(2, old.clone())).await.is_err());
     old[0].member.epoch = 2;
-    assert!(submit(&d, &f.cancel(1, old.clone())).await.is_err());
+    assert!(submit(&d, &f.cancel(2, old.clone())).await.is_err());
     old[0] = targets(&new).remove(0);
-    let close = f.cancel(1, old);
-    let cancelled = exercise(&d, &close, 2).await;
-    assert_eq!(cancelled.audience[1].epoch, 2);
+    assert!(submit(&d, &f.cancel(2, old.clone())).await.is_err());
+    let decline = f.request(
+        "epoch2-decline",
+        1,
+        Some(2),
+        Action::Decline {
+            source: old[0].source.clone(),
+            reason: reason(486, "busy"),
+        },
+    );
+    let rejected = exercise(&d, &decline, 2).await;
+    assert_eq!(rejected.audience[1].epoch, 2);
+    assert!(!rejected.ended);
     let recipient = f.people[1].principal;
     let cid = f.fx.conversation;
     let epochs: Vec<_> = d
@@ -54,6 +64,11 @@ async fn readmission_cannot_adopt_an_earlier_invitation_or_its_cancellation_scop
         .map(|row| row.recipient_epoch)
         .collect();
     assert_eq!(epochs, [Some(1), Some(2), Some(2)]);
+    let (other, pending) = f.pending_session(&d).await;
+    assert!(submit(&d, &other.cancel(0, old)).await.is_err());
+    let cancelled = exercise(&d, &other.cancel(0, pending), 2).await;
+    assert!(cancelled.ended);
+    assert_eq!(cancelled.audience[1].epoch, 2);
 }
 
 #[tokio::test]
@@ -64,12 +79,13 @@ async fn unrelated_history_cannot_change_the_cost_of_one_live_cancellation() {
         let path = db("invitation-history");
         let d = open(&path);
         let f = Context::new(&d, 3).await;
-        let mut pending = targets(&submit(&d, &f.open()).await.unwrap().value);
+        let request = f.on_accepted_session(&d).await;
+        let mut pending = targets(&submit(&d, &request).await.unwrap().value);
         for n in 0..rounds {
             let decline = f.request(
                 &format!("decline-{n}"),
                 1,
-                Some(2 * n),
+                Some(2 * n + 1),
                 Action::Decline {
                     source: pending[0].source.clone(),
                     reason: reason(486, "busy"),
@@ -79,16 +95,17 @@ async fn unrelated_history_cannot_change_the_cost_of_one_live_cancellation() {
             let issue = f.request(
                 &format!("issue-{n}"),
                 0,
-                Some(2 * n + 1),
+                Some(2 * n + 2),
                 issue(&format!("sinv_{n}"), vec![f.people[1].clone()]),
             );
             pending[0] = targets(&submit(&d, &issue).await.unwrap().value).remove(0);
         }
-        let selected = lookup::key(&f, &pending[0]);
+        let (other, current) = f.pending_session(&d).await;
+        let selected = lookup::key(&other, &current[0]);
         let before = lookup::fetch(&d, &selected).await.unwrap();
         assert_eq!(before.cost.data_statements(), 0);
         assert_eq!(before.value.unwrap().decision, None);
-        let cancellation = f.cancel(2 * rounds, pending);
+        let cancellation = other.cancel(0, current);
         let done = submit(&d, &cancellation).await.unwrap();
         assert_eq!(done.cost.data_statements(), 2);
         assert_eq!(

@@ -36,6 +36,9 @@ pub(crate) fn context_messages(
     limit: usize,
 ) -> Result<(u64, Vec<(u64, String)>)> {
     let i = index(c).ok_or_else(Error::storage)?;
+    let grants = crate::membership::journal::index(c)
+        .ok_or_else(Error::storage)?
+        .message_grants(&owner.conversation_id, listeners)?;
     let s = i.0.read().map_err(storage)?;
     let (mut total, mut seqs) = s
         .positions
@@ -48,13 +51,52 @@ pub(crate) fn context_messages(
         seqs.sort_unstable_by(|a, b| b.cmp(a));
         seqs.truncate(limit);
     }
+    // The actor already received the original. A listener may instead
+    // receive a later explicit history grant, which has no notice addressed
+    // to the actor. Re-evaluate that grant on every memory read so a revoke
+    // invalidates derived model content without retiring the live source.
     let mut candidates = Vec::with_capacity(seqs.len());
+    for (id, viewers) in grants {
+        let Some((_, source)) = s.messages.get(&id) else {
+            continue;
+        };
+        if source.cid()? != owner.conversation_id
+            || source.transcript.is_some()
+            || source.observation.is_some()
+            || !source.recipients.iter().any(|a| a.matches(owner))
+            || !actor.permits_recipient(&source.actor.identity)
+            || delegate.is_some_and(|d| !d.permits_recipient(&source.actor.identity))
+        {
+            continue;
+        }
+        let mut needed = false;
+        let all_visible = listeners.iter().all(|listener| {
+            if source.recipients.iter().any(|a| a.matches(listener)) {
+                return true;
+            }
+            needed = true;
+            viewers.contains(&appearance(listener))
+        });
+        if !needed || !all_visible {
+            continue;
+        }
+        let rank = *s.context.get(&id).ok_or_else(Error::storage)?;
+        let seq = rank
+            .checked_sub(source.ordinary_anchor.unwrap_or(0))
+            .ok_or_else(Error::storage)?;
+        if (first..=last).contains(&seq) {
+            total = total.checked_add(1).ok_or_else(Error::storage)?;
+            candidates.push((rank as u64, id));
+        }
+    }
     for seq in seqs {
         let v = s.public.get(&seq).ok_or_else(Error::storage)?;
         let id = v.message.clone().ok_or_else(Error::storage)?;
         let rank = *s.context.get(&id).ok_or_else(Error::storage)?;
         candidates.push((rank as u64, id));
     }
+    candidates.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
+    candidates.truncate(limit);
     Ok((total, candidates))
 }
 

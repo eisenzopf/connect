@@ -43,12 +43,14 @@ mod audio;
 #[path = "../../connect-server/tests/support/native_pcmu_sequence.rs"]
 mod sequence;
 use audio::{Audio, Programme};
+#[path = "orchestration_qualification/handoff.rs"]
+mod handoff;
 #[path = "orchestration_qualification/planner.rs"]
 mod planner;
 #[path = "orchestration_qualification/setup.rs"]
 mod setup;
-#[path = "orchestration_qualification/handoff.rs"]
-mod handoff;
+#[path = "orchestration_qualification/sibling_sessions.rs"]
+mod sibling_sessions;
 #[path = "orchestration_qualification/successive.rs"]
 mod successive;
 #[path = "orchestration_qualification/successive_cancel.rs"]
@@ -59,8 +61,6 @@ mod successive_interruption;
 mod successive_reserved_stale;
 #[path = "orchestration_qualification/successive_stale.rs"]
 mod successive_stale;
-#[path = "orchestration_qualification/sibling_sessions.rs"]
-mod sibling_sessions;
 
 const SID: &str = "native-session";
 const CONSULT: &str = "qualification-consult";

@@ -47,7 +47,7 @@ ring.workspace = true
 
 [dev-dependencies]
 connect-durable = { workspace = true, features = ["fault-injection"] }
-connect-store = { workspace = true, features = ["test-positions"] }
+connect-store = { workspace = true, features = ["test-positions", "test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 # Tests publish membership permits (revocations) with permit_for_test.
 connect-session-runtime = { path = "../connect-session-runtime", features = ["store-projection", "test-support"] }

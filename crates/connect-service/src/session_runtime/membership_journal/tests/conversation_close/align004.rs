@@ -513,12 +513,15 @@ async fn align004_late_release_settles_once_only_after_release() {
     let issued = room.rows().await;
     assert_eq!(issued.len(), 4, "the issue pair, no Settlement");
     assert_eq!(settlements(&issued), 0);
-    // The in-flight child holds the directory's receipt guard, so a
-    // concurrent retry is refused before it can reserve anything.
-    assert!(matches!(
-        writer.close_explicit(room.close()).await,
-        Err(Refusal::Unavailable)
-    ));
+    // The issued child holds receipt admission until physical release.
+    // A retry queues for that cut. Only the retry's deadline may elapse:
+    // neither the deadline nor the revoked pin proves a child release.
+    assert!(room.dir.receipts.try_write().is_err());
+    let mut retry = room.close();
+    retry.deadline = tick(writer.clock) + 150;
+    let result = writer.close_explicit(retry).await;
+    assert!(matches!(result, Err(Refusal::Deadline)), "{result:?}");
+    assert!(!first.is_finished());
     assert_eq!(room.rows().await, issued);
     assert_eq!(room.adapter.released(), 1);
     release.send(()).unwrap();

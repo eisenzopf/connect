@@ -202,10 +202,11 @@ owner retains its source limits and exact acknowledgement protocol. Structured
 source protocol/resync errors remain explicit and do not grant replay authority.
 
 A local wait timeout, explicit signal or `Task.cancel()` consumes no fact or hint.
-The original bounded poll stays owned. A later wait re-polls the Rust source
-under current health before returning a retained result; it never delivers a
-Python-cached result after revocation. Only values returned to the application
-are acknowledged on the following poll (or invitation close). An unconsumed
+The client sends events_cancel or incoming_cancel to participant helper 4 to
+release the parked wait. The original Rust reader retains the pending result.
+A later wait checks current authority and source health before returning it.
+Only values returned to the application are acknowledged on the next wait
+(or invitation close). An unconsumed
 invitation remains available to a fresh reader. Client close joins reader RPCs
 and the original helper. Nested event and hint data stays immutable, and default
 representations omit payloads. Invitations are hints; the journal is authoritative.

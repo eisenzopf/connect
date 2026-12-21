@@ -133,6 +133,12 @@ async fn socket(s: Provider, mut ws: WebSocket) {
 }
 
 pub(super) async fn start_provider() -> (Provider, tokio::task::JoinHandle<()>) {
+    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_test_writer()
+            .try_init();
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let p = Provider {
         base: format!("http://{}", listener.local_addr().unwrap()),

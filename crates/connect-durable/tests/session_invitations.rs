@@ -88,6 +88,44 @@ impl Context {
         )
     }
 
+    fn solo(&self) -> Request {
+        let mut request = self.request("solo", 0, None, issue("sinv_solo", Vec::new()));
+        request.audience.truncate(1);
+        request
+    }
+
+    // Reissues need an accepted Session. An initial addressed reservation
+    // alone leaves the Session Inviting, even after a partial decline.
+    async fn on_accepted_session(&self, d: &Durable) -> Request {
+        let accepted = exercise(d, &self.solo(), 2).await;
+        let mut request = self.open();
+        request.base_revision = Some(accepted.revision);
+        request
+    }
+
+    // A genuinely pending, independent initial invitation in the same room.
+    async fn pending_session(&self, d: &Durable) -> (Self, Vec<Target>) {
+        let mut fx = self.fx;
+        fx.session = d
+            .write(move |tx| tx.new_session(fx.conversation, fx.new_session_key()))
+            .await
+            .unwrap()
+            .value;
+        let other = Self {
+            fx,
+            people: self.people.clone(),
+            revision: self.revision,
+        };
+        let request = other.request(
+            "pending",
+            0,
+            None,
+            issue("sinv_pending", other.people[1..].to_vec()),
+        );
+        let first = exercise(d, &request, 2).await;
+        (other, targets(&first))
+    }
+
     fn cancel(&self, revision: u64, pending: Vec<Target>) -> Request {
         self.request(
             "cancel",
@@ -168,6 +206,153 @@ async fn exercise(d: &Durable, request: &Request, statements: u64) -> Record {
     assert_eq!(done.value.audience, request.audience);
     assert_eq!(read(d, request).await.unwrap().as_ref(), Some(&done.value));
     done.value
+}
+
+#[tokio::test]
+async fn solo_accepts_only_the_issuer_and_replays_after_an_additional_issue_and_restart() {
+    let path = db("invitation-solo");
+    let d = open(&path);
+    let f = Context::new(&d, 2).await;
+    let solo = f.solo();
+    let mut widened = solo.clone();
+    widened.audience = f.people.clone();
+    assert!(matches!(
+        submit(&d, &widened).await,
+        Err(Error::Forbidden(_))
+    ));
+    let first = exercise(&d, &solo, 2).await;
+    assert_eq!(first.revision, 0);
+    assert!(!first.ended);
+    assert!(targets(&first).is_empty());
+    assert_eq!(first.audience, [f.people[0].clone()]);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 1);
+    for member in &f.people {
+        let key = connect_durable::session_invitations::TargetKey {
+            conversation: f.fx.conversation,
+            session: f.fx.session,
+            invitation_id: "sinv_solo".to_owned(),
+            member: member.clone(),
+        };
+        assert!(lookup::fetch(&d, &key).await.unwrap().value.is_none());
+    }
+    let mut empty = f.request("additional", 0, Some(0), issue("sinv_extra", Vec::new()));
+    empty.audience.truncate(1);
+    assert!(matches!(submit(&d, &empty).await, Err(Error::Invalid(_))));
+    assert!(read(&d, &empty).await.unwrap().is_none());
+    assert_eq!(invitation_facts(&path), 1);
+    assert_eq!(exercise(&d, &solo, 0).await, first);
+    d.close();
+
+    let d = open(&path);
+    assert_eq!(exercise(&d, &solo, 0).await, first);
+    assert!(matches!(submit(&d, &empty).await, Err(Error::Invalid(_))));
+    let mut additional = f.open();
+    additional.base_revision = Some(0);
+    let issued = exercise(&d, &additional, 2).await;
+    assert_eq!(issued.revision, 1);
+    assert_eq!(targets(&issued).len(), 1);
+    assert_eq!(exercise(&d, &solo, 0).await, first);
+    d.close();
+
+    let d = open(&path);
+    assert_eq!(exercise(&d, &solo, 0).await, first);
+    assert_eq!(exercise(&d, &additional, 0).await, issued);
+    assert_eq!(invitation_facts(&path), 2);
+    assert_eq!(count(&path, "durable_journal_deliveries"), 3);
+}
+
+#[tokio::test]
+async fn declining_the_last_addition_keeps_solo_open_and_cancel_preserves_the_original() {
+    let path = db("solo-addition-decision");
+    let d = open(&path);
+    let f = Context::new(&d, 2).await;
+    let solo = f.solo();
+    let accepted = exercise(&d, &solo, 2).await;
+    let mut additional = f.open();
+    additional.base_revision = Some(accepted.revision);
+    let issued = exercise(&d, &additional, 2).await;
+    let pending = targets(&issued);
+    let key = lookup::key(&f, &pending[0]);
+    let cancel = f.cancel(issued.revision, pending.clone());
+    assert!(matches!(submit(&d, &cancel).await, Err(Error::Conflict(_))));
+    assert!(read(&d, &cancel).await.unwrap().is_none());
+    assert_eq!(invitation_facts(&path), 2);
+    d.close();
+
+    let d = open(&path);
+    assert!(matches!(submit(&d, &cancel).await, Err(Error::Conflict(_))));
+    assert!(lookup::fetch(&d, &key)
+        .await
+        .unwrap()
+        .value
+        .unwrap()
+        .decision
+        .is_none());
+    assert_eq!(exercise(&d, &additional, 0).await, issued);
+    let decline = f.request(
+        "decline",
+        1,
+        Some(issued.revision),
+        Action::Decline {
+            source: pending[0].source.clone(),
+            reason: reason(486, "busy"),
+        },
+    );
+    let rejected = exercise(&d, &decline, 2).await;
+    assert!(!rejected.ended);
+    assert_eq!(rejected.revision, 2);
+    d.close();
+
+    let d = open(&path);
+    assert_eq!(exercise(&d, &solo, 0).await, accepted);
+    assert_eq!(exercise(&d, &decline, 0).await, rejected);
+    assert_eq!(
+        lookup::fetch(&d, &key)
+            .await
+            .unwrap()
+            .value
+            .unwrap()
+            .decision
+            .unwrap()
+            .command,
+        Command::SessionReject
+    );
+    let again = f.request(
+        "reinvite",
+        0,
+        Some(2),
+        issue("sinv_new", vec![f.people[1].clone()]),
+    );
+    assert_eq!(exercise(&d, &again, 2).await.revision, 3);
+    assert_eq!(invitation_facts(&path), 4);
+}
+
+#[tokio::test]
+async fn an_initial_addressed_invitation_does_not_establish_acceptance() {
+    let path = db("invitation-unaccepted");
+    let d = open(&path);
+    let f = Context::new(&d, 3).await;
+    let mut first = f.request(
+        "first",
+        0,
+        None,
+        issue("sinv_first", vec![f.people[1].clone()]),
+    );
+    first.audience.truncate(2);
+    let issued = exercise(&d, &first, 2).await;
+    let next = f.request(
+        "next",
+        0,
+        Some(0),
+        issue("sinv_next", vec![f.people[2].clone()]),
+    );
+    assert!(matches!(submit(&d, &next).await, Err(Error::Conflict(_))));
+    d.close();
+    let d = open(&path);
+    assert!(matches!(submit(&d, &next).await, Err(Error::Conflict(_))));
+    assert!(read(&d, &next).await.unwrap().is_none());
+    assert_eq!(exercise(&d, &first, 0).await, issued);
+    assert_eq!(invitation_facts(&path), 1);
 }
 
 #[tokio::test]

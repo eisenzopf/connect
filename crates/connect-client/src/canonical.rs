@@ -166,6 +166,8 @@ pub struct CanonicalClient {
     native_video: Arc<native_video::Shared>,
     #[cfg(test)]
     write_pause: Option<Arc<tests::sdk_native::isolation::WritePause>>,
+    #[cfg(test)]
+    verify_pause: Option<Arc<tests::sdk_native::isolation::WritePause>>,
 }
 struct Pending {
     connection: quinn::Connection,
@@ -294,6 +296,8 @@ impl CanonicalClient {
             native_video: Arc::new(native_video::Shared::default()),
             #[cfg(test)]
             write_pause: None,
+            #[cfg(test)]
+            verify_pause: None,
         };
         let hello = envelope(
             "auth.hello",
@@ -387,6 +391,12 @@ impl CanonicalClient {
         })
     }
     async fn write(&mut self, value: Value, signed: bool) -> Result<()> {
+        self.write_observed(value, signed, &mut false).await
+    }
+    /// `sent` turns true with the first byte the transport accepts, and stays
+    /// so if this write then fails or is dropped. While it is false the peer
+    /// cannot have seen any part of this frame.
+    async fn write_observed(&mut self, value: Value, signed: bool, sent: &mut bool) -> Result<()> {
         let value = if signed {
             self.signer
                 .sign(&value)
@@ -396,6 +406,8 @@ impl CanonicalClient {
         };
         let checked = Envelope::from_value(value).map_err(|_| ClientError::Protocol)?;
         let raw = serde_json::to_vec(checked.original()).map_err(|_| ClientError::Protocol)?;
+        let mut framed = (raw.len() as u32).to_be_bytes().to_vec();
+        framed.extend_from_slice(&raw);
         let mut pending = self.pending()?;
         self.native_video.outgoing(checked.original())?;
         tokio::time::timeout(self.deadline, async {
@@ -404,14 +416,16 @@ impl CanonicalClient {
             if let Some(pause) = &self.write_pause {
                 pause.enter().await;
             }
-            self.writer
-                .write_all(&(raw.len() as u32).to_be_bytes())
-                .await
-                .map_err(|_| ClientError::Transport)?;
-            self.writer
-                .write_all(&raw)
-                .await
-                .map_err(|_| ClientError::Transport)?;
+            let mut rest = framed.as_slice();
+            while !rest.is_empty() {
+                let accepted = self
+                    .writer
+                    .write(rest)
+                    .await
+                    .map_err(|_| ClientError::Transport)?;
+                *sent |= accepted > 0;
+                rest = &rest[accepted..];
+            }
             Ok::<(), ClientError>(())
         })
         .await
@@ -809,7 +823,36 @@ impl CanonicalClient {
         {
             return Err(ClientError::Configuration);
         }
+        use connect_orchestration::{
+            typed::connection_selection::{step, ConnectionTransport, Event, GuardValues, State},
+            Effect,
+        };
+        // Authenticate the same QUIC peer. No application Connection or ICE
+        // generation is created by a local address change. Quinn retains the
+        // old receive socket until the new path carries traffic.
         let socket = std::net::UdpSocket::bind(bind).map_err(|_| ClientError::Transport)?;
+        let guards = GuardValues {
+            event_binding_matches_fact_binding: self.connection.remote_address()
+                == self.server_address
+                && self.connection.close_reason().is_none(),
+            fact_current_authority: self.check_current().is_ok(),
+            ..GuardValues::default()
+        };
+        let (next, selection) = step(
+            State {
+                connection_transport: ConnectionTransport::Negotiated,
+                ..State::default()
+            },
+            Event::NativePathMigration,
+            &guards,
+        )
+        .map_err(|_| ClientError::Transport)?;
+        if next.connection_transport != ConnectionTransport::Repairing
+            || !matches!(selection.effects, [Effect::AdapterRepairOriginalConnection])
+        {
+            return Err(ClientError::Protocol);
+        }
+        // Binding the socket alone is not a remote path or media witness.
         self.endpoint
             .rebind(socket)
             .map_err(|_| ClientError::Transport)?;
@@ -915,6 +958,9 @@ pub(crate) fn remote_problem(code: u64, category: &str, reason: &str) -> ClientE
         reason: reason.into(),
     };
     match problem.server_code() {
+        // A retired original has one public response even when HTTP only
+        // supplies the status. Never expose a transport's diagnostic text.
+        Some("gone") => remote_error(code),
         Some(name) => ClientError::Application(connect_protocol::Error::new(
             name,
             "The canonical command was refused",

@@ -419,6 +419,56 @@ fn source_requires_committed_exact_ack_and_cannot_borrow_another_instance_receip
 }
 
 #[test]
+fn joined_handles_share_observation_restrictions_without_sql_writes() {
+    struct Live;
+    impl crate::SessionObservationActivity for Live {
+        fn check(&self) -> connect_protocol::Result<()> {
+            Ok(())
+        }
+    }
+    let (f, target, endpoint, _) = setup(true);
+    let (context, applied, _) = provider(&f, &target, &endpoint);
+    let publisher = publisher(&f);
+    let owner = f.store.require_runtime_owner().unwrap();
+    let other = Store::open_with_ownership(f.store.path(), f.store.limits.clone(), &owner).unwrap();
+    let changes = |store: &Store| store.connection().unwrap().total_changes();
+    let before = (changes(&f.store), changes(&other));
+    let weak = source(&f, &publisher, &context, applied.clone());
+    f.store
+        .publish_session_observation(&weak, "visible", transcript())
+        .unwrap();
+    assert_eq!(page(&f).observations.len(), 1);
+    let caps = ObservationCapabilities {
+        transcript: true,
+        ..Default::default()
+    };
+    other
+        .bind_native_assistant_observation_source_with_activity(
+            &publisher,
+            &context,
+            applied.clone(),
+            caps.clone(),
+            Arc::new(Live),
+        )
+        .unwrap();
+    assert_eq!(before, (changes(&f.store), changes(&other)));
+    drop(other);
+    assert!(page(&f).observations.is_empty());
+    assert!(f
+        .store
+        .publish_session_observation(&weak, "late", transcript())
+        .is_err());
+    assert_eq!(
+        f.store
+            .bind_native_assistant_observation_source(&publisher, &context, applied, caps,)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    assert_eq!(changes(&f.store), before.0);
+}
+
+#[test]
 fn activity_busy_preserves_cursor_and_synchronous_closure_hides_buffer_without_cleanup_sql() {
     use std::sync::atomic::{AtomicU8, Ordering};
     struct Activity(AtomicU8);

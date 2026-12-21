@@ -22,7 +22,9 @@ struct F {
 impl F {
     fn new(n: usize, all: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let s = Store::initialize_owned_for_test(&tmp.path().join("state.sqlite3"), Limits::default()).unwrap();
+        let s =
+            Store::initialize_owned_for_test(&tmp.path().join("state.sqlite3"), Limits::default())
+                .unwrap();
         let account = s.create_identity("account").unwrap().id;
         let alice = s.create_identity("alice").unwrap().id;
         for descriptor in [connect_connector_api::VAPI, connect_connector_api::TELNYX] {

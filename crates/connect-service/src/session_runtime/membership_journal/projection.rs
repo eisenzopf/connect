@@ -92,6 +92,7 @@ struct Appearance {
     accepted: Option<Value>,
 }
 
+#[derive(Clone)]
 struct Live {
     // A shared turn only for competing decisions on this exact Session.
     invitation_turn: std::sync::OnceLock<Arc<tokio::sync::Mutex<()>>>,
@@ -197,6 +198,38 @@ fn finish(session: &mut SessionView, end: &Ending) {
 }
 
 impl Views {
+    // A new End that waited on the winning receipt has no reason to
+    // reactivate its retired actor. Always defer exact originals to the
+    // ordinary replay checks, including receipt ownership and epoch.
+    pub(super) fn competing_end(
+        &self,
+        admission: &Admission,
+        request: &Request,
+    ) -> Result<Option<Refusal>, Refusal> {
+        let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+        let actor = &admission.actor;
+        if state
+            .receipt(actor.identity.as_str(), &request.operation_id)
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let key = (admission.directory.tenant_k, admission.session_k);
+        let Some(live) = state.sessions.get(&key) else {
+            return Ok(None);
+        };
+        if !terminal(&live.session.state) {
+            return Ok(None);
+        }
+        Ok(Some(
+            if live.initiator == actor.identity.as_str() || actor.admin || actor.manage_sessions {
+                Refusal::Conflict
+            } else {
+                Refusal::Forbidden
+            },
+        ))
+    }
+
     pub(super) fn invitation_turn(
         &self,
         admission: &Admission,
@@ -204,7 +237,10 @@ impl Views {
     ) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Refusal> {
         if !matches!(
             request.action,
-            Action::Accept { .. } | Action::Reject { .. } | Action::Cancel { .. }
+            Action::Accept { .. }
+                | Action::Reject { .. }
+                | Action::Cancel { .. }
+                | Action::End { .. }
         ) {
             return Ok(None);
         }
@@ -292,13 +328,45 @@ impl Views {
     /// retain their own Session metadata when the next command publishes.
     pub(crate) fn commit(
         &self,
+        proposal: Proposal,
+        seq: i64,
+        stamp: &MembershipStamp,
+    ) -> Result<(), Refusal> {
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        self.commit_locked(&mut state, proposal, seq, stamp)
+    }
+
+    /// One projection writer holds the Session across both confirmed rows.
+    pub(super) fn commit_consultation(
+        &self,
+        invite: Proposal,
+        mut accept: Proposal,
+        seq: i64,
+        first: &MembershipStamp,
+        second: &MembershipStamp,
+    ) -> Result<(), Refusal> {
+        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
+        let next = seq.checked_add(1).ok_or(Refusal::Capacity)?;
+        if invite.key != accept.key
+            || invite.seq_base != accept.seq_base
+            || second.confirmed_consultation_accept().is_none()
+        {
+            return Err(Refusal::Conflict);
+        }
+        self.commit_locked(&mut state, invite, seq, first)?;
+        accept.seq_base = Some(seq);
+        self.commit_locked(&mut state, accept, next, second)
+    }
+
+    fn commit_locked(
+        &self,
+        state: &mut State,
         mut proposal: Proposal,
         seq: i64,
         stamp: &MembershipStamp,
     ) -> Result<(), Refusal> {
         let original = stamp.confirmed_original().ok_or(Refusal::Unavailable)?;
         let key = proposal.key;
-        let mut state = self.state.write().map_err(|_| Refusal::Unavailable)?;
         if seq <= 0
             || stamp.issuer().as_str() != proposal.issuer.identity
             || stamp.original().id.as_str() != proposal.request.operation_id

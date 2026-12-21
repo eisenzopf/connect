@@ -175,7 +175,7 @@ fn captured_original_receipts_advance_only_ice_and_old_replay_cannot_reset_a_new
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get::<_, String>(0),
         )
@@ -221,7 +221,7 @@ fn captured_original_receipts_advance_only_ice_and_old_replay_cannot_reset_a_new
         .connection()
         .unwrap()
         .query_row(
-            "SELECT readiness_json FROM connections WHERE id='connection-native'",
+            "SELECT readiness_json FROM current_native_connections WHERE id='connection-native'",
             [],
             |r| r.get::<_, String>(0),
         )

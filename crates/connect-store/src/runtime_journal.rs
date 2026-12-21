@@ -316,6 +316,19 @@ impl crate::Store {
         conversation_key_in(&c, conversation_id)
     }
 
+    /// Resolve a recovery address strictly against the active installation.
+    /// Before replay has installed the room directory, even a matching
+    /// historical SQL parent cannot authorize a replacement closeout.
+    pub fn recovery_conversation(&self, key: i64) -> Result<Option<String>> {
+        let owner = self.require_runtime_owner()?;
+        let binding = owner
+            .session_writer
+            .get()
+            .filter(|writer| writer.available() && writer.durable.upgrade().is_some())
+            .ok_or_else(Error::storage)?;
+        crate::membership::journal::address_id(&binding.grants, key)
+    }
+
     /// Bracket a journal transaction on the durable worker.
     pub fn runtime_journal_unit(&self) -> Result<RuntimeJournalUnit> {
         let owner = match self.runtime_ownership.permit(&self.path)? {

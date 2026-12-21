@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {OperationWatches} from '../typescript/dist/operation_watch.js';
 import assert from 'node:assert/strict';
 import {BrowserIceRestart} from '../typescript/dist/browser_webrtc_restart.js';
 import {ConnectError} from '../typescript/dist/errors.js';
@@ -22,7 +23,10 @@ class Peer extends EventTarget {
 function fixture() {
     const peer=new Peer(), lifetime=new AbortController(), source={...initial}, requests=[], failures=[];
     let submitted;
+    const watches = new OperationWatches();
     const client={
+        watchOperation: id => watches.watch(id),
+        notify(id) { watches.accept({type:'operation.updated',operation_id:id,payload:{operation_id:id,state:'preparing',revision:1}}); },
         async request(type,payload,scope) {
             requests.push({type,payload:structuredClone(payload),scope:structuredClone(scope)}); submitted=scope;
             return [{v:2,type:'ack',id:'answer',ts:'2026-10-30T00:00:00Z',...scope,in_reply_to:'request',payload:{details:{reply_complete:true,ice_restart:{proposed_ice_generation:payload.details.expected_ice_generation+1,setup:{kind:'websocket+webrtc',sdp:sdp+'a=answer:original\r\n'}}}}}];
@@ -36,7 +40,11 @@ function fixture() {
 }
 test('same original peer preserves scope and gathered bytes, applies one answer and requires captured completion',async()=>{
     const f=fixture(); f.source.connid='mutated'; let reads=0; const status=f.client.operationStatus;
-    f.client.operationStatus=async(...args)=>++reads===1?{operation_id:'restart',state:'preparing'}:status(...args);
+    f.client.operationStatus=async(...args)=>{
+        if (++reads !== 1) return status(...args);
+        f.client.notify('restart');
+        return {operation_id:'restart',state:'preparing'};
+    };
     const result=await f.owner.restart('restart',3,0,{});
     assert.deepEqual(result,{operationId:'restart',iceGeneration:1,streamRevision:3,connectionGeneration:7});
     assert.deepEqual(f.peer.offers,[{iceRestart:true}]); assert.equal(f.peer.local.length,1);assert.equal(f.peer.answers.length,1);assert.equal(reads,2);
@@ -123,4 +131,25 @@ test('invalid deadlines, counters and pre-cancelled waits perform zero browser o
 test('owner retirement cancels and joins original gathering without another peer or request',async()=>{
     const f=fixture();f.peer.iceGatheringState='gathering';const pending=f.owner.restart('restart',2,0,{});while(!f.peer.localDescription)await delay(1);
     f.lifetime.abort();await assert.rejects(pending);await f.owner.shutdown();assert.equal(f.peer.offers.length,1);assert.equal(f.requests.length,0);
+});
+
+test('pending ICE status requires an original operation notice and ignores unrelated movement',async()=>{
+    const f=fixture(),status=f.client.operationStatus;
+    let reads=0,reading;
+    const started=new Promise(resolve=>reading=resolve);
+    f.client.operationStatus=async(...args)=>{
+        if (++reads!==1) return status(...args);
+        reading();
+        return {operation_id:'restart',state:'accepted'};
+    };
+    const work=f.owner.restart('restart',2,0,{timeoutMs:1000});
+    await started;
+    f.client.notify('foreign');
+    await delay(60);
+    assert.equal(reads,1);
+    f.client.notify('restart');
+    assert.equal((await work).iceGeneration,1);
+    assert.equal(reads,2);
+    assert.equal(f.requests.length,1);
+    assert.equal(f.peer.answers.length,1);
 });

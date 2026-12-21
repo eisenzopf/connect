@@ -7,9 +7,10 @@
 use crate::{AuthorityGuardSet, AuthorityScope};
 use arc_swap::ArcSwapOption;
 use connect_protocol::{Error, Result};
+use event_listener::{Event, Listener};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
-    Arc, Condvar, Mutex, Weak,
+    Arc, Mutex, Weak,
 };
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -467,7 +468,13 @@ trait ErasedSlot: Send + Sync {
     fn refresh_if_missing(&self, registry: &Registry);
     // Off-media scheduling metadata only. The caller owns registry.control;
     // this never admits media, acquires SQL/files or retains a positive grant.
-    fn refresh_ready(&self, state: &Control) -> bool;
+    fn publication_until(&self) -> Option<Instant>;
+    fn refresh_at(&self, state: &Control, now: Instant) -> Option<Instant>;
+    #[cfg(test)]
+    fn refresh_ready(&self, state: &Control) -> bool {
+        let now = Instant::now();
+        self.refresh_at(state, now).is_some_and(|at| at <= now)
+    }
 }
 impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
     fn still_registered(&self) -> bool {
@@ -522,6 +529,15 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         }
     }
     fn published_scopes(&self) -> Option<Arc<Vec<AuthorityScope>>> {
+        // A dormant descriptor has neither a factory result nor a retained
+        // Reader. Activation signals the watcher before any new projection.
+        if self
+            .activation
+            .as_ref()
+            .is_some_and(|armed| !armed.load(Ordering::Acquire))
+        {
+            return None;
+        }
         if let Some(current) = self.publication.load_full() {
             if !current.current() {
                 let reason = if Instant::now() >= current.epoch.until {
@@ -543,14 +559,17 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         // exactly one fresh projection of an otherwise unchanged route.
         self.scope_hint.load_full()
     }
-    fn refresh_ready(&self, state: &Control) -> bool {
+    fn publication_until(&self) -> Option<Instant> {
+        self.publication.load().as_ref().map(|g| g.epoch.until)
+    }
+    fn refresh_at(&self, state: &Control, now: Instant) -> Option<Instant> {
         if !self.refresh_enabled.load(Ordering::Acquire)
             || self
                 .activation
                 .as_ref()
                 .is_some_and(|armed| !armed.load(Ordering::Acquire))
         {
-            return false;
+            return None;
         }
         if self.handles.load(Ordering::Acquire) == 0
             || self.publication.load().is_some()
@@ -561,18 +580,21 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
                 .load_full()
                 .is_some_and(|hint| state.blocks(&hint))
         {
-            return false;
+            return None;
         }
         // Same control -> attempt ordering and eligibility as the factory
-        // path below. No eligible work means the original idle wait is kept.
+        // path below. Keep an absolute retry deadline for a transient miss.
         let Ok(attempt) = self.attempt.lock() else {
-            return false;
+            return None;
         };
         if attempt.definitive && (!state.writers.is_empty() || state.external_busy()) {
-            return false;
+            return None;
         }
-        attempt.sequence != Some(state.sequence)
-            || attempt.transient && Instant::now() >= attempt.retry_at
+        if attempt.sequence != Some(state.sequence) {
+            Some(now)
+        } else {
+            attempt.transient.then_some(attempt.retry_at)
+        }
     }
     fn refresh_if_missing(&self, registry: &Registry) {
         if !self.refresh_enabled.load(Ordering::Acquire)
@@ -773,6 +795,9 @@ fn snapshot_tracing_enabled() -> bool {
 struct Pending {
     id: u64,
     scopes: Vec<AuthorityScope>,
+    // Only present when an assistant metadata wait keeps publication
+    // suspended after dropping the admission file.
+    retry: Option<crate::runtime_membership::Generation>,
 }
 struct Control {
     assistants: assistant_reads::Readers,
@@ -804,7 +829,7 @@ pub(crate) struct Registry {
     pub(crate) session_owners: session_owners::Index,
     pub(crate) established: established::Index,
     control: Mutex<Control>,
-    changed: Condvar,
+    changed: Arc<Event>,
     probe: Box<Probe>,
     availability: Arc<Availability>,
     watcher_started: AtomicBool,
@@ -812,6 +837,8 @@ pub(crate) struct Registry {
     worker_pause: Mutex<Option<Arc<watcher_pause::State>>>,
     #[cfg(test)]
     original_idle_waits: AtomicUsize,
+    #[cfg(test)]
+    wait_started: Event,
 }
 impl Registry {
     // Existing synthetic kernel-probe controls retain their explicit Busy
@@ -829,9 +856,11 @@ impl Registry {
     pub(crate) fn new_with_probe(
         probe: impl Fn(&[AuthorityScope]) -> Result<ProbeObservation> + Send + Sync + 'static,
     ) -> Arc<Self> {
+        let session_owners = session_owners::Index::default();
         Arc::new(Self {
             endpoints: Default::default(),
-            session_owners: Default::default(),
+            changed: session_owners.changed.clone(),
+            session_owners,
             established: Default::default(),
             control: Mutex::new(Control {
                 assistants: Default::default(),
@@ -843,7 +872,6 @@ impl Registry {
                 external_scopes: Vec::new(),
                 external_failed: false,
             }),
-            changed: Condvar::new(),
             probe: Box::new(probe),
             availability: Arc::new(Availability(AtomicU8::new(DISABLED))),
             watcher_started: AtomicBool::new(false),
@@ -851,6 +879,8 @@ impl Registry {
             worker_pause: Mutex::new(None),
             #[cfg(test)]
             original_idle_waits: AtomicUsize::new(0),
+            #[cfg(test)]
+            wait_started: Event::new(),
         })
     }
     pub(crate) fn established_epoch(
@@ -879,7 +909,7 @@ impl Registry {
             return Err(Error::forbidden());
         }
         self.availability.enable()?;
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(())
     }
     pub(crate) fn stopped(&self) -> bool {
@@ -930,12 +960,12 @@ impl Registry {
             std::sync::TryLockError::Poisoned(_) => Error::storage(),
         })?;
         self.availability.check()?;
-        // Same mutex as the worker work predicate/Condvar wait. One-way state
+        // Same mutex as the worker work predicate. One-way state
         // never clears a refusal, changes generation, or renews a queued stamp.
         let first = !armed.swap(true, Ordering::AcqRel);
         drop(state);
         if first {
-            self.changed.notify_all();
+            self.changed.notify(usize::MAX);
         }
         Ok(())
     }
@@ -1012,7 +1042,7 @@ impl Registry {
         }
         state.slots.push(Arc::downgrade(&erased));
         drop(state);
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(Handle { slot })
     }
     /// One control-plane refresh, never called by packet admission. The
@@ -1030,6 +1060,9 @@ impl Registry {
             return Ok(());
         }
         handle.slot.refresh_if_missing(self);
+        // An off-worker attempt can install a new scope or transient retry
+        // while the watcher is parked without any probe deadline.
+        self.changed.notify(usize::MAX);
         drop(handle.observe()?);
         Ok(())
     }
@@ -1048,7 +1081,7 @@ impl Registry {
         self.availability.check()?;
         handle.slot.refresh_enabled.store(false, Ordering::Release);
         drop(state);
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(())
     }
 
@@ -1085,10 +1118,14 @@ impl Registry {
         }
         let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
         state.assistants.yield_to(&scopes, &mut assistant_wake);
-        state.writers.push(Pending { id, scopes });
+        state.writers.push(Pending {
+            id,
+            scopes,
+            retry: None,
+        });
         drop(state);
         drop(assistant_wake);
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
         Ok(WriterNotice {
             registry: Arc::downgrade(self),
             id,
@@ -1104,7 +1141,7 @@ impl Registry {
                 slot.revoke("registry-invalidated", None);
             }
         }
-        self.changed.notify_all();
+        self.changed.notify(usize::MAX);
     }
     // None means this whole observation is inconclusive. Preserve previous
     // blocked scopes/failure knowledge; never clear them from partial evidence.
@@ -1146,20 +1183,14 @@ impl Registry {
             .name("connect-media-auth".into())
             .spawn(move || {
                 let _exit = WatcherExit(registry.clone());
-                let mut last_owner_reclaim = std::time::Instant::now();
                 while !registry.stopped() {
-                    if last_owner_reclaim.elapsed() >= Duration::from_secs(1) {
-                        if registry
-                            .session_owners
-                            .reclaim_expired(crate::now())
-                            .is_err()
-                        {
-                            registry.availability.stop();
-                            registry.invalidate_all();
-                            return;
-                        }
-                        last_owner_reclaim = std::time::Instant::now();
-                    }
+                    // Listen before sampling either index. Registration, writer
+                    // release, shutdown and an earlier expiry all survive a race
+                    // with the probe or any of the bounded refresh factories.
+                    let changed = registry.changed.listen();
+                    let Ok(owner_due) = registry.session_owners.reclaim_and_next() else {
+                        return; // WatcherExit invalidates every existing epoch.
+                    };
                     #[cfg(feature = "test-support")]
                     let worker_pause = registry.take_worker_pause_for_test();
                     let slots = match registry.control.lock() {
@@ -1275,28 +1306,45 @@ impl Registry {
                     if registry.stopped() {
                         break;
                     }
-                    // A registration/withdrawal can happen while the bounded
-                    // factories run, before this worker begins waiting. Test
-                    // the actual work predicate while holding the same mutex
-                    // used by producers, including registrations that do not
-                    // advance the writer sequence. Keep the original eight-
-                    // factory limit and probe before every following turn.
-                    if !deferred
-                        && state
-                            .slots
-                            .iter()
-                            .filter_map(Weak::upgrade)
-                            .any(|slot| slot.refresh_ready(&state))
-                    {
-                        drop(state);
+                    // Kernel lock intent from another process has no local
+                    // notification. Only scoped readers or their retained
+                    // dependency names require that safety probe. A successful
+                    // unhinted refresh can introduce the first such scope.
+                    let now = Instant::now();
+                    let probe = now + interval;
+                    let mut due = owner_due;
+                    if !scopes.is_empty() {
+                        due = Some(due.map_or(probe, |at| at.min(probe)));
+                    }
+                    for slot in state.slots.iter().filter_map(Weak::upgrade) {
+                        let wake = match slot.publication_until() {
+                            Some(expiry) => Some(expiry.min(probe)),
+                            None if deferred => None,
+                            None => slot.refresh_at(&state, now),
+                        };
+                        if let Some(at) = wake {
+                            due = Some(due.map_or(at, |prior| prior.min(at)));
+                            if at <= now {
+                                break;
+                            }
+                        }
+                    }
+                    drop(state);
+                    // Never extend an erased Slot's lifetime across a wait.
+                    drop(slots);
+                    if due.is_some_and(|at| at <= now) {
                         continue;
                     }
                     #[cfg(test)]
-                    registry.original_idle_waits.fetch_add(1, Ordering::Relaxed);
-                    if registry.changed.wait_timeout(state, interval).is_err() {
-                        registry.availability.stop();
-                        registry.invalidate_all();
-                        return;
+                    {
+                        registry.original_idle_waits.fetch_add(1, Ordering::Relaxed);
+                        registry.wait_started.notify(usize::MAX);
+                    }
+                    match due {
+                        Some(at) => {
+                            let _ = changed.wait_deadline(at);
+                        }
+                        None => changed.wait(),
                     }
                 }
             }) {
@@ -1347,7 +1395,7 @@ impl OwnedWatcher {
     pub fn shutdown(&mut self) -> Result<()> {
         self.registry.availability.stop();
         self.registry.invalidate_all();
-        self.registry.changed.notify_all();
+        self.registry.changed.notify(usize::MAX);
         if let Some(thread) = self.thread.take() {
             thread.join().map_err(|_| Error::storage())?;
         }
@@ -1363,16 +1411,40 @@ pub(crate) struct WriterNotice {
     registry: Weak<Registry>,
     id: u64,
 }
+impl WriterNotice {
+    /// Called while the writer still owns admission. A late reader must
+    /// await this notice once instead of repeatedly yielding to it.
+    pub(crate) fn defer_for_retry(self) -> Self {
+        if let Some(registry) = self.registry.upgrade() {
+            if let Ok(mut state) = registry.control.lock() {
+                if let Some(pending) = state.writers.iter_mut().find(|p| p.id == self.id) {
+                    pending.retry = Some(crate::runtime_membership::Generation::default());
+                }
+            }
+        }
+        self
+    }
+}
 impl Drop for WriterNotice {
     fn drop(&mut self) {
         if let Some(registry) = self.registry.upgrade() {
+            let mut wake = crate::runtime_membership::Withdrawals::default();
             if let Ok(mut state) = registry.control.lock() {
-                state.writers.retain(|p| p.id != self.id);
+                state.writers.retain(|p| {
+                    if p.id == self.id {
+                        if let Some(retry) = &p.retry {
+                            wake.invalidate(retry);
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                });
                 state.sequence = state.sequence.saturating_add(1);
             } else {
                 registry.availability.disable();
             }
-            registry.changed.notify_all();
+            registry.changed.notify(usize::MAX);
         }
     }
 }

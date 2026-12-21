@@ -71,7 +71,7 @@ struct Ticket {
     // A reservation may wait behind other jobs on the ordered writer. Only
     // the final check can authorize publication. A prior fence wins this race.
     approval: std::sync::OnceLock<Result<(), Refusal>>,
-    confirmed: std::sync::OnceLock<Arc<MembershipOriginal>>,
+    confirmed: std::sync::OnceLock<(Arc<MembershipOriginal>, Option<Box<Decision>>)>,
     // Sequence, original time and frozen command + audience fingerprint.
     // A fresh reply lease for a confirmed release must reuse this attempt.
     end_issue: Arc<std::sync::OnceLock<(i64, i64, [u8; 32])>>,
@@ -90,7 +90,12 @@ pub struct MembershipStamp(Arc<Ticket>);
 impl MembershipStamp {
     /// Only a successfully published decision can supply a retained original.
     pub fn confirmed_original(&self) -> Option<Arc<MembershipOriginal>> {
-        self.0.confirmed.get().cloned()
+        self.0.confirmed.get().map(|(original, _)| original.clone())
+    }
+
+    /// Only the paired acceptance has a second delivery decision.
+    pub fn confirmed_consultation_accept(&self) -> Option<&Decision> {
+        self.0.confirmed.get()?.1.as_deref()
     }
 
     pub fn end_issue(&self) -> Option<(i64, i64, [u8; 32])> {
@@ -163,6 +168,7 @@ pub enum MembershipWrite {
 }
 
 struct Proposal {
+    acceptance: Option<Box<Proposal>>,
     stamp: MembershipStamp,
     roster: SessionMembership,
     decision: Box<Decision>,
@@ -345,6 +351,7 @@ impl Owner {
             audience: roster.recipients(&intent)?,
         }));
         self.pending = Some(Proposal {
+            acceptance: None,
             stamp: stamp.clone(),
             roster,
             decision,
@@ -357,6 +364,67 @@ impl Owner {
             reserved,
         });
         Ok(MembershipStage::Write { stamp, intent })
+    }
+
+    /// Stage consent from the one named invitee on the same private roster.
+    /// Only the first ticket can reserve or complete this writer job. Neither
+    /// decision can publish before both receipts and the binding commit.
+    pub(crate) fn consultation_accept(
+        &mut self,
+        session: &Session,
+        invited: &MembershipStamp,
+        request: MembershipRequest,
+    ) -> Result<MembershipStage, Refusal> {
+        let prior = self.exact(invited)?;
+        prior.check_base(session)?;
+        let opening = prior.decision.intent.as_ref().ok_or(Refusal::WrongState)?;
+        let Fact::ParticipantsInvited { invited: targets } = &opening.fact else {
+            return Err(Refusal::WrongState);
+        };
+        let [(id, epoch)] = targets.as_slice() else {
+            return Err(Refusal::WrongScope);
+        };
+        if prior.submitted
+            || prior.acceptance.is_some()
+            || !matches!(request.action, MembershipAction::Accept)
+            || request.expected != Some(opening.revision)
+            || request.deadline != invited.deadline()
+            || !prior.roster.presence(id).is_some_and(|p| {
+                p.epoch == *epoch
+                    && p.state == PresenceState::Invited
+                    && p.identity == request.actor.identity
+            })
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let mut scratch = Session::with_model(session.model(), 1);
+        scratch.at(session.owner_tick());
+        if !scratch.claim_membership(opening.conversation.as_str(), opening.revision) {
+            return Err(Refusal::WrongScope);
+        }
+        // Reuse the ordinary typed admission and proposal code, without
+        // materializing any physical routes or copying live attachments.
+        let mut next = Self::new(
+            prior.roster.conversation.clone(),
+            prior.roster.session.clone(),
+            prior.roster.limits,
+        );
+        std::mem::swap(&mut next.live, &mut prior.roster);
+        next.live.routes = Arc::downgrade(&scratch.route_view());
+        let result = next.stage(invited.slot(), &scratch, request, None);
+        prior.roster = next.live;
+        let stage = result?;
+        let MembershipStage::Write { intent, .. } = &stage else {
+            return Err(Refusal::Conflict);
+        };
+        if !matches!(&intent.fact, Fact::InvitationAccepted { participant, epoch: accepted, source, .. }
+            if participant == id && accepted == epoch && source.original == invited.original().id
+            && source.issuer == *invited.issuer() && source.revision == opening.revision)
+        {
+            return Err(Refusal::WrongScope);
+        }
+        prior.acceptance = Some(Box::new(next.pending.ok_or(Refusal::Unavailable)?));
+        Ok(stage)
     }
 
     fn exact(&mut self, stamp: &MembershipStamp) -> Result<&mut Proposal, Refusal> {
@@ -441,15 +509,26 @@ impl Owner {
         }
         // An acknowledgement can legitimately arrive after the deadline.
         // A confirmed durable change may never be retried as a fresh write.
-        let proposal = self.pending.take().ok_or(Refusal::Unavailable)?;
+        let mut proposal = self.pending.take().ok_or(Refusal::Unavailable)?;
+        let acceptance = proposal.acceptance.take();
         proposal
             .publish(session, &mut self.live)
             .and_then(|decision| {
                 let original = MembershipOriginal::capture(&self.live, stamp, decision.revision)?;
+                if let Some(accepted) = acceptance {
+                    let second = accepted.stamp.clone();
+                    let answer = accepted.publish(session, &mut self.live)?;
+                    let saved = MembershipOriginal::capture(&self.live, &second, answer.revision)?;
+                    second
+                        .0
+                        .confirmed
+                        .set((saved, Some(Box::new(answer))))
+                        .map_err(|_| Refusal::Conflict)?;
+                }
                 stamp
                     .0
                     .confirmed
-                    .set(original)
+                    .set((original, None))
                     .map_err(|_| Refusal::Conflict)?;
                 Ok(Some(decision))
             })

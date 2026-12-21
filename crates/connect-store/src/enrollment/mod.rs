@@ -71,6 +71,16 @@ struct Row {
     credential: Option<String>,
     issued_at: Option<i64>,
 }
+fn reject_control(c: &Connection, actor: &Actor, id: &str) -> Result<()> {
+    if !journal::installed(c) {
+        return crate::operations::reject_control_id(c, actor, id);
+    }
+    if let Some(saved) = crate::operations::receipts::runtime_receipt(c, &actor.identity_id, id)? {
+        crate::operations::receipts::check_receipt_authority(c, actor, &saved, None)?;
+        return Err(conflict());
+    }
+    Ok(())
+}
 fn conflict() -> Error {
     Error::new(
         "conflict",
@@ -168,13 +178,7 @@ impl Store {
     }
 }
 fn secret(c: &Connection, domain: &[u8], values: &[&str]) -> Result<String> {
-    let key: String = c
-        .query_row(
-            "SELECT cursor_key FROM installation WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
+    let (_, key) = crate::authority_facts::installation(c)?;
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).map_err(|_| Error::storage())?;
     mac.update(domain);
     for value in values {
@@ -185,9 +189,7 @@ fn secret(c: &Connection, domain: &[u8], values: &[&str]) -> Result<String> {
 }
 fn load(c: &Connection, id: &str) -> Result<Row> {
     if let Some(index) = journal::index(c) {
-        if let Some(row) = index.enrollment_rows.get(id)? {
-            return Ok(row);
-        }
+        return index.enrollment_rows.get(id)?.ok_or_else(Error::forbidden);
     }
     let (tenant,issuer_identity,issuer,endpoint,request_json,saved_digest,hash,state,attempts,credential,issued_at,identity,device,key,approve,complete,challenge_expires,credential_expires):(String,String,String,String,String,String,String,String,u32,Option<String>,Option<i64>,String,String,String,String,String,i64,i64)=c.query_row("SELECT tenant_id,issuer_identity_id,issuer_credential_id,endpoint_id,request_json,intent_digest,challenge_hash,state,attempts,credential_id,issued_at,identity_id,device_id,key_id,approve_operation_id,complete_operation_id,challenge_expires_at,credential_expires_at FROM client_enrollments WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?,r.get(9)?,r.get(10)?,r.get(11)?,r.get(12)?,r.get(13)?,r.get(14)?,r.get(15)?,r.get(16)?,r.get(17)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
     let mut request: EnrollmentRequest =
@@ -228,12 +230,7 @@ fn offer(c: &Connection, row: &Row) -> Result<EnrollmentOffer> {
     if digest(&challenge) != row.challenge_hash {
         return Err(Error::forbidden());
     }
-    let installation_id = crate::authority_facts::one(
-        c,
-        "SELECT id FROM installation WHERE singleton=1",
-        rusqlite::params![],
-        |r| r.get(0),
-    )?;
+    let (installation_id, _) = crate::authority_facts::installation(c)?;
     Ok(EnrollmentOffer {
         profile: connect_protocol::enrollment::PROFILE.into(),
         enrollment_id: row.id.clone(),
@@ -247,6 +244,9 @@ fn offer(c: &Connection, row: &Row) -> Result<EnrollmentOffer> {
 fn check_operation(c: &Connection, row: &Row, completed: bool) -> Result<String> {
     if let Some(record) = journal::checked(c, row, completed)? {
         return Ok(record);
+    }
+    if let Some(index) = journal::index(c) {
+        return index.enrollment_rows.completed(row, completed);
     }
     let (kind,state,tombstone,cancelled,record):(String,String,bool,bool,String)=c.query_row("SELECT command_type,state,tombstoned,cancel_requested,record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3 AND digest=?4",params![row.tenant,row.issuer_identity,row.request.completion_operation_id,row.digest],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(|_|Error::storage())?.ok_or_else(conflict)?;
     if tombstone {
@@ -382,12 +382,7 @@ fn current_for_record(
     if !valid {
         return Err(Error::forbidden());
     }
-    let installation_id = crate::authority_facts::one(
-        c,
-        "SELECT id FROM installation WHERE singleton=1",
-        rusqlite::params![],
-        |r| r.get(0),
-    )?;
+    let (installation_id, _) = crate::authority_facts::installation(c)?;
     Ok((
         EnrollmentCredential {
             enrollment_id: row.id.clone(),

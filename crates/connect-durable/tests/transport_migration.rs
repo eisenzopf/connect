@@ -25,6 +25,7 @@ async fn v8_index_upgrade_rolls_back_as_a_unit_and_never_attributes_an_adapter()
                         connection_id: Some("old".into()),
                         expected_revision: Some(n),
                         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+                            private_consultation: None,
                             transport: Some(ReplacementTransport::Native),
                             actor_participant_id: "actor".into(),
                             actor_epoch: 1,

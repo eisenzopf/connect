@@ -84,7 +84,7 @@ export class SdkHelper {
     get isClosed() {
         return this.closed;
     }
-    request(action, options, decode, key, mutation = false) {
+    request(action, options, decode, key, mutation = false, observeError) {
         const started = performance.now();
         let captured;
         try {
@@ -140,6 +140,7 @@ export class SdkHelper {
                 operationWait,
                 timing: this.timing.capture(started),
                 decode,
+                observeError,
                 resolve,
                 reject,
                 abort,
@@ -387,7 +388,7 @@ export class SdkHelper {
                         : "read-only"
                     : e.certainty, job.key, p === null
                     ? undefined
-                    : p, e.observation === null ? undefined : e.observation);
+                    : p, errorObservation(job, e));
             }
             else {
                 if (v.phase !== "request")
@@ -478,4 +479,31 @@ function wireKey(key) {
             },
         }
         : null;
+}
+// Rust attaches a snapshot to terminal wait errors and to failures projecting
+// a completed result. A refusal, local cancellation or hint is not that proof.
+function errorObservation(job, error) {
+    const snapshot = error.observation;
+    const terminal = error.certainty === "recorded" &&
+        (error.kind === "application" || error.kind === "cancelled");
+    if (snapshot === null) {
+        if (terminal && job.observeError)
+            throw new Error();
+        return undefined;
+    }
+    if (!job.observeError || !job.key || error.operation === null ||
+        !jsonObject(snapshot) || Object.keys(snapshot).length !== 7 ||
+        canonicalJson(snapshot.key) !== canonicalJson(error.operation) ||
+        error.problem !== null ||
+        (terminal
+            ? snapshot.state !== (error.kind === "application" ? "failed" : "cancelled")
+            : snapshot.state !== "completed" || !jsonObject(job.action.action) ||
+                job.action.action.type !== "wait" ||
+                !["read-only", "uncertain"].includes(String(error.certainty)) ||
+                !["protocol", "receipt-unavailable", "validation"].includes(String(error.kind))))
+        throw new Error();
+    // Like a late success, an abandoned wait must not change a live handle.
+    if (job.abandoned || (job.operationWait && performance.now() >= job.expires))
+        return undefined;
+    return job.observeError(snapshot);
 }

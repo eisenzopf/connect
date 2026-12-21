@@ -95,9 +95,16 @@ impl Catalog {
             );
         }
         if !settled.is_empty() {
-            journal
-                .write(move |tx| tx.append_session_facts(&settled))
-                .await?;
+            // Private Task effects and their public parent are inseparable,
+            // including the ordinary event capacity debit on cold recovery.
+            for batch in settled {
+                journal
+                    .write(move |tx| match batch {
+                        end_attempt::Recovery::Sessions(facts) => tx.append_session_facts(&facts),
+                        end_attempt::Recovery::Task(pair) => tx.append_task_session(pair.as_ref()),
+                    })
+                    .await?;
+            }
             (catalog, closes) = Self::load_registered(journal, capacity).await?;
         }
         if closes.requires_history() {
@@ -164,6 +171,7 @@ impl Catalog {
     ) -> connect_durable::Result<Self> {
         let mut pending = None;
         let mut task_receipt = false;
+        let mut joining = Vec::new();
         // A group may straddle two reader pages. Do not admit another
         // mutation or a truncated tail into this installation.
         let mut progress = std::collections::VecDeque::<Fact>::new();
@@ -178,6 +186,8 @@ impl Catalog {
                     return Err(Storage::Invalid("Session sequence gap"));
                 }
                 next = entry.seq;
+                connect_store::Store::observe_consultation(&mut joining, &entry, ids, installation)
+                    .map_err(|_| Storage::Invalid("crossed consultation group"))?;
                 if std::mem::take(&mut task_receipt)
                     && !connect_store::Store::is_task_session_receipt(&entry)
                 {
@@ -200,6 +210,7 @@ impl Catalog {
                 {
                     return Err(Storage::Invalid("orphan topology progress"));
                 }
+                catalog.ends.check_prefix(read, &entry)?;
                 if catalog.ends.observe(&mut entry, ids, installation)? {
                     let f = &entry.fact;
                     let key = catalog
@@ -492,6 +503,9 @@ impl Catalog {
                 }
             }
             if !more {
+                if !joining.is_empty() {
+                    return Err(Storage::Invalid("truncated consultation group"));
+                }
                 if task_receipt {
                     return Err(Storage::Invalid("truncated Session task effect"));
                 }
@@ -540,6 +554,8 @@ impl Address {
         }
         if let Ok(body) = serde_json::from_slice::<Body>(&f.body) {
             if body.end_witness.is_some()
+                || (body.consultation_parent.is_some()
+                    && !body.request.operation_id.starts_with("pvj_"))
                 || body.initial
                 || body.request.session_id != sid
                 || body.request.conversation_id != cid

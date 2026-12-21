@@ -730,45 +730,72 @@ impl RetirementWitness {
     // granting ownership, or marking the durable operation complete.
     fn observe_public_successor(&self, rendered: &Value, core_publications: usize) -> bool {
         let mut original = self.original.lock().unwrap();
-        let Some(original) = original.as_mut() else { return false; };
+        let Some(original) = original.as_mut() else {
+            return false;
+        };
         let release = &rendered["signed_receiver_video_release"];
         let matches = core_publications == 1
-            && rendered["record_id"] == original.record && release["operation_record_id"] == original.record
-            && rendered["source"] == self.source && release["source_connection_id"] == self.source
-            && rendered["target"] == original.candidate && release["target_connection_id"] == original.candidate
+            && rendered["record_id"] == original.record
+            && release["operation_record_id"] == original.record
+            && rendered["source"] == self.source
+            && release["source_connection_id"] == self.source
+            && rendered["target"] == original.candidate
+            && release["target_connection_id"] == original.candidate
             && release["target_generation"] == original.generation
-            && release["source_cut_id"].as_str().is_some_and(|id| !id.is_empty())
+            && release["source_cut_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
             && rendered["private_preview_was_public"] == false
             && rendered["video_frames"].as_u64().is_some_and(|n| n >= 5)
-            && rendered["audio_samples"].as_u64().is_some_and(|n| n >= 4800)
-            && rendered["public_destination"]["source_hz"].as_u64().is_some_and(|n| n > 0);
+            && rendered["audio_samples"]
+                .as_u64()
+                .is_some_and(|n| n >= 4800)
+            && rendered["public_destination"]["source_hz"]
+                .as_u64()
+                .is_some_and(|n| n > 0);
         if matches {
-            original.successor_playing.get_or_insert_with(Default::default);
+            original
+                .successor_playing
+                .get_or_insert_with(Default::default);
         }
         matches
     }
 
     fn successor_playout(&self) -> Option<Arc<SuccessorPlayout>> {
-        self.original.lock().unwrap().as_ref()?.successor_playing.clone()
+        self.original
+            .lock()
+            .unwrap()
+            .as_ref()?
+            .successor_playing
+            .clone()
     }
 
     fn observed_old_deadline(&self, medium: &'static str) -> bool {
-        let Some(playout) = self.successor_playout() else { return false; };
+        let Some(playout) = self.successor_playout() else {
+            return false;
+        };
         playout.old_read_medium.get_or_init(|| medium);
         playout.old_read_ended.notify_one();
         true
     }
 
     async fn require_old_read_deadline(&self, until: Instant) -> &'static str {
-        let playout = self.successor_playout().expect("exact signed successor already playing");
+        let playout = self
+            .successor_playout()
+            .expect("exact signed successor already playing");
         timeout_at(until, playout.old_read_ended.notified()).await
             .expect("the OLD packet reader must observe its own ordinary post-cut deadline before SQL recovers");
-        *playout.old_read_medium.get().expect("actual OLD audio or video read")
+        *playout
+            .old_read_medium
+            .get()
+            .expect("actual OLD audio or video read")
     }
 
     fn ended_stream_refusal(&self, error: &sdk::Error, certainty: sdk::Certainty) -> bool {
-        matches!(error.kind, sdk::ErrorKind::Unsupported | sdk::ErrorKind::ResyncRequired)
-            && error.certainty == certainty
+        matches!(
+            error.kind,
+            sdk::ErrorKind::Unsupported | sdk::ErrorKind::ResyncRequired
+        ) && error.certainty == certainty
             && error.operation.is_none()
             && self.committed()
     }
@@ -915,20 +942,37 @@ fn original_read_deadline_requires_exact_published_successor_playout_while_sql_i
         "audio_samples":4800,"public_destination":{"source_hz":660},"private_preview_was_public":false,
         "signed_receiver_video_release":{"operation_record_id":"record","source_connection_id":"source",
             "target_connection_id":"target","target_generation":2,"source_cut_id":"cut"}});
-    let read_deadline = || Err(sdk::Error {
-        kind: sdk::ErrorKind::Deadline, certainty: sdk::Certainty::ReadOnly,
-        operation: None, problem: None, observation: None,
-    });
+    let read_deadline = || {
+        Err(sdk::Error {
+            kind: sdk::ErrorKind::Deadline,
+            certainty: sdk::Certainty::ReadOnly,
+            operation: None,
+            problem: None,
+            observation: None,
+        })
+    };
     let (_directory, witness, db) = retirement_control();
-    db.execute("UPDATE connections SET state='ready' WHERE id='source'", []).unwrap();
+    db.execute("UPDATE connections SET state='ready' WHERE id='source'", [])
+        .unwrap();
     for (path, wrong) in [
-        ("/signed_receiver_video_release/operation_record_id", json!("other")),
-        ("/signed_receiver_video_release/source_connection_id", json!("retained")),
-        ("/signed_receiver_video_release/target_connection_id", json!("other")),
+        (
+            "/signed_receiver_video_release/operation_record_id",
+            json!("other"),
+        ),
+        (
+            "/signed_receiver_video_release/source_connection_id",
+            json!("retained"),
+        ),
+        (
+            "/signed_receiver_video_release/target_connection_id",
+            json!("other"),
+        ),
         ("/signed_receiver_video_release/target_generation", json!(3)),
         ("/signed_receiver_video_release/source_cut_id", json!("")),
-        ("/target", json!("other")), ("/private_preview_was_public", json!(true)),
-        ("/video_frames", json!(0)), ("/audio_samples", json!(0)),
+        ("/target", json!("other")),
+        ("/private_preview_was_public", json!(true)),
+        ("/video_frames", json!(0)),
+        ("/audio_samples", json!(0)),
         ("/public_destination/source_hz", json!(0)),
     ] {
         let mut invalid = rendered.clone();
@@ -937,20 +981,30 @@ fn original_read_deadline_requires_exact_published_successor_playout_while_sql_i
     }
     assert!(!witness.observe_public_successor(&rendered, 0));
     assert!(!witness.observe_public_successor(&rendered, 2));
-    assert!(std::panic::catch_unwind(|| original_packet(read_deadline(), &witness, "audio")).is_err());
+    assert!(
+        std::panic::catch_unwind(|| original_packet(read_deadline(), &witness, "audio")).is_err()
+    );
     let (_other_directory, mut other, _other_db) = retirement_control();
     other.source = "retained".into();
     assert!(!other.observe_public_successor(&rendered, 1));
-    assert!(std::panic::catch_unwind(|| original_packet(read_deadline(), &other, "audio")).is_err());
+    assert!(
+        std::panic::catch_unwind(|| original_packet(read_deadline(), &other, "audio")).is_err()
+    );
     assert!(witness.observe_public_successor(&rendered, 1));
     let playing = witness.successor_playout().unwrap();
-    assert!(playing.old_read_medium.get().is_none(), "selecting the successor is distinct from draining OLD");
+    assert!(
+        playing.old_read_medium.get().is_none(),
+        "selecting the successor is distinct from draining OLD"
+    );
     assert!(!witness.observed());
     assert!(!witness.committed());
     std::fs::rename(&witness.database, witness.database.with_extension("parked")).unwrap();
     assert!(original_packet(read_deadline(), &witness, "audio").is_none());
     assert_eq!(playing.old_read_medium.get(), Some(&"audio"));
-    assert!(!witness.database.exists(), "witnessed handover never reads or recreates SQLite");
+    assert!(
+        !witness.database.exists(),
+        "witnessed handover never reads or recreates SQLite"
+    );
 }
 
 #[test]
@@ -1088,10 +1142,15 @@ fn original_packet(
         Err(error)
             if retirement.ended_stream_refusal(&error, sdk::Certainty::ReadOnly)
                 || (error.kind == sdk::ErrorKind::Deadline
-                    && error.certainty == sdk::Certainty::ReadOnly && error.operation.is_none()
+                    && error.certainty == sdk::Certainty::ReadOnly
+                    && error.operation.is_none()
                     && (retirement.observed_old_deadline(medium) || retirement.committed())) =>
         {
-            eprintln!("representative original receiver ended source={} successor_playout_observed={}",retirement.source,retirement.successor_playout().is_some());
+            eprintln!(
+                "representative original receiver ended source={} successor_playout_observed={}",
+                retirement.source,
+                retirement.successor_playout().is_some()
+            );
             None
         }
         Err(error) => panic!("original live {medium} receiver failed: {error:?}"),
@@ -1657,7 +1716,18 @@ async fn attach_candidate(
     database: &Path,
     cutoff: Instant,
 ) {
-    attach_candidate_streams(target, command, root, index, phase, source_generation, database, cutoff, true).await;
+    attach_candidate_streams(
+        target,
+        command,
+        root,
+        index,
+        phase,
+        source_generation,
+        database,
+        cutoff,
+        true,
+    )
+    .await;
 }
 async fn attach_candidate_streams(
     target: &mut Candidate,

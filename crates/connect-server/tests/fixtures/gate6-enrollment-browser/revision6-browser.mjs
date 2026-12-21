@@ -7,7 +7,24 @@ BrowserClient.prototype.begin=function(...args){trace.push({request:args[0],oper
 const assert=(value,label)=>{if(!value)throw Error(label);};
 const decode=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),v=>v.charCodeAt(0));
 async function post(path,value){const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},credentials:'omit',body:JSON.stringify(value)});assert(response.ok,'owned fixture backend '+path);return response.json();}
-const failure=error=>typeof error?.kind==='string'&&typeof error?.certainty==='string'?{kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null}:{error:String(error?.message??error)};
+const failure=error=>typeof error?.kind==='string'&&typeof error?.certainty==='string'?{kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null,answered:error.problem!==undefined&&error.problem!==null}:{error:String(error?.message??error)};
+// The solo Session has no invitees. This idle inbox wakes on the signed
+// end of local authority or its deadline, without sending another request.
+function watchEnd(client,options){
+ const inbox=client.incomingInvitations(options);
+ let settled=false;
+ const event=inbox.next().then(()=>({accepted:true}),failure).then(value=>{settled=true;return value;});
+ return {
+  pending(){if(settled)throw Error('inbox ended before revocation');},
+  async wait(){
+   try{
+    const value=await event;
+    if(value.kind!=='authentication'||value.certainty!=='refused'||value.answered!==false||value.observation!==false)
+     throw Error('expected a local authority retirement, got '+JSON.stringify(value));
+   }finally{await inbox.close();}
+  },
+ };
+}
 const OPERATIONS=['close','conversation.get','create','history','message_receipt','operation.get','send','session.invite','session_get'];
 globalThis.runBrowserFixture=async cfg=>{try{
  const key=await crypto.subtle.importKey('raw',decode(cfg.server_public_raw),{name:'Ed25519'},true,['verify']),server={key,keyId:cfg.server_keyid,algorithm:'EdDSA',notBefore:cfg.server_not_before,expiresAt:cfg.server_expires_at},pins=[{algorithm:'sha-256',value:decode(cfg.certificate_sha256)}],identities=[cfg.identity_id,cfg.recipient_id],vault=new BrowserEnrollmentStore('connect-revision6-browser'),now=Math.floor(Date.now()/1000),options={timeoutMs:5000},mutation=id=>({...options,operationId:sdkId(id)});
@@ -38,14 +55,18 @@ globalThis.runBrowserFixture=async cfg=>{try{
   const view=peer.conversations.byId(room.id),readAt=new Date().toISOString();
   const page=await view.history({limit:1},options);
   const read=await view.reportRead(messageId,readAt,mutation(tag+'-read')),readReference=read.referenceJson(),readDone=await read.wait(options);
+  const watches=clients.map(client=>watchEnd(client,options));
   const close=await room.close({reason:'revocation',reasonCode:200},mutation(tag+'-close')),closeReference=close.referenceJson(),closeDone=await close.wait(options);
   result.allowed={history:page.messages.map(m=>m.messageId),read_record:readDone.snapshot.recordId,read_message:readDone.value.messageId,read_participant:readDone.value.participantId,read_epoch:readDone.value.membershipEpoch,read_revision:Number(readDone.snapshot.revision),close_revision:Number(closeDone.snapshot.revision),close_record:closeDone.snapshot.recordId,closed_id:closeDone.value.id};
   result.conversation_revision=Number((await room.refresh(options)).revision);
   // Revoke both enrollments, then replay every original.
+  for(const watch of watches)watch.pending();
   for(const actor of actors)await post('/revoke',{enrollment_id:actor.enrollment,operation_id:'revoke-'+actor.device});
   const outcome=async work=>{try{const value=await work();if(value&&typeof value.wait==='function')await value.wait(options);return {accepted:true};}catch(error){return failure(error);}};
+  await Promise.all(watches.map(watch=>watch.wait()));
+  [result.peer_end,result.owner_end]=await Promise.all([view,room].map(async conversation=>[await outcome(()=>conversation.history({limit:1},options))]));
   result.revoked={
-   history:await outcome(()=>view.history({limit:1},options)),
+   history:result.peer_end[0],
    read_replay:await outcome(()=>view.reportRead(messageId,readAt,mutation(tag+'-read'))),
    close_replay:await outcome(()=>room.close({reason:'revocation',reasonCode:200},mutation(tag+'-close'))),
    read_restore:await outcome(()=>peer.operations.restore(readReference,browserOperationKinds.message_read).status(options)),

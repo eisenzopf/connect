@@ -1,6 +1,6 @@
 use super::*;
 
-use super::handoff::{Handoff, installed, original};
+use super::handoff::{installed, original, Handoff};
 
 async fn both<T>(
     a: &mut Programme,

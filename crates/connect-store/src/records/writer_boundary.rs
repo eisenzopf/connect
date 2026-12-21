@@ -14,7 +14,11 @@ impl SnapshotFacts for CapturedRecordCount {
 fn inserting_a_record_revokes_the_original_conversation_epoch_and_drains_its_io() {
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(
-        Store::initialize_owned_for_test(&directory.path().join("state.sqlite3"), Limits::default()).unwrap(),
+        Store::initialize_owned_for_test(
+            &directory.path().join("state.sqlite3"),
+            Limits::default(),
+        )
+        .unwrap(),
     );
     let a = store.create_identity("record-a").unwrap().id;
     let b = store.create_identity("record-b").unwrap().id;

@@ -350,6 +350,9 @@ impl crate::Store {
         }
         let _activation = owner.session_activation.lock().map_err(err)?;
         owner.check_physical(&self.path)?;
+        // Order the handoff ahead of the initial snapshot, even when an
+        // installation has already loaded its identities for another handle.
+        writer.seal_identity_setup().map_err(err)?;
         if owner.identities.get().is_some() {
             return Ok(());
         }

@@ -149,6 +149,8 @@ interface Route {
     lastReport: number;
     clockProfile: boolean;
     assembler?: Vp8Assembler;
+    videoDeadline?: { at: number; timer: ReturnType<typeof setTimeout> };
+    recoveryDue?: number;
     order?: BrowserVideoOrder;
     video?: BrowserVideoEpochs;
     publisherSsrc?: number;
@@ -239,7 +241,7 @@ export class BrowserMediaPeer {
     private readonly feedbackWrites = new Map<Route, VideoFeedbackWrite>();
     private readonly stopEvents: () => void;
     private readonly stopLifetime: () => void;
-    private readonly timer: ReturnType<typeof setInterval>;
+    private awaitingFeedbackCapacity = false;
     private stopped = false;
     private sending = false;
     private readonly mtu: number;
@@ -279,17 +281,6 @@ export class BrowserMediaPeer {
         this.writer = datagrams.writable.getWriter();
         this.stopEvents = client.onEvent((frame) => this.event(frame));
         this.stopLifetime = client.onClose(() => this.close());
-        this.timer = setInterval(() => {
-            for (const route of this.routes.values()) {
-                const expired = route.assembler?.expire() ?? 0;
-                route.observed.expired += expired;
-                if (expired) route.vp8?.lost();
-                route.video?.expire(performance.now());
-                this.requestVideoRecovery(route);
-            }
-            if (this.feedbackWrites.size && (this.writer.desiredSize ?? 0) > 0)
-                this.tasks.track(this.drain().catch((error) => this.die(error)));
-        }, 50);
         this.tasks.track(
             this.receive().catch((error: unknown) => this.die(error)),
         );
@@ -379,28 +370,94 @@ export class BrowserMediaPeer {
         if (!route.video?.observe(notice)) return;
         if (notice.role === "receiver") {
             route.stagedReceiveEpoch = undefined;
-            this.feedbackWrites.delete(route);
+            this.cancelVideoDeadline(route);
             route.receiveEpoch = notice;
             route.assembler?.clear();
             route.order?.clear();
             route.vp8?.resetReceiveHistory();
+            if (this.currentVideoRoute(route))
+                this.connections.get(route.binding.connectionId)?.nativeReadiness?.routeChanged();
             for (const item of route.video.drain(performance.now()))
                 this.deliverRtp(route, item.packet, item.arrived);
             this.requestVideoRecovery(route);
         }
     }
+    private cancelVideoDeadline(route: Route): void {
+        if (route.videoDeadline) clearTimeout(route.videoDeadline.timer);
+        route.videoDeadline = undefined;
+        route.recoveryDue = undefined;
+        this.feedbackWrites.delete(route);
+    }
+    /** Idle routes have no timer. Packet ages, one deferred key request
+     * and expiry of an unsent write all keep their original deadlines. */
+    private armVideoDeadline(route: Route): void {
+        if (!route.assembler || !this.currentVideoRoute(route)) return;
+        const queued = this.feedbackWrites.get(route);
+        const at = Math.min(
+            route.assembler.nextExpiry,
+            route.video?.nextPacketExpiry ?? Infinity,
+            route.recoveryDue ?? Infinity,
+            queued ? queued.started + 200 : Infinity,
+        );
+        if (route.videoDeadline?.at === at) return;
+        if (route.videoDeadline) clearTimeout(route.videoDeadline.timer);
+        route.videoDeadline = undefined;
+        if (!Number.isFinite(at)) return;
+        const timer = setTimeout(() => {
+            if (route.videoDeadline?.timer !== timer || !this.currentVideoRoute(route)) return;
+            route.videoDeadline = undefined;
+            try {
+                const now = performance.now();
+                const expired = this.expireAssemblies(route, now);
+                route.video?.expire(now);
+                const pending = this.feedbackWrites.get(route);
+                if (pending && !route.video?.current(pending, now))
+                    this.feedbackWrites.delete(route);
+                if (expired || (route.recoveryDue ?? Infinity) <= now)
+                    this.requestVideoRecovery(route);
+                else this.armVideoDeadline(route);
+            } catch (error) {
+                this.die(error);
+            }
+        }, Math.max(0, Math.ceil(at - performance.now())));
+        route.videoDeadline = { at, timer };
+    }
+    private expireAssemblies(route: Route, now: number): number {
+        const expired = route.assembler?.expire(now) ?? 0;
+        if (expired) {
+            route.observed.expired += expired;
+            route.vp8?.lost();
+        }
+        return expired;
+    }
     private requestVideoRecovery(route: Route): void {
-        if (
-            !route.video ||
-            !route.vp8?.decodeDiagnostics.waitingForKey ||
-            !this.currentVideoRoute(route) ||
-            this.feedbackWrites.has(route)
-        )
-            return;
-        const write = route.video.request(performance.now());
-        if (!write) return;
-        this.feedbackWrites.set(route, write);
-        this.tasks.track(this.drain().catch((error) => this.die(error)));
+        if (!route.assembler || !this.currentVideoRoute(route)) return;
+        route.recoveryDue = undefined;
+        if (!route.vp8?.decodeDiagnostics.waitingForKey) {
+            this.feedbackWrites.delete(route);
+        } else if (route.video && !this.feedbackWrites.has(route)) {
+            const write = route.video.request(performance.now());
+            if (write) {
+                this.feedbackWrites.set(route, write);
+                this.tasks.track(this.drain().catch((error) => this.die(error)));
+            } else {
+                // A new loss during rate limiting earns one delayed request.
+                // Silence alone cannot start another recovery cycle.
+                route.recoveryDue = route.video.nextRequestAt;
+            }
+        }
+        this.armVideoDeadline(route);
+    }
+    /** Observe shared capacity once, outside the media drain. A queued
+     * feedback request cannot delay a newly available audio/video packet. */
+    private watchFeedbackCapacity(): void {
+        if (this.awaitingFeedbackCapacity) return;
+        this.awaitingFeedbackCapacity = true;
+        this.tasks.track(this.writer.ready.then(() => {
+            this.awaitingFeedbackCapacity = false;
+            if (!this.stopped && this.feedbackWrites.size && (this.writer.desiredSize ?? 0) > 0)
+                return this.drain();
+        }).catch((error) => this.die(error)));
     }
     private async writeVideoFeedback(
         route: Route,
@@ -454,6 +511,8 @@ export class BrowserMediaPeer {
             for (const route of routes)
                 if (payload.strm_ids.includes(route.binding.streamId)) {
                     route.video!.unselect();
+                    this.cancelVideoDeadline(route);
+                    state.nativeReadiness?.routeChanged();
                     route.stagedReceiveEpoch = undefined;
                     route.assembler?.clear();
                     route.order?.clear();
@@ -544,7 +603,9 @@ export class BrowserMediaPeer {
                 b.direction !== "sendonly" &&
                 (direction === "recvonly" || direction === "sendrecv");
             route.video!.gates(send, receive);
+            state.nativeReadiness?.routeChanged();
             if (!receive) {
+                this.cancelVideoDeadline(route);
                 route.stagedReceiveEpoch = undefined;
                 route.assembler?.clear();
                 route.order?.clear();
@@ -1170,6 +1231,7 @@ export class BrowserMediaPeer {
         state.revision = plan.revision;
         state.connectionGeneration = plan.connectionGeneration;
         publishBrowserMediaOwner(this.client, state, current.size > 0);
+        state.nativeReadiness?.routeChanged();
     }
     private async drain(): Promise<void> {
         if (this.sending || this.stopped) return;
@@ -1179,10 +1241,14 @@ export class BrowserMediaPeer {
                 const bytes = this.queue.pop();
                 if (!bytes) {
                     const feedback = this.feedbackWrites.entries().next().value;
-                    if (!feedback || this.stopped || (this.writer.desiredSize ?? 0) <= 0)
+                    if (!feedback || this.stopped) return;
+                    if ((this.writer.desiredSize ?? 0) <= 0) {
+                        this.watchFeedbackCapacity();
                         return;
+                    }
                     const [route, write] = feedback;
                     this.feedbackWrites.delete(route);
+                    this.armVideoDeadline(route);
                     await this.writeVideoFeedback(route, write);
                     continue;
                 }
@@ -1351,6 +1417,7 @@ export class BrowserMediaPeer {
                         count < 128,
                     );
                     if (admitted) this.deliverRtp(route, admitted, arrived);
+                    else this.armVideoDeadline(route);
                 } catch {
                     this.counters.rejected++;
                 }
@@ -1493,12 +1560,15 @@ export class BrowserMediaPeer {
                     });
             }, audioSourceChanged);
             if (accepted) {
+                const changed = route.audioSource?.ssrc !== packet.ssrc;
                 route.audioSource = identity;
+                if (changed && state?.routes.get(route.binding.streamId) === route)
+                    readiness?.routeChanged();
                 if (audioDatagramDelta > 0)
                     route.audioDatagramHighWater = packet.datagramSequence;
             }
         } else {
-            let complete;
+            let complete, expired = 0;
             try {
                 // Complete and incomplete frames share the original eight-frame /
                 // 64-fragment budget; no additional queue capacity is introduced.
@@ -1507,6 +1577,9 @@ export class BrowserMediaPeer {
                     route.order!.queuedFragments >= MEDIA_LIMITS.fragments
                 )
                     route.order!.flush(performance.now(), true);
+                // A delayed timer must not let push silently discard a loss.
+                if (route.assembler!.nextExpiry <= arrived)
+                    expired = this.expireAssemblies(route, arrived);
                 complete = route.assembler!.push(packet, arrived, {
                     frames: MEDIA_LIMITS.frames - route.order!.queuedFrames,
                     fragments:
@@ -1515,6 +1588,7 @@ export class BrowserMediaPeer {
             } catch {
                 this.counters.rejected++;
                 route.vp8!.lost();
+                this.requestVideoRecovery(route);
                 return;
             }
             if (complete) {
@@ -1523,8 +1597,11 @@ export class BrowserMediaPeer {
                 route.observed.complete++;
                 route.order!.push(complete, timing.timestampUs);
             }
+            // Ordered frames report decoder demand from deliverVideoFrames.
+            // A fragment alone only changes the incomplete-frame deadline.
+            if (expired) this.requestVideoRecovery(route);
+            else this.armVideoDeadline(route);
         }
-        this.requestVideoRecovery(route);
     }
 
     private deliverVideoFrames(
@@ -2512,51 +2589,6 @@ export class BrowserMediaPeer {
         );
         return replacementFrame(root, frames, root.sourceConnectionId);
     }
-    private async completedReplacement(
-        root: BrowserReplacementRoot,
-        until: number,
-        signal?: AbortSignal,
-    ): Promise<JsonObject> {
-        let revision = -1;
-        for (;;) {
-            const left = until - performance.now();
-            if (left < 1)
-                throw new ConnectError(
-                    "timeout",
-                    "Original replacement completion remains uncertain",
-                );
-            const value = await this.replacementStatus(root, {
-                timeoutMs: left,
-                signal,
-            });
-            if (Number(value.revision) < revision)
-                return fail("Original replacement revision regressed");
-            revision = Number(value.revision);
-            if (value.state === "completed") return value;
-            if (["failed", "cancelled"].includes(String(value.state)))
-                throw new ConnectError(
-                    "refused",
-                    "Original replacement did not complete",
-                );
-            if (
-                ![
-                    "accepted",
-                    "preparing",
-                    "ready",
-                    "committing",
-                    "unknown",
-                    "interrupted",
-                ].includes(String(value.state))
-            )
-                return fail("Invalid original replacement state");
-            await new Promise((resolve) =>
-                setTimeout(
-                    resolve,
-                    Math.min(20, Math.max(0, until - performance.now())),
-                ),
-            );
-        }
-    }
     private state(id: string): ConnectionState {
         this.check();
         const state = this.connections.get(id);
@@ -2833,7 +2865,7 @@ export class BrowserMediaPeer {
         route.order?.clear();
         route.order?.close();
         route.video?.close();
-        this.feedbackWrites.delete(route);
+        this.cancelVideoDeadline(route);
     }
     /** Retire local owners after durable end or failed local preparation.
      * Sends no mutation and makes no claim about the remote operation outcome. */
@@ -2865,7 +2897,6 @@ export class BrowserMediaPeer {
     close(): void {
         if (this.stopped) return;
         this.stopped = true;
-        clearInterval(this.timer);
         this.stopEvents?.();
         this.stopLifetime?.();
         for (const task of this.transitions.values())

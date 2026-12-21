@@ -12,7 +12,11 @@ use rvoip_core::staged_streams::ReplacementActivationScope;
 use serde_json::json;
 
 impl NativeMove {
-    pub(super) fn observation(&self, publication: &Publication) -> Result<String> {
+    pub(super) fn observation(
+        &self,
+        publication: &Publication,
+        origin: &NativeMediaOrigin,
+    ) -> Result<String> {
         let outcome = &publication.observed;
         let media = &outcome.media;
         let actual = media
@@ -78,12 +82,30 @@ impl NativeMove {
                 }
             })
             .collect::<Vec<_>>();
-        let audience = audience(
-            &self.endpoint.transport,
-            &start.target.offer,
-            boundary.scope(),
-            streams,
-        )?;
+        let private = origin.private_successor_capture();
+        let audience = match (&self.private, publication.handle.private_successor()) {
+            (None, None) if private.is_none() => audience(
+                &self.endpoint.transport,
+                &start.target.offer,
+                boundary.scope(),
+                streams,
+            )?,
+            (Some(pair), Some(next))
+                if next.succeeds(&pair.handle)
+                    && next.primary_connection() == &actual.admitted
+                    && next.audience().operation_id() == pair.grant.consultation()
+                    && private.is_some() =>
+            {
+                private_audience(
+                    &self.endpoint.transport,
+                    &start.target.offer,
+                    pair.grant.consultation(),
+                    boundary.scope(),
+                    &streams,
+                )?
+            }
+            _ => return Err(Error::forbidden()),
+        };
         let proof = NativeActivationBoundary {
             profile: PROFILE.into(),
             operation_record_id: start.record.clone(),
@@ -117,6 +139,9 @@ impl NativeMove {
             "device_id":start.target.device_id, "readiness":readiness,
             "physical_readiness":readiness, "native_activation":proof,
         });
+        if let Some(capture) = private {
+            result["private_successor"] = capture;
+        }
         if let Some(video) = self.video.as_ref().filter(|v| v.requires_public()) {
             result["webrtc_public_video_phase"] =
                 serde_json::to_value(video.observation(self, true)?)
@@ -131,6 +156,34 @@ impl NativeMove {
         }
         Ok(result.to_string())
     }
+}
+
+// Only Core's exact closed audience can continue an established pair.
+// A public cursor, another consultation, or an adapter fallback is a refusal.
+fn private_audience(
+    transport: &EndpointTransport,
+    offer: &serde_json::Value,
+    parent: &str,
+    scope: &ReplacementActivationScope,
+    streams: &[NativeSequenceCut],
+) -> Result<NativeActivationAudience> {
+    let ReplacementActivationScope::PrivateConsultation { original_operation } = scope else {
+        return Err(Error::forbidden());
+    };
+    if original_operation != parent
+        || parent.is_empty()
+        || !streams.is_empty()
+        || !matches!(
+            (transport, offer["substrate"].as_str()),
+            (EndpointTransport::Quic, Some("quic"))
+                | (EndpointTransport::Webtransport, Some("webtransport"))
+        )
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(NativeActivationAudience::PrivateConsultation {
+        original_operation: original_operation.clone(),
+    })
 }
 
 // WebRTC owns its own packet sequence space. A non-native boundary must
@@ -237,4 +290,36 @@ mod tests {
             .is_err());
         }
     }
+}
+
+#[test]
+fn private_activation_requires_the_original_closed_cut_and_never_a_public_cursor() {
+    use ReplacementActivationScope::{PrivateConsultation, PublicNative, UnsupportedAdapter};
+    let scope = PrivateConsultation {
+        original_operation: "consult".into(),
+    };
+    let native = json!({"substrate":"quic"});
+    let classify =
+        |parent, scope| private_audience(&EndpointTransport::Quic, &native, parent, scope, &[]);
+    assert!(
+        matches!(classify("consult",&scope),Ok(NativeActivationAudience::PrivateConsultation { original_operation }) if original_operation == "consult")
+    );
+    assert!(classify("another", &scope).is_err());
+    assert!(classify("consult", &PublicNative).is_err());
+    assert!(classify("consult", &UnsupportedAdapter).is_err());
+    assert!(audience(&EndpointTransport::Quic, &native, &scope, vec![]).is_err());
+    assert!(private_audience(&EndpointTransport::Webrtc, &native, "consult", &scope, &[]).is_err());
+    let cut = NativeSequenceCut {
+        stream_id: "audio".into(),
+        stream_local_id: 1,
+        stream_generation: 1,
+        physical_incarnation: format!("{:032x}", 1),
+        sequence_space: "native-outer-u32".into(),
+        public_sequence_floor: 1,
+        cursor_ordinal: 1,
+        submission_observed: false,
+    };
+    assert!(
+        private_audience(&EndpointTransport::Quic, &native, "consult", &scope, &[cut]).is_err()
+    );
 }

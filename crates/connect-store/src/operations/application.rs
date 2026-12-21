@@ -1,6 +1,7 @@
 //! Immutable application operation references. The original is indexed by
 //! principal and logical ID as well as its public record ID. A lookup always
 //! goes back through the owning domain's current authorization checks.
+pub(crate) mod history;
 use super::{receipts::Saved as Receipt, *};
 use crate::transitions::rows::Saved;
 use connect_protocol::transitions::{OperationRecord, OperationState};

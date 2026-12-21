@@ -157,6 +157,9 @@ pub(crate) fn ledger_name_taken(c: &Connection, id: &str) -> Result<bool> {
     if preparation::get(c, id)?.is_some() {
         return Ok(true);
     }
+    if let Some(names) = crate::operations::application::history::installed(c)? {
+        return Ok(names.prior_connection(id));
+    }
     c.query_row_cached("SELECT EXISTS(SELECT 1 FROM connections WHERE id=?1 UNION ALL SELECT 1 FROM native_replacements WHERE candidate_connection_id=?1)", [id], |row| row.get(0))
         .map_err(|_| Error::storage())
 }

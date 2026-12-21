@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252`
+Model SHA-256 `ac5a346ef02fd7a43af0ed884055e276c3c4fea2ca4b9e5cd4c28be82fcb3fc5`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -253,3 +253,7 @@ Model SHA-256 `2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252`
 | ORCH-SIGNAL/quality-applied | quality.applied | Operation.effect ∈ {pending} | correlated, appliedWitness, currentBinding | Operation.effect = applied |  | contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-operations.md | COS-T07 |
 | ORCH-SIGNAL/quality-refused | quality.refused | Operation.effect ∈ {pending} | correlated, notApplied | Operation.effect = failed |  | contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-operations.md | COS-T07 |
 | ORCH-SIGNAL/quality-unresolved | quality.unresolved | Operation.effect ∈ {pending} | correlated, possibleSubmission |  | executor.reconcileOriginalEffect | contracts/native-control-profile.md, contracts/native-codec-profile.md, contracts/connect-operations.md | COS-T07 |
+| ORCH-SESSION-UPDATE/leave-negotiating | session.update:leave | Session.engagement ∈ {negotiating}; Session.update ∈ {idle} | currentAuthority, currentRevision, compatible | Session.update = preparing | authority.withdrawAppearance | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T02 |
+| ORCH-SESSION-UPDATE/role-negotiating | session.update:role | Session.engagement ∈ {negotiating}; Session.update ∈ {idle} | currentAuthority, currentRevision, compatible | Session.update = preparing | authority.installRoleDelta | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T02 |
+| ORCH-SESSION-UPDATE/upgrade-negotiating | session.update:upgrade | Session.engagement ∈ {negotiating}; Session.update ∈ {idle} | currentAuthority, currentRevision, compatible | Session.update = preparing | adapter.prepareSessionParameters | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T02 |
+| ORCH-SESSION-UPDATE/renegotiate-negotiating | session.update:renegotiate | Session.engagement ∈ {negotiating}; Session.update ∈ {idle} | currentAuthority, currentRevision, compatible | Session.update = preparing | adapter.prepareSessionParameters | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T02 |

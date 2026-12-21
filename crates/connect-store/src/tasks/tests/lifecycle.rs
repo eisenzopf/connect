@@ -51,11 +51,18 @@ fn lifecycle_receipts_survive_restart_without_reopening_terminal_work() {
         restored.execute_task(&f.key.id, &finish).unwrap(),
         TaskOutcome::Record(Box::new(completed))
     );
+    let TaskOutcome::Inbox { events, .. } = restored
+        .execute_task(&f.key.id, &super::replies::inbox(&task, None))
+        .unwrap()
+    else {
+        panic!("missing recovered task inbox")
+    };
+    assert_eq!(events.len(), 6);
     let c = restored.connection().unwrap();
-    let events: u64 = c
+    let retired: u64 = c
         .query_row("SELECT COUNT(*) FROM task_events", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(events, 6);
+    assert_eq!(retired, 0);
 }
 #[test]
 fn cancelled_creation_replay_is_denied_but_owner_can_inspect_and_repeat_cancel() {

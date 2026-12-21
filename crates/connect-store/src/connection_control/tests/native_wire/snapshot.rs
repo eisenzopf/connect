@@ -9,7 +9,18 @@ fn installed_snapshot_pages_follow_ready_connection_and_its_endpoint_withdrawal(
     // a journal-backed WebRTC preparation for this physical Store snapshot.
     let (f, connection) = Fixture::snapshot_room(&super::webrtc_ice::offer(1, "snapshot"));
     let id = connection.as_str();
-    assert_eq!(f.count("connections"), 0);
+    // The combined reader sees the journal-backed registration. There must
+    // still be no materialization in the legacy connection table.
+    assert_eq!(f.count("connections"), 1);
+    assert_eq!(
+        f.store
+            .connection()
+            .unwrap()
+            .query_row("SELECT count(*) FROM main.connections", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
     assert_eq!(f.count("native_stream_snapshots"), 0);
     let page = |token| {
         f.store
@@ -74,6 +85,10 @@ fn installed_snapshot_pages_follow_ready_connection_and_its_endpoint_withdrawal(
     assert_eq!(read(None), (1, 1));
     assert_eq!(LEGACY_DISCOVERY.get(), 0);
     f.store.connection().unwrap().trace(None);
+    let directory = f.store.endpoint_directory().unwrap();
+    let verified = directory.verified(&f.endpoints[0]).unwrap();
+    assert_eq!(verified.revision, 1);
+    assert!(!verified.withdrawn());
     let continuation = page(None).next.unwrap();
     f.store
         .execute_provisioning(
@@ -85,19 +100,24 @@ fn installed_snapshot_pages_follow_ready_connection_and_its_endpoint_withdrawal(
             },
         )
         .unwrap();
+    // The original held verification and a fresh lookup both lose access.
+    assert!(verified.withdrawn());
+    assert!(directory.verified(&f.endpoints[0]).is_none());
     assert_eq!(read(Some(continuation)), (0, 0));
     assert_eq!(read(None), (0, 0));
     let c = f.store.connection().unwrap();
     assert!(crate::connection_control::preparation::endpoint(&c, "absent-in-directory").is_err());
-    let verification: String = c
+    let (parents, withdrawals): (u64, u64) = c
         .query_row(
-            "SELECT verification_state FROM main.endpoints WHERE id=?1",
-            [&f.endpoints[0]],
-            |row| row.get(0),
+            "SELECT (SELECT count(*) FROM main.endpoints WHERE id=?1),
+                    (SELECT count(*) FROM durable_journal_facts
+                     WHERE subject_kind=?2 AND mutation_id='withdraw-snapshot-endpoint')",
+            rusqlite::params![
+                &f.endpoints[0],
+                connect_durable::session_journal::SUBJECT_PROVISIONING
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .unwrap();
-    assert_eq!(
-        verification, "verified",
-        "the stale bootstrap row must not authorize either page"
-    );
+    assert_eq!((parents, withdrawals), (0, 1));
 }

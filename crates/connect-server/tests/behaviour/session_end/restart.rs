@@ -220,8 +220,15 @@ async fn signed_end_recovers_one_original_receipt_and_one_event_through_http_and
         .wait(options())
         .await
         .unwrap();
-    let denied = historical.status(options()).await;
-    assert_refused(denied, sdk::ErrorKind::Authentication, ID);
+    // Reading the original cannot change its mutation certainty.
+    let denied = historical
+        .status(options())
+        .await
+        .err()
+        .expect("withdrawn reader");
+    assert_eq!(denied.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(denied.certainty, sdk::Certainty::ReadOnly);
+    assert_eq!(denied.operation.unwrap().operation_id.as_str(), ID);
     // The End is still addressed to this guest. The history read every
     // recipient uses checks current authorization, so it serves nothing now.
     let history = http(&f, &guest_config.credential)

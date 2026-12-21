@@ -46,6 +46,7 @@ struct Receipt {
     retired_connection_ids: [String; 1],
     retained_connection_ids: [String; 1],
     native_activation: NativeActivationBoundary,
+    private_successor: Option<serde_json::Value>,
     webrtc_public_video_phase: Option<Box<connect_protocol::webrtc_public_video_phase::Phase>>,
     webrtc_public_video_bridge: Option<Box<connect_protocol::webrtc_public_video_bridge::Snapshot>>,
 }

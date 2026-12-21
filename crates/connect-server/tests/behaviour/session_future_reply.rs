@@ -57,6 +57,8 @@ async fn receipt_after_exchange(revoke: bool) {
     let current = witness.status(options()).await.unwrap();
     assert_eq!(current.state, sdk::OperationState::Completed);
     assert_eq!(current.record_id.as_ref().unwrap().as_str(), record);
+    // Another thread owned the stream metadata while this result was recorded.
+    assert!(hold.metadata_was_held());
     assert_ne!(current.record_id, audio.snapshot.record_id);
     assert!(!request.is_finished());
     eprintln!("completed {record} confirmed by second signed client before resource reply");
@@ -87,10 +89,22 @@ async fn receipt_after_exchange(revoke: bool) {
             panic!("revoked credential received a completed selection")
         };
         assert_eq!(denied.kind, sdk::ErrorKind::Authentication);
-        assert!(matches!(
-            denied.problem.as_ref().map(|p| p.code),
-            Some(401 | 403)
-        ));
+        // This request was sent. Either the server answered it, which is a
+        // definite refusal, or the signed notice came first and nobody did.
+        match denied.problem.as_ref().map(|p| p.code) {
+            Some(code) => {
+                assert!(matches!(code, 401 | 403), "{code}");
+                assert_eq!(denied.certainty, sdk::Certainty::Refused);
+            }
+            None => {
+                assert_eq!(denied.certainty, sdk::Certainty::Uncertain);
+                assert_eq!(
+                    denied.operation.as_ref().unwrap().operation_id.as_str(),
+                    SELECT
+                );
+            }
+        }
+        assert!(denied.observation.is_none());
     } else {
         let done = issued.unwrap().wait(options()).await.unwrap();
         assert_eq!(done.snapshot.record_id, current.record_id);

@@ -195,3 +195,73 @@ fn long_call_causal_page_keeps_the_first_hundred_in_issue_order() {
     assert_eq!(omitted, 156);
     assert_eq!(causal_page(&events[..99]).1, 0);
 }
+
+#[test]
+fn private_completion_requires_the_exact_live_child_and_its_original_endpoint() {
+    let mut state = submitted();
+    let child = Arc::make_mut(state.sip.children.get_mut("record").unwrap());
+    let start = Arc::make_mut(&mut child.start);
+    start.public = None;
+    start.source.parent = InitialTelephoneParent::Consultation {
+        record_id: "record".into(),
+        connection_id: child.name.clone(),
+    };
+    child.accepted = true;
+    child.answered = Some(2);
+    child.connected = Some(
+        json!({"private_audio":true, "private_consultation_record_id":"record",
+        "connection_id":child.name, "runtime_connection_id":"core", "call_id":"call",
+        "stream_revision":2})
+        .to_string(),
+    );
+    child.ready = Some(3);
+    child.state = OperationState::Completed;
+    let runtime = child.runtime.clone();
+    let candidate = links::Candidate {
+        connection: child.name.clone(),
+        tenant: None,
+        credential: start.credential.clone(),
+        primary: "primary".into(),
+        endpoint: start.source.endpoint_id.clone(),
+        revision: start.source.endpoint_revision,
+        device: start.source.device_id.clone(),
+        participant: start.source.target.participant_id.clone(),
+        epoch: start.source.target.membership_epoch,
+        audience: "[]".into(),
+        offer: None,
+        sip_policy: Some("{}".into()),
+    };
+    let pair = json!({"private":[{"connection_id": "primary"}, {
+        "source_kind":"private-initial-sip", "consultation_record_id":"record",
+        "record_id":start.record, "connection_id": candidate.connection,
+        "runtime_connection_id":"core", "sip_call_id":"call", "generation":1,
+        "endpoint_id":"ep", "endpoint_revision":1, "endpoint_credential_id":"phone_key",
+        "participant_id":"phone", "membership_epoch":1
+    }]});
+    let check = |state: &State, pair: &Value| {
+        state
+            .sip
+            .require_private_ready("record", &runtime, &candidate, &pair.to_string())
+    };
+    check(&state, &pair).unwrap();
+    for field in [
+        "source_kind",
+        "consultation_record_id",
+        "record_id",
+        "connection_id",
+        "runtime_connection_id",
+        "sip_call_id",
+        "generation",
+        "endpoint_id",
+        "endpoint_revision",
+        "endpoint_credential_id",
+        "participant_id",
+        "membership_epoch",
+    ] {
+        let mut other = pair.clone();
+        other["private"][1][field] = Value::Null;
+        assert!(check(&state, &other).is_err(), "unbound {field}");
+    }
+    Arc::make_mut(state.sip.children.get_mut("record").unwrap()).retired = Some(4);
+    assert!(check(&state, &pair).is_err());
+}

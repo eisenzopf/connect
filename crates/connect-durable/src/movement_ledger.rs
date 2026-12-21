@@ -152,6 +152,7 @@ pub(crate) struct Ledger {
 }
 
 pub(crate) struct Prior {
+    acceptance: Option<device::Admission>,
     op: OpKey,
     before: Option<Original>,
     effect: Option<(EffectKey, Option<(i64, EffectRecord)>)>,

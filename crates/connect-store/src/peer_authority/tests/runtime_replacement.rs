@@ -6,17 +6,9 @@ fn wait() -> AuthorityWait {
     AuthorityWait::new(Duration::from_secs(1))
 }
 
+/// The owned Store assigns principals on admission. Construct the
+/// replacement only after both live identities are bound.
 fn unloaded() -> (Fixture, RuntimeReplacement) {
-    let (f, original) = unassigned();
-    f.store
-        .record_identity_durable_keys(&f.identity, 1, 2)
-        .unwrap();
-    (f, original)
-}
-
-/// Without hand-written keys, for a test whose Session writer assigns them.
-/// Binding `first` before this identity gives it the expected (1, 2).
-fn unassigned() -> (Fixture, RuntimeReplacement) {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
         .operations
@@ -46,10 +38,23 @@ fn original_for(f: &Fixture, logical: &str) -> RuntimeReplacement {
     let member =
         crate::audience::member(&f.store.connection().unwrap(), &f.identity, &room.id, true)
             .unwrap();
+    let actor = f.store.credential_metadata(&f.user).unwrap();
+    let durable_keys = f
+        .store
+        .identity_durable_keys(&f.identity)
+        .unwrap()
+        .keys
+        .unwrap();
+    assert_eq!(actor.actor.identity_id, f.identity);
+    assert_eq!(actor.durable_keys, Some(durable_keys));
+    assert_ne!(
+        Some(durable_keys),
+        f.store.identity_durable_keys(&peer).unwrap().keys
+    );
     RuntimeReplacement {
-        tenant: f.store.credential_metadata(&f.user).unwrap().tenant_id,
+        tenant: actor.tenant_id,
         owner: f.identity.clone(),
-        durable_keys: (1, 2),
+        durable_keys,
         operation: "move".into(),
         record: "original".into(),
         conversation: room.id,
@@ -263,12 +268,8 @@ fn held_operation_membership_proves_the_same_http_credential_without_sql() {
 #[cfg(feature = "test-support")]
 #[test]
 fn installed_replacement_reads_hold_the_exact_grant_without_borrowing_the_writer() {
-    let (f, original) = unassigned();
-    let first = f.store.create_identity("first").unwrap().id;
-    let _writer = crate::artifacts::bind_test_writer(
-        &f.store,
-        &[&first, &f.identity, &original.retained_owner],
-    );
+    let (f, original) = unloaded();
+    assert!(f.store.has_session_journal());
     f.store.load_runtime_memberships().unwrap();
     f.store
         .publish_runtime_roster(roster(&f, &original, 1))
@@ -486,3 +487,37 @@ mod target;
 mod membership;
 
 mod replay;
+
+#[test]
+fn installed_missing_grant_denies_both_replacement_reads_without_the_sql_connection() {
+    let (f, original) = setup();
+    assert!(f.store.has_session_journal());
+    let held = f.store.connection().unwrap();
+    // Simulate the committed withdrawal while a prior ordinary credential
+    // still exists. The directory alone decides this generation.
+    crate::identity::direct::Directory::retire(&held, &f.user).unwrap();
+    for credential in [f.user.as_str(), "missing-grant"] {
+        let refusal = f
+            .store
+            .runtime_credential_metadata(credential, &wait())
+            .err()
+            .unwrap();
+        assert_eq!(refusal.code, "unauthorized");
+        let refusal = f
+            .store
+            .admit_runtime_operation(
+                credential,
+                crate::now() + 60,
+                &claim(&original, false),
+                &original,
+                &wait(),
+            )
+            .err()
+            .unwrap();
+        assert_eq!(refusal.code, "unauthorized");
+        let refusal = crate::peer_credentials::credential_metadata(&held, credential)
+            .err()
+            .unwrap();
+        assert_eq!(refusal.code, "unauthorized");
+    }
+}

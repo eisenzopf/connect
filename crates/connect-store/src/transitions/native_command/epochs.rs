@@ -27,6 +27,7 @@ pub(crate) struct Epoch {
 pub(super) struct Rotations {
     pub(super) by_id: HashMap<String, Epoch>,
     current: HashMap<String, String>,
+    applied: HashMap<String, std::collections::HashSet<String>>,
     pending: HashMap<String, String>,
 }
 impl Rotations {
@@ -44,6 +45,11 @@ impl Rotations {
             .transpose()
     }
 
+    pub(super) fn attributed(&self, parent: &str, credential: &str) -> bool {
+        self.applied
+            .get(parent)
+            .is_some_and(|ids| ids.contains(credential))
+    }
     fn validate(&self, next: &Epoch, cmd: &Command) -> Result<()> {
         if next.epoch == 0
             || next.epoch >= 9_007_199_254_740_991
@@ -100,6 +106,10 @@ impl Rotations {
         let key = &v.parent_record_id;
         match v.state {
             "applied" => {
+                self.applied
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(v.credential_id.clone());
                 self.current.insert(key.clone(), v.id.clone());
                 self.pending.remove(key);
             }

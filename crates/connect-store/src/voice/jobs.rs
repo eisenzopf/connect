@@ -388,6 +388,14 @@ impl Store {
     }
     #[cfg(feature = "test-support")]
     pub fn telephone_fixture(&self) -> Result<Arc<connect_durable::Durable>> {
+        // A hosted fixture already owns the ordered journal and its capacity.
+        // Never try to open an independent writer for the telephone adapter.
+        if let Some(writer) = self.connector_journal.get() {
+            return self
+                .has_session_journal()
+                .then(|| writer.clone())
+                .ok_or_else(Error::storage);
+        }
         let writer = Arc::new(
             connect_durable::Durable::open(
                 self.path(),

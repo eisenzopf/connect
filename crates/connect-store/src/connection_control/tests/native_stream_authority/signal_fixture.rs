@@ -18,11 +18,15 @@ use connect_session_runtime::{
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 
+mod consultation;
 mod movement;
 mod native_finish;
 mod registration;
 mod topology;
-pub(super) use registration::{commanded_pair, commanded_trio, native_pair, CodecPair};
+pub(super) use registration::{
+    commanded_pair, commanded_trio, native_pair, signal_pair_roster, signal_trio,
+    signal_trio_late_listener, CodecPair,
+};
 
 pub(super) struct Setup {
     pub f: Arc<Fixture>,
@@ -450,11 +454,21 @@ fn provision_phone(f: &mut Fixture) -> String {
     endpoint_id
 }
 
+struct UpgradeReceipt {
+    request: Request,
+    issuer: Grant,
+    receipt: OperationRecord,
+    view: SessionView,
+}
+
 struct Owner {
     device: bool,
     // Active engagement is the runtime owner's observation of every
     // accepted Participant's flow. A Store fixture marks it explicitly.
     engaged: bool,
+    upgrade: Option<UpgradeReceipt>,
+    opening: Option<UpgradeReceipt>,
+    added_media: Vec<String>,
     // The installation registry keeps weak references. Retain the published
     // directory with the roster, never the admission's permission guards.
     _directory: Option<crate::RuntimeSessionDirectory>,
@@ -489,6 +503,9 @@ impl Owner {
         Self {
             device: false,
             engaged: false,
+            upgrade: None,
+            opening: None,
+            added_media: Vec::new(),
             _directory: None,
             routes: Session::new(8),
             roster: SessionMembership::new(
@@ -546,7 +563,35 @@ impl Owner {
             digest: hex::encode(Sha256::digest(serde_jcs::to_vec(&request).unwrap())),
         };
         let grant = self.grant(issuer);
-        let capabilities = match &request.action {
+        if let Some(prior) = self
+            .upgrade
+            .as_ref()
+            .filter(|u| u.request.operation_id == request.operation_id)
+        {
+            if &prior.request != request || prior.issuer != grant {
+                return Err(Error::forbidden());
+            }
+            return Ok((prior.receipt.clone(), prior.view.clone()));
+        }
+        let resolved = proof.resolved_request(request)?;
+        if let Some(prior) = self
+            .opening
+            .as_ref()
+            .filter(|p| p.request.operation_id == request.operation_id)
+        {
+            if &prior.request != request
+                || prior.issuer != grant
+                || self.invitation.as_ref().is_none_or(|i| {
+                    i.resources
+                        .iter()
+                        .any(|id| !proof.actor.permits_recipient(id))
+                })
+            {
+                return Err(Error::forbidden());
+            }
+            return Ok((prior.receipt.clone(), prior.view.clone()));
+        }
+        let capabilities = match &resolved.action {
             Action::Invite {
                 participants,
                 capabilities,
@@ -584,6 +629,21 @@ impl Owner {
                 Some(capabilities)
             }
             Action::Accept { capabilities } => {
+                if let Some(Action::Invite {
+                    medium,
+                    capabilities: offer,
+                    ..
+                }) = self.invitation.as_ref().map(|v| &v.request.action)
+                {
+                    if medium == "voice"
+                        && !crate::session_control::supports(offer, capabilities, &["audio".into()])
+                    {
+                        return Err(Error::new(
+                            "unsupported-feature",
+                            "Session codec was not offered",
+                        ));
+                    }
+                }
                 if !self.roster.presence(&grant.participant).is_some_and(|p| {
                     p.identity == grant.identity
                         && p.epoch == grant.epoch
@@ -602,6 +662,10 @@ impl Owner {
                     .map_err(|_| Error::forbidden())?;
                 assert!(answer.decision().unwrap().intent.is_some());
                 Some(capabilities)
+            }
+            Action::Upgrade { media } if self.engaged => {
+                self.upgrade_media(proof, request, original, &grant, media)?;
+                None
             }
             Action::End {
                 reason_code,
@@ -679,7 +743,7 @@ impl Owner {
         }
         let roster = self.projection(proof, now)?;
         let view = roster.session.clone();
-        if let Some(mut task) = task {
+        if task.is_some() || proof.gateway_digest().is_some() {
             use connect_durable::session_journal::{Delivery, Fact, Phase};
             let writer = crate::transitions::native_streams::witness::writer(store)?;
             let key = connect_durable::movement_ledger::session_address(
@@ -698,10 +762,10 @@ impl Owner {
             deliveries.sort_unstable_by_key(|d| d.recipient_k);
             // The Store fixture drives the checked runtime membership turn
             // and real paired writer. Service catalog replay has its own test.
-            let body = serde_json::to_vec(&json!({
-                "task_intent": task.intent(), "request": request,
-            }))
-            .unwrap();
+            let body = serde_json::to_vec(&match &task {
+                Some(task)=>json!({"task_intent": task.intent(), "request": request}),
+                None=>json!({"gateway_digest":proof.gateway_digest(),"original_request":request,"request":resolved}),
+            }).unwrap();
             let parent = Fact {
                 tenant_k: proof.tenant_k,
                 conversation_k: Some(proof.conversation_k),
@@ -718,24 +782,37 @@ impl Owner {
                 body,
                 deliveries,
             };
-            let receipt = task.stage(&writer, &parent, &view)?;
-            let admission = task.admission().clone();
-            let written = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(writer.write(move |tx| {
-                    let seq = tx.append_task_session(&[parent, receipt])?;
-                    tx.guard_session_commit(move || admission.current())?;
-                    Ok(seq[0])
-                }))
-                .map_err(|error| match error {
-                    connect_durable::Error::Busy => {
-                        Error::new("capacity-exceeded", "Task journal capacity exhausted")
-                    }
-                    _ => Error::storage(),
-                })?;
-            task.publish(written.value)?;
+            if let Some(mut task) = task {
+                let receipt = task.stage(&writer, &parent, &view)?;
+                let admission = task.admission().clone();
+                let written = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(writer.write(move |tx| {
+                        let seq = tx.append_task_session(&[parent, receipt])?;
+                        tx.guard_session_commit(move || admission.current())?;
+                        Ok(seq[0])
+                    }))
+                    .map_err(|error| match error {
+                        connect_durable::Error::Busy => {
+                            Error::new("capacity-exceeded", "Task journal capacity exhausted")
+                        }
+                        _ => Error::storage(),
+                    })?;
+                task.publish(written.value)?;
+            } else {
+                let admission = proof.clone();
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(writer.write(move |tx| {
+                        tx.append_session_facts(&[parent])?;
+                        tx.guard_session_commit(move || admission.current())
+                    }))
+                    .map_err(|_| Error::storage())?;
+            }
         }
         store.publish_runtime_roster(roster)?;
         self._directory = Some(proof.directory());
@@ -766,7 +843,106 @@ impl Owner {
             causal_event_ids: vec![],
             events_omitted: 0,
         };
+        if matches!(request.action, Action::Invite { .. }) && request.expected_revision.is_none() {
+            self.opening = Some(UpgradeReceipt {
+                request: request.clone(),
+                issuer: self.grant(issuer),
+                receipt: receipt.clone(),
+                view: view.clone(),
+            });
+        }
+        if matches!(request.action, Action::Upgrade { .. }) {
+            self.upgrade = Some(UpgradeReceipt {
+                request: request.clone(),
+                issuer: self.grant(issuer),
+                receipt: receipt.clone(),
+                view: view.clone(),
+            });
+        }
         Ok((receipt, view))
+    }
+
+    // Keep this controlled owner on the runtime's v3 proposal and
+    // application decisions. A rejected observation publishes no preview.
+    fn upgrade_media(
+        &mut self,
+        proof: &RuntimeSessionAdmission,
+        request: &Request,
+        original: Original,
+        grant: &Grant,
+        media: &[String],
+    ) -> Result<()> {
+        use connect_orchestration::typed::connection_selection::{
+            step, Event, GuardValues, SessionEngagement, SessionUpdate, State,
+        };
+        let (mut roster, mut routes) = self
+            .roster
+            .preview_for_test(&self.routes)
+            .map_err(|_| Error::forbidden())?;
+        let proposal = membership::MembershipRequest {
+            original,
+            actor: membership::Actor::member(grant.identity.clone()),
+            expected: request.expected_revision,
+            deadline: u64::MAX,
+            action: membership::MembershipAction::Parameters { codec: false },
+        };
+        let answer = roster
+            .decide_for_test(&mut routes, &proposal)
+            .map_err(|_| Error::forbidden())?;
+        unobserved(&answer)?;
+        let intent = answer
+            .decision()
+            .and_then(|d| d.intent.as_ref())
+            .ok_or_else(Error::forbidden)?;
+        let Action::Invite { capabilities, .. } = &self
+            .invitation
+            .as_ref()
+            .ok_or_else(Error::forbidden)?
+            .request
+            .action
+        else {
+            return Err(Error::forbidden());
+        };
+        let accepted = self
+            .accepted
+            .get(grant.participant.as_str())
+            .ok_or_else(Error::forbidden)?;
+        let compatible = media.iter().all(|kind| {
+            capabilities
+                .get(kind)
+                .and_then(Value::as_array)
+                .is_some_and(|offer| {
+                    accepted
+                        .get(kind)
+                        .and_then(Value::as_array)
+                        .is_some_and(|answer| answer.iter().any(|codec| offer.contains(codec)))
+                })
+        });
+        let (_, row) = step(
+            State {
+                session_engagement: SessionEngagement::Active,
+                session_update: SessionUpdate::Preparing,
+                ..Default::default()
+            },
+            Event::SessionUpdateApplied,
+            &GuardValues {
+                event_custody_matches_fact_custody: request.operation_id == intent.original.as_str()
+                    && intent.session.as_ref().is_some_and(|id| id.as_str() == request.session_id)
+                    && request.conversation_id == intent.conversation.as_str(),
+                event_applied_witness: compatible && matches!(&intent.fact,
+                    membership::Fact::SessionPolicyChanged { by, codec: false } if by == &grant.participant),
+                ..Default::default()
+            },
+        ).map_err(|_| Error::forbidden())?;
+        if row.effects != [connect_orchestration::Effect::JournalRecordSessionUpdate]
+            || !proof.current()
+        {
+            return Err(Error::forbidden());
+        }
+        self.roster = roster;
+        self.routes = routes;
+        self.added_media.extend_from_slice(media);
+        Ok(())
     }
 
     fn projection(&self, proof: &RuntimeSessionAdmission, now: i64) -> Result<RuntimeRoster> {
@@ -817,11 +993,15 @@ impl Owner {
             membership::Phase::Ended(membership::EndKind::Ended) => "ended",
             _ => return Err(Error::forbidden()),
         };
+        let mut media = connect_protocol::session_control::media(medium)?;
+        media.extend_from_slice(&self.added_media);
+        media.sort();
+        media.dedup();
         let view = SessionView {
             id: self.roster.session().as_str().into(),
             conversation_id: self.roster.conversation().as_str().into(),
             state: state.into(),
-            media: connect_protocol::session_control::media(medium)?,
+            media,
             intent: Some(intent.clone()),
             capabilities_offer: Some(capabilities.clone()),
             codec_preferences: vec![],
@@ -1070,6 +1250,40 @@ pub(crate) struct TaskSessionHost {
 }
 
 impl TaskSessionHost {
+    pub(crate) fn invited_for_test(&self, sid: &str, pid: &str) -> bool {
+        let owners = self.owners.0.lock().unwrap();
+        owners[sid]
+            .roster
+            .presence(&ParticipantId::new(pid).unwrap())
+            .unwrap()
+            .state
+            == PresenceState::Invited
+    }
+
+    /// Capture the pre-change Session once. Guarded membership tests use the
+    /// same owner publication API to apply a removal, keeping the old epoch
+    /// only for historical references.
+    pub(crate) fn roster_before_removal(
+        &self,
+        credential: &str,
+        cid: &str,
+        sid: &str,
+    ) -> RuntimeRoster {
+        let claim = crate::PeerOperationClaim {
+            action: connect_protocol::transitions::OperationAction::Get {
+                operation_id: "before-removal".into(),
+            },
+            conversation_id: Some(cid.into()),
+            session_id: Some(sid.into()),
+            connection_id: None,
+        };
+        let proof = self
+            .reader
+            .runtime_session_get_member(credential, &claim, cid, sid, None)
+            .unwrap();
+        let owners = self.owners.0.lock().unwrap();
+        owners[sid].projection(&proof, crate::now()).unwrap()
+    }
     /// Publish active engagement for an accepted Session, as the runtime
     /// owner does once every accepted Participant has an observed flow. The
     /// Store fixture supplies no physical flow; this replaces the former
@@ -1191,16 +1405,14 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
-            owners
-                .entry(request.session_id.clone())
-                .or_insert_with(|| Owner::new(&request))
-                .apply(
-                    &store,
-                    &proof,
-                    &request,
-                    format!("opr_{}", uuid::Uuid::new_v4().simple()),
-                    crate::now(),
-                )
+            let record_id = format!("opr_{}", uuid::Uuid::new_v4().simple());
+            if let Some(owner) = owners.get_mut(&request.session_id) {
+                return owner.apply(&store, &proof, &request, record_id, crate::now());
+            }
+            let mut owner = Owner::new(&request);
+            let result = owner.apply(&store, &proof, &request, record_id, crate::now())?;
+            owners.insert(request.session_id.clone(), owner);
+            Ok(result)
         })
         .unwrap();
         let weak = Arc::downgrade(&reader);
@@ -1236,6 +1448,17 @@ impl Store {
                 owners.remove(&request.session_id);
             }
             result.map(|_| ())
+        })
+        .unwrap();
+        let weak = Arc::downgrade(&reader);
+        let joined = owners.clone();
+        self.install_runtime_consultation_joins(move |join| {
+            let store = weak.upgrade().ok_or_else(Error::storage)?;
+            let mut owners = joined.0.lock().map_err(|_| Error::storage())?;
+            let owner = owners
+                .get_mut(&join.commands()[0].1.session_id)
+                .ok_or_else(Error::forbidden)?;
+            owner.consultation_join(&store, join)
         })
         .unwrap();
         topology::install(self, &reader, &owners);

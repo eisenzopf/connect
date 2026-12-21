@@ -264,6 +264,12 @@ createInterface({input:process.stdin}).on('line',line=>{
    else result={Ok:snap};
  }
  if(config.mode==='admin-conflict'&&a.type==='administrative_provision'&&a.command.alias==='changed')result={Err:{kind:'conflict',certainty:'refused',operation:null,problem:null,observation:null}};
+ if(config.mode==='wait-error'&&a.type==='operation'&&['wait','wait_until_ready'].includes(a.action.type)){
+  const operation=key(a.reference);
+  const observation={key:operation,state:'failed',revision:2,recordId:'record-original',cancelRequested:null,expiresAt:null,problem:{code:'expired'},...config.snapshot};
+  if(config.omit)delete observation[config.omit];
+  result={Err:{kind:'application',certainty:'recorded',operation,problem:null,observation,...config.error}};
+ }
  if(config.mode==='refuse'&&n===1)result={Err:{kind:config.kind??'receipt-unavailable',certainty:config.certainty??'recorded',operation:config.errorOperation??null,problem:{code:410,category:'receipt-unavailable',reason:'receipt-expired'},observation:config.observation??null}};
  if(config.mode==='state-array') {const snap=result.Ok?.snapshot??result.Ok;if(snap?.state)snap.state=[snap.state];}
  if(config.mode==='decision-state-array'&&result.Ok?.value?.observedState)result.Ok.value.observedState=[result.Ok.value.observedState];

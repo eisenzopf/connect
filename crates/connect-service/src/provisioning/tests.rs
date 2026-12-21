@@ -20,18 +20,32 @@ async fn service_creation_and_replay_supply_keys_to_the_original_guest() {
     let until = chrono::Utc::now().timestamp() + 3600;
     let key = store.issue(&admin, Scope::operator(), until).unwrap().id;
     let service = Service::new(store.clone());
-    // Reproduce a crash after the Store operation commits and before the
-    // second writer has supplied its keys. No fixture provisions the guest.
+    // Provisioning without an owner cannot leave a guest or a partial key.
+    let denied = store
+        .execute_provisioning(&key, identity("g1", "guest1"))
+        .unwrap_err();
+    assert_eq!(denied.code, "authority-unavailable");
+    service.install_canonical_runtime().unwrap();
     let ProvisioningOutcome::Identity {
         identity_id: guest, ..
-    } = store
-        .execute_provisioning(&key, identity("g1", "guest1"))
+    } = service
+        .execute_provisioning(key.clone(), identity("g1", "guest1"))
+        .await
         .unwrap()
     else {
-        panic!()
+        panic!("expected the original guest")
     };
-    assert!(store.identity_durable_keys(&guest).unwrap().keys.is_none());
+    let original_keys = store.identity_durable_keys(&guest).unwrap().keys.unwrap();
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+    drop(store);
+    let store = Arc::new(Store::open(&path, Default::default()).unwrap());
+    let service = Service::new(store.clone());
     service.install_canonical_runtime().unwrap();
+    assert_eq!(
+        store.identity_durable_keys(&guest).unwrap().keys,
+        Some(original_keys)
+    );
     for (op, alias) in [("g1", "guest1"), ("g2", "guest2")] {
         let create = || service.execute_provisioning(key.clone(), identity(op, alias));
         let ProvisioningOutcome::Identity { identity_id, .. } = create().await.unwrap() else {

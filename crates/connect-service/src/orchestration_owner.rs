@@ -276,7 +276,13 @@ impl ControlOwners {
         }
         Err(OwnerError::Capacity)
     }
-    pub(crate) fn uncertain_handoff(&self, record: &str) -> Option<(effects::HandoffReceipt, Arc<connect_store::NativeHandoffAttempt>)> {
+    pub(crate) fn uncertain_handoff(
+        &self,
+        record: &str,
+    ) -> Option<(
+        effects::HandoffReceipt,
+        Arc<connect_store::NativeHandoffAttempt>,
+    )> {
         self.effects.uncertain_handoff(record)
     }
 
@@ -295,7 +301,9 @@ impl ControlOwners {
 
     /// Reserve the shared outbox limits before a negotiated physical publication can commit.
     pub(crate) fn publication_notice_slots(
-        &self, tenant: &str, conversation: &str,
+        &self,
+        tenant: &str,
+        conversation: &str,
     ) -> Result<impl Send + Sync + 'static, OwnerError> {
         let owner = self.conversation(tenant, conversation)?;
         let slots = [

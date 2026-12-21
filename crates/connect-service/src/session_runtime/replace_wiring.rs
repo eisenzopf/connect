@@ -78,43 +78,46 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Open the process's one durable handle and close out what an earlier
-/// process left unfinished (boundary entry 1). Runs once while the canonical
-/// runtime is built, before any owner admits. The recovery future runs on a
-/// private current-thread runtime in a scoped thread, so this works whether
-/// or not the caller is inside tokio.
-pub(crate) fn open_and_recover(
+/// Open the process's one durable handle and load the installed membership
+/// catalog (boundary entry 1). Runs once while the canonical runtime is
+/// built, before any owner admits. Close-outs follow in [`recover`], after the
+/// Session writer is bound. Async work runs on a private current-thread
+/// runtime in a scoped thread, so this works whether or not the caller is
+/// inside tokio.
+pub(crate) fn open(
     store: &Arc<Store>,
-) -> Result<(Arc<durable::Durable>, Recovered), durable::Error> {
+) -> Result<
+    (
+        Arc<durable::Durable>,
+        Arc<super::membership_journal::Catalog>,
+    ),
+    durable::Error,
+> {
     store
         .verify_durable_bindings()
         .map_err(|_| durable::Error::Storage)?;
     let durable = Arc::new(super::durable_open::open_for_store(store, false)?);
-    let recovered = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|_| durable::Error::Storage)?
-                    .block_on(async {
-                        store
-                            .prepare_runtime_identities(&durable)
-                            .map_err(|_| durable::Error::Storage)?;
-                        let membership = super::membership_journal::Catalog::load_installed(
-                            &durable,
-                            store.limits().operation_receipts,
-                        )
-                        .await?;
-                        let mut recovered =
-                            recover_unfinished(&durable, store.clone(), now_ms()).await?;
-                        recovered.membership = Arc::new(membership);
-                        Ok::<_, durable::Error>(recovered)
-                    })
-            })
-            .join()
-            .map_err(|_| durable::Error::Storage)?
+    let membership = scoped(|| async {
+        store
+            .prepare_runtime_identities(&durable)
+            .map_err(|_| durable::Error::Storage)?;
+        super::membership_journal::Catalog::load_installed(
+            &durable,
+            store.limits().operation_receipts,
+        )
+        .await
     })?;
+    Ok((durable, Arc::new(membership)))
+}
+
+/// Close out what an earlier process left unfinished. A close-out journals
+/// to its room's current members, which only the bound Session writer can
+/// resolve, so this runs after `bind_session_writer` and before any intake.
+pub(crate) fn recover(
+    store: &Arc<Store>,
+    durable: &Arc<durable::Durable>,
+) -> Result<Recovered, durable::Error> {
+    let recovered = scoped(|| recover_unfinished(durable, store.clone(), now_ms()))?;
     if !recovered.closed.is_empty() {
         tracing::info!(
             target: "connect_service::replace",
@@ -125,7 +128,35 @@ pub(crate) fn open_and_recover(
             "Start-up recovery closed unfinished operations"
         );
     }
+    Ok(recovered)
+}
+
+/// [`open`] then [`recover`], for tests whose Store has no bound writer.
+#[cfg(test)]
+pub(crate) fn open_and_recover(
+    store: &Arc<Store>,
+) -> Result<(Arc<durable::Durable>, Recovered), durable::Error> {
+    let (durable, membership) = open(store)?;
+    let mut recovered = recover(store, &durable)?;
+    recovered.membership = membership;
     Ok((durable, recovered))
+}
+
+fn scoped<T: Send, F: std::future::Future<Output = Result<T, durable::Error>>>(
+    work: impl FnOnce() -> F + Send,
+) -> Result<T, durable::Error> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|_| durable::Error::Storage)?
+                    .block_on(work())
+            })
+            .join()
+            .map_err(|_| durable::Error::Storage)?
+    })
 }
 
 pub(crate) type RecoveredCapacity =

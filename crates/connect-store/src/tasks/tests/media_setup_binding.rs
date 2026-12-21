@@ -4,7 +4,7 @@ use crate::{Limits, Store};
 #[test]
 fn original_setup_survives_reopen_and_cannot_be_replaced_or_borrowed() {
     let (m, session, caller, definition, route) = fixture();
-    let reopened = Store::open_owned_for_test(m.f.store.path(), Limits::default()).unwrap();
+    let reopened = Store::open(m.f.store.path(), Limits::default()).unwrap();
     assert!(reopened
         .vapi_session_requires_task_setup(&session.id)
         .unwrap());
@@ -87,7 +87,7 @@ fn competing_registrations_keep_one_original_intent_across_store_handles() {
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let mut attempts = Vec::new();
     for _ in 0..2 {
-        let store = Store::open_owned_for_test(m.f.store.path(), Limits::default()).unwrap();
+        let store = Store::open(m.f.store.path(), Limits::default()).unwrap();
         let (credential, session, mut proposed, route, barrier) = (
             m.f.key.id.clone(),
             session.id.clone(),
@@ -260,7 +260,7 @@ fn setup_and_physical_dispatch_recover_after_the_runtime_owner_is_gone() {
     drop(m.f.store);
     drop(m._host);
     let reopened = Store::open_owned_for_test(&path, Limits::default()).unwrap();
-    let _writer = reopened.telephone_fixture().unwrap();
+    let _writer = reopened.test_writer().unwrap();
     assert!(reopened.vapi_session_requires_task_setup(&s.id).unwrap());
     let c = reopened.connection().unwrap();
     let index = crate::tasks::grants::journal::index(&c).unwrap();

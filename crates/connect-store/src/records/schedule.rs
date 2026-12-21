@@ -29,10 +29,10 @@ impl Store {
         }
         let c = self.connection()?;
         let at = crate::now();
-        Ok(next(&c, at)?
-            .into_iter()
-            .chain(objects::next(&c, at)?)
-            .min())
+        if objects::installed(&c).is_some() {
+            return objects::next(&c, at);
+        }
+        next(&c, at)
     }
 }
 

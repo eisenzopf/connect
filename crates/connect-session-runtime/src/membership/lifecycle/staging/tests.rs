@@ -775,3 +775,120 @@ fn physical_closure_starts_grace_at_last_flow_loss_even_when_reload_is_required(
     .unwrap();
     assert!(r.read_membership(slot, SessionMembership::phase).is_err());
 }
+
+#[test]
+fn confirmed_start_survives_preview_and_leave_waits_for_the_exact_writer() {
+    let (r, slot) = setup();
+    commit(&r, slot, open(&["guest"]));
+    commit(
+        &r,
+        slot,
+        command("guest", "accept", 0, MembershipAction::Accept),
+    );
+    let role = command(
+        "host",
+        "demote",
+        1,
+        MembershipAction::Role {
+            target: p("guest"),
+            role: Role::observer(),
+        },
+    );
+    let stamp = write(&r, slot, role.clone());
+    assert!(!r.read_membership(slot, |m| m.started).unwrap());
+    r.turn(slot, 1, |s| {
+        assert_eq!(
+            s.confirm_member_start("c1", "other", 1),
+            Err(Refusal::WrongScope)
+        );
+        assert_eq!(
+            s.confirm_member_start("c1", "s1", 0),
+            Err(Refusal::StaleRevision)
+        );
+        s.confirm_member_start("c1", "s1", 1).unwrap();
+        assert_eq!(
+            s.confirm_member_start("c1", "s1", 1),
+            Err(Refusal::WrongState)
+        );
+        assert!(s.permit_of(&p("guest")).unwrap().may_send);
+    })
+    .unwrap();
+    r.precommit_membership(&stamp, 2, true).unwrap();
+    r.finish_membership(&stamp, 3, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert!(r.read_membership(slot, |m| m.started).unwrap());
+    assert!(matches!(
+        r.stage_membership(slot, 4, role),
+        Ok(MembershipStage::Replay { revision: 2 })
+    ));
+    let leave = command(
+        "guest",
+        "leave",
+        2,
+        MembershipAction::Leave { target: p("guest") },
+    );
+    let first = write(&r, slot, leave.clone());
+    r.precommit_membership(&first, 5, true).unwrap();
+    r.finish_membership(&first, 6, MembershipWrite::RolledBack)
+        .unwrap();
+    let second = write(&r, slot, leave.clone());
+    assert!(r
+        .finish_membership(&first, 7, MembershipWrite::Committed)
+        .is_err());
+    assert!(!r
+        .read(slot, |s| s.permit_of(&p("guest")).unwrap().may_send)
+        .unwrap());
+    r.precommit_membership(&second, 8, true).unwrap();
+    let applied = r
+        .finish_membership(&second, 9, MembershipWrite::Committed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(applied.revision, 3);
+    assert!(r
+        .read(slot, |s| s.permit_of(&p("guest")).is_none())
+        .unwrap());
+    assert!(matches!(
+        r.stage_membership(slot, 10, leave),
+        Ok(MembershipStage::Replay { revision: 3 })
+    ));
+}
+
+#[test]
+fn policy_uses_the_actual_engagement_and_rejects_grace_before_reserving_a_write() {
+    use connect_orchestration::typed::connection_selection::SessionEngagement;
+    for codec in [false, true] {
+        let (r, slot) = setup();
+        commit(&r, slot, open(&[]));
+        let request = |id, rev| command("host", id, rev, MembershipAction::Parameters { codec });
+        let engagement = || r.read_membership(slot, |m| m.chart_engagement()).unwrap();
+        assert_eq!(engagement(), SessionEngagement::Negotiating);
+        commit(&r, slot, request("before-start", 0));
+        assert_eq!(engagement(), SessionEngagement::Negotiating);
+        let host = p("host");
+        let connection = crate::ConnectionId::new("device").unwrap();
+        r.turn(slot, 4, |s| {
+            s.attach(connection.clone(), host.clone()).unwrap();
+            let generation = s.attachment(&connection).unwrap().generation;
+            assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+            s.confirm_member_start("c1", "s1", 1).unwrap();
+        })
+        .unwrap();
+        assert_eq!(engagement(), SessionEngagement::Active);
+        commit(&r, slot, request("active", 1));
+        r.turn(slot, 5, |s| {
+            s.detach_device(&connection);
+        })
+        .unwrap();
+        assert_eq!(engagement(), SessionEngagement::Grace);
+        assert!(matches!(
+            r.stage_membership(slot, 6, request("grace", 2)),
+            Err(Refusal::WrongState)
+        ));
+        assert_eq!(r.read_membership(slot, |m| m.revision()).unwrap(), 2);
+        assert!(matches!(
+            r.stage_membership(slot, 7, request("active", 1)),
+            Ok(MembershipStage::Replay { revision: 2 })
+        ));
+    }
+}

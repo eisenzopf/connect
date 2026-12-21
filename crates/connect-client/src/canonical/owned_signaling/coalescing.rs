@@ -68,3 +68,27 @@ fn closures_remain_distinct_from_openings_and_from_other_streams() {
     assert!(inbox.next().unwrap().is_none());
     assert_eq!(inbox.bytes, 0);
 }
+
+#[test]
+fn a_verified_withdrawal_fences_queued_frames_even_at_the_inbox_limit() {
+    for limit in [1, MAX_BATCH_FRAMES] {
+        let mut inbox = Inbox::default();
+        for i in 0..limit {
+            inbox
+                .push_verified(opened(&format!("stream_{i}"), i as u64 + 1), false)
+                .unwrap();
+        }
+        assert!(inbox.native_failure.is_none());
+        let bye = Envelope::from_value(envelope("auth.bye", json!({"reason":"revoked"}))).unwrap();
+        let result = inbox.push_verified(bye, true);
+        if limit == MAX_BATCH_FRAMES {
+            assert!(matches!(result, Err(ClientError::Authentication)));
+        } else {
+            result.unwrap();
+        }
+        assert!(matches!(
+            inbox.native_failure,
+            Some(ClientError::Authentication)
+        ));
+    }
+}

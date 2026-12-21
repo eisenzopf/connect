@@ -4,6 +4,8 @@
 //! The HTTP controller submits the move and reads its status. The target
 //! is a signed native client. In-process wakes schedule public reads only.
 #![allow(clippy::unwrap_used)]
+#[path = "behaviour/peer_operations.rs"]
+mod peer_operations;
 #[path = "behaviour/replace_harness.rs"]
 mod replace_harness;
 use connect_store::native_handoff_pilot_for_test::{

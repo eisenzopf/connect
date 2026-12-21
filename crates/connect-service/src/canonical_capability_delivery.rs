@@ -33,7 +33,11 @@ impl Drop for Listener {
     fn drop(&mut self) {
         if let Some(host) = self.host.upgrade() {
             let origin = &self.entry.origin;
-            host.capability_listeners.remove(origin.session_id(), origin.runtime_connection_id(), self);
+            host.capability_listeners.remove(
+                origin.session_id(),
+                origin.runtime_connection_id(),
+                self,
+            );
         }
     }
 }
@@ -312,10 +316,14 @@ impl Runtime {
             record,
         });
         let mut targets = {
-            let Ok(listeners) = self.capability_listeners.candidates(source.entry.origin.session_id()) else {
+            let Ok(listeners) = self
+                .capability_listeners
+                .candidates(source.entry.origin.session_id())
+            else {
                 return;
             };
-            listeners.into_iter()
+            listeners
+                .into_iter()
                 .filter(|l| {
                     let a = source.declaration.scope();
                     let b = l.registration.scope();

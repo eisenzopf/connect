@@ -170,9 +170,9 @@ async fn open_scene(
             first.retained_pid.clone(),
         )
     } else {
-        let mut create = connect_client::conversations::CreateRequest::persistent(vec![
-            retained.identity_id.clone(),
-        ]);
+        let mut create = connect_client::conversations::CreateRequest::persistent(vec![retained
+            .identity_id
+            .clone()]);
         create.tenant_id = Some("tnt_default".into());
         let room = owner
             .create_conversation("qualification-room", create)
@@ -395,12 +395,7 @@ pub(super) async fn attach_consultant(
     incoming_control: &mut CanonicalClient,
     endpoint: &str,
     command: TransitionCommand,
-) -> (
-    Audio,
-    String,
-    String,
-    String,
-) {
+) -> (Audio, String, String, String) {
     let cid = command.conversation_id.clone();
     let credential = f
         .server

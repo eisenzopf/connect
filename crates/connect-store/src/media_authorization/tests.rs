@@ -1,3 +1,4 @@
+mod assistant_writers;
 mod control_prepare;
 mod dormant_slots;
 mod lifetime_wakes;

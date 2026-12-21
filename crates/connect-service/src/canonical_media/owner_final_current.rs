@@ -139,6 +139,7 @@ impl<'a> Current<'a> {
             && !root.cancel.is_cancelled()
             && tokio::time::Instant::now() < root.deadline
             && root.credential.actor.expires_at > now.timestamp()
+            && root.private.as_ref().is_none_or(|pair| pair.current())
             && root.controller.current()
             // Conversation close fences a new cut before Session teardown
             // invalidates the generation. This is an in-memory witness.

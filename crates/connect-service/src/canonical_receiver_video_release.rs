@@ -24,20 +24,34 @@ pub(crate) const RECEIVER_OVERLAP_DRAIN: Duration = Duration::from_millis(500);
 impl NegotiatedReceipt {
     /// `overlap` is the echoed receiver-overlap/2 selection. The peer protocol
     /// already refused any echo other than the exact selected intersection.
-    pub(crate) fn admit(&self, kind: &str, requested: bool, overlap: bool, supported: bool) -> Result<(), DispatchError> {
+    pub(crate) fn admit(
+        &self,
+        kind: &str,
+        requested: bool,
+        overlap: bool,
+        supported: bool,
+    ) -> Result<(), DispatchError> {
         if let Some((selected, selected_overlap)) = self.0.get() {
-            return if (requested && !*selected) || (overlap && !*selected_overlap) { Err(DispatchError::Authority) } else { Ok(()) };
+            return if (requested && !*selected) || (overlap && !*selected_overlap) {
+                Err(DispatchError::Authority)
+            } else {
+                Ok(())
+            };
         }
         if kind != "auth.response" || (requested && !supported) || (overlap && !requested) {
             return Err(DispatchError::Authority);
         }
-        self.0.set((requested, overlap)).map_err(|_| DispatchError::Authority)
+        self.0
+            .set((requested, overlap))
+            .map_err(|_| DispatchError::Authority)
     }
     pub(crate) fn selected(&self) -> bool {
         self.0.get().is_some_and(|selected| selected.0)
     }
     pub(crate) fn overlap_selected(&self) -> bool {
-        self.0.get().is_some_and(|selected| selected.0 && selected.1)
+        self.0
+            .get()
+            .is_some_and(|selected| selected.0 && selected.1)
     }
 }
 
@@ -168,7 +182,10 @@ impl Queue {
     pub(crate) fn reserve(&self) -> Result<Reservation, DispatchError> {
         self.reserve_scoped(None)
     }
-    pub(crate) fn reserve_scoped(&self, scope:Option<Box<dyn Send + Sync>>) -> Result<Reservation, DispatchError> {
+    pub(crate) fn reserve_scoped(
+        &self,
+        scope: Option<Box<dyn Send + Sync>>,
+    ) -> Result<Reservation, DispatchError> {
         // This slot covers the whole retained publication, including retries
         // after the initial queue item was consumed.
         let slot = self
@@ -180,7 +197,13 @@ impl Queue {
             .clone()
             .try_reserve_owned()
             .map(|permit| Reservation {
-                slot: Mutex::new(Some((permit, Arc::new(Slot {_physical:slot, _scope:scope})))),
+                slot: Mutex::new(Some((
+                    permit,
+                    Arc::new(Slot {
+                        _physical: slot,
+                        _scope: scope,
+                    }),
+                ))),
             })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => DispatchError::Capacity,
@@ -247,9 +270,15 @@ mod tests {
     fn refresh_and_step_up_preserve_the_profile_of_the_authenticated_physical_peer() {
         let negotiated = super::NegotiatedReceipt::default();
         assert!(negotiated.admit("auth.refresh", true, false, true).is_err());
-        negotiated.admit("auth.response", true, false, true).unwrap();
-        negotiated.admit("auth.refresh", false, false, true).unwrap();
-        negotiated.admit("auth.response", false, false, true).unwrap();
+        negotiated
+            .admit("auth.response", true, false, true)
+            .unwrap();
+        negotiated
+            .admit("auth.refresh", false, false, true)
+            .unwrap();
+        negotiated
+            .admit("auth.response", false, false, true)
+            .unwrap();
         assert!(negotiated.selected());
         assert!(!negotiated.overlap_selected());
         // A later refresh cannot add receiver overlap the peer did not select.

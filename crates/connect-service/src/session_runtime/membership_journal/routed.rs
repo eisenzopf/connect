@@ -11,6 +11,35 @@ impl Runtime {
         let handle = Handle::current();
         self.media
             .store
+            .install_runtime_consultation_joins(move |join| {
+                let runtime = weak
+                    .upgrade()
+                    .filter(|r| !r.stop.is_cancelled())
+                    .ok_or_else(Error::forbidden)?;
+                let run = || {
+                    handle.block_on(async move {
+                        runtime.activate_memberships().await?;
+                        runtime
+                            .membership_writer()?
+                            .configured_join(&runtime, join)
+                            .await
+                    })
+                };
+                match Handle::try_current() {
+                    Ok(current) if current.runtime_flavor() == RuntimeFlavor::MultiThread => {
+                        tokio::task::block_in_place(run)
+                    }
+                    Ok(_) => Err(Error::new(
+                        "authority-busy",
+                        "Synchronous Session adapter requires a worker",
+                    )),
+                    Err(_) => run(),
+                }
+            })?;
+        let weak = Arc::downgrade(self);
+        let handle = Handle::current();
+        self.media
+            .store
             .install_runtime_task_sessions(move |task| {
                 let runtime = weak
                     .upgrade()

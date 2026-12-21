@@ -61,6 +61,24 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
         .await
         .unwrap();
     let h = accepted(admission.value);
+    let expected = projection(h.op(), "op", "accepted", 1, 1);
+    let check = |d: &Durable| {
+        assert_eq!(
+            d.device_acceptance(fx.owner, 37, &expected.event_id, Some(base + 1))
+                .unwrap()
+                .as_deref(),
+            Some(&expected)
+        );
+        assert!(d
+            .device_acceptance(fx.owner, 37, &expected.event_id, Some(base + 2))
+            .unwrap()
+            .is_none());
+        assert!(d
+            .device_acceptance(fx.owner, 38, &expected.event_id, None)
+            .unwrap()
+            .is_none());
+    };
+    check(&d);
     let begin = d
         .write(move |tx| {
             tx.begin_effect_kept(
@@ -185,6 +203,7 @@ async fn device_ready_and_retirement_are_atomic_addressed_and_recoverable() {
     assert_eq!(retire.cost.data_statements(), 2);
     d.close();
     let d = installed(&path);
+    check(&d);
     let replay = d
         .write(move |tx| tx.retire_device(&done.value, 2, 2, 1))
         .await

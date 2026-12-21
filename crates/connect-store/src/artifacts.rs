@@ -4,6 +4,7 @@ mod command;
 mod journal;
 mod read;
 mod retention;
+pub(crate) mod rules;
 pub(crate) mod verification;
 pub(crate) use command::{mutate, Transaction};
 pub(crate) use journal::{inventory, journal_answer, journal_event, registry, Registry};

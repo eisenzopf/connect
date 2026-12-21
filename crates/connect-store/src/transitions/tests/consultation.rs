@@ -1,4 +1,4 @@
-//! Admission policy only: isolated adapter rows are not physical media evidence.
+//! Controlled Session registrations exercise Store admission with no external media.
 use super::*;
 #[test]
 fn consultation_excludes_retained_remote_and_requires_an_explicit_primary_in_private_audience() {
@@ -29,6 +29,7 @@ fn consultation_excludes_retained_remote_and_requires_an_explicit_primary_in_pri
     else {
         panic!()
     };
+    f.republish();
     for (name, private) in [
         (
             "remote-in-private",
@@ -56,15 +57,7 @@ fn consultation_excludes_retained_remote_and_requires_an_explicit_primary_in_pri
                 .code,
             "invalid-request"
         );
-        let c = f.store.connection().unwrap();
-        let count: i64 = c
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id=?1",
-                [name],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(count, 0);
+        f.assert_consultation(name, None);
     }
     let mut request = f.request("private-primary");
     request.connection_id = Some("conn-alice".into());
@@ -75,13 +68,10 @@ fn consultation_excludes_retained_remote_and_requires_an_explicit_primary_in_pri
 }
 #[test]
 fn consultation_cannot_treat_a_declared_ready_row_as_a_settled_native_retained_route() {
-    let f = Fixture::new();
-    fixture_write(&f.store, &f.cid)
-        .execute(
-            "UPDATE connections SET state='ready' WHERE id='conn-bob'",
-            [],
-        )
-        .unwrap();
+    // The offer has a settled journal result, but the Session owner has
+    // not published the retained registration. No route can use it yet.
+    let f = Fixture::with_observations(Limits::default(), false, |_, _| {});
+    assert!(f.offers[1].current());
     assert_eq!(
         f.store
             .admit_transition(&f.keys[0], f.request("unconfirmed-ready"))
@@ -92,13 +82,24 @@ fn consultation_cannot_treat_a_declared_ready_row_as_a_settled_native_retained_r
     let c = f.store.connection().unwrap();
     assert!(!authority::retained_ready(&c, "conn-bob", "ready", &f.store).unwrap());
     assert!(!authority::retained_ready(&c, "conn-carol", "preparing", &f.store).unwrap());
+    drop(c);
+    f.assert_consultation("unconfirmed-ready", None);
+}
+
+#[test]
+fn retirement_with_a_completed_registration_never_restores_the_retained_route() {
+    let f = Fixture::new();
+    let bob = &f.offers[1];
+    assert!(bob.current());
+    bob.retire();
+    assert!(!bob.current());
+    assert!(f.offers[0].current());
     assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='unconfirmed-ready'",
-            [],
-            |r| r.get::<_, i64>(0)
-        )
-        .unwrap(),
-        0
+        f.store
+            .admit_transition(&f.keys[0], f.request("retired-bob"))
+            .unwrap_err()
+            .code,
+        "forbidden"
     );
+    f.assert_consultation("retired-bob", None);
 }

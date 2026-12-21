@@ -462,3 +462,34 @@ fn dispatch_deadline_is_bounded_by_the_original_credential_expiry() {
     assert_eq!(f.store.recover_provider_jobs().unwrap(), 1);
     assert_eq!(f.state(&job.id), "uncertain");
 }
+
+#[test]
+fn mounted_discard_revalidates_the_operator_without_sql_reads() {
+    let f = Fixture::new();
+    let job = f.claim();
+    f.store
+        .finish_provider_job(&job, "failed", None, None)
+        .unwrap();
+    let key = f
+        .store
+        .issue(&f.sender, Scope::operator(), crate::now() + 600)
+        .unwrap();
+    let stale = f.store.revalidate(&key.id).unwrap();
+    let current = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&current, &key.id).unwrap();
+
+    let discard = |actor, label, expected| {
+        let (result, cost) = crate::append_budget::measure_cost(&f.store, label, expected, || {
+            f.store.discard_failed_chat_job(actor, &job.id)
+        });
+        assert_eq!(cost.reads, 0, "{label}");
+        result
+    };
+    assert!(discard(&stale, "provider.discard-revoked", (0, 0)).is_err());
+    discard(&current, "provider.discard", (1, 1)).unwrap();
+    assert!(discard(&current, "provider.discard-again", (0, 0)).is_err());
+    let c = f.store.connection().unwrap();
+    let stored = installed::job(&c, &job.id).unwrap().unwrap();
+    assert_eq!(stored.state, "cancelled");
+    assert!(stored.external.is_none());
+}

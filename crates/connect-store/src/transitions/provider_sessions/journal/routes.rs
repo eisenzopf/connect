@@ -341,7 +341,7 @@ fn append(
     let owner = store.require_runtime_owner()?;
     let writer = owner.session_writer.get().ok_or_else(Error::storage)?;
     let durable = writer.durable.upgrade().ok_or_else(Error::storage)?;
-    let (installation,seq)=tx.query_row("SELECT id,(SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts) FROM installation WHERE singleton=1",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+    let (installation, seq) = crate::ephemeral_journal::application_address(&tx)?;
     let (tenant, actor, room) = scope;
     let d = Decision {
         installation,

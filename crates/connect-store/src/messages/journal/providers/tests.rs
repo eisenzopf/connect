@@ -33,7 +33,7 @@ fn claimed() -> Routes {
         watermark: 0,
         at: claim.at,
     });
-    routes.progress(claim).unwrap();
+    routes.progress(2, claim).unwrap();
     routes
 }
 #[test]
@@ -57,14 +57,14 @@ fn an_admitted_dispatch_cannot_cancel_or_return_to_pending_on_recovery() {
     let mut routes = claimed();
     let mut admit = routes.jobs["bound"].next("sending").unwrap();
     admit.admit = true;
-    routes.progress(admit.clone()).unwrap();
-    assert!(routes.progress(admit).is_err());
+    routes.progress(2, admit.clone()).unwrap();
+    assert!(routes.progress(2, admit).is_err());
     for status in ["cancelled", "pending"] {
         let denied = routes.jobs["bound"].next(status).unwrap();
-        assert!(routes.progress(denied).is_err())
+        assert!(routes.progress(2, denied).is_err())
     }
     let uncertain = routes.jobs["bound"].next("uncertain").unwrap();
-    routes.progress(uncertain).unwrap();
+    routes.progress(2, uncertain).unwrap();
     assert!(routes.pending.is_empty());
     assert!(routes.sending.is_empty());
     assert!(routes.unresolved["r"].contains("bound"));
@@ -95,6 +95,25 @@ fn a_provider_reply_must_address_its_own_question_and_original_sender() {
 }
 
 #[test]
+fn provider_delivery_is_correlated_and_published_only_with_a_journal_witness() {
+    let mut routes = claimed();
+    let delivery = routes.jobs["bound"].next("delivered").unwrap();
+    let before = routes.jobs["bound"].receipt();
+    assert!(routes.progress(0, delivery.clone()).is_err());
+    assert_eq!(routes.jobs["bound"].receipt(), before);
+    let mut crossed = delivery.clone();
+    crossed.principal += 1;
+    assert!(routes.progress(3, crossed).is_err());
+    assert_eq!(routes.jobs["bound"].receipt(), before);
+    routes.progress(3, delivery.clone()).unwrap();
+    let observed = routes.jobs["bound"].receipt();
+    assert_eq!(observed.channel, "provider");
+    assert_eq!(observed.state, DeliveryState::Delivered);
+    assert!(routes.progress(4, delivery).is_err());
+    assert_eq!(routes.jobs["bound"].receipt(), observed);
+}
+
+#[test]
 fn only_an_unbound_failure_can_be_discarded_and_only_for_original_epochs() {
     for (state, external, allowed) in [
         ("failed", None, true),
@@ -105,7 +124,7 @@ fn only_an_unbound_failure_can_be_discarded_and_only_for_original_epochs() {
         let mut routes = claimed();
         let mut result = routes.jobs["bound"].next(state).unwrap();
         result.external = external.map(str::to_owned);
-        routes.progress(result).unwrap();
+        routes.progress(2, result).unwrap();
         let mut p = routes.jobs["bound"].next("cancelled").unwrap();
         assert!(routes.validate_progress(&p).is_err());
         p.discard = Some(Discard {
@@ -122,8 +141,8 @@ fn only_an_unbound_failure_can_be_discarded_and_only_for_original_epochs() {
         let fact = p.fact(vec![1]).unwrap();
         assert_eq!(fact.actor_k, 10);
         assert_eq!(fact.deliveries.len(), 2);
-        routes.progress(p.clone()).unwrap();
-        assert!(routes.progress(p).is_err());
+        routes.progress(2, p.clone()).unwrap();
+        assert!(routes.progress(2, p).is_err());
         assert!(routes.unresolved["r"].is_empty());
         assert!(routes.pending.is_empty());
         assert_eq!(routes.jobs["bound"].receipt().state, DeliveryState::Failed);
@@ -147,7 +166,7 @@ fn sms_stop_cancels_only_older_pending_jobs_on_the_selected_route() {
     }
     let mut claim = routes.jobs["first"].next("sending").unwrap();
     claim.claim = claimed().jobs["bound"].claim.as_deref().cloned();
-    routes.progress(claim).unwrap();
+    routes.progress(2, claim).unwrap();
     routes
         .stop_pending("r", |n| Ok((n < 4).then_some(42)))
         .unwrap();
@@ -164,15 +183,20 @@ fn sms_stop_cancels_only_older_pending_jobs_on_the_selected_route() {
 fn provider_history_is_scoped_to_rooms_with_pre_activation_jobs() {
     let c = Connection::open_in_memory().unwrap();
     c.execute_batch(
-        "CREATE TABLE connector_routes(id TEXT PRIMARY KEY, conversation_id TEXT);
-         CREATE TABLE provider_jobs(route_id TEXT);
-         INSERT INTO connector_routes VALUES ('active','room-a'), ('empty','room-b');
-         INSERT INTO provider_jobs VALUES ('active'), ('active');",
+        "CREATE TABLE connector_routes(id TEXT PRIMARY KEY, conversation_id TEXT, connector TEXT);
+         CREATE TABLE provider_jobs(route_id TEXT, provider_id TEXT);
+         CREATE TABLE provider_events(id TEXT PRIMARY KEY, digest TEXT NOT NULL);
+         INSERT INTO connector_routes VALUES ('active','room-a','telnyx'), ('empty','room-b','telnyx');
+         INSERT INTO provider_jobs VALUES ('active','old'), ('active',NULL);",
     )
     .unwrap();
     let mut routes = Routes::default();
-    routes.load_historical_rooms(&c).unwrap();
+    routes.restore_history(&c).unwrap();
     assert_eq!(routes.historical_rooms.len(), 1);
     assert!(routes.historical_rooms.contains("room-a"));
     assert!(!routes.historical_rooms.contains("room-b"));
+    assert!(routes.historical_sms("old", None));
+    assert!(routes.historical_sms("old", Some(&["active".into()])));
+    assert!(!routes.historical_sms("old", Some(&["empty".into()])));
+    assert!(!routes.historical_sms("fresh", None));
 }

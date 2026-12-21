@@ -201,6 +201,16 @@ impl Views {
         request: &Request,
         intent: &Intent,
     ) -> Result<Proposal, Refusal> {
+        self.stage_after(a, request, intent, None)
+    }
+
+    pub(crate) fn stage_after(
+        &self,
+        a: &Admission,
+        request: &Request,
+        intent: &Intent,
+        invite: Option<(&Proposal, &connect_store::Actor)>,
+    ) -> Result<Proposal, Refusal> {
         let mut request = request.clone();
         request.normalize().map_err(|_| Refusal::InvalidRequest)?;
         let dir = &a.directory;
@@ -216,6 +226,30 @@ impl Views {
         }
         let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
         let prior = state.sessions.get(&key);
+        // A configured acceptance sees the proposed invitation, never a
+        // published prefix. Preserve the normal source and recipient checks.
+        let mut preview;
+        let prior = if let Some((first, _)) = invite {
+            let live = prior.ok_or(Refusal::WrongState)?;
+            if first.key != key
+                || first.seq_base != Some(live.seq)
+                || first.initial
+                || !matches!(first.request.action, Action::Invite { .. })
+                || !matches!(request.action, Action::Accept { .. })
+            {
+                return Err(Refusal::WrongScope);
+            }
+            preview = live.clone();
+            preview.session = first.session.clone();
+            for row in &first.changes {
+                preview
+                    .participants
+                    .insert(row.member.participant.clone(), row.clone());
+            }
+            Some(&preview)
+        } else {
+            prior
+        };
         if state
             .receipt(&issuer.identity, &request.operation_id)
             .is_some()
@@ -403,6 +437,14 @@ impl Views {
             finish(&mut session, end);
         }
         let recipients = receipts::resources(dir, issuer, &request, prior)?;
+        if let Some((_, actor)) = invite {
+            if actor.identity_id != issuer.identity
+                || !actor.permits(request.action.required_scope())
+                || recipients.iter().any(|id| !actor.permits_recipient(id))
+            {
+                return Err(Refusal::Forbidden);
+            }
+        }
         let manager_end = matches!(&request.action, Action::End { .. })
             && !prior
                 .and_then(|s| s.participants.get(&issuer.participant))
@@ -433,7 +475,21 @@ impl Views {
                 row.invitation = Some(invitation.clone());
             }
         }
+        // Restoring an older or larger roster must never prevent it
+        // shrinking under a smaller configured participant limit. Receipt
+        // and Session capacity still apply to every fresh command.
         let participants = match prior {
+            Some(_)
+                if matches!(
+                    &request.action,
+                    Action::Leave { .. }
+                        | Action::Reject { .. }
+                        | Action::Cancel { .. }
+                        | Action::End { .. }
+                ) =>
+            {
+                0
+            }
             None => changes.len(),
             Some(live) => live
                 .participants

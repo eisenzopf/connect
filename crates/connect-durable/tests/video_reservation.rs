@@ -18,6 +18,7 @@ fn source(d: &Durable, fx: Fixture) -> OperationSource {
         connection_id: Some("old".into()),
         expected_revision: Some(25),
         authority: Some(OperationAuthority::Replacement(ReplacementAuthority {
+            private_consultation: None,
             transport: Some(ReplacementTransport::Webrtc),
             actor_participant_id: "participant".into(),
             actor_epoch: 1,

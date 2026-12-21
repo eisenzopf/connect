@@ -23,6 +23,18 @@ impl Inbox {
         }
     }
 
+    /// Install a verified withdrawal in the same critical section as its
+    /// frame, before waking the consumer. A full queue cannot turn a signed
+    /// authority loss into a protocol failure or release an older reply.
+    fn push_verified(&mut self, frame: Envelope, terminal: bool) -> Result<()> {
+        if terminal {
+            self.native_failure = Some(ClientError::Authentication);
+            self.push(frame).map_err(|_| ClientError::Authentication)
+        } else {
+            self.push(frame)
+        }
+    }
+
     fn push(&mut self, frame: Envelope) -> Result<()> {
         let passive = |e: &Envelope| {
             matches!(
@@ -234,6 +246,7 @@ impl OwnedSignaling {
         pin_until: chrono::DateTime<chrono::Utc>,
         deadline: Duration,
         native_video: Arc<native_video::Shared>,
+        #[cfg(test)] verify_pause: Option<Arc<super::tests::sdk_native::isolation::WritePause>>,
     ) -> Self {
         let inbox = Arc::new(Mutex::new(Inbox::default()));
         let changed = Arc::new(Notify::new());
@@ -296,10 +309,17 @@ impl OwnedSignaling {
                             .await
                             .map_err(|_| ClientError::Transport)?;
                         let frame = Envelope::parse(&bytes).map_err(|_| ClientError::Protocol)?;
+                        // Only controlled unit fixtures can hold a received frame.
+                        #[cfg(test)]
+                        if let Some(pause) = &verify_pause {
+                            pause.enter().await;
+                        }
+                        // Nobody is known to have said this. It ends the peer,
+                        // but it is no evidence that authority was withdrawn.
                         verifier
                             .verify_with_context(frame.original(), &verification)
                             .await
-                            .map_err(|_| ClientError::Authentication)?;
+                            .map_err(|_| ClientError::Transport)?;
                         Ok(frame)
                     })
                     .await
@@ -316,13 +336,9 @@ impl OwnedSignaling {
                     received
                         .lock()
                         .map_err(|_| ClientError::Protocol)?
-                        .push(frame)?;
+                        .push_verified(frame, terminal)?;
                     notify.notify_one();
                     if terminal {
-                        received
-                            .lock()
-                            .map_err(|_| ClientError::Protocol)?
-                            .native_failure = Some(ClientError::Authentication);
                         return Err(ClientError::Transport);
                     }
                     tokio::task::consume_budget().await;
@@ -467,6 +483,8 @@ impl CanonicalClient {
             self.server_key_expires_at,
             self.deadline,
             self.native_video.clone(),
+            #[cfg(test)]
+            self.verify_pause.clone(),
         ));
         current.complete = true;
         Ok(())

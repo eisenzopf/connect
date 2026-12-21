@@ -14,6 +14,7 @@ test-support = []
 arc-swap.workspace = true
 async-trait.workspace = true
 reqwest.workspace = true
+connect-orchestration = { path = "../connect-orchestration" }
 connect-protocol.workspace = true
 rvoip-quic.workspace = true
 rvoip-uctp.workspace = true

@@ -11,12 +11,29 @@ const lines=createInterface({input:process.stdin})[Symbol.asyncIterator]();
 const emit=v=>process.stdout.write(JSON.stringify(v)+'\n');
 async function phase(expected){const next=await lines.next();if(next.value!==expected)throw Error('expected phase '+expected);}
 function failure(error){
- if(error instanceof CanonicalError)return {kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null};
+ if(error instanceof CanonicalError)return {kind:error.kind,certainty:error.certainty,observation:error.observation!==undefined&&error.observation!==null,answered:error.problem!==undefined&&error.problem!==null};
  return {error:String(error?.message??error)};
 }
 async function outcome(work){
  try{const value=await work();if(value&&typeof value.wait==='function')await value.wait(opts);return {accepted:true};}
  catch(error){return failure(error);}
+}
+// The solo Session has no invitees. This idle inbox wakes on the signed
+// end of local authority or its deadline, without sending another request.
+function watchEnd(client,options){
+ const inbox=client.incomingInvitations(options);
+ let settled=false;
+ const event=inbox.next().then(()=>({accepted:true}),failure).then(value=>{settled=true;return value;});
+ return {
+  pending(){if(settled)throw Error('inbox ended before revocation');},
+  async wait(){
+   try{
+    const value=await event;
+    if(value.kind!=='authentication'||value.certainty!=='refused'||value.answered!==false||value.observation!==false)
+     throw Error('expected a local authority retirement, got '+JSON.stringify(value));
+   }finally{await inbox.close();}
+  },
+ };
 }
 const caps={audio:['g.711-mu']};
 const owner=new NodeClient({config:spec.owner_config,executable:spec.executable});
@@ -39,12 +56,16 @@ try{
  const page=await view.history({limit:1},opts);
  const read=await view.reportRead(spec.message_id,spec.read_at,mutation(tag+'-read'));
  const readReference=read.referenceJson(),readDone=await read.wait(opts);
+ const watches=[peer,owner].map(client=>watchEnd(client,opts));
  const close=await closing.close({reason:'revocation',reasonCode:200},mutation(tag+'-close'));
  const closeReference=close.referenceJson(),closeDone=await close.wait(opts);
+ for(const watch of watches)watch.pending();
  emit({phase:'allowed',history:page.messages.map(m=>m.messageId),read_record:readDone.snapshot.recordId,read_message:readDone.value.messageId,read_participant:readDone.value.participantId,read_epoch:readDone.value.membershipEpoch,close_record:closeDone.snapshot.recordId,closed_id:closeDone.value.id});
  await phase('revoked');
+ await Promise.all(watches.map(watch=>watch.wait()));
+ const [peer_end,owner_end]=await Promise.all([view,closing].map(async room=>[await outcome(()=>room.history({limit:1},opts))]));
  const refusals={
-  history:await outcome(()=>view.history({limit:1},opts)),
+  history:peer_end[0],
   read_replay:await outcome(()=>view.reportRead(spec.message_id,spec.read_at,mutation(tag+'-read'))),
   close_replay:await outcome(()=>closing.close({reason:'revocation',reasonCode:200},mutation(tag+'-close'))),
   read_restore:await outcome(()=>peer.operations.restore(readReference,peer.operationKinds.message_read).status(opts)),
@@ -61,7 +82,7 @@ try{
   fresh.read_restore=await outcome(()=>peer2.operations.restore(readReference,peer2.operationKinds.message_read).status(opts));
   fresh.close_restore=await outcome(()=>owner2.operations.restore(closeReference,owner2.operationKinds.conversation_close).status(opts));
  }finally{for(const client of [peer2,owner2]){try{await client.close(opts);}catch{}}}
- emit({phase:'revoked',refusals,fresh});
+ emit({phase:'revoked',peer_end,owner_end,refusals,fresh});
 }catch(error){emit({phase:'failed',error:String(error?.stack??error),detail:failure(error)});process.exitCode=1;}
 finally{
  for(const client of [peer,owner]){try{await client.close(opts);}catch{}}

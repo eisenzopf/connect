@@ -15,7 +15,6 @@ fn storage<T>(_: T) -> Error {
 struct Scope<'a> {
     actor: &'a Actor,
     delegate: Option<&'a Actor>,
-    peer: Option<&'a str>,
     current: MemberView,
     listeners: Vec<MemberView>,
     private: Option<&'a str>,
@@ -47,32 +46,12 @@ impl<'a> Scope<'a> {
                 listeners.push(audience::member(c, identity, cid, true)?);
             }
         }
-        if let Some(record) = private {
-            let raw:String=c.query_row("SELECT l.audience_json FROM issued_native_consultation_legs l
-                JOIN private_execution_operations o ON o.record_id=l.operation_record_id
-                WHERE l.operation_record_id=?1 AND o.conversation_id=?2 AND
-                ((o.state IN ('accepted','preparing','ready','committing') AND connect_topology_at_v1(o.record_id) IS NULL)
-                OR (connect_topology_at_v1(o.record_id) IS NOT NULL AND EXISTS(SELECT 1 FROM confirmed_private_lifetimes t
-                    WHERE t.operation_record_id=o.record_id AND t.restored_at IS NULL)))",params![record,cid],|r|r.get(0))
-                .map_err(|_|Error::forbidden())?;
-            let pair: Vec<(String, String, u64)> = serde_json::from_str(&raw).map_err(storage)?;
-            if pair.len() != 2 || pair[0].0 == pair[1].0 {
-                return Err(Error::forbidden());
-            }
-            for (who, pid, epoch) in pair {
-                let m = audience::member(c, &who, cid, true)?;
-                if m.participant_id != pid || m.membership_epoch != epoch {
-                    return Err(Error::forbidden());
-                }
-                if !listeners.iter().any(|v| v.identity_id == who) {
-                    listeners.push(m)
-                }
-            }
+        if private.is_some() && audience.is_none_or(|pair| pair.len() != 2) {
+            return Err(Error::forbidden());
         }
         Ok(Self {
             actor,
             delegate,
-            peer,
             current,
             listeners,
             private,
@@ -93,18 +72,8 @@ impl<'a> Scope<'a> {
                 return Ok(false);
             }
         }
-        if !self.listeners.is_empty() && self.private.is_none() {
-            let restricted: bool = c
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM private_content_sources
-                WHERE kind=?1 AND source_id=?2 AND conversation_id=?3)",
-                    params![kind.as_str(), id, cid],
-                    |r| r.get(0),
-                )
-                .map_err(storage)?;
-            if restricted {
-                return Ok(false);
-            }
+        if !self.listeners.is_empty() && kind == ContentKind::Message {
+            return crate::messages::journal::exportable(c, cid, id, self.private);
         }
         Ok(true)
     }
@@ -224,6 +193,29 @@ fn metadata(
     Ok((total, selected))
 }
 
+/// A message grant covers its body. Resolve its parent and each file against
+/// the whole captured audience before encoding a model context or replaying it.
+fn project_references(
+    reply: &mut Option<String>,
+    attachments: &mut Vec<connect_protocol::messages::AttachmentRef>,
+    mut visible: impl FnMut(ContentKind, &str) -> Result<bool>,
+) -> Result<()> {
+    if let Some(id) = reply.as_deref() {
+        if !visible(ContentKind::Message, id)? {
+            *reply = None;
+        }
+    }
+    let mut kept = 0;
+    for i in 0..attachments.len() {
+        if visible(ContentKind::Artifact, &attachments[i].id)? {
+            attachments.swap(i, kept);
+            kept += 1;
+        }
+    }
+    attachments.truncate(kept);
+    Ok(())
+}
+
 fn project(
     store: &Store,
     c: &Connection,
@@ -235,8 +227,13 @@ fn project(
     let mut record = None;
     let (source_id, actor_id, body) = match candidate.source {
         Source::Message(id) => {
-            let message =
-                crate::messages::project(c, scope.actor, cid, &id, scope.peer, scope.delegate)?;
+            audience::require(c, scope.actor, cid, ContentKind::Message, &id)?;
+            let mut message = crate::messages::get(c, cid, &id)?;
+            project_references(
+                &mut message.in_reply_to_msg,
+                &mut message.attachments,
+                |kind, source| scope.visible(c, kind, source),
+            )?;
             let body = crate::messages::context_body(&message)?;
             (id, message.sender, body)
         }
@@ -433,11 +430,12 @@ pub(super) fn authorize(
     cid: &str,
     sequences: &[u64],
     private: Option<&str>,
+    audience: Option<&[Listener]>,
 ) -> Result<Vec<u64>> {
     if let Some(d) = delegate {
         d.require("context_view")?
     }
-    let scope = Scope::capture(c, actor, cid, Some(peer), delegate, private, None)?;
+    let scope = Scope::capture(c, actor, cid, Some(peer), delegate, private, audience)?;
     let mut ordinary = Vec::new();
     let mut q=c.prepare_cached("SELECT a.value,coalesce(f.seq,0),f.ordinary_anchor,f.subject_kind
         FROM json_each(?1) a LEFT JOIN durable_journal_facts f ON f.seq=(SELECT seq FROM durable_journal_facts
@@ -527,6 +525,33 @@ pub(crate) fn task_rank(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_message_only_grant_does_not_export_reply_or_attachment_references() {
+        let file = |id: &str| connect_protocol::messages::AttachmentRef {
+            id: id.into(),
+            content_type: "text/plain".into(),
+            size_bytes: 1,
+        };
+        let mut parent = Some("parent".to_string());
+        let mut files = vec![file("private"), file("first"), file("hidden"), file("last")];
+        let listeners = [
+            vec!["parent", "private", "first", "hidden", "last"],
+            vec!["first", "last"],
+        ];
+        project_references(&mut parent, &mut files, |kind, id| {
+            assert_eq!(kind == ContentKind::Message, id == "parent");
+            Ok(listeners.iter().all(|a| a.contains(&id)))
+        })
+        .unwrap();
+        assert!(parent.is_none());
+        assert_eq!(
+            files.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+        assert!(project_references(&mut parent, &mut files, |_, _| Err(Error::storage())).is_err());
+        project_references(&mut parent, &mut files, |_, _| Ok(false)).unwrap();
+        assert!(files.is_empty());
+    }
     fn sample(n: u64) -> ContextItem {
         ContextItem {
             sequence: n,

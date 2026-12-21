@@ -5,7 +5,9 @@ use connect_store::{NativeConsultationRead, NativePrivateConsultationSeal, Nativ
 use rvoip_core::staged_streams::{audience::AudioAudiencePlan, PrivateAudioPublication};
 
 mod credential_refresh;
+mod movement;
 mod registry;
+pub(in crate::canonical_media) use movement::PrivateMove;
 mod sip;
 
 type Pair = (ConnectionId, Option<ConnectionId>);
@@ -308,7 +310,7 @@ impl Drop for Staged {
     }
 }
 
-struct Reselection {
+pub(in crate::canonical_media) struct Reselection {
     next: Staged,
     previous: Staged,
 }

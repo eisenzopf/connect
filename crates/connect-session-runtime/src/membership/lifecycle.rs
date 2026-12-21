@@ -140,6 +140,8 @@ pub struct SessionMembership {
     session: SessionId,
     creator: Option<(ParticipantId, IdentityId)>,
     phase: Phase,
+    // The immutable SessionStarted receipt, independent of device count.
+    started: bool,
     routes: std::sync::Weak<crate::RouteView>,
     grace: Option<GraceTimer>,
     grace_generation: u64,
@@ -170,6 +172,7 @@ impl SessionMembership {
             session,
             creator: None,
             phase: Phase::Reserved,
+            started: false,
             routes: std::sync::Weak::new(),
             grace: None,
             grace_generation: 0,

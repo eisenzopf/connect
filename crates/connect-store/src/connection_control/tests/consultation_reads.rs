@@ -52,8 +52,33 @@ pub(super) fn fixture_with_consultant(
     fixture_on(f, observe)
 }
 fn fixture_on(
+    f: Fixture,
+    observe: bool,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    fixture_sources(f, observe, 3)
+}
+pub(super) fn fixture_sources(
+    f: Fixture,
+    observe: bool,
+    ready_count: usize,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    TransitionCommand,
+    NativeConsultationOrigin,
+) {
+    fixture_with_deadline(f, observe, ready_count, None)
+}
+pub(super) fn fixture_with_deadline(
     mut f: Fixture,
     observe: bool,
+    ready_count: usize,
+    ttl: Option<i64>,
 ) -> (
     Fixture,
     Vec<Arc<NativeMediaOrigin>>,
@@ -81,23 +106,29 @@ fn fixture_on(
             .unwrap()
             .id;
     }
-    let sources = (0..3).map(|i| ready(&f, i)).collect::<Vec<_>>();
+    let sources = (0..ready_count).map(|i| ready(&f, i)).collect::<Vec<_>>();
     let command = TransitionCommand {
         payload_extensions: Default::default(),
         operation_id: "native-consultation".into(),
         conversation_id: f.cid.clone(),
         session_id: "session".into(),
         connection_id: Some(sources[0].connection_id().into()),
-        expected_revision: 3,
+        expected_revision: f.runtime_session().session.topology_revision,
         intent: TransitionIntent::Consult {
             retained_connid: sources[1].connection_id().into(),
             private_participants: vec![f.pids[0].clone(), f.pids[2].clone()],
             hold_treatment: HoldTreatment::Silence,
         },
     };
-    f.store
-        .admit_transition_command(&f.keys[0], command.clone())
-        .unwrap();
+    if let Some(ttl) = ttl {
+        f.store
+            .admit_transition(&f.keys[0], command.clone().with_expiry(crate::now() + ttl))
+            .unwrap();
+    } else {
+        f.store
+            .admit_transition_command(&f.keys[0], command.clone())
+            .unwrap();
+    }
     let origin = f
         .store
         .native_consultation_origin(&f.keys[0], command.clone())

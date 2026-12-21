@@ -21,6 +21,7 @@ pub(crate) struct SessionWriter {
     pub(crate) effects: Arc<crate::tasks::EffectIndex>,
     pub(crate) records: Arc<crate::records::mutations::journal::Records>,
     pub(crate) originals: Arc<crate::operations::application::Originals>,
+    pub(crate) prior_operations: Arc<crate::operations::application::history::Names>,
     pub(crate) messages: Arc<crate::messages::journal::Index>,
     pub(crate) grants: Arc<crate::membership::journal::Index>,
     pub(crate) work: Arc<crate::tasks::journal::Work>,
@@ -46,6 +47,23 @@ impl Drop for Recovery<'_> {
     fn drop(&mut self) {
         *self.0.recovering.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
+}
+
+/// Bind a sealed payload to the same installation and writer that own
+/// this transaction. Only the eventual group commit consumes the position.
+pub(crate) fn application_address(c: &rusqlite::Connection) -> Result<(String, i64)> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    let writer = owner.session_writer.get().ok_or_else(Error::storage)?;
+    if !owner.current() || !writer.available() {
+        return Err(Error::forbidden());
+    }
+    let durable = writer.durable.upgrade().ok_or_else(Error::storage)?;
+    let installation = writer.originals.identities.installation()?;
+    let seq = durable
+        .next_application_sequence(c)
+        .map_err(|_| Error::storage())?;
+    Ok((installation, seq))
 }
 
 impl SessionWriter {
@@ -241,6 +259,7 @@ impl Store {
                     recovering("task-recall", crate::tasks::recall::Positions::activate(&c))?;
                 let effects = Arc::new(crate::tasks::EffectIndex::default());
                 let records = Arc::new(crate::records::mutations::journal::Records::new(self));
+                recovering("record-prefix", records.bootstrap(&c))?;
                 let private_executions = recovering(
                     "private-executions",
                     crate::transitions::private_execution::Index::restore(&c, &owner),
@@ -301,7 +320,26 @@ impl Store {
                 let snapshot_history =
                     recovering("event-history", crate::events::History::load(&c))?;
                 let sdp = recovering("protected-media-custody", custody.finish())?;
+                // Imports are complete. Release the Store connection before
+                // the ordered writer seals the legacy operation namespace.
+                drop(c);
+                recovering(
+                    "operation-originals",
+                    writer
+                        .mount_store_originals(self.limits().operation_receipts)
+                        .map_err(|_| Error::storage()),
+                )?;
+                // Import immutable logical names after the seal, never from a
+                // snapshot that could miss the final pre-mount operation.
+                let prior_operations = Arc::new(recovering(
+                    "prior-operations",
+                    crate::operations::application::history::Names::mount(
+                        &mut *self.connection()?,
+                        self.limits().operation_receipts,
+                    ),
+                )?);
                 owner.session_writer.get_or_init(|| SessionWriter {
+                    prior_operations,
                     snapshot_history,
                     movement_fences,
                     assistants,

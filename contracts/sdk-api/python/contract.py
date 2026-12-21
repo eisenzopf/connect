@@ -73,12 +73,14 @@ class ConnectError(Exception):
     certainty: Literal['not-submitted', 'refused', 'uncertain', 'recorded', 'read-only']
     operation: OperationKey | None
     problem: CanonicalProblem | None
+    observation: Json  # Frozen helper snapshot or None.
 
 @dataclass(frozen=True)
 class OperationSnapshot:
     key: OperationKey
     state: OperationState
     revision: int
+    record_id: str | None
     cancel_requested: bool | None
     expires_at: int | None
     problem: Json

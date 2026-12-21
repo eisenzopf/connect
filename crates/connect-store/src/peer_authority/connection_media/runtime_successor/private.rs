@@ -1,0 +1,151 @@
+//! A private device change can inherit only an applied consultation's primary.
+//! No reader, retired credential grant or live media owner survives in the seal.
+use super::*;
+use crate::connection_control::private_consultation::{active, replacement_lineage};
+use crate::transitions::private_execution::links;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+/// Issued from the original signed pair on the installed Store. Possession
+/// alone grants neither publication nor media.
+pub struct NativePrivateReplacement {
+    owner: Weak<InstallationOwnership>,
+    record: String,
+    pub(in crate::peer_authority::connection_media) primary: String,
+    retained: String,
+    selection: String,
+    predecessor_record: String,
+    predecessor_capture: Option<String>,
+    predecessor: Value,
+    expires: i64,
+}
+
+fn digest(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+impl NativePrivateReplacement {
+    pub fn consultation(&self) -> &str {
+        &self.record
+    }
+    pub fn expires_at(&self) -> i64 {
+        self.expires
+    }
+    pub(super) fn matches(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        previous: &NativeMediaOrigin,
+        retained: &str,
+    ) -> bool {
+        self.owner.ptr_eq(&Arc::downgrade(owner))
+            && owner.current()
+            && self.retained == retained
+            && self.predecessor_record == previous.offer_record_id()
+            && self.predecessor == returns::describe(previous)
+            && self.expires > crate::now()
+    }
+
+    fn capture(&self, target: &NativeMediaOrigin) -> Value {
+        json!({
+            "consultation_record_id": self.record,
+            "original_primary_connection_id": self.primary,
+            "original_selection_sha256": self.selection,
+            "private_expires_at": self.expires.min(target.expires_at),
+            "predecessor_record_id": self.predecessor_record,
+            "predecessor_capture_sha256": self.predecessor_capture,
+            "predecessor": self.predecessor,
+            "target": returns::describe(target)
+        })
+    }
+}
+
+impl Store {
+    /// The caller has resolved the exact physical members of Core's selected
+    /// group. Verify it independently against the sealed, decoded original.
+    pub fn native_private_replacement(
+        &self,
+        seal: &NativePrivateConsultationSeal,
+        source: &NativeMediaOrigin,
+        retained: &NativeMediaOrigin,
+    ) -> Result<Arc<NativePrivateReplacement>> {
+        let owner = current_owner(self, source)?;
+        let record = seal.record_id();
+        if !Arc::ptr_eq(&owner, &seal.installation_owner()?)
+            || !Arc::ptr_eq(&owner, &current_owner(self, retained)?)
+            || source.session_id() != retained.session_id()
+            || source.conversation_id() != retained.conversation_id()
+        {
+            return Err(Error::forbidden());
+        }
+        let c = self.connection()?;
+        let pair = links::applied_lifetime(&c, record, true)?.ok_or_else(Error::forbidden)?;
+        let current = active::current_installed(self, &c, record)?.ok_or_else(Error::forbidden)?;
+        if pair.restored
+            || pair.runtime != self.runtime_epoch()
+            || !seal.binds_pair(&pair.selection, &pair.audience)
+            || !seal.selected_pair(&pair.primary, Some(retained.connection_id()))
+            || current.primary != source.connection_id()
+            || current.candidate != retained.connection_id()
+            || current.session != source.session_id()
+        {
+            return Err(Error::forbidden());
+        }
+        let selection = digest(pair.selection.as_bytes());
+        let prior = if source.connection_id() == pair.primary {
+            None
+        } else {
+            let capture = source
+                .private_successor_capture()
+                .ok_or_else(Error::forbidden)?;
+            if source.session_active().is_none()
+                || capture["consultation_record_id"] != record
+                || capture["original_primary_connection_id"] != pair.primary
+                || capture["original_selection_sha256"] != selection
+                || capture["target"] != returns::describe(source)
+            {
+                return Err(Error::forbidden());
+            }
+            Some(digest(capture.to_string().as_bytes()))
+        };
+        let resolved = replacement_lineage::resolve(
+            &c,
+            record,
+            &pair.selection,
+            &pair.primary,
+            &pair.runtime,
+        )?;
+        let slots = resolved.selection["private"]
+            .as_array()
+            .ok_or_else(Error::forbidden)?;
+        let predecessor = returns::describe(source);
+        let partner = returns::describe(retained);
+        if !slots.contains(&predecessor) || !slots.contains(&partner) {
+            return Err(Error::forbidden());
+        }
+        Ok(Arc::new(NativePrivateReplacement {
+            owner: Arc::downgrade(&owner),
+            record: record.to_owned(),
+            primary: pair.primary,
+            retained: retained.connection_id().to_owned(),
+            selection,
+            predecessor_record: source.offer_record_id().to_owned(),
+            predecessor_capture: prior,
+            predecessor,
+            expires: current
+                .expires_at
+                .min(source.expires_at)
+                .min(retained.expires_at),
+        }))
+    }
+}
+
+impl NativeMediaOrigin {
+    /// Only for the authenticated movement fact. This is withheld from the
+    /// public operation result. The proof is matched again after COMMIT.
+    pub fn private_successor_capture(&self) -> Option<Value> {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return None;
+        };
+        Some(runtime.private.as_ref()?.capture(self))
+    }
+}

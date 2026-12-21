@@ -243,6 +243,17 @@ impl Restart {
             .ok_or_else(Error::forbidden)?
             .current_with_held(&invocation)
             .map_err(media_error)?;
+        // Baseline persistence can outlive the original allocation. Never
+        // dispatch a selected repair to a successor under the old lease.
+        if !self
+            .adapter
+            .is_peer_webrtc_preparation_current(&self.id, &self.peer)
+            || self.stop.is_cancelled()
+            || self.physical.is_cancelled()
+            || Instant::now() >= self.deadline
+        {
+            return Err(Error::forbidden());
+        }
         self.rtc = Some(rtc.clone());
         // Set before the first possible physical effect, including an engine
         // error or cancelled observer. Those outcomes cannot become no-effect.
@@ -332,6 +343,14 @@ impl Restart {
             return Err(Error::forbidden());
         }
         if ready {
+            // Only the current physical witness can enter native.repaired.
+            // Answer delivery and a transport progress notice cannot do so.
+            if self.stop.is_cancelled()
+                || self.physical.is_cancelled()
+                || Instant::now() >= self.deadline
+            {
+                return Err(Error::forbidden());
+            }
             let generation = intent.expected_generation() + 1;
             self.receipt = Some(
                 self.lease

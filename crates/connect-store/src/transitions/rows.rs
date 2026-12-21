@@ -85,6 +85,9 @@ fn find_record(c: &Connection, tenant: &str, owner: &str, id: &str) -> Result<Op
     if let Some(name) = crate::operations::application::find(c, tenant, owner, id)? {
         return Ok(Some(name));
     }
+    if let Some(names) = crate::operations::application::history::installed(c)? {
+        return Ok(names.record(tenant, owner, id).map(str::to_owned));
+    }
     crate::authority_facts::row(
         c,
         "SELECT /*rows of operation ?3*/ record_id FROM operations WHERE tenant_id=?1 AND owner_id=?2 AND operation_id=?3",

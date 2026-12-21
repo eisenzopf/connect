@@ -24,10 +24,31 @@ pub(crate) fn current(
     Ok(())
 }
 
-pub(super) fn identities(c: &Connection, record: &str) -> Result<Vec<String>> {
+/// The signed command keeps its frozen recipient identities even after
+/// retirement. A data send can address members beyond the offer's footprint.
+/// Only a positive record lookup distinguishes these from imported history.
+pub(super) fn journal_members(c: &Connection, record: &str) -> Result<Option<Vec<String>>> {
     if let Some(a) = native_control::admission(c, record)? {
-        return Ok(a.members.values().map(|(i, _)| i.clone()).collect());
+        return Ok(Some(a.members.values().map(|(i, _)| i.clone()).collect()));
     }
+    if let Some(cmd) = native_command::get(c, record)? {
+        let mut identities = cmd.base.resources.clone();
+        if let Some(data) = cmd.base.data() {
+            identities.extend(data.members.iter().map(|member| member.identity_id.clone()));
+        }
+        return Ok(Some(identities));
+    }
+    Ok(None)
+}
+
+pub(super) fn identities(c: &Connection, record: &str) -> Result<Vec<String>> {
+    match journal_members(c, record)? {
+        Some(ids) => Ok(ids),
+        None => historical_identities(c, record),
+    }
+}
+
+pub(super) fn historical_identities(c: &Connection, record: &str) -> Result<Vec<String>> {
     crate::authority_facts::all(c,"SELECT /*rows of operation ?1*/ identity_id FROM operation_members WHERE operation_record_id=?1 ORDER BY identity_id",
         params![record],|r|r.get(0))
 }

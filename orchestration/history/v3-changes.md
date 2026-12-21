@@ -1,6 +1,6 @@
 # Orchestration model V3 change record
 
-V3 (`orchestration/connect.yaml`, SHA-256 `2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252`) is built from the frozen V2 release (`orchestration/history/v2.yaml`, SHA-256 `d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55`). It changes and removes nothing in V2: the 145 V2 transitions are the first 145 V3 transitions, unchanged and in order; every V2 event, guard, effect, fact and wire binding is byte-for-byte equal; every V2 region keeps its initial state, scope and state list as a prefix. `crates/connect-orchestration/tests/native_handoff_model_versions.rs` and `scripts/check-orchestration-model.py` check this.
+V3 (`orchestration/connect.yaml`, SHA-256 `ac5a346ef02fd7a43af0ed884055e276c3c4fea2ca4b9e5cd4c28be82fcb3fc5`) is built from the frozen V2 release (`orchestration/history/v2.yaml`, SHA-256 `d38e47dfc192402c0e6dd1967f225089ad3a07c33ba3737f2a274f588e34fa55`). It changes and removes nothing in V2: the 145 V2 transitions are the first 145 V3 transitions, unchanged and in order; every V2 event, guard, effect, fact and wire binding is byte-for-byte equal; every V2 region keeps its initial state, scope and state list as a prefix. `crates/connect-orchestration/tests/native_handoff_model_versions.rs` and `scripts/check-orchestration-model.py` check this.
 
 Rule sources: the owner's December 13, 2026 rulings on the session runtime inventory. Approved into the chart: D1–D14 (D7 corrected: only operations that end Unknown are re-held at restart; Interrupted is the durable finish failed/interrupted). The owner also approved the C2 offer reservation, temporary (non-durable) moves and handoffs, the recorded (durable) consultation and the linked handoff, and ruled that `session.cancel-committed` falls under D14. Rejected, chart unchanged: D15 (the rejoin grace rows stay), D16 (presence stays tied to connections). D17 dropped (dead code). Inventory rows (M, G, C, H, L, V, B, K, R) are the runtime transitions the inventory listed as missing in the chart. Code references are to `crates/connect-session-runtime/src` at the inventoried revision.
 
@@ -35,7 +35,7 @@ The [preparation release](v3-preparation.yaml) at SHA-256 `d1acc79b476c51636960a
 
 ## December 14 public commands and settlement
 
-The [reconciliation release](v3-reconciliation.yaml), SHA-256 `366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b`, remains readable for original handoffs. The new reader preserves its first 234 rows verbatim. Of 249 total rows, 230 can be selected by the compiled runtime. Eighteen V2 rows and one earlier V3 row are excluded. The manifest also keeps the five historical invite and close selectors out of the service interpreter. Tests in [journal_paths.rs](../../crates/connect-orchestration/tests/support/journal_paths.rs) exercise the normalized inputs, invalid witnesses, negative outcomes and forbidden redispatch.
+The [reconciliation release](v3-reconciliation.yaml), SHA-256 `366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b`, remains readable for original handoffs. The new reader preserves its first 234 rows verbatim. Of 253 total rows, 234 can be selected by the compiled runtime. Eighteen V2 rows and one earlier V3 row are excluded. The manifest also keeps the five historical invite and close selectors out of the service interpreter. Tests in [journal_paths.rs](../../crates/connect-orchestration/tests/support/journal_paths.rs) exercise the normalized inputs, invalid witnesses, negative outcomes and forbidden redispatch.
 
 | Finding | New selectors and obligations | Binding boundary |
 | --- | --- | --- |
@@ -290,3 +290,17 @@ These inventory rows are not chart transitions. None was added.
 4. The runtime still has no move reservation-refused input (inventory section 2, row 26). ORCH-REPLACE/abort-reserve is unchanged; this is a runtime gap.
 5. A linked handoff that publishes after the agent (not the consultant) was fenced is not distinguished by the runtime inventory; no row was added for it.
 
+## December 20 · Session membership before media start
+
+The accepted appearance allowed by `ORCH-PRESENCE/leave` can still be negotiating.
+Rows 250 and 251 add `ORCH-SESSION-UPDATE/leave-negotiating` and
+`ORCH-SESSION-UPDATE/role-negotiating`. Both require the same authority, revision,
+compatibility, update reservation, and correlated applied witness as the active
+branches. They leave engagement unchanged. The first 249 rows retain their
+previous content and order. Original native handoffs from `2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252`
+remain readable under the recorded release policy.
+
+Rows 252 and 253 select policy preparation in negotiation for an upgrade
+or codec change. The same manager and compatibility checks apply. A pending
+invitation or a Session in grace cannot publish a policy. This leaves the
+[previous release](v3-before-membership.yaml) readable for native handoff.

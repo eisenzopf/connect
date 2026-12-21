@@ -77,7 +77,7 @@ impl Store {
         crate::transitions::reject_reserved_id(tx, actor, id)?;
         let index = index(tx).ok_or_else(Error::storage)?;
         let current = audience::member(tx, &actor.identity_id, cid, true)?;
-        let v = self.prepare_message(
+        let (v, _) = self.prepare_message(
             tx,
             actor,
             op,
@@ -119,10 +119,9 @@ impl Store {
         reply: Option<Reply>,
         settlement: Option<providers::Progress>,
         incoming: Option<providers::Incoming>,
-    ) -> Result<Change> {
+    ) -> Result<(Change, Option<rule::Report>)> {
         let cid = op.conversation_id().ok_or_else(Error::storage)?;
         let mut message_id = None;
-        let mut receipt = None;
         let mut external = None;
         let mut publish = false;
         let mut anchor = 0;
@@ -155,27 +154,17 @@ impl Store {
                     .msg_id
                     .clone()
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                let exists: bool;
-                (anchor, ordinary_anchor, exists) = tx
-                    .query_row(
-                        "SELECT COALESCE(MAX(sequence),0),
-                    COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0),
-                    EXISTS(SELECT 1 FROM messages WHERE id=?1) FROM messages",
-                        [&name],
-                        |r| Ok((r.get(0)?, Some(r.get(1)?), r.get(2)?)),
-                    )
-                    .map_err(storage)?;
-                if exists {
-                    return Err(conflict());
-                }
+                anchor = index.0.read().map_err(storage)?.historical_high;
+                ordinary_anchor = Some(crate::events::high_watermark(tx)?);
                 message_id = Some(name);
                 publish = true;
                 members
             }
-            Operation::ReceiptPreferencesSet { .. } => vec![current.clone()],
-            Operation::MessageReceipt {
-                message_id, state, ..
-            } => {
+            Operation::ReceiptPreferencesSet { .. } => {
+                rule::preferences(actor, &current, cid)?;
+                vec![current.clone()]
+            }
+            Operation::MessageReceipt { message_id, .. } => {
                 audience::require_original(tx, actor, cid, ContentKind::Message, message_id)?;
                 let sender = match index
                     .0
@@ -198,11 +187,6 @@ impl Store {
                 {
                     return Err(Error::forbidden());
                 }
-                (receipt, publish) = index.0.read().map_err(storage)?.decision(
-                    message_id,
-                    &appearance(&current),
-                    *state,
-                );
                 let mut members = vec![current.clone()];
                 if let Some(sender) = reports::current(tx, cid, &sender)? {
                     members.push(sender);
@@ -222,7 +206,7 @@ impl Store {
             recipients.clear();
         }
         let jobs = providers::plan(self, tx, actor, &op, &recipients)?;
-        let v = Change {
+        let mut v = Change {
             native_record: None,
             transcript: None,
             observation: None,
@@ -242,12 +226,16 @@ impl Store {
             legacy_anchor: anchor,
             ordinary_anchor,
             at: crate::now(),
-            receipt,
+            receipt: None,
             publish,
         };
+        let report;
         {
             let live = index.0.read().map_err(storage)?;
-            live.check(&v)?;
+            report = live.check_candidate(&v)?;
+            if let Some(decision) = &report {
+                (v.receipt, v.publish) = decision.result();
+            }
             if live.routes.len().saturating_add(v.jobs.len()) as u64
                 > self.limits.operation_receipts
             {
@@ -257,7 +245,7 @@ impl Store {
                 ));
             }
             if live.originals.len() as u64 >= self.limits.operation_receipts
-                || live.deliveries.saturating_add(if publish {
+                || live.deliveries.saturating_add(if v.publish {
                     v.recipients.len() as u64
                 } else {
                     0
@@ -269,7 +257,7 @@ impl Store {
                 ));
             }
         }
-        Ok(v)
+        Ok((v, report))
     }
     pub(crate) fn commit_message(
         &self,
@@ -303,7 +291,8 @@ impl Store {
         }
         crate::transitions::reject_reserved_id(&tx, actor, id)?;
         let current = audience::member(&tx, &actor.identity_id, cid, true)?;
-        let v = self.prepare_message(&tx, actor, op, current, &index, None, None, None, None)?;
+        let (v, report) =
+            self.prepare_message(&tx, actor, op, current, &index, None, None, None, None)?;
         let owner = self.require_runtime_owner()?;
         let binding = owner.session_writer.get().ok_or_else(Error::storage)?;
         let writer = binding.durable.upgrade().ok_or_else(Error::storage)?;
@@ -319,6 +308,15 @@ impl Store {
         let receipt_debit = self.reserve_application_receipt(&tx)?;
         let debit = self.reserve_journal_deliveries(&tx, fact.deliveries.len())?;
         let stored = self.reserve_message_bytes(&tx, env.change.body_bytes())?;
+        let transition = rule::admit(
+            &fact,
+            &env.change,
+            report,
+            actor.identity_id == env.change.actor.identity
+                && actor.expires_at > crate::now()
+                && owner.current(),
+            Some((&receipt_debit, &debit, &stored)),
+        )?;
         writer
             .append_application(&tx, &fact)
             .map_err(|error| match error {
@@ -330,14 +328,20 @@ impl Store {
         if let Some(proof) = peer {
             self.require_peer_source(&tx, proof, &actor.credential_id)?;
         }
-        if actor.expires_at <= crate::now() || !owner.current() {
+        let mut state = index.0.write().map_err(storage)?;
+        // A reader may have held the index beyond the admission deadline.
+        // Only generation and clock checks may run under this lock.
+        if actor.expires_at <= crate::now()
+            || !owner.current()
+            || peer.is_some_and(|p| !p.current())
+        {
             return Err(Error::forbidden());
         }
-        let mut state = index.0.write().map_err(storage)?;
         let seq = tx.commit().map_err(storage)?;
         debit.committed();
         stored.committed();
         receipt_debit.committed();
+        transition.commit(std::slice::from_ref(&fact), seq)?;
         state.apply(seq, env.change, &binding.originals)?;
         drop(state);
         #[cfg(feature = "test-support")]
@@ -413,9 +417,8 @@ impl Store {
                 ));
             }
         }
-        let (legacy_anchor,ordinary_anchor)=tx.query_row(
-            "SELECT COALESCE(MAX(sequence),0),COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0) FROM messages",
-            [],|r|Ok((r.get(0)?,Some(r.get(1)?)))).map_err(storage)?;
+        let legacy_anchor = index.0.read().map_err(storage)?.historical_high;
+        let ordinary_anchor = Some(crate::events::high_watermark(&tx)?);
         let mut message = MessageDraft::text(
             MessageAudience::Participants(
                 recipients.iter().map(|r| r.participant.clone()).collect(),
@@ -496,9 +499,8 @@ impl Store {
                 ));
             }
         }
-        let (legacy_anchor,ordinary_anchor)=tx.query_row(
-            "SELECT COALESCE(MAX(sequence),0),COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='journal'),0) FROM messages",
-            [],|r|Ok((r.get(0)?,Some(r.get(1)?)))).map_err(storage)?;
+        let legacy_anchor = index.0.read().map_err(storage)?.historical_high;
+        let ordinary_anchor = Some(crate::events::high_watermark(&tx)?);
         let mut message = MessageDraft::text(
             MessageAudience::Participants(
                 recipients.iter().map(|r| r.participant.clone()).collect(),

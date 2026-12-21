@@ -67,6 +67,7 @@ impl Tracks {
 }
 
 struct Direction {
+    private: Option<Arc<established_native::private_rtp::PrivateGroup>>,
     publication: PeerCutPublication,
     attempt: CutAttempt,
     view: Arc<RouteView>,
@@ -114,6 +115,7 @@ impl Successor {
 impl Direction {
     fn authorized(&self) -> bool {
         chrono::Utc::now() < self.expires
+            && self.private.as_ref().is_none_or(|p| p.permits_program())
             && self
                 .source_role
                 .as_ref()
@@ -221,6 +223,28 @@ impl MediaAuthorityLease for Lease {
 }
 
 impl Routes {
+    /// Repeated private moves borrow the serving owner's sealed direction.
+    /// A new projection would revoke the old receiver before confirmation.
+    pub(super) fn private_witness(
+        &self,
+        group: &Arc<established_native::private_rtp::PrivateGroup>,
+        from: &AttachmentId,
+        to: &AttachmentId,
+    ) -> Option<DirectedEdgeWitness> {
+        let slots = self.0.snapshot().ok()?;
+        let program = slots.visible()?;
+        let audio = &program.epoch.audio;
+        if &audio.from != from
+            || &audio.to != to
+            || program.epoch.video.is_some()
+            || !Arc::ptr_eq(audio.private.as_ref()?, group)
+            || !audio.current()
+        {
+            return None;
+        }
+        audio.granted.get().cloned()
+    }
+
     pub(super) fn admit(
         &self,
         scope: &MediaScope<'_>,
@@ -228,7 +252,20 @@ impl Routes {
         binding: &ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         match self.0.snapshot() {
-            Ok(slots) => Some(slots.visible()?.admit(scope, transport, binding)),
+            Ok(slots) => {
+                let program = slots.visible()?;
+                // A confirmed return owns a separate exact programme.
+                if program
+                    .epoch
+                    .audio
+                    .private
+                    .as_ref()
+                    .is_some_and(|p| p.released())
+                {
+                    return None;
+                }
+                Some(program.admit(scope, transport, binding))
+            }
             Err(_) => Some(Err(StreamControlError::Authority)),
         }
     }
@@ -302,5 +339,40 @@ impl Routes {
             return Err(deny());
         }
         Ok((binding, epoch.clone(), epoch.expires))
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Routes {
+    pub(super) fn pending_private_pair(
+        &self,
+        target: &str,
+        other: &str,
+    ) -> connect_protocol::Result<bool> {
+        let deny = connect_protocol::Error::forbidden;
+        let peer = AttachmentId::new(other).map_err(|_| deny())?;
+        let slots = self.0.snapshot().map_err(|_| deny())?;
+        let route = slots.visible().ok_or_else(deny)?;
+        let inbound = &route.epoch.audio;
+        let outbound = &route.send.get().ok_or_else(deny)?.audio;
+        if inbound.to.as_str() != target
+            || outbound.from != inbound.to
+            || outbound.to != inbound.from
+            || !inbound.current()
+            || !outbound.current()
+            || !Arc::ptr_eq(
+                inbound.private.as_ref().ok_or_else(deny)?,
+                outbound.private.as_ref().ok_or_else(deny)?,
+            )
+        {
+            return Err(deny());
+        }
+        let selected = inbound.view.pending(&inbound.attempt).ok_or_else(deny)?;
+        let hears = selected.admits(&peer, &inbound.to, &inbound.track);
+        let heard = selected.admits(&outbound.from, &peer, &outbound.track);
+        if hears != heard || hears != (peer == inbound.from) {
+            return Err(deny());
+        }
+        Ok(hears)
     }
 }

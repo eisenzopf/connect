@@ -172,6 +172,7 @@ fn retired_scope(original: &Original) -> Result<Option<Witness>> {
         return Err(INVALID);
     };
     scope.video = None;
+    scope.private_consultation = None;
     scope.transport = None;
     source.expected_revision = None;
     Ok(Some(Witness::Scoped(Arc::new(crate::ExpiredReplacement {
@@ -256,6 +257,18 @@ impl Fact {
         .map_err(|_| INVALID)?;
         data.sort_all_objects();
         serde_json::to_vec(&data).map_err(|_| INVALID)
+    }
+
+    /// For the ordered membership fold only. This authenticates the revision
+    /// increment. The Service still owns child validation and close visibility.
+    pub fn sealed_close_revision(&self, journal: &crate::Durable) -> Option<u64> {
+        if self.subject_kind != crate::session_journal::SUBJECT_CONVERSATION_CLOSE
+            || !matches!(self.phase, Phase::Immediate { .. } | Phase::Final { .. })
+            || !self.sealed_release(journal.ids(), &journal.installation_id())
+        {
+            return None;
+        }
+        u64::try_from(self.revision?).ok().filter(|r| *r > 0)
     }
 
     /// The Service verifies the child history before making a close

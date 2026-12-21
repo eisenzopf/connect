@@ -57,6 +57,7 @@ impl Move {
             expected_revision: Some(17),
             authority: Some(d::OperationAuthority::Replacement(
                 d::ReplacementAuthority {
+                    private_consultation: None,
                     transport: Some(d::ReplacementTransport::Native),
                     actor_participant_id: original.participant.clone(),
                     actor_epoch: original.epoch,

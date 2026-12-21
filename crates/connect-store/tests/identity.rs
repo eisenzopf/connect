@@ -87,8 +87,11 @@ fn refuses_unknown_schema_without_altering_it() {
 #[test]
 fn explicit_credential_permissions_remain_bounded_without_admin_escalation() {
     let directory = tempfile::tempdir().unwrap();
-    let store =
-        Store::initialize_owned_for_test(&directory.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store = Store::initialize_owned_for_test(
+        &directory.path().join("state.sqlite3"),
+        Limits::default(),
+    )
+    .unwrap();
     let identity = store.create_identity("task-owner").unwrap();
     let permissions = (0..64)
         .map(|n| format!("permission_{n}"))

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+#[path = "tests/consultation.rs"]
+mod consultation;
 #[path = "tests/conversation_close.rs"]
 mod conversation_close;
 #[path = "tests/invitation_delivery.rs"]
@@ -1168,4 +1170,202 @@ async fn session_codec_storage_failure_rolls_back_policy_targets_and_native_effe
         .unwrap()
         .value
         .is_empty());
+}
+
+// The boundary follows the durable delivery budget, not any fixture's
+// default number of participants or provisioned connection count.
+pub(super) fn end_boundary() -> (Arc<Directory>, usize, Request) {
+    let first_over = (2..=SessionLimits::default().participants)
+        .find(|&n| n * (n + 1) > connect_durable::session_journal::MAX_DELIVERIES)
+        .unwrap();
+    let directory = Directory::new(
+        TenantId::new("tenant").unwrap(),
+        9,
+        ConversationId::new("room").unwrap(),
+        11,
+        IdentityId::new("id1").unwrap(),
+        0,
+        (1..=first_over as i64).map(member).collect(),
+    )
+    .unwrap();
+    let targets = (2..=first_over)
+        .map(|n| format!("id{n}"))
+        .collect::<Vec<_>>();
+    let command = req(
+        "open-full",
+        None,
+        invite(&targets.iter().map(String::as_str).collect::<Vec<_>>()),
+    );
+    (Arc::new(directory), first_over, command)
+}
+
+#[tokio::test]
+async fn session_end_fanout_reserves_room_before_new_invites_publish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (d, limit, full) = end_boundary();
+    let w = writer(&tmp.path().join("too-large.sqlite"));
+    let limits = connect_protocol::Limits {
+        participants: limit,
+        ..Default::default()
+    };
+    w.views.set_limits(&limits);
+    assert!(matches!(
+        w.execute(
+            admission(&d, 1, true),
+            full.clone(),
+            || true,
+            |_, _| panic!("published")
+        )
+        .await,
+        Err(Refusal::Capacity)
+    ));
+    assert!(w.views.session("call").is_none());
+    assert!(w
+        .journal
+        .read(|r| r.session_recovery(0, 1))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+
+    let w = writer(&tmp.path().join("boundary.sqlite"));
+    w.views.set_limits(&limits);
+    let mut smaller = full;
+    let Action::Invite { participants, .. } = &mut smaller.action else {
+        unreachable!()
+    };
+    let last = participants.pop().unwrap();
+    w.execute(admission(&d, 1, true), smaller, || true, |_, _| {})
+        .await
+        .unwrap();
+    w.execute(
+        admission(&d, 2, false),
+        req("accept", Some(0), accept()),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        w.execute(
+            admission(&d, 1, false),
+            req("last", Some(1), invite(&[last.as_str()])),
+            || true,
+            |_, _| panic!("published")
+        )
+        .await,
+        Err(Refusal::Capacity)
+    ));
+    assert_eq!(w.views.session("call").unwrap().topology_revision, 1);
+    assert!(w
+        .journal
+        .read(|r| r.session_recovery(2, 1))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+    // A smaller configured limit must not strand the prior commitments.
+    w.views.set_limits(&connect_protocol::Limits::default());
+    w.execute(
+        admission(&d, 2, false),
+        req(
+            "leave",
+            Some(1),
+            Action::Leave {
+                participant_id: "pid2".into(),
+            },
+        ),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    let mut grant = admission(&d, 1, false);
+    grant.record_retention = Some(Default::default());
+    w.execute(
+        grant,
+        req(
+            "finish",
+            Some(2),
+            Action::End {
+                reason_code: 0,
+                reason: "done".into(),
+            },
+        ),
+        || true,
+        |_, _| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.views.session("call").unwrap().state, "ended");
+}
+
+#[tokio::test]
+async fn end_budget_charges_long_identity_departures_before_a_delivery_safe_invitation() {
+    // At 63 appearances the 4,032 deliveries fit. The individually addressed
+    // Left facts are too large even before charging the parent and Task.
+    let tmp = tempfile::tempdir().unwrap();
+    let w = writer(&tmp.path().join("wide.sqlite"));
+    let mut people = vec![member(1)];
+    for i in 2..=63 {
+        let mut person = member(i);
+        person.identity = format!("id_{i:065}");
+        person.participant = format!("pid_{i:064}");
+        people.push(person);
+    }
+    let targets = people
+        .iter()
+        .skip(1)
+        .map(|m| m.identity.clone())
+        .collect::<Vec<_>>();
+    let d = Arc::new(
+        Directory::new(
+            TenantId::new("tenant").unwrap(),
+            9,
+            ConversationId::new("room").unwrap(),
+            11,
+            IdentityId::new("id1").unwrap(),
+            0,
+            people,
+        )
+        .unwrap(),
+    );
+    w.views.set_limits(&connect_protocol::Limits {
+        participants: 64,
+        ..Default::default()
+    });
+    let action = |count: usize| {
+        req(
+            "wide",
+            None,
+            invite(
+                &targets[..count]
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+            ),
+        )
+    };
+    assert!(matches!(
+        w.execute(
+            admission(&d, 1, true),
+            action(62),
+            || true,
+            |_, _| panic!("published")
+        )
+        .await,
+        Err(Refusal::Capacity)
+    ));
+    assert!(w.views.session("call").is_none());
+    assert!(w
+        .journal
+        .read(|r| r.session_recovery(0, 1))
+        .await
+        .unwrap()
+        .value
+        .is_empty());
+    // Neither the operation name nor its room was consumed on refusal.
+    w.execute(admission(&d, 1, true), action(2), || true, |_, _| {})
+        .await
+        .unwrap();
 }

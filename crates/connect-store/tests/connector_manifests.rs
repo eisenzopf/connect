@@ -8,7 +8,8 @@ fn persisted_manifest_restart_rejects_drift_and_incompatible_capability() {
     let descriptor = Descriptor::one_way("contributor");
     let manifest = Manifest::messaging(descriptor);
     {
-        let store = Store::initialize_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         store
             .register_connector_manifest(descriptor, &manifest)
             .unwrap();
@@ -59,7 +60,8 @@ fn separate_voice_control_registration_persists_without_granting_message_route_c
     ]
     .into();
     {
-        let store = Store::initialize_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         store.register_extension_manifest(&manifest).unwrap();
     }
     let store = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();

@@ -182,3 +182,56 @@ fn a_late_journal_failure_rolls_back_every_batch_and_recovery_retries_in_order()
     assert!(again.closed.is_empty());
     assert_eq!(facts(&world, &start), expected);
 }
+
+/// A close-out journals to its room's current members. Before the Session
+/// writer is bound nothing can name them, so recovery refuses and changes
+/// nothing; once bound, the same row closes. Startup therefore runs this
+/// recovery after `bind_session_writer` (canonical_runtime, step
+/// "replace-closeouts").
+#[test]
+fn a_closeout_refuses_until_the_room_owner_is_bound_then_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unbound.sqlite");
+    let runtime = runtime();
+    let world = TestStore::create(&path);
+    let start = world.cursor();
+    let expected = {
+        let durable = open(&path, 1);
+        world.provision_owner(&durable, &runtime);
+        let sink = DurableBinding::new(
+            durable.clone(),
+            world.store.clone(),
+            runtime.handle().clone(),
+        );
+        let accepted = accept_in(
+            &sink,
+            "unbound",
+            None,
+            &world.conversation,
+            world.conversation_k,
+            &world.owner,
+            world.replacement_authority("conn-1"),
+        );
+        vec![("unbound".to_owned(), accepted.record_id)]
+    };
+    let durable = open(&path, 2);
+    assert_eq!(
+        runtime.block_on(recover_unfinished(&durable, world.store.clone(), now_ms())),
+        Err(durable::Error::Storage)
+    );
+    let pending = runtime
+        .block_on(durable.read(|r| r.unfinished_operations()))
+        .unwrap()
+        .value;
+    assert_eq!(pending.len(), 1);
+
+    world.install_history(&durable, &runtime);
+    // The unbound installation cannot serve a public history read. Check
+    // the original cursor after mounting, before retrying the closeout.
+    assert!(facts(&world, &start).is_empty());
+    let recovered = runtime
+        .block_on(recover_unfinished(&durable, world.store.clone(), now_ms()))
+        .unwrap();
+    assert_eq!(recovered.closed.len(), 1);
+    assert_eq!(facts(&world, &start), expected);
+}

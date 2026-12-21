@@ -696,4 +696,3 @@ fn terminal_fact(
     }
     Ok(Some(fact))
 }
-

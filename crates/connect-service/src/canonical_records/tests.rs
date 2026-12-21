@@ -32,6 +32,7 @@ impl Fixture {
                 chrono::Utc::now().timestamp() + 3600,
             )
             .unwrap();
+        let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Conversation(conversation) = store
             .execute(
                 &credential.id,
@@ -46,7 +47,6 @@ impl Fixture {
         else {
             panic!("conversation")
         };
-        let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Session(session) = store
             .execute(
                 &credential.id,
@@ -509,7 +509,7 @@ async fn terminal_session_without_core_or_media_recovers_one_original_metadata_o
 async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_resurrects_on_restart()
 {
     use connect_protocol::record_retention::{Lifetime, Policy};
-    let f = Fixture::new().await;
+    let mut f = Fixture::new().await;
     f.store
         .configure_record_retention(&Policy {
             name: "one-second-test".into(),
@@ -530,7 +530,16 @@ async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_res
     f.store
         .configure_record_retention(&Policy::default())
         .unwrap();
-    let service = crate::Service::new(f.store.clone());
+    // Rehydrate the terminal Session before any Record has been created.
+    // Replaying the new default here would lose the frozen deadline.
+    let ids = f.store.pending_record_intents(2).unwrap();
+    assert_eq!(ids.len(), 1);
+    f.release().await;
+    let path = f.store.path().to_path_buf();
+    drop(f.store);
+    f.store = Arc::new(Store::open(&path, Limits::default()).unwrap());
+    let service = crate::session_runtime::durable_open::test_session_host(f.store.clone()).await;
+    assert_eq!(f.store.pending_record_intents(2).unwrap(), ids);
     assert_eq!(service.finalize_record_outcomes(1).await.unwrap().stored, 1);
     let records = f.records();
     let handle = records
@@ -557,14 +566,18 @@ async fn frozen_named_metadata_retention_expires_canonical_outcome_and_never_res
         panic!("frozen deadline")
     };
     drop(read);
-    while chrono::Utc::now() < at {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+    if let Ok(wait) = (at - chrono::Utc::now()).to_std() {
+        tokio::time::sleep(wait).await;
     }
     let batch = service.expire_record_outcomes(32).await.unwrap();
     assert_eq!((batch.examined, batch.stored, batch.failed), (1, 1, 0));
     assert!(records.get(&f.scope, &handle).await.unwrap().is_none());
-    let reopened = Arc::new(Store::open(f.store.path(), Limits::default()).unwrap());
-    let service = crate::Service::new(reopened.clone());
+    service.drain_canonical_runtime().await.unwrap();
+    drop(service);
+    drop(records);
+    drop(f.store);
+    let reopened = Arc::new(Store::open(&path, Limits::default()).unwrap());
+    let service = crate::session_runtime::durable_open::test_session_host(reopened.clone()).await;
     assert_eq!(
         service.finalize_record_outcomes(32).await.unwrap().stored,
         0

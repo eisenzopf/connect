@@ -355,11 +355,20 @@ pub(crate) fn for_connection(
     connection: &str,
     purpose: Purpose,
 ) -> Result<Option<Context>> {
-    // Keep only compiled SQL in the existing bounded connection cache. Every
-    // lookup binds this current Connection and executes for current floor rows.
     let floor = replacement_lineage::floor(c, connection)?;
     let record = if let Some(floor) = floor {
-        let sip: bool = c.query_row("SELECT candidate_kind='sip' FROM consultation_candidate_bindings WHERE operation_record_id=?1", [&floor.record], |r| r.get(0)).map_err(|_|Error::storage())?;
+        let sip = if crate::transitions::private_execution::floor::mounted(c, connection)? {
+            crate::transitions::private_execution::links::binding(
+                c,
+                &floor.record,
+                store.runtime_epoch(),
+            )?
+            .1
+            .sip_policy
+            .is_some()
+        } else {
+            c.query_row("SELECT candidate_kind='sip' FROM consultation_candidate_bindings WHERE operation_record_id=?1", [&floor.record], |r| r.get(0)).map_err(|_|Error::storage())?
+        };
         (sip || floor.candidate).then_some(floor.record)
     } else {
         None
@@ -545,8 +554,6 @@ pub(crate) fn observation_source_current(
 }
 
 pub(crate) fn private_partner(c: &Connection, connection: &str) -> Result<Option<String>> {
-    // Reuse the compiled view query, never its rows or a prior authority grant.
-    // Every packet still executes against this current connection/snapshot.
     Ok(replacement_lineage::floor(c, connection)?.map(|floor| floor.partner))
 }
 

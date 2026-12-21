@@ -236,7 +236,63 @@ pub fn is_admission(entry: &Entry) -> Result<bool> {
 /// writer publishes a claim before COMMIT while the installation still
 /// owns the Connection scope. A proven rollback removes that claim.
 #[derive(Default)]
-pub(crate) struct Names(std::sync::RwLock<std::collections::HashSet<String>>);
+pub(crate) struct Names(
+    std::sync::RwLock<std::collections::HashSet<String>>,
+    std::sync::RwLock<HashMap<String, Admission>>,
+);
+
+/// One immutable acceptance per original and admitted revision. Reaccepting
+/// after a proven interruption never changes an older event's audience.
+pub(super) struct Admission {
+    owner: PrincipalKey,
+    conversation: i64,
+    original: i64,
+    event: Arc<Projection>,
+}
+impl Admission {
+    fn new(row: &OperationRecord, original: i64, event: Projection) -> Result<Self> {
+        Ok(Self {
+            owner: row.owner,
+            conversation: row.journal.ok_or(BAD)?,
+            original,
+            event: Arc::new(event),
+        })
+    }
+}
+impl Names {
+    pub(super) fn publish(&self, value: Admission) {
+        self.1
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(value.event.event_id.clone(), value);
+    }
+    pub(crate) fn committed(&self, undo: &mut [crate::worker::Undo]) {
+        for step in undo {
+            if let crate::worker::Undo::Move(prior) = step {
+                if let Some(value) = prior.acceptance.take() {
+                    self.publish(value);
+                }
+            }
+        }
+    }
+    pub(crate) fn accepted(
+        &self,
+        owner: PrincipalKey,
+        conversation: i64,
+        id: &str,
+        original: Option<i64>,
+    ) -> Result<Option<Arc<Projection>>> {
+        let admissions = self.1.read().map_err(|_| Error::Storage)?;
+        Ok(admissions
+            .get(id)
+            .filter(|entry| {
+                entry.owner == owner
+                    && entry.conversation == conversation
+                    && original.is_none_or(|seq| seq == entry.original)
+            })
+            .map(|entry| entry.event.clone()))
+    }
+}
 impl Names {
     pub(crate) fn contains(&self, id: &str) -> Result<bool> {
         Ok(self.0.read().map_err(|_| Error::Storage)?.contains(id))

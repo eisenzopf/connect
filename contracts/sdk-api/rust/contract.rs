@@ -9,6 +9,7 @@ id!(
     ConnectionId,
     StreamId,
     OperationId,
+    OperationRecordId,
     MessageId,
     EndpointId,
     IdentityId,
@@ -123,12 +124,14 @@ pub struct ConnectError {
     pub certainty: Certainty,
     pub operation: Option<OperationKey>,
     pub problem: Option<CanonicalProblem>,
+    pub observation: Option<OperationSnapshot>,
 }
 pub type Result<T> = std::result::Result<T, ConnectError>;
 pub struct OperationSnapshot {
     pub key: OperationKey,
     pub state: OperationState,
     pub revision: u64,
+    pub record_id: Option<OperationRecordId>,
     pub cancel_requested: Option<bool>,
     pub expires_at: Option<i64>,
     pub problem: Option<Json>,

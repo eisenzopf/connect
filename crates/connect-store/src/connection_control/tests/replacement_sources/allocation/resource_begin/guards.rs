@@ -215,7 +215,10 @@ fn resource_begin_enrollment_dependency_keeps_actual_subject_writer_admission_an
                 .record_native_replacement_allocated_with_peer(&allocated, &proof),
         )
         .unwrap();
-    assert!(f.held("allocate").iter().any(|step| step.observation.is_some()));
+    assert!(f
+        .held("allocate")
+        .iter()
+        .any(|step| step.observation.is_some()));
     drop(proof);
     let mut start_request = request.clone();
     let crate::PeerCommand::NativeConnectionOffer(intent) = &mut start_request.command else {
@@ -252,7 +255,10 @@ fn resource_begin_enrollment_dependency_keeps_actual_subject_writer_admission_an
             &proof,
         ))
         .unwrap();
-    assert!(f.held("start").iter().any(|step| step.observation.is_some()));
+    assert!(f
+        .held("start")
+        .iter()
+        .any(|step| step.observation.is_some()));
 }
 
 #[test]

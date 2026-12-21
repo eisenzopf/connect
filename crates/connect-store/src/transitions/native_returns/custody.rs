@@ -381,18 +381,8 @@ impl Store {
             }),
         )?;
         if pending.is_none() {
-            tx.execute("UPDATE operations SET state='preparing',lease_owner=?2,lease_expires_at=?3,worker_generation=worker_generation+1,worker_runtime=?4,worker_cleanup=0 WHERE record_id=?1",params![origin.record,attempt,expires,self.transition_runtime]).map_err(|_|Error::storage())?;
-            tx.execute("INSERT INTO operation_effects(id,operation_record_id,provider,correlation_key,idempotency_mode,state) VALUES(?1,?2,'native-consultation-return',?2,'none','prepared')",params![effect,origin.record]).map_err(|_|Error::storage())?;
+            return Err(Error::storage());
         }
-        let changed = if pending.is_some() {
-            1
-        } else {
-            tx.execute("UPDATE native_consultation_returns SET attempt_id=?2,effect_id=?3,selection_json=?4,plan_json=?5,plan_digest=?6 WHERE operation_record_id=?1 AND attempt_id IS NULL",params![origin.record,attempt,effect,selected,encoded,hash]).map_err(|_|Error::storage())?
-        };
-        if changed != 1 {
-            return Err(conflict());
-        }
-        touch(&tx, &origin.record, self)?;
         execution::commit(
             self,
             tx,
@@ -575,26 +565,9 @@ impl Store {
             wait.check()?;
         }
         let pending = execution::stage(self, &tx, lease.record_id(), execution::Change::Begin)?;
-        let changed = if pending.is_some() {
-            1
-        } else {
-            tx.execute("UPDATE native_consultation_returns SET started=1 WHERE operation_record_id=?1 AND started=0",[lease.record_id()]).map_err(|_|Error::storage())?
-        };
-        if changed != 1 {
-            return Err(Error::new(
-                "reconciliation-required",
-                "Native consultation already attempted",
-            ));
+        if pending.is_none() {
+            return Err(Error::storage());
         }
-        let changed = if pending.is_some() {
-            1
-        } else {
-            tx.execute("UPDATE operation_effects SET state='submitting',attempt=1,submission_generation=1 WHERE id=?1 AND state='prepared' AND attempt=0",[&lease.effect]).map_err(|_|Error::storage())?
-        };
-        if changed != 1 {
-            return Err(conflict());
-        }
-        touch(&tx, lease.record_id(), self)?;
         if !read.current() {
             return Err(Error::forbidden());
         }
@@ -652,20 +625,7 @@ impl Store {
         {
             return execution::commit(self, tx, Some(pending));
         }
-        tx.execute(
-            "UPDATE operation_effects SET state='unknown' WHERE id=?1 AND state='submitting'",
-            [&lease.effect],
-        )
-        .map_err(|_| Error::storage())?;
-        if row.record.state != OperationState::Unknown {
-            tx.execute(
-                "UPDATE operations SET state='unknown' WHERE record_id=?1",
-                [&origin.record],
-            )
-            .map_err(|_| Error::storage())?;
-            touch(&tx, &origin.record, self)?;
-        }
-        tx.commit().map_err(|_| Error::storage())
+        Err(Error::storage())
     }
     /// Recording-only historical custody after actual native application. No
     /// original grant, reader, selected native origin or command is retained.
@@ -717,73 +677,8 @@ impl Store {
                 &receipt.metadata,
             )?;
             if pending.is_none() {
-                tx.execute("UPDATE native_consultation_returns SET applied_json=?2 WHERE operation_record_id=?1",params![receipt.record,receipt.observation]).map_err(|_|Error::storage())?;
-                let changed=tx.execute("UPDATE operation_effects SET state='confirmed' WHERE id=?1 AND state IN ('submitting','unknown')",[&receipt.effect]).map_err(|_|Error::storage())?;
-                if changed != 1 {
-                    return Err(conflict());
-                }
-                let (plan,selected):(String,String)=tx.query_row("SELECT plan_json,selection_json FROM issued_native_returns WHERE operation_record_id=?1",[&receipt.record],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
-                let plan: serde_json::Value =
-                    serde_json::from_str(&plan).map_err(|_| Error::storage())?;
-                let selected: serde_json::Value =
-                    serde_json::from_str(&selected).map_err(|_| Error::storage())?;
-                let observed: serde_json::Value =
-                    serde_json::from_str(&receipt.observation).map_err(|_| Error::storage())?;
-                for binding in selected.as_array().ok_or_else(Error::storage)? {
-                    let id = binding["connection_id"]
-                        .as_str()
-                        .ok_or_else(Error::storage)?;
-                    let runtime = binding["runtime_connection_id"]
-                        .as_str()
-                        .ok_or_else(Error::storage)?;
-                    let generation = binding["generation"].as_u64().ok_or_else(Error::storage)?;
-                    let previous = plan["expected_receiver_revisions"][runtime]
-                        .as_u64()
-                        .ok_or_else(Error::storage)?;
-                    let Some(revision) = observed["receiver_revisions"][runtime].as_u64() else {
-                        continue;
-                    };
-                    if matches!(
-                        binding["source_kind"].as_str(),
-                        Some("initial-sip" | "private-initial-sip" | "established-sip")
-                    ) {
-                        if self.record_sip_audience_revision(
-                            &tx,
-                            binding,
-                            &receipt.runtime,
-                            previous,
-                            revision,
-                        )? {
-                            crate::native_stream_projection::audience(
-                                &tx,
-                                id,
-                                generation,
-                                previous,
-                                revision,
-                                receipt.metadata.get(runtime).ok_or_else(invalid)?,
-                            )?;
-                        }
-                        continue;
-                    }
-                    if binding.get("source_kind").is_some() {
-                        return Err(Error::storage());
-                    }
-                    // Historical metadata never revives a retired/replaced generation
-                    // or rewrites a later native observation.
-                    let changed=tx.execute("UPDATE connections SET readiness_json=json_set(readiness_json,'$.stream_revision',?4) WHERE id=?1 AND generation=?2 AND observed_runtime_id=?3 AND state IN ('ready','active') AND connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision'))=?5 AND EXISTS(SELECT 1 FROM current_native_lifetimes l WHERE l.connection_id=connections.id AND l.generation=connections.generation AND l.runtime_epoch=?3 AND l.retired=0)",params![id,generation,receipt.runtime,revision,previous]).map_err(|_|Error::storage())?;
-                    if changed == 1 {
-                        crate::native_stream_projection::audience(
-                            &tx,
-                            id,
-                            generation,
-                            previous,
-                            revision,
-                            receipt.metadata.get(runtime).ok_or_else(invalid)?,
-                        )?;
-                    }
-                }
+                return Err(Error::storage());
             }
-            touch(&tx, &receipt.record, self)?;
         }
         if !owner.current() {
             return Err(Error::forbidden());

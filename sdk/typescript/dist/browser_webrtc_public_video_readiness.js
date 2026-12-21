@@ -1,3 +1,4 @@
+import { OperationWatch } from "./operation_watch.js";
 import { postCutRtpEligible } from "./browser_webrtc_public_video_bridge.js";
 import { ConnectError } from "./errors.js";
 const preCutAttempts = new WeakMap();
@@ -76,6 +77,11 @@ class OriginalVideoObservation {
     // callbacks. No pixels, decoder reset or public presentation is retained.
     preCutRtp = [];
     bridgeFrame;
+    output = new OperationWatch(() => { });
+    peerChanged = () => {
+        if (this.peer && ["closed", "failed"].includes(this.peer.connectionState))
+            this.stopFromOwner();
+    };
     bridgePromise;
     postCutPromise;
     witness;
@@ -180,8 +186,10 @@ class OriginalVideoObservation {
                         this.preCutRtp.push(this.rtpOutput);
                     }
                 }
-                if (!this.marker)
+                if (!this.marker) {
                     this.frameCount++;
+                    this.output.notify();
+                }
                 this.bridgeFrame?.abort();
             }
             else if (this.presented > 0)
@@ -252,6 +260,8 @@ class OriginalVideoObservation {
         if (typeof document === "undefined" || typeof MediaStream !== "function")
             throw unsupported();
         this.detachOwner = this.owner.onRetire(this.stopFromOwner);
+        this.original.track.addEventListener?.("ended", this.stopFromOwner);
+        this.peer.addEventListener?.("connectionstatechange", this.peerChanged);
         this.signal.addEventListener("abort", this.cancel, { once: true });
         this.picture = document.createElement("video");
         if (typeof this.picture.requestVideoFrameCallback !== "function" || typeof this.picture.cancelVideoFrameCallback !== "function")
@@ -368,9 +378,13 @@ class OriginalVideoObservation {
             await this.attach();
             for (;;) {
                 this.check();
+                // Take the current frame before inspecting the receiver. A
+                // frame during the read is retained for another exact check.
+                this.output.take();
+                const presented = this.presented;
                 const report = await this.run(() => this.original.receiver.getStats());
                 this.check();
-                const output = this.decoded(report);
+                const output = presented ? this.decoded(report) : undefined;
                 if (output && (!this.witness || postCutRtpEligible(this.witness, this.rtpOutput))) {
                     this.marker = Object.freeze({ profile: "connect-replacement-public-video-ready-v1",
                         operation_record_id: this.phase.operation_record_id,
@@ -381,7 +395,10 @@ class OriginalVideoObservation {
                     });
                     return this;
                 }
-                await this.run(() => new Promise(resolve => setTimeout(resolve, Math.min(20, this.budget.remaining()))));
+                const wake = await this.output.waitForChange(this.budget.remaining(), this.signal);
+                this.check();
+                if (wake === "deadline")
+                    throw new ConnectError("timeout", "Original B receiver readiness expired");
             }
         }
         catch (error) {
@@ -424,6 +441,9 @@ class OriginalVideoObservation {
             return Promise.resolve();
         this.stopped = true;
         this.bridgeFrame?.abort();
+        this.output.close();
+        this.original?.track.removeEventListener?.("ended", this.stopFromOwner);
+        this.peer?.removeEventListener?.("connectionstatechange", this.peerChanged);
         this.detachOwner?.();
         this.detachOwner = undefined;
         this.signal?.removeEventListener("abort", this.cancel);

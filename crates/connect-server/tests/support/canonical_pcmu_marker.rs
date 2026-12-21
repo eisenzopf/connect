@@ -38,23 +38,28 @@ pub(crate) fn tone_decoded(bytes: &[u8], target: u16, period: usize) -> bool {
     payload_has_tone(&frame.rtp.payload, period)
 }
 pub(crate) fn payload_has_tone(payload: &[u8], period: usize) -> bool {
-    let pcm = payload.iter()
-        .map(|b| decode_ulaw(*b))
-        .collect::<Vec<_>>();
+    let pcm = payload.iter().map(|b| decode_ulaw(*b)).collect::<Vec<_>>();
     decoded_has_tone(&pcm, period)
 }
 
 pub(crate) fn pcma_payload_has_tone(payload: &[u8], period: usize) -> bool {
-    let pcm = payload.iter().map(|byte| {
-        let sample = *byte ^ 0x55;
-        let segment = (sample >> 4) & 7;
-        let quantized = i32::from(sample & 15) << 4;
-        let magnitude = match segment {
-            0 => quantized + 8,
-            _ => (quantized + 264) << (segment - 1),
-        };
-        if sample & 0x80 == 0 { -magnitude } else { magnitude }
-    }).collect::<Vec<_>>();
+    let pcm = payload
+        .iter()
+        .map(|byte| {
+            let sample = *byte ^ 0x55;
+            let segment = (sample >> 4) & 7;
+            let quantized = i32::from(sample & 15) << 4;
+            let magnitude = match segment {
+                0 => quantized + 8,
+                _ => (quantized + 264) << (segment - 1),
+            };
+            if sample & 0x80 == 0 {
+                -magnitude
+            } else {
+                magnitude
+            }
+        })
+        .collect::<Vec<_>>();
     decoded_has_tone(&pcm, period)
 }
 
@@ -97,9 +102,15 @@ fn captured_marker_rejects_another_frequency_and_silence() {
 #[test]
 fn alaw_transport_markers_reject_the_other_speakers_and_both_silences() {
     for period in [4, 8, 32] {
-        let frame = std::array::from_fn::<u8, 160, _>(|i| if i % period < period / 2 { 0xaa } else { 0x2a });
+        let frame =
+            std::array::from_fn::<u8, 160, _>(
+                |i| if i % period < period / 2 { 0xaa } else { 0x2a },
+            );
         for requested in [4, 8, 32] {
-            assert_eq!(pcma_payload_has_tone(&frame, requested), requested == period);
+            assert_eq!(
+                pcma_payload_has_tone(&frame, requested),
+                requested == period
+            );
         }
         assert!(!pcma_payload_has_tone(&[0xd5; 160], period));
         assert!(!pcma_payload_has_tone(&[0x55; 160], period));

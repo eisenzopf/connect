@@ -52,7 +52,13 @@ fn check(store: &Store, credential: &str, id: &str, allowed: bool) {
 fn bootstrap_signatures_follow_current_grants_in_transactions_and_after_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
+    let store = Store::initialize(&path, Default::default()).unwrap();
+    // These rows predate the first signed assignment. Activate capacity
+    // independently so mounting the journal remains part of the test.
+    store
+        .session_capacity(crate::runtime_transition_journal())
+        .unwrap();
+    assert!(!store.has_session_journal());
     let subject = store.create_identity("owner").unwrap().id;
     let admin = store
         .issue(&subject, Scope::operator(), now() + 600)
@@ -67,7 +73,7 @@ fn bootstrap_signatures_follow_current_grants_in_transactions_and_after_restart(
         .unwrap()
         .id;
     store
-        .execute_provisioning(
+        .import_provisioning_for_test(
             &admin,
             ProvisioningCommand::Endpoint {
                 operation_id: "device".into(),
@@ -85,11 +91,12 @@ fn bootstrap_signatures_follow_current_grants_in_transactions_and_after_restart(
         )
         .unwrap();
     store
-        .execute_provisioning(&admin, key("first", &subject, &user))
+        .import_provisioning_for_test(&admin, key("first", &subject, &user))
         .unwrap();
     store
-        .execute_provisioning(&admin, key("second", &subject, &user))
+        .import_provisioning_for_test(&admin, key("second", &subject, &user))
         .unwrap();
+    crate::identity::test_installation(&path);
     let writer = crate::artifacts::bind_test_writer(&store, &[&subject]);
     store.load_runtime_memberships().unwrap();
     check(&store, &user, "first", true);
@@ -157,7 +164,13 @@ fn bootstrap_signatures_follow_current_grants_in_transactions_and_after_restart(
 fn bootstrap_scope_requires_authenticated_replay_before_reusing_an_original_grant() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
-    let store = Store::initialize_owned_for_test(&path, Default::default()).unwrap();
+    let store = Store::initialize(&path, Default::default()).unwrap();
+    // These rows predate the first signed assignment. Activate capacity
+    // independently so mounting the journal remains part of the test.
+    store
+        .session_capacity(crate::runtime_transition_journal())
+        .unwrap();
+    assert!(!store.has_session_journal());
     let subject = store.create_identity("subject").unwrap().id;
     let admin = store
         .issue(&subject, Scope::operator(), now() + 600)
@@ -174,6 +187,7 @@ fn bootstrap_scope_requires_authenticated_replay_before_reusing_an_original_gran
     let prior = store.revalidate(&user).unwrap().scope.operations;
     let reduced = vec!["dtmf.receive".to_string()];
     assert_ne!(prior, reduced);
+    crate::identity::test_installation(&path);
     let writer = crate::artifacts::bind_test_writer(&store, &[&subject]);
     store.load_runtime_memberships().unwrap();
     store
@@ -187,7 +201,8 @@ fn bootstrap_scope_requires_authenticated_replay_before_reusing_an_original_gran
     assert_eq!(store.revalidate(&user).unwrap().scope.operations, reduced);
     drop(writer);
     drop(store);
-    let store = Store::open_owned_for_test(&path, Default::default()).unwrap();
+    let store = Store::open(&path, Default::default()).unwrap();
+    assert!(!store.has_session_journal());
     assert!(store.revalidate(&admin).is_ok());
     assert_eq!(store.revalidate(&user).unwrap_err().code, "unauthorized");
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);

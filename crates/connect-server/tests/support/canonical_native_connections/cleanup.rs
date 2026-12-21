@@ -6,12 +6,7 @@ use connect_store::{AuthorityMode, AuthorityScope, AuthorityWait};
 async fn production_native_cleanup_wait_keeps_unrelated_signed_commands_running_and_retains_unsettled_custody(
 ) {
     let mut scene = codecs::setup().await;
-    let identity = scene
-        .f
-        .server
-        .durable_identity("cleanup-probe")
-        .await
-        .id;
+    let identity = scene.f.server.durable_identity("cleanup-probe").await.id;
     let config = party_with_capabilities(&scene.f, &identity, 108, false, vec!["audio".into()]);
     let mut probe = CanonicalClient::open(config).await.unwrap();
     let scopes = [AuthorityScope::conversation(&scene.cid, AuthorityMode::Write).unwrap()];

@@ -255,7 +255,9 @@ fn concurrent_admission_cannot_overshoot_journal_capacity() {
 #[test]
 fn current_authority_filters_inbox_without_hiding_storage_failure() {
     let temp = tempfile::tempdir().unwrap();
-    let store = Store::initialize_owned_for_test(&temp.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&temp.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     let app = store.create_identity("app").unwrap();
     let agent = store.create_identity("agent").unwrap();
     let outsider = store.create_identity("outsider").unwrap();

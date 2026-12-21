@@ -268,13 +268,12 @@ impl Store {
     ) -> Result<CredentialMetadata> {
         let owner = self.require_runtime_owner()?;
         if let Some(binding) = owner.session_writer.get() {
-            if let Some((meta, pin)) = binding.direct.session_caller(self, credential)? {
-                wait.check()?;
-                if !pin.current_in(self) {
-                    return Err(Error::forbidden());
-                }
-                return Ok(meta);
+            wait.check()?;
+            let (meta, pin) = binding.direct.session_caller(self, credential)?;
+            if !pin.current_in(self) {
+                return Err(Error::forbidden());
             }
+            return Ok(meta);
         }
         let c = crate::transitions::OperationSql::snapshot(self, Some(wait))?;
         crate::authority_facts::steady(&c, |tx| {
@@ -337,8 +336,7 @@ impl Store {
             .session_writer
             .get()
             .map(|binding| binding.direct.session_caller(self, credential))
-            .transpose()?
-            .flatten();
+            .transpose()?;
         let (credential, membership, generation) = if let Some((meta, pin)) = resident {
             let membership = check(AudienceRead::OnDemand(self, wait), &meta)?;
             (meta, membership, Some(pin))

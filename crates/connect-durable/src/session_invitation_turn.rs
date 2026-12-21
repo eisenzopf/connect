@@ -47,8 +47,19 @@ impl Tx<'_> {
         let seq = self.next_directory_seq()?;
         let at = now_ms();
         self.claim_original(name, Owner::Operation)?;
+        let fact = turn.fact(
+            self.live.moves.ids.as_ref().ok_or(Error::Storage)?,
+            self.installation,
+            seq,
+            op,
+            at,
+        )?;
+        // The worker applies only its own signed, staged fact. Neither the
+        // decision nor its receipt escapes if this batch rolls back.
+        self.stage_directory_fact(fact)?;
+        let staged = self.movement.facts.last().ok_or(Error::Storage)?;
         let ledger = &mut self.live.moves;
-        let prior = ledger.invitations.apply(&turn, &ledger.directory, op, at)?;
+        let prior = ledger.invitations.apply(&turn, &ledger.directory, staged)?;
         self.undo.push(Undo::Invitation(Box::new(prior)));
         let answer = ledger
             .invitations
@@ -56,20 +67,12 @@ impl Tx<'_> {
             .get(&op)
             .ok_or(Error::Storage)?
             .clone();
-        let fact = turn.fact(
-            ledger.ids.as_ref().ok_or(Error::Storage)?,
-            self.installation,
-            seq,
-            op,
-            at,
-        )?;
         self.keys.seq = ledger.invitations.last_cursor;
         self.appended
-            .extend(fact.deliveries.iter().map(|d| d.recipient_k));
+            .extend(staged.deliveries.iter().map(|d| d.recipient_k));
         self.keys.op = op.get();
         self.keys.operation_tail_removed = true;
-        self.tenant_add(fact.tenant_k, 1, 0);
-        self.stage_directory_fact(fact)?;
+        self.tenant_add(staged.tenant_k, 1, 0);
         Ok(answer)
     }
 }

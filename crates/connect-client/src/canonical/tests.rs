@@ -120,13 +120,13 @@ pub(super) async fn controlled(
         .with_single_cert(vec![cert.clone()], key)
         .unwrap();
     tls.alpn_protocols = vec![RAW_QUIC_ALPN.to_vec()];
-    let server = quinn::Endpoint::server(
-        quinn::ServerConfig::with_crypto(Arc::new(
-            quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
-        )),
-        "127.0.0.1:0".parse().unwrap(),
-    )
-    .unwrap();
+    let mut config = quinn::ServerConfig::with_crypto(Arc::new(
+        quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap(),
+    ));
+    if let Fault::SdkWorker(sdk_worker::Traffic::Retired(case)) = fault {
+        case.limit(&mut config);
+    }
+    let server = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
     let address = server.local_addr().unwrap();
     let signing = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     let signer = Sig9421Signer::ed25519("server", &signing.serialize_der()).unwrap();
@@ -303,10 +303,7 @@ pub(super) async fn controlled(
         }
         if let Fault::SdkWorker(traffic) = fault {
             sdk_worker::emit(traffic, request, &mut writer, &mut reader, &signer, &signal).await;
-            if matches!(
-                traffic,
-                sdk_worker::Traffic::Retired(sdk_worker::retirement::Case::NoticeThenClose)
-            ) {
+            if matches!(traffic, sdk_worker::Traffic::Retired(case) if case.closes()) {
                 connection.close(0u32.into(), b"notice acknowledged");
             }
             connection.closed().await;
@@ -485,6 +482,7 @@ pub(super) async fn controlled(
         native_datagram_reader: Arc::new(AtomicBool::new(false)),
         native_video: Arc::new(native_video::Shared::default()),
         write_pause: None,
+        verify_pause: None,
     };
     (client, task, ready)
 }
@@ -606,6 +604,31 @@ async fn typed_operation_get_keeps_signed_unknown_state_after_batch_ack() {
         json!("unknown")
     );
     assert!(record.result.is_none());
+    client.close();
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn quic_path_repair_keeps_the_authenticated_peer_and_refuses_an_expired_owner() {
+    let (mut client, server, _) = controlled(Fault::UnknownComplete).await;
+    let id = client.connection.stable_id();
+    let first = client.endpoint.local_addr().unwrap();
+    let moved = client
+        .rebind_network("127.0.0.1:0".parse().unwrap())
+        .unwrap();
+    assert_ne!(moved, first);
+    assert_eq!(client.connection.stable_id(), id);
+    let observed = client.operation_get("op_probe", scope()).await.unwrap();
+    assert_eq!(observed.operation_id.as_str(), "op_probe");
+    client.authenticated_until = chrono::Utc::now();
+    assert!(matches!(
+        client.rebind_network("127.0.0.1:0".parse().unwrap()),
+        Err(ClientError::Authentication)
+    ));
+    assert_eq!(client.endpoint.local_addr().unwrap(), moved);
     client.close();
     tokio::time::timeout(Duration::from_secs(3), server)
         .await

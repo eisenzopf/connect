@@ -36,6 +36,13 @@ def check_append_sql(writer):
     sql = re.sub(r'/\*.*?\*/|--[^\n]*', ' ', literals, flags=re.S)
     if re.search(r'\b(?:CONFLICT|REPLACE|UPDATE|DELETE|INSERT\s+OR)\b', sql, re.I):
         raise ValueError('Unexpected mutable Session journal SQL')
+    # A third INSERT can use different case, comments, a quoted table or
+    # an existing SQL template. Check the execution sites as well as names.
+    if len(re.findall(r'\bINSERT\b', sql, re.I)) != len(templates):
+        raise ValueError('Additional Session journal INSERT')
+    calls = re.findall(r'\bexecute\s*\(\s*sqlite\s*,', writer)
+    if len(calls) != 2:
+        raise ValueError('Expected exactly two Session journal execute sites')
     return templates
 
 
@@ -373,11 +380,12 @@ def verify():
         # installed owner and drops these foreign keys on fresh installs; 3960cd0e1
         # checks journal parents inside the one append and drops the actor trigger.
         # Both are reviewed changes. parent_schema.rs refuses a schema that keeps any.
-        owner_resolved = {('journal','recipient'), ('journal','conversation_id'), ('journal_context','actor'),
+        owner_resolved = {('agent_observation_contracts','delivery_id'),
+                          ('journal','recipient'), ('journal','conversation_id'), ('journal_context','actor'),
                           ('contact_pairings','owner'), ('contact_pairings','peer'),
                           ('contact_pairings','credential'), ('contact_pairings','peer_credential')}
         if owner_resolved.intersection((table, column) for table,column,_,_ in keys):
-            raise ValueError('Journal, pairing or provenance parent still uses an ordinary FK')
+            raise ValueError('Runtime parent still uses an ordinary FK')
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='journal_context'").fetchone():
             raise ValueError('Missing journal event provenance context')
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='operation_intent_immutable' AND type='trigger'").fetchone():
@@ -474,6 +482,9 @@ def verify():
                        'UPDATE [durable_journal_facts] SET body=?',
                        'UPDATE main . durable_journal_facts SET body=?',
                        'DELETE FROM `durable_journal_facts`',
+                       'insert /* third statement */ into [durable_journal_facts] values (?)',
+                       'INSERT INTO main.durable_journal_deliveries VALUES (?)',
+                       'execute(sqlite, &sql, params_from_iter(fields), deliveries)?',
                        'INSERT OR REPLACE INTO durable_journal_deliveries VALUES (?)'):
             try:
                 check_append_sql(writer + f'\n"{suffix}"')

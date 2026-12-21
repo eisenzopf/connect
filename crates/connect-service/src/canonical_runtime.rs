@@ -347,10 +347,8 @@ impl Runtime {
         }
         // Reject unsupported runtime journals before native recovery mutates
         // installation state or background workers begin accepting events.
-        let (durable, recovered) = crate::session_runtime::replace_wiring::open_and_recover(&store)
+        let (durable, membership_catalog) = crate::session_runtime::replace_wiring::open(&store)
             .inspect_err(|error| tracing::error!(?error, "Durable startup refused"))
-            .map_err(|_| Error::storage())?;
-        let capacity = crate::session_runtime::replace_wiring::recovered_capacity(recovered.rehold)
             .map_err(|_| Error::storage())?;
         let guarded_media = guarded_media::GuardedMediaExecutor::start()?;
         let core = Orchestrator::new_with_guarded_media_executor(
@@ -392,6 +390,16 @@ impl Runtime {
         // Binding recovers both signed and telephone DTMF receipts from the
         // journal before publishing the runtime, including lost custody.
         recovering("session-writer", store.bind_session_writer(&durable))?;
+        // A close-out journals to its room's current members, which only the
+        // bound writer resolves. Every intake opens after the constructor.
+        let recovered = recovering(
+            "replace-closeouts",
+            crate::session_runtime::replace_wiring::recover(&store, &durable)
+                .inspect_err(|error| tracing::error!(?error, "Replace close-out recovery refused"))
+                .map_err(|_| Error::storage()),
+        )?;
+        let capacity = crate::session_runtime::replace_wiring::recovered_capacity(recovered.rehold)
+            .map_err(|_| Error::storage())?;
         // Prepared connections are visible, and journal commands can be
         // settled, only through the bound writer. Before it this recovery
         // finds no offer and cannot commit, so it must follow the binding.
@@ -457,9 +465,9 @@ impl Runtime {
             durable,
             replace_rehold: Mutex::new(capacity),
             codec_book: crate::canonical_session_codecs::aggregate::Book::restore(
-                &recovered.membership.codecs,
+                &membership_catalog.codecs,
             )?,
-            membership_catalog: recovered.membership,
+            membership_catalog,
             end_holds: crate::session_runtime::ending::EndHolds::new(recovered.unresolved_ends),
             replacer: Default::default(),
             native_session_observe_owner,

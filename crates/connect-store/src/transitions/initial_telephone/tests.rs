@@ -221,6 +221,55 @@ impl Fixture {
             )
             .unwrap()
     }
+    fn publish_phone(&self, modify: impl FnOnce(&mut crate::RuntimeRosterMember)) {
+        let mut roster = self._session_host.roster_before_removal(
+            &self.keys[0],
+            &self.request.conversation_id,
+            &self.request.session_id,
+        );
+        let member = roster
+            .members
+            .iter_mut()
+            .find(|m| m.member.participant_id == self.parts[1])
+            .unwrap();
+        modify(member);
+        let _held = change_connection(self, &[1], true);
+        self.store.publish_runtime_roster(roster).unwrap();
+    }
+    fn remove_phone(&self) {
+        let cid = &self.request.conversation_id;
+        let revision = self
+            .store
+            .membership_snapshot(&self.keys[0], cid)
+            .unwrap()
+            .revision;
+        self.store
+            .execute_membership(
+                &self.keys[0],
+                connect_protocol::membership::MembershipRequest {
+                    operation_id: "remove-phone".into(),
+                    conversation_id: cid.clone(),
+                    expected_revision: revision,
+                    change: connect_protocol::membership::MembershipAction::Remove {
+                        participant_id: self.parts[1].clone(),
+                        reason: None,
+                    },
+                },
+            )
+            .unwrap();
+    }
+    fn revoke_phone(&self) {
+        self.store
+            .execute_provisioning(
+                &self.keys[0],
+                connect_protocol::provisioning::ProvisioningCommand::RevokeDevice {
+                    operation_id: "withdraw-phone".into(),
+                    device_id: "device-initial-phone".into(),
+                    expected_revision: 0,
+                },
+            )
+            .unwrap();
+    }
     fn connection_state(&self, origin: &InitialTelephoneOrigin) -> String {
         self.store
             .connection()
@@ -253,15 +302,9 @@ fn initial_invite_child_replay_preserves_ids_owner_endpoint_and_has_no_io_or_acc
         .unwrap(),
         0
     );
-    assert_eq!(
-        c.query_row(
-            "SELECT state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![f.request.session_id, f.parts[1]],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "invited"
-    );
+    assert!(f
+        ._session_host
+        .invited_for_test(&f.request.session_id, &f.parts[1]));
     drop(c);
     assert!(f
         .store
@@ -689,14 +732,10 @@ fn answer_accepts_only_own_invited_participant_without_publishing_readiness() {
         .unwrap();
     assert_eq!(own.state, OperationState::Completed);
     let c = f.store.connection().unwrap();
-    let state: String = c
-        .query_row(
-            "SELECT state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![f.request.session_id, f.parts[1]],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(state, "present");
+    let present =
+        crate::runtime_membership::adapters::require(&c, &f.request.session_id, &f.parts[1], 1)
+            .unwrap();
+    assert_eq!(present.identity, f.ids[1]);
     assert_eq!(
         c.query_row(
             "SELECT count(*) FROM journal WHERE kind='connection_ready'",
@@ -743,15 +782,9 @@ fn observed_answer_survives_withdrawn_authority_without_accepting_or_redialing()
         .unwrap(),
         1
     );
-    assert_eq!(
-        c.query_row(
-            "SELECT state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![f.request.session_id, f.parts[1]],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "invited"
-    );
+    assert!(f
+        ._session_host
+        .invited_for_test(&f.request.session_id, &f.parts[1]));
     assert_eq!(
         c.query_row(
             "SELECT state FROM issued_private_external_effects WHERE operation_record_id=?1",
@@ -780,15 +813,9 @@ fn unsupported_answer_codec_keeps_fact_and_rolls_back_own_acceptance() {
         .execute("UPDATE initial_telephone_answers SET accepted=1", [])
         .is_err());
     assert!(c.execute("UPDATE initial_telephone_answers SET accepted=1,acceptance_record_id=(SELECT parent_record_id FROM issued_initial_telephone_operations)",[]).is_err());
-    assert_eq!(
-        c.query_row(
-            "SELECT state FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-            params![f.request.session_id, f.parts[1]],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "invited"
-    );
+    assert!(f
+        ._session_host
+        .invited_for_test(&f.request.session_id, &f.parts[1]));
     assert_eq!(
         c.query_row(
             "SELECT codec FROM issued_initial_telephone_answers",
@@ -1238,15 +1265,13 @@ fn creator_leaves(f: &Fixture) {
         .unwrap();
 }
 fn activation_phase(f: &Fixture) -> String {
-    f.store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT state FROM sessions WHERE id=?1",
-            [&f.request.session_id],
-            |r| r.get(0),
-        )
-        .unwrap()
+    crate::session_control::view(
+        &f.store.connection().unwrap(),
+        &f.request.conversation_id,
+        &f.request.session_id,
+    )
+    .unwrap()
+    .state
 }
 #[test]
 fn initial_ready_phone_waits_for_other_accepted_participants_and_rows_cannot_rebuild_origin_custody(

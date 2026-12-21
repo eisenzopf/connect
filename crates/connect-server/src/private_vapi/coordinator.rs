@@ -25,6 +25,7 @@ pub struct PrivateVapiCoordinator {
     secrets: ProviderSecrets,
     stop: CancellationToken,
     jobs: Mutex<BTreeMap<String, Job>>,
+    registered: tokio::sync::Notify,
     draining: tokio::sync::Mutex<()>,
     capacity: usize,
 }
@@ -62,6 +63,7 @@ impl PrivateVapiCoordinator {
             secrets,
             stop: CancellationToken::new(),
             jobs: Mutex::new(BTreeMap::new()),
+            registered: tokio::sync::Notify::new(),
             draining: tokio::sync::Mutex::new(()),
             capacity,
         });
@@ -72,6 +74,39 @@ impl PrivateVapiCoordinator {
     pub fn job_count(&self) -> usize {
         self.jobs.lock().map(|j| j.len()).unwrap_or(self.capacity)
     }
+    /// Observe an admitted job without retaining its mutex or a credential.
+    /// The caller supplies its own deadline if registration has not happened.
+    pub async fn context_ready(&self, record: &str) -> Result<()> {
+        let mut state = loop {
+            // Listen before looking up the job so an insertion in between
+            // cannot strand the waiter. Later updates are per-record only.
+            let registered = self.registered.notified();
+            if let Some(state) = self
+                .jobs
+                .lock()
+                .map_err(|_| Error::storage())?
+                .get(record)
+                .map(|j| j.state.clone())
+            {
+                break state;
+            }
+            tokio::select! {
+                _ = self.stop.cancelled() => return Err(problem("cancelled")),
+                _ = registered => {}
+            }
+        };
+        tokio::select! {
+            _ = self.stop.cancelled() => Err(problem("cancelled")),
+            observed = state.wait_for(|s| !matches!(s, PrivateVapiStatus::Preparing)) => {
+                match &*observed.map_err(|_| Error::storage())? {
+                    PrivateVapiStatus::ContextReady => Ok(()),
+                    PrivateVapiStatus::Stopped { problem: code } => Err(problem(code.as_deref().unwrap_or("gone"))),
+                    PrivateVapiStatus::Preparing => Err(Error::storage()),
+                }
+            }
+        }
+    }
+
     pub fn status(&self, record: &str) -> Option<PrivateVapiStatus> {
         self.jobs.lock().ok()?.get(record).map(|j| {
             let status = j.state.borrow().clone();
@@ -225,6 +260,7 @@ impl ConsultationInitializer for PrivateVapiCoordinator {
                         task,
                     },
                 );
+                self.registered.notify_waiters();
                 rx
             }
         };

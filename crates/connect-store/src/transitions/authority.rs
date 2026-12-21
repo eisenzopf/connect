@@ -278,38 +278,63 @@ pub(super) fn admission(
                 r.intent.retained(),
             )?;
             let consumed_floor = predecessor.as_ref().map(|prior| prior.parent.as_str());
-            // A current physical successor still occupies its original private
-            // slot. It cannot evade consultation exclusion through a new ID.
-            for id in [r.connection_id.as_deref(), Some(r.intent.retained())]
-                .into_iter()
-                .flatten()
-            {
-                // The scoped primary can have both its historical candidate floor
-                // and this consultation's primary floor. Check every direct row
-                // below; unscoped or indirect claims still require a unique floor.
-                if predecessor.is_some() && Some(id) == r.connection_id.as_deref() {
-                    continue;
+            use super::private_execution::floor;
+            let ids = || {
+                [r.connection_id.as_deref(), Some(r.intent.retained())]
+                    .into_iter()
+                    .flatten()
+            };
+            let mut mounted = true;
+            for id in ids() {
+                mounted &= floor::mounted(c, id)?;
+            }
+            let conflict = if mounted {
+                let mut conflict = false;
+                for id in ids() {
+                    conflict |= floor::conflicts(
+                        c,
+                        id,
+                        &r.operation_id,
+                        &actor.identity_id,
+                        consumed_floor,
+                        predecessor.as_ref().map(|p| p.released_holds.as_str()),
+                        predecessor.is_some() && r.connection_id.as_deref() == Some(id),
+                    )?;
                 }
-                if let Some(floor) =
-                    crate::connection_control::private_consultation::replacement_lineage::floor(
-                        c, id,
-                    )?
+                conflict
+            } else {
+                // A current physical successor still occupies its original private
+                // slot. It cannot evade consultation exclusion through a new ID.
+                for id in [r.connection_id.as_deref(), Some(r.intent.retained())]
+                    .into_iter()
+                    .flatten()
                 {
-                    let same:bool=c.query_row("SELECT operation_id=?2 AND owner_id=?3 FROM private_execution_operations WHERE record_id=?1",params![floor.record,r.operation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-                    if !same && consumed_floor != Some(floor.record.as_str()) {
-                        return Err(Error::new(
+                    // The scoped primary can have both its historical candidate floor
+                    // and this consultation's primary floor. Check every direct row
+                    // below; unscoped or indirect claims still require a unique floor.
+                    if predecessor.is_some() && Some(id) == r.connection_id.as_deref() {
+                        continue;
+                    }
+                    if let Some(floor) =
+                        crate::connection_control::private_consultation::replacement_lineage::floor(
+                            c, id,
+                        )?
+                    {
+                        let same:bool=c.query_row("SELECT operation_id=?2 AND owner_id=?3 FROM private_execution_operations WHERE record_id=?1",params![floor.record,r.operation_id,actor.identity_id],|r|r.get(0)).map_err(|_|Error::storage())?;
+                        if !same && consumed_floor != Some(floor.record.as_str()) {
+                            return Err(Error::new(
                             "conflict",
                             "An existing private context requires an authorized return or decision",
                         ));
+                        }
                     }
                 }
-            }
-            // Completion preserves the private context after generic operation
-            // reservations are released. Its explicit receivers, including the
-            // held remote, cannot be borrowed by another consultation. Disjoint
-            // native contexts remain independent. The floor is released only
-            // by a definitive unsubmitted settlement or actual authorized return.
-            let conflict: bool = c.query_row(
+                // Completion preserves the private context after generic operation
+                // reservations are released. Its explicit receivers, including the
+                // held remote, cannot be borrowed by another consultation. Disjoint
+                // native contexts remain independent. The floor is released only
+                // by a definitive unsubmitted settlement or actual authorized return.
+                let conflict: bool = c.query_row(
                 "SELECT EXISTS(SELECT 1 FROM native_private_content_floors f
                  JOIN private_execution_operations o ON o.record_id=f.operation_record_id
                  WHERE NOT(o.operation_id=?3 AND o.owner_id=?4)
@@ -322,6 +347,8 @@ pub(super) fn admission(
                     predecessor.as_ref().map(|p| p.released_holds.as_str())],
                 |row|row.get(0),
             ).map_err(|_|Error::storage())?;
+                conflict
+            };
             if conflict {
                 return Err(Error::new(
                     "conflict",

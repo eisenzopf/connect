@@ -245,78 +245,10 @@ async fn select(f: &Fixture, peers: &mut [Peer], cid: &str, target: usize, sourc
     )
     .await;
 }
-async fn status(f: &Fixture, key: &str, operation: &str) -> OperationRecord {
-    let until = tokio::time::Instant::now() + Duration::from_secs(3);
-    loop {
-        // Ruling B: a runtime connection.replace lives in owner memory and
-        // connect-durable, not the Store; read it through the one operation
-        // dispatch. Other operations still answer from the Store.
-        if let Some(record) = f
-            .server
-            .service
-            .replace_operation_for_test(
-                key,
-                OperationAction::Get {
-                    operation_id: operation.to_owned(),
-                },
-            )
-            .await
-            .expect("replace operation observation")
-        {
-            return record;
-        }
-        let store = f.server.store.clone();
-        let key = key.to_owned();
-        let operation = operation.to_owned();
-        let result = tokio::task::spawn_blocking(move || {
-            store.execute_operation_action(
-                &key,
-                OperationAction::Get {
-                    operation_id: operation,
-                },
-            )
-        })
-        .await
-        .unwrap();
-        match result {
-            Ok(record) => return record,
-            // A current role write may briefly fence this read. Poll the same
-            // original record under fresh current authority; never replay an effect.
-            Err(error) if error.code == "authority-busy" && tokio::time::Instant::now() < until => {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Err(error) => panic!("original operation observation refused: {error:?}"),
-        }
-    }
-}
-async fn wait_state(f: &Fixture, key: &str, operation: &str, complete: bool) -> OperationRecord {
-    let until = tokio::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let record = status(f, key, operation).await;
-        if if complete {
-            record.state == OperationState::Completed
-        } else {
-            record
-                .effects
-                .first()
-                .is_some_and(|e| e.state == EffectState::Confirmed)
-        } {
-            return record;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "{operation} did not settle: {record:?}"
-        );
-        assert!(
-            !matches!(
-                record.state,
-                OperationState::Failed | OperationState::Cancelled
-            ),
-            "{record:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
+#[path = "groups/operation_watch.rs"]
+mod operation_watch;
+use operation_watch::{status, wait_state};
+
 // A running call continues real authenticated input while its independent
 // controller awaits metadata. Silence cannot satisfy any marked-audio probe.
 async fn with_live_media<F: std::future::Future>(

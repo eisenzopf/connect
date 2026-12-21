@@ -40,7 +40,8 @@ fn hold<'s, 'e, G>(
 }
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize_owned_for_test(&dir.path().join("s.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("s.sqlite3"), Limits::default()).unwrap();
     (dir, store)
 }
 fn block_on<F: Future>(future: F, until: Duration) -> bool {
@@ -85,12 +86,12 @@ pub(super) fn between_listen_and_compare() {
 #[test]
 fn another_holders_release_while_arming_is_not_lost() {
     let (_dir, store) = store();
+    let store = Arc::new(store);
     let notice = store.release_notice();
-    // What a connection guard dropped on another thread does.
-    let released = store.sql_released.clone();
+    let holder = store.clone();
     BETWEEN.with(|step| {
         *step.borrow_mut() = Some(Box::new(move || {
-            std::thread::spawn(move || released.notify())
+            std::thread::spawn(move || drop(holder.connection().unwrap()))
                 .join()
                 .unwrap();
         }));

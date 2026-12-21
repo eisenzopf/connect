@@ -25,6 +25,7 @@ fn movement(c: &Connection, op: i64, room: i64, session: &str, revision: u64) {
             session: session.into(),
             expected_revision: Some(revision),
             authority: Box::new(ReplacementAuthority {
+                private_consultation: None,
                 transport: Some(ReplacementTransport::Native),
                 actor_participant_id: "member".into(),
                 actor_epoch: 9,

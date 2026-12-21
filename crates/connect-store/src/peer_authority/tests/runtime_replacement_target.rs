@@ -4,16 +4,7 @@ use serde_json::json;
 
 fn target_setup() -> (Fixture, RuntimeReplacement, PeerAuthorityRequest, String) {
     let (f, mut original) = setup();
-    let endpoint: String = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT id FROM endpoints WHERE device_id='device'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let endpoint = f.endpoint.clone();
     let controller = f
         .store
         .issue(&f.identity, Scope::operator(), crate::now() + 300)
@@ -191,7 +182,7 @@ fn released_witness_loses_each_exact_session_generation_before_writer_release() 
                         .retain(|m| m.member.participant_id != original.participant);
                     assert_eq!(next.members.len(), 1);
                 }
-                "revocation" => membership::revoke(c, &original),
+                "revocation" => membership::revoke(&f, c, &original),
                 _ => unreachable!(),
             }
             if name != "revocation" {
@@ -309,7 +300,8 @@ fn observed_public_appearance_fences_an_earlier_private_target() {
                 .code,
             "authority-busy"
         );
-        owner.memberships.settle(c, pending, true);
+        let connection = f.store.connection_with_authority(c).unwrap();
+        owner.memberships.settle(&connection, pending, true);
         assert!(!prior.current());
     });
     let next = witness(&f, &original, &request);

@@ -3,6 +3,7 @@
 //! The issuing transaction may inspect its own pending reservation
 //! during COMMIT. Other threads see the previous generation until publication.
 use super::*;
+mod replay;
 use crate::runtime_membership::topology::attempts::control::{self as native_control, Parent};
 use rusqlite::{functions::FunctionFlags, Error as SqlError};
 use serde_json::{json, Value};
@@ -39,7 +40,7 @@ pub(crate) enum Link {
         accept: String,
     },
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Step {
     origin: Origin,
@@ -52,11 +53,22 @@ struct Step {
 struct Signed {
     step: Step,
     seal: [u8; 32],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pair: Option<[u8; 32]>,
 }
 impl Step {
-    fn sign(&self, key: &Signer) -> Result<[u8; 32]> {
+    fn sign(&self, key: &Signer, input: Option<&[u8]>, pair: Option<[u8; 32]>) -> Result<[u8; 32]> {
         let mut mac = key.clone();
-        mac.update(&serde_json::to_vec(&("private-binding/v1", self)).map_err(err)?);
+        match (&self.link, input, pair) {
+            (Link::Candidate(_), None, None) => {
+                mac.update(&serde_json::to_vec(&("private-binding/v1", self)).map_err(err)?);
+            }
+            (Link::Joined { .. }, Some(input), Some(pair)) => {
+                mac.update(input);
+                mac.update(&pair);
+            }
+            _ => return Err(Error::storage()),
+        }
         Ok(mac.finalize().into_bytes().into())
     }
     fn fact(&self, body: Vec<u8>) -> Result<Fact> {
@@ -119,9 +131,52 @@ pub(super) struct Directory {
     // Every consultation asked for on one connection, open or over.
     primaries: HashMap<String, Vec<Arc<Step>>>,
     pub(super) phones: sip::Slots,
-    pending: Option<(ThreadId, Arc<Step>)>,
+    // Per-original reservations. Distinct rooms and parents may queue
+    // independently on the ordered journal without exposing a partial join.
+    pending: HashMap<String, (ThreadId, Arc<Step>)>,
+    claimed: HashMap<String, String>,
 }
 impl Directory {
+    fn reserve(&mut self, step: &Arc<Step>) -> Result<()> {
+        let parent = &step.origin.id;
+        if self.pending.contains_key(parent) || step.names().any(|id| self.claimed.contains_key(id))
+        {
+            return Err(Error::new(
+                "authority-busy",
+                "Private binding is already reserved",
+            ));
+        }
+        for id in step.names() {
+            self.claimed.insert(id.to_owned(), parent.clone());
+        }
+        self.pending
+            .insert(parent.clone(), (std::thread::current().id(), step.clone()));
+        Ok(())
+    }
+
+    fn release(&mut self, step: &Arc<Step>) -> bool {
+        let parent = &step.origin.id;
+        if !self
+            .pending
+            .get(parent)
+            .is_some_and(|(_, s)| Arc::ptr_eq(s, step))
+        {
+            return false;
+        }
+        self.pending.remove(parent);
+        for id in step.names() {
+            self.claimed.remove(id);
+        }
+        true
+    }
+
+    pub(super) fn binding(&self, id: &str) -> Option<(&Origin, &str, &Candidate)> {
+        let step = self.rows.get(&(id.to_owned(), "candidate"))?;
+        let Link::Candidate(candidate) = &step.link else {
+            return None;
+        };
+        Some((&step.origin, &step.runtime, candidate))
+    }
     pub(super) fn candidate(&self, id: &str) -> Option<&Candidate> {
         let Link::Candidate(c) = &self.rows.get(&(id.to_owned(), "candidate"))?.link else {
             return None;
@@ -145,18 +200,24 @@ impl Directory {
             Link::Joined { .. } => None,
         })
     }
-    fn audience(&self, connection: &str) -> Option<&str> {
+    pub(super) fn issued_candidate(&self, connection: &str) -> Option<(&Origin, &Candidate)> {
         let pending = self
-            .pending
-            .as_ref()
+            .claimed
+            .get(connection)
+            .and_then(|parent| self.pending.get(parent))
             .and_then(|(thread, step)| (*thread == std::thread::current().id()).then_some(step));
         let step = self.candidates.get(connection).or(pending)?;
         match &step.link {
             Link::Candidate(candidate) if candidate.connection == connection => {
-                Some(&candidate.audience)
+                Some((&step.origin, candidate))
             }
             _ => None,
         }
+    }
+
+    fn audience(&self, connection: &str) -> Option<&str> {
+        self.issued_candidate(connection)
+            .map(|(_, candidate)| candidate.audience.as_str())
     }
 
     fn verify(&self, parent: &Parent, s: &Step) -> Result<()> {
@@ -281,6 +342,23 @@ impl Directory {
 }
 /// Consult the exact candidate without materializing the private call
 /// directory. Only the reserving thread can observe an unpublished link.
+/// Only a candidate published by the current owner may supply the participant
+/// and primary. A pending reservation is invisible to other custodians.
+pub(crate) fn binding(c: &Connection, record: &str, runtime: &str) -> Result<(String, Candidate)> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let index = owner
+        .private_executions
+        .get()
+        .ok_or_else(Error::forbidden)?;
+    let state = index.0.read().map_err(err)?;
+    crate::authority_facts::used_process_state();
+    let (origin, issued, candidate) = state.links.binding(record).ok_or_else(Error::forbidden)?;
+    if !owner.current() || runtime != issued || origin.id != record {
+        return Err(Error::forbidden());
+    }
+    Ok((origin.session.clone(), candidate.clone()))
+}
+
 pub(crate) fn audience(c: &Connection, connection: &str) -> Result<Option<String>> {
     let Some(owner) = crate::authority_facts::active_owner(c) else {
         return Ok(None);
@@ -296,10 +374,161 @@ pub(crate) fn audience(c: &Connection, connection: &str) -> Result<Option<String
     Ok(state.links.audience(connection).map(str::to_owned))
 }
 
+pub(crate) struct Lifetime {
+    pub selection: String,
+    pub primary: String,
+    pub runtime: String,
+    pub audience: String,
+    pub restored: bool,
+}
+
+/// A private pair is established only by a confirmed topology decision.
+/// Returns may need the captured pair after application but before decoding.
+pub(crate) fn applied_lifetime(
+    c: &Connection,
+    id: &str,
+    confirmed: bool,
+) -> Result<Option<Lifetime>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    if confirmed {
+        let Some(decision) = crate::runtime_membership::topology::settled(c, id)? else {
+            return Ok(None);
+        };
+        let Some(mut root) = native_control::row(c, id, false)? else {
+            return Ok(None);
+        };
+        if root.record.command_type != "session.consult"
+            || root.record.record_id != id
+            || root.tombstoned
+        {
+            return Err(Error::forbidden());
+        }
+        decision.apply(&mut root.record, &root.owner, &root.digest)?;
+        if root.record.state != OperationState::Completed {
+            return Ok(None);
+        }
+    }
+    let state = writer.private_executions.0.read().map_err(err)?;
+    crate::authority_facts::used_process_state();
+    let Some(attempt) = state.records.get(id) else {
+        return Ok(None);
+    };
+    let (origin, runtime, leg) = state.links.binding(id).ok_or_else(Error::forbidden)?;
+    if !owner.current()
+        || origin.restore
+        || *origin != attempt.origin
+        || runtime != attempt.runtime
+        || !attempt.started
+        || attempt.applied.is_none()
+        || confirmed && (!attempt.decoded || attempt.failure.is_some())
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(Lifetime {
+        selection: attempt
+            .plan
+            .as_ref()
+            .ok_or_else(Error::storage)?
+            .selection
+            .clone(),
+        primary: leg.primary.clone(),
+        runtime: runtime.into(),
+        audience: leg.audience.clone(),
+        restored: state
+            .returning
+            .get(id)
+            .and_then(|v| state.records.get(v))
+            .is_some_and(|r| r.applied.is_some()),
+    }))
+}
+
+/// Resolve the exact private pair from the committed reservation. Read the
+/// control and topology ledgers first, since publication locks them before
+/// the private directory. The caller still checks current room appearances.
+pub(crate) fn listeners(c: &Connection, cid: &str, record: &str) -> Result<String> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let mut root = native_control::row(c, record, false)?.ok_or_else(Error::forbidden)?;
+    if root.record.command_type != "session.consult"
+        || root.record.record_id != record
+        || root.record.conversation_id.as_deref() != Some(cid)
+        || root.tombstoned
+    {
+        return Err(Error::forbidden());
+    }
+    let settled = crate::runtime_membership::topology::settled(c, record)?;
+    if let Some(decision) = &settled {
+        decision.apply(&mut root.record, &root.owner, &root.digest)?;
+    }
+    let state = writer.private_executions.0.read().map_err(err)?;
+    let (origin, runtime, candidate) = state.links.binding(record).ok_or_else(Error::forbidden)?;
+    let attempt = state.records.get(record);
+    let restored = state
+        .returning
+        .get(record)
+        .and_then(|id| state.records.get(id))
+        .is_some_and(|r| r.applied.is_some());
+    if !owner.current()
+        || origin.restore
+        || origin.hash != root.digest
+        || root.record.session_id.as_ref() != Some(&origin.session)
+        || root.record.connection_id.as_ref() != Some(&candidate.primary)
+        || candidate.offer.is_none()
+        || candidate.sip_policy.is_some()
+        || attempt.is_some_and(|a| a.origin != *origin || a.runtime != runtime)
+        || !allows_context(root.record.state, settled.is_some(), restored)
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(candidate.audience.clone())
+}
+
+fn allows_context(state: OperationState, settled: bool, restored: bool) -> bool {
+    !restored
+        && if settled {
+            state == OperationState::Completed
+        } else {
+            matches!(
+                state,
+                OperationState::Accepted
+                    | OperationState::Preparing
+                    | OperationState::Ready
+                    | OperationState::Committing
+            )
+        }
+}
+
+#[test]
+fn private_export_requires_current_lifetime_or_unsettled_origin_and_stops_at_return() {
+    use OperationState::*;
+    for state in [Accepted, Preparing, Ready, Committing] {
+        assert!(allows_context(state, false, false));
+        assert!(!allows_context(state, true, false));
+        assert!(!allows_context(state, false, true));
+    }
+    for state in [Unknown, Failed, Interrupted, Cancelled] {
+        assert!(!allows_context(state, false, false));
+        assert!(!allows_context(state, true, false));
+    }
+    assert!(!allows_context(Completed, false, false));
+    assert!(allows_context(Completed, true, false));
+    assert!(!allows_context(Completed, true, true));
+}
+
 fn control_origin(parent: &Parent) -> Origin {
     super::control::origin(parent)
 }
 impl Step {
+    fn names(&self) -> impl Iterator<Item = &str> {
+        match &self.link {
+            Link::Candidate(c) => [Some(c.connection.as_str()), None],
+            Link::Joined { invite, accept, .. } => [Some(invite.as_str()), Some(accept.as_str())],
+        }
+        .into_iter()
+        .flatten()
+    }
+
     fn kind(&self) -> &'static str {
         match &self.link {
             Link::Candidate(_) => "candidate",
@@ -374,12 +603,22 @@ impl Step {
 impl Directory {
     pub(super) fn restore(
         &mut self,
+        c: &Connection,
         entry: &Entry,
         w: &Signer,
         controls: &native_control::State,
     ) -> Result<()> {
         let signed = decode(entry)?;
-        if signed.step.sign(w)? != signed.seal {
+        let input = match &signed.step.link {
+            Link::Joined { .. } => {
+                let children =
+                    connect_durable::session_journal::consultation_children(c, entry.seq)
+                        .map_err(err)?;
+                Some(signed.step.pair_input(&children)?)
+            }
+            Link::Candidate(_) => None,
+        };
+        if signed.step.sign(w, input.as_deref(), signed.pair)? != signed.seal {
             return Err(Error::storage());
         }
         let p = controls
@@ -395,20 +634,53 @@ pub(crate) struct Pending {
     owner: Arc<InstallationOwnership>,
     index: Arc<Index>,
     step: Arc<Step>,
-    fact: Fact,
     until: i64,
+}
+impl Pending {
+    pub(crate) fn parent(&self) -> &str {
+        &self.step.origin.id
+    }
+
+    pub(crate) fn fact(
+        &self,
+        children: &[Fact],
+        writer: &connect_durable::Durable,
+    ) -> Result<Fact> {
+        let input = if children.is_empty() {
+            None
+        } else {
+            Some(self.step.pair_input(children)?)
+        };
+        let pair = input
+            .as_ref()
+            .map(|data| writer.ids().close_witness(&writer.installation_id(), data));
+        let env = Signed {
+            seal: self.step.sign(&self.index.1, input.as_deref(), pair)?,
+            step: (*self.step).clone(),
+            pair,
+        };
+        self.step.fact(serde_json::to_vec(&env).map_err(err)?)
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.owner.current() && crate::now() < self.until
+    }
+
+    /// The ordered worker has committed both Session commands and the
+    /// private binding. Only this exact reservation can publish them.
+    pub(crate) fn publish_join(&self) -> Result<()> {
+        let mut state = self.index.0.write().map_err(err)?;
+        if !matches!(self.step.link, Link::Joined { .. }) || !state.links.release(&self.step) {
+            return Err(Error::storage());
+        }
+        state.links.publish(self.step.clone());
+        Ok(())
+    }
 }
 impl Drop for Pending {
     fn drop(&mut self) {
         let mut state = self.index.0.write().unwrap_or_else(|e| e.into_inner());
-        if state
-            .links
-            .pending
-            .as_ref()
-            .is_some_and(|(_, s)| Arc::ptr_eq(s, &self.step))
-        {
-            state.links.pending = None;
-        }
+        state.links.release(&self.step);
     }
 }
 pub(crate) fn stage(store: &Store, c: &Connection, id: &str, link: Link) -> Result<Pending> {
@@ -425,24 +697,18 @@ pub(crate) fn stage(store: &Store, c: &Connection, id: &str, link: Link) -> Resu
         at: crate::now(),
         link,
     };
-    let env = Signed {
-        seal: step.sign(&index.1)?,
-        step,
-    };
-    let fact = env.step.fact(serde_json::to_vec(&env).map_err(err)?)?;
-    let step = Arc::new(env.step);
+    let step = Arc::new(step);
     let mut state = index.0.write().map_err(err)?;
-    if state.links.pending.is_some() || state.records.contains_key(id) {
+    if state.records.contains_key(id) {
         return Err(Error::forbidden());
     }
     state.links.verify(&parent, &step)?;
-    state.links.pending = Some((std::thread::current().id(), step.clone()));
+    state.links.reserve(&step)?;
     drop(state);
     Ok(Pending {
         owner,
         index,
         step,
-        fact,
         until: parent.admission.expires,
     })
 }
@@ -457,17 +723,22 @@ pub(crate) fn commit(tx: rusqlite::Transaction<'_>, pending: Option<Pending>) ->
         .and_then(|b| b.durable.upgrade())
         .ok_or_else(Error::storage)?;
     let tx = MovementTransaction::new(tx);
-    w.append_application(&tx, &p.fact).map_err(err)?;
+    w.append_application(&tx, &p.fact(&[], &w)?).map_err(err)?;
     let mut state = p.index.0.write().map_err(err)?;
-    if !state.links.pending.as_ref().is_some_and(|(thread, s)| {
-        *thread == std::thread::current().id() && Arc::ptr_eq(s, &p.step)
-    }) || !p.owner.current()
+    if !state
+        .links
+        .pending
+        .get(&p.step.origin.id)
+        .is_some_and(|(thread, s)| {
+            *thread == std::thread::current().id() && Arc::ptr_eq(s, &p.step)
+        })
+        || !p.owner.current()
         || crate::now() >= p.until
     {
         return Err(Error::forbidden());
     }
     tx.commit().map_err(err)?;
-    state.links.pending = None;
+    state.links.release(&p.step);
     state.links.publish(p.step.clone());
     Ok(())
 }
@@ -492,8 +763,11 @@ pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
             let kind = ctx.get::<String>(0)?;
             let pending = dir
                 .pending
-                .as_ref()
-                .filter(|(thread, _)| *thread == std::thread::current().id())
+                .values()
+                .filter(|(thread, step)| {
+                    *thread == std::thread::current().id()
+                        && matches!(step.link, Link::Candidate(_))
+                })
                 .map(|(_, p)| p);
             let rows = dir
                 .rows
@@ -600,4 +874,47 @@ fn mounted_sip_snapshot_selects_exact_reserved_legs_before_signaling() {
     );
     assert_eq!(identity, "guest");
     assert_eq!(tenant, "tenant");
+}
+
+#[test]
+fn private_join_reservations_conflict_only_on_parent_or_child_identity() {
+    let step = |parent: &str, name: &str| {
+        Arc::new(Step {
+            origin: Origin {
+                tenant: 1,
+                actor: 2,
+                room: 3,
+                id: parent.into(),
+                hash: "digest".into(),
+                restore: false,
+                session: "call".into(),
+            },
+            runtime: "runtime".into(),
+            at: 1,
+            link: Link::Joined {
+                participant: "ai".into(),
+                epoch: 1,
+                credential: "key".into(),
+                endpoint: "device".into(),
+                revision: 1,
+                base: 4,
+                effective: 6,
+                invite: format!("{name}_invite"),
+                accept: format!("{name}_accept"),
+            },
+        })
+    };
+    let mut directory = Directory::default();
+    let a = step("first", "a");
+    let b = step("second", "b");
+    directory.reserve(&a).unwrap();
+    directory.reserve(&b).unwrap();
+    assert!(directory.reserve(&step("first", "c")).is_err());
+    assert!(directory.reserve(&step("third", "a")).is_err());
+    assert!(!directory.release(&step("first", "a")));
+    assert!(directory.release(&a));
+    directory.reserve(&a).unwrap();
+    assert!(directory.release(&b));
+    assert!(directory.release(&a));
+    assert!(directory.claimed.is_empty() && directory.pending.is_empty());
 }

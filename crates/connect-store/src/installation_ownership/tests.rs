@@ -7,7 +7,9 @@ use std::{
 };
 fn initialize() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let store =
+        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     (dir, store)
 }
 
@@ -98,7 +100,10 @@ fn retired_runtime_store_cannot_revive_and_active_sql_retains_kernel_ownership()
     drop(owner);
     assert_eq!(borrowed.installation_id().unwrap_err().code, "forbidden");
     assert_eq!(
-        Store::open_owned_for_test(&path, Limits::default()).err().unwrap().code,
+        Store::open_owned_for_test(&path, Limits::default())
+            .err()
+            .unwrap()
+            .code,
         "installation-busy"
     );
     // The already admitted SQL unit still owns the installation after retirement.
@@ -138,7 +143,8 @@ fn ownership_namespace_unifies_aliases_and_different_extensions_do_not_collide()
         &store.require_runtime_owner().unwrap(),
         &peer.require_runtime_owner().unwrap()
     ));
-    let different = Store::initialize_owned_for_test(&dir.path().join("state.db"), Limits::default()).unwrap();
+    let different =
+        Store::initialize_owned_for_test(&dir.path().join("state.db"), Limits::default()).unwrap();
     assert_ne!(
         store.require_runtime_owner().unwrap().lock_path,
         different.require_runtime_owner().unwrap().lock_path
@@ -272,7 +278,10 @@ fn actual_owner_process_death_releases_kernel_ownership_despite_stale_file() {
         "installation-busy"
     );
     assert_eq!(
-        Store::open_owned_for_test(&path, Limits::default()).err().unwrap().code,
+        Store::open_owned_for_test(&path, Limits::default())
+            .err()
+            .unwrap()
+            .code,
         "installation-busy"
     );
     child.kill().unwrap();
@@ -287,7 +296,10 @@ fn process_worker() {
     let path = PathBuf::from(std::env::var_os("CONNECT_RUNTIME_OWNER_FIXTURE").unwrap());
     if std::env::var("CONNECT_RUNTIME_OWNER_MODE").unwrap() == "refuse" {
         assert_eq!(
-            Store::open_owned_for_test(&path, Limits::default()).err().unwrap().code,
+            Store::open_owned_for_test(&path, Limits::default())
+                .err()
+                .unwrap()
+                .code,
             "installation-busy"
         );
         assert_eq!(

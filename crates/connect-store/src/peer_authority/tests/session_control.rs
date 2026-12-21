@@ -168,11 +168,16 @@ fn signed_owner_pilot_rechecks_session_visibility_and_rejects_a_queued_hint_afte
     let mut subscribe = subscription(&f, 30);
     subscribe.conversation_id = original.conversation.clone();
     admission.command = PeerCommand::Subscription(subscribe.clone());
+    // The signed subscription needs a complete journal boundary. A roster
+    // alone cannot provide an ordinary-only cursor over installed facts.
+    assert!(matches!(f.admit(&admission), Err(e) if e.code == "unavailable"));
+    let _history = f.store.task_media_host_observed_for_test();
     let initial = f.admit(&admission).unwrap();
-    let (_, source) = f
+    let (page, source) = f
         .store
         .start_peer_subscription(&f.user, &subscribe, &initial)
         .unwrap();
+    assert!(page.snapshot.is_some());
     let source = source.unwrap();
     assert_eq!(
         source.pilot_membership().unwrap().0,

@@ -19,7 +19,10 @@ function fixture({video=true,beforeReady,status='completed',changed,expire=false
  const audio={connectionId:'target',streamId:'audio',generation:1,ssrc:7},vi={connectionId:'target',streamId:'receive',generation:1,ssrc:8};
  let current={audio,video:video?{identity:vi,epoch:'signed-epoch'}:undefined},calls=[],attempts=0,committed=false,revision=0;
  const readiness={stream_revision:3,streams},result={activation_state:'ready',connection_id:'target',replaces:'source',endpoint_id:'endpoint',device_id:'device',generation:2,retained_connection_ids:['retained'],admitted_connection_ids:['target'],retired_connection_ids:['source'],readiness,physical_readiness:readiness,native_activation:nativeBoundary(root,parameters.substrate_setup.streams,2,3)};
- const client={closed:false,watchOperation(){return new OperationWatch(()=>{});},async requestReplacementContinuation(type,payload,sentScope){calls.push({type,payload:structuredClone(payload),scope:{...sentScope}});
+ const client={closed:false,
+  onClose(fn){this.retire=()=>{this.closed=true;fn();};return ()=>{delete this.retire;};},
+  watchOperation(){return this.watch=new OperationWatch(()=>{delete this.watch;});},
+  async requestReplacementContinuation(type,payload,sentScope){calls.push({type,payload:structuredClone(payload),scope:{...sentScope}});
   if(type==='connection.offer'){attempts++;const error=beforeReady?.(attempts,{owner,setCommitted(){committed=true;}});if(error)throw error;committed=true;}
   const state=committed?status:'preparing';return [envelope('operation.updated',{record_id:'record',operation_id:'move',command_type:'connection.replace',revision:++revision,state,native_replacement_prepared:true,...(type==='operation.get'&&state==='completed'?{result}: {})},sentScope)];
  }};
@@ -143,4 +146,64 @@ test('attempted native ready cannot replay across a changed installed route gene
   assert.equal(f.owner.mayHaveCommitted,true);
   assert.equal(f.owner.readinessSubmissionAttempted,true);
  }
+});
+
+test('native decoder wait makes no idle reads and cannot consume a signed status hint',async()=>{
+ const f=fixture();
+ let reads=0;
+ const pending=f.owner.finish(f.client,performance.now()+1000,()=>{
+  reads++;
+  return {audio:f.audio,video:{identity:f.vi,epoch:'signed-epoch'}};
+ });
+ f.client.watch.notify();
+ f.observe({wrongAudio:true,wrongVideo:true});
+ await new Promise(resolve=>setTimeout(resolve,40));
+ assert.equal(reads,1);
+ assert.equal(f.client.watch.take(),true);
+ assert.equal(f.calls.length,0);
+ f.observe();
+ assert.equal((await pending).state,'completed');
+ assert.equal(f.attempts,1);
+ assert.equal(f.client.retire,undefined);
+ assert.equal(f.client.watch,undefined);
+});
+test('native decoder retains a route change during the initial current check',async()=>{
+ const f=fixture({video:false});
+ f.observe();
+ let changed=false;
+ const result=await f.owner.finish(f.client,performance.now()+500,()=>{
+  if(!changed){
+   changed=true;
+   f.owner.routeChanged();
+   return {audio:undefined};
+  }
+  return {audio:f.audio};
+ });
+ assert.equal(result.state,'completed');
+ assert.equal(f.attempts,1);
+});
+test('native decoder close and abort drain the local wait before any submission',async()=>{
+ for(const cause of ['owner','client','abort']){
+  const f=fixture(),controller=new AbortController();
+  const pending=f.finish(1000,controller.signal);
+  if(cause==='owner')f.owner.close();
+  if(cause==='client')f.client.retire();
+  if(cause==='abort')controller.abort();
+  await assert.rejects(pending,{code:cause==='abort'?'cancelled':'closed'});
+  assert.equal(f.client.watch,undefined);
+  assert.equal(f.client.retire,undefined);
+  assert.equal(f.owner.mayHaveCommitted,false);
+  assert.equal(f.calls.length,0);
+ }
+});
+test('native decoder status wait stops immediately on retirement without replaying readiness',async()=>{
+ const f=fixture({status:'preparing'});
+ f.observe();
+ const pending=f.finish(1000);
+ await new Promise(setImmediate);
+ assert.deepEqual(f.calls.map(v=>v.type),['connection.offer','operation.get']);
+ f.owner.close();
+ await assert.rejects(pending,{code:'closed'});
+ assert.equal(f.attempts,1);
+ assert.equal(f.owner.mayHaveCommitted,true);
 });

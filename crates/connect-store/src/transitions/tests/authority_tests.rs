@@ -774,9 +774,8 @@ fn model_quarantine_does_not_starve_later_work_in_a_one_item_recovery_batch() {
 #[test]
 fn mounted_historical_movements_are_read_only() {
     let dir = tempfile::tempdir().unwrap();
-    let store =
-        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
-            .unwrap();
+    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    assert!(!store.has_session_journal());
     let commands = [
         "session.consult",
         "session.consult.return",
@@ -789,6 +788,7 @@ fn mounted_historical_movements_are_read_only() {
         }
     }
     let _writer = crate::artifacts::bind_test_writer(&store, &[]);
+    assert!(store.has_session_journal());
     let c = store.connection().unwrap();
     let before = c.total_changes();
     for command in commands {
@@ -806,10 +806,8 @@ fn mounted_historical_movements_are_read_only() {
 // coordinated fixture authority. No retired Session API or provider IO.
 fn prior_consult() -> (Fixture, TransitionRequest) {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
-            .unwrap(),
-    );
+    let store =
+        Arc::new(Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap());
     let ids = ["caller", "retained", "callee"]
         .into_iter()
         .map(|name| store.create_identity(name).unwrap().id)
@@ -823,21 +821,35 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
                 .id
         })
         .collect::<Vec<_>>();
-    let Outcome::Conversation(room) = store
-        .execute(
-            &keys[0],
-            &Operation::Create {
-                request_id: "historical-room".into(),
-                request: connect_protocol::conversations::CreateRequest::persistent(
-                    ids[1..].to_vec(),
-                ),
-            },
+    // Import the complete three-party room before mounting the journal.
+    // A live Create would already have mounted the movement owner and
+    // would not supply the historical worker's physical parent records.
+    assert!(!store.has_session_journal());
+    let cid = "historical-room".to_owned();
+    {
+        let mut scopes = vec![AuthorityScope::conversation(&cid, AuthorityMode::Write).unwrap()];
+        for id in &ids {
+            scopes.push(AuthorityScope::identity(id, AuthorityMode::Write).unwrap());
+        }
+        let proof = store.try_acquire_authority(&scopes).unwrap();
+        let mut c = store.connection_with_authority(&proof).unwrap();
+        let tx = c.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO main.conversations(id,tenant_id,creator_identity,opened_at)
+             VALUES(?1,'tnt_default',?2,?3)",
+            params![cid, ids[0], crate::now()],
         )
-        .unwrap()
-    else {
-        panic!("expected a room")
-    };
-    let cid = room.id;
+        .changed();
+        for (n, id) in ids.iter().enumerate() {
+            let role = if n == 0 { "owner" } else { "participant" };
+            tx.execute(
+                "INSERT INTO main.participants(conversation_id,identity_id,tenant_id,kind,role,membership_epoch)
+                 SELECT ?1,id,tenant_id,kind,?3,1 FROM main.identities WHERE id=?2",
+                params![cid, id, role],
+            ).changed();
+        }
+        tx.commit().unwrap();
+    }
     let sid = "prior-session".to_owned();
     store.load_runtime_memberships().unwrap();
     let c = store.connection().unwrap();
@@ -895,6 +907,7 @@ fn prior_consult() -> (Fixture, TransitionRequest) {
         })
         .unwrap();
     let f = Fixture {
+        offers: vec![],
         _session_host: None,
         dir,
         store,
@@ -975,7 +988,9 @@ fn mounted_expired_consult_preserves_attributed_history_without_restarting_the_w
         )
         .changed();
     let ids = f.ids.iter().map(String::as_str).collect::<Vec<_>>();
+    assert!(!f.store.has_session_journal());
     let _writer = crate::artifacts::bind_test_writer(&f.store, &ids);
+    assert!(f.store.has_session_journal());
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let reader = f
         .store

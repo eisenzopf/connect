@@ -128,6 +128,8 @@ impl Fixture {
             )
             .unwrap()
             .id;
+        let service = Service::new(store.clone());
+        service.install_connector_journal().unwrap();
         let Outcome::Conversation(c) = store
             .execute(
                 &key,
@@ -140,8 +142,6 @@ impl Fixture {
         else {
             panic!("room")
         };
-        let service = Service::new(store.clone());
-        service.install_connector_journal().unwrap();
         store
             .configure_voice_route(
                 &key,

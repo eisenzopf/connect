@@ -633,6 +633,171 @@ async fn a_killed_server_restarts_and_settles_its_offers() {
     r.f.server.shutdown().await.unwrap();
 }
 
+async fn session_revision(config: &CanonicalClientConfig, cid: &str) -> u64 {
+    let client =
+        connect_client::sdk::Client::connect(config.clone(), "tnt_default".parse().unwrap())
+            .await
+            .unwrap();
+    let options = connect_client::sdk::RequestOptions::new(Duration::from_secs(10)).unwrap();
+    let session = client
+        .conversation_by_id(cid.parse().unwrap())
+        .session_by_id(SESSION.parse().unwrap())
+        .refresh(options.clone())
+        .await
+        .unwrap();
+    let _ = client.close(options).await;
+    session.topology_revision.get()
+}
+
+/// Three members talk, the host asks for a movement, and the server process
+/// is killed once it has answered. The successor must open the same state.
+async fn a_killed_server_restarts_after(movement: &str) {
+    use connect_protocol::transitions::{
+        HoldTreatment, OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
+    };
+    let mut r = room(guest_scope(), vec![guest_scope()]).await;
+    let (third, third_config, third_identity) = r.extras.pop().unwrap();
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope
+        .operations
+        .extend([movement.into(), "operation.cancel".into()]);
+    let controller =
+        r.f.server
+            .store
+            .issue(
+                &r.f.client.identity_id,
+                scope,
+                chrono::Utc::now().timestamp() + 600,
+            )
+            .unwrap()
+            .token;
+    let config = process_config(&r.f);
+    let mut http_settings = http_config(&r.f, &controller);
+    http_settings.endpoint = config.http_bind.unwrap();
+    r.host.close();
+    r.guest.close();
+    third.close();
+    r.f.server.shutdown().await.unwrap();
+    let mut child = serve(r.f.temp.path(), &config).await;
+    let mut clients = Vec::new();
+    for config in [&r.f.client, &r.guest_config, &third_config] {
+        clients.push(CanonicalClient::open(config.clone()).await.unwrap());
+    }
+    for (client, name) in clients.iter_mut().zip(["host", "guest", "third"]) {
+        offer_connection(
+            client,
+            &r.cid,
+            &format!("{name}-conn"),
+            &format!("{name}-offer"),
+            &format!("{name}-voice"),
+        )
+        .await;
+    }
+    for name in ["host", "guest", "third"] {
+        // The answer returns before completion is recorded.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let key = match name {
+            "guest" => &r.guest_config.credential,
+            "third" => &third_config.credential,
+            _ => &r.f.client.credential,
+        };
+        let mut reader_settings = http_settings.clone();
+        reader_settings.credential = key.clone();
+        let mut reader = CanonicalHttpClient::open(reader_settings).await.unwrap();
+        loop {
+            let record = reader
+                .operation_get(
+                    &format!("{name}-offer"),
+                    CommandScope {
+                        conversation_id: Some(r.cid.clone()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            if record.state == OperationState::Completed {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "{name}: {record:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let host = r.participants[&r.f.client.identity_id].clone();
+    let target = r.participants[&third_identity].clone();
+    let command = TransitionCommand {
+        payload_extensions: Default::default(),
+        operation_id: "movement-before-kill".into(),
+        conversation_id: r.cid.clone(),
+        session_id: SESSION.into(),
+        connection_id: Some("host-conn".into()),
+        expected_revision: session_revision(&r.f.client, &r.cid).await,
+        intent: if movement == "session.consult" {
+            TransitionIntent::Consult {
+                retained_connid: "guest-conn".into(),
+                private_participants: vec![host, target],
+                hold_treatment: HoldTreatment::Silence,
+            }
+        } else {
+            TransitionIntent::Handoff {
+                source_participant: host,
+                target_participant: target,
+                retained_connid: "guest-conn".into(),
+                candidate_connid: Some("third-conn".into()),
+                outgoing: OutgoingDisposition::Observe,
+                role_scope: RoleScope::Session,
+                expected_conversation_revision: None,
+            }
+        },
+    };
+    let mut control = CanonicalHttpClient::open(http_settings).await.unwrap();
+    let original = control.transition(command).await.unwrap();
+    println!("{movement} before the kill: {:?}", original.state);
+    child.kill().await.unwrap();
+    for client in clients {
+        client.close();
+    }
+
+    r.f.server = RunningCanonicalServer::start(config)
+        .await
+        .expect("the successor must open the killed server's state");
+    let all = connections(&r.f, &r.f.client.credential, &r.cid).await;
+    assert!(
+        all.len() >= 3 && all.values().all(|state| state == "retired"),
+        "no connection outlives its process: {all:?}"
+    );
+    let record = operation_record(&r.f, &controller, &r.cid, "movement-before-kill")
+        .await
+        .expect("the movement keeps its record");
+    println!("{movement} after the restart: {record}");
+    assert_eq!(record["record_id"], json!(original.record_id));
+    assert!(
+        ["failed", "interrupted", "cancelled", "unknown"]
+            .contains(&record["state"].as_str().unwrap()),
+        "{record}"
+    );
+    let mut host = CanonicalClient::open(r.f.client.clone()).await.unwrap();
+    offer_connection(
+        &mut host,
+        &r.cid,
+        "host-conn-2",
+        "host-offer-2",
+        "host-voice-2",
+    )
+    .await;
+    host.close();
+    r.f.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_killed_server_restarts_after_a_consultation_was_admitted() {
+    a_killed_server_restarts_after("session.consult").await;
+}
+
+#[tokio::test]
+async fn a_killed_server_restarts_after_a_handoff_was_admitted() {
+    a_killed_server_restarts_after("session.handoff").await;
+}
+
 /// A third member's connection is offered, answered, made ready and retired
 /// while host and guest talk. None of that signaling may block or disturb the
 /// established audio.

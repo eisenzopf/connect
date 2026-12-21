@@ -305,30 +305,10 @@ fn receipt(
     }
 }
 fn call_revision(f: &Fixture, o: &ProviderSessionVoiceOrigin) -> u64 {
-    if f._mounted.is_some() {
-        return f
-            .store
-            .provider_session_voice_view(&f.keys[0], o.id())
-            .unwrap()
-            .revision;
-    }
-    f.store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT revision FROM provider_session_voice WHERE id=?1",
-            [o.id()],
-            |r| r.get(0),
-        )
-        .unwrap()
+    journal::test_revision(&f.store.connection().unwrap(), o.id()).unwrap()
 }
 fn effect_states(f: &Fixture) -> Vec<(String, Option<String>)> {
-    let c = f.store.connection().unwrap();
-    let mut q=c.prepare("SELECT state,compensates_effect_id FROM external_operation_effects ORDER BY compensates_effect_id IS NOT NULL").unwrap();
-    q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap()
+    journal::test_effects(&f.store.connection().unwrap(), None).unwrap()
 }
 #[test]
 fn canonical_invitation_replay_has_one_provider_effect_and_no_legacy_call_or_media() {
@@ -1094,7 +1074,7 @@ fn natural_provider_terminal_observation_confirms_separate_cleanup_without_end_d
     assert_eq!(ended.state, ProviderCallState::Ended);
     assert!(ended.closed_at.is_some());
     let c = f.store.connection().unwrap();
-    let states:Vec<(String,Option<String>)>=c.prepare("SELECT state,compensates_effect_id FROM external_operation_effects WHERE operation_record_id=?1 ORDER BY compensates_effect_id IS NOT NULL").unwrap().query_map([o.invitation_record_id()],|r|Ok((r.get(0)?,r.get(1)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+    let states = journal::test_effects(&c, Some(o.invitation_record_id())).unwrap();
     assert_eq!(states.len(), 2);
     assert_eq!(states[0], ("confirmed".into(), None));
     assert_eq!(states[1].0, "confirmed");
@@ -1309,8 +1289,8 @@ fn incoming_import(
 #[test]
 fn incoming_discovery_uses_generic_invitation_and_observation_without_acceptance_or_create() {
     let f = Fixture::incoming();
-    let w = f.worker();
-    f.store.recover_provider_session_voice(&w).unwrap();
+    let w = f.worker(); // recovery is mandatory and runs exactly once
+    assert!(f.store.recover_provider_session_voice(&w).is_err());
     let p = incoming_policy(&f, &w, "incoming");
     let batch = incoming_import(
         &f,
@@ -1339,7 +1319,20 @@ fn incoming_discovery_uses_generic_invitation_and_observation_without_acceptance
             .state,
         "invited"
     );
-    assert_eq!(f.count("provider_session_voice"), 0);
+    assert_eq!(f.count("provider_session_voice"), 1);
+    assert_eq!(
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM main.provider_session_voice",
+                [],
+                |r| r.get::<_, u64>(0)
+            )
+            .unwrap(),
+        0
+    );
+
     let call = journal::get(&f.store.connection().unwrap(), o.id())
         .unwrap()
         .unwrap();

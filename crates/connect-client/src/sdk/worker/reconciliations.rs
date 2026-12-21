@@ -361,6 +361,7 @@ impl Driver {
                     "operation.get",
                     json!({"operation_id":job.key.operation_id}),
                     job.key.scope.command(None),
+                    &mut false,
                 ),
             )
             .await

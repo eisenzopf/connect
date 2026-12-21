@@ -593,14 +593,8 @@ pub(super) fn checked(c: &Connection, row: &Row, completed: bool) -> Result<Opti
     Ok(Some(record))
 }
 fn base(c: &Connection, actor: &Actor, row: &Row) -> Result<Proof> {
-    let (tenant_key, principal) = c
-        .query_row(
-            "SELECT durable_tenant_k,durable_principal_k FROM identities
-        WHERE id=?1 AND tenant_id=?2 AND revoked=0",
-            params![actor.identity_id, row.tenant],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map_err(err)?;
+    let (tenant_key, principal) =
+        crate::identity::directory::keys(c, &actor.identity_id, &row.tenant)?;
     let at = crate::now();
     Ok(Proof {
         tenant: row.tenant.clone(),
@@ -623,23 +617,36 @@ fn base(c: &Connection, actor: &Actor, row: &Row) -> Result<Proof> {
 /// Adopt valid bootstrap reservations once. Preserve both original receipt
 /// names and attempt counts. No bootstrap row is updated on settlement.
 pub(crate) fn bootstrap(c: &Connection, index: &Originals) -> Result<()> {
+    index.enrollment_rows.bootstrap(c)?;
+    // Keep reservations even when receipt retention removed the original.
+    // Only a complete authenticated pair can resume a pending enrollment.
     let mut query=c.prepare("SELECT e.id,i.durable_tenant_k,i.durable_principal_k,
-            a.record_id,b.record_id,a.created_at
-        FROM client_enrollments e JOIN identities i ON i.id=e.issuer_identity_id AND i.tenant_id=e.tenant_id
-        JOIN operations a ON a.tenant_id=e.tenant_id AND a.owner_id=e.issuer_identity_id AND a.operation_id=e.approve_operation_id
-        JOIN operations b ON b.tenant_id=e.tenant_id AND b.owner_id=e.issuer_identity_id AND b.operation_id=e.complete_operation_id
-        WHERE e.state IN ('pending','completed') AND a.command_type='enrollment.approve' AND a.state='completed'
+            a.record_id,b.record_id,a.created_at,
+            COALESCE(a.command_type='enrollment.approve' AND a.state='completed'
             AND a.digest=e.intent_digest AND b.digest=e.intent_digest AND b.command_type='enrollment.complete'
             AND ((e.state='pending' AND b.state='accepted') OR (e.state='completed' AND b.state='completed'))
             AND a.tombstoned=0 AND b.tombstoned=0 AND b.cancel_requested=0
-            AND i.durable_tenant_k>0 AND i.durable_principal_k>0 ORDER BY a.created_at,e.id").map_err(err)?;
+            AND i.durable_tenant_k>0 AND i.durable_principal_k>0,0)
+        FROM client_enrollments e LEFT JOIN identities i ON i.id=e.issuer_identity_id AND i.tenant_id=e.tenant_id
+        LEFT JOIN operations a ON a.tenant_id=e.tenant_id AND a.owner_id=e.issuer_identity_id AND a.operation_id=e.approve_operation_id
+        LEFT JOIN operations b ON b.tenant_id=e.tenant_id AND b.owner_id=e.issuer_identity_id AND b.operation_id=e.complete_operation_id
+        ORDER BY a.created_at,e.id").map_err(err)?;
     let mut entries = query.query([]).map_err(err)?;
     while let Some(r) = entries.next().map_err(err)? {
         let id: String = r.get(0).map_err(err)?;
         let mut row = load(c, &id)?;
-        let keys = (r.get(1).map_err(err)?, r.get(2).map_err(err)?);
-        if row.state == "completed" {
-            index.enrollment_rows.restore_completed(row, keys)?;
+        let keys = (
+            r.get::<_, Option<i64>>(1).map_err(err)?.unwrap_or(0),
+            r.get::<_, Option<i64>>(2).map_err(err)?.unwrap_or(0),
+        );
+        let live: bool = r.get(6).map_err(err)?;
+        if !live || row.state != "pending" {
+            let record = if live {
+                Some(r.get(4).map_err(err)?)
+            } else {
+                None
+            };
+            index.enrollment_rows.restore_history(row, keys, record)?;
             continue;
         }
         let at = r.get(5).map_err(err)?;
@@ -712,7 +719,12 @@ pub(super) fn recorded_revoke(
         return Ok(false);
     };
     let Some((_, p)) = index.enrollment(&row.tenant, &actor.identity_id, id)? else {
-        return Ok(false);
+        return index.enrollment_rows.revocation(
+            &row.tenant,
+            &actor.identity_id,
+            id,
+            &digest(intent),
+        );
     };
     if p.digest != digest(intent)
         || p.enrollment_id != row.id

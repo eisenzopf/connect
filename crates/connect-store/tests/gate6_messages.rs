@@ -17,7 +17,8 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap(),
         );
         let mut ids = vec![];
         let mut keys = vec![];
@@ -1002,7 +1003,8 @@ fn ordinary_message_recovery_uses_one_shared_receipt_and_same_id_never_refans_ou
     assert_eq!(Store::inspect_snapshot(f.store.path()).unwrap(), before);
     let backup = f._dir.path().join("receipt-restart.sqlite3");
     f.store.backup(&backup).unwrap();
-    let reopened = Store::open_owned_for_test(&backup, connect_protocol::Limits::default()).unwrap();
+    let reopened =
+        Store::open_owned_for_test(&backup, connect_protocol::Limits::default()).unwrap();
     assert_eq!(
         reopened
             .execute_operation_action(

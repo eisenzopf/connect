@@ -368,7 +368,11 @@ fn replacement_allocation_unknown_cannot_reexecute_or_borrow_preparation_cleanup
         .store
         .connection()
         .unwrap()
-        .query_row("SELECT state FROM operations WHERE command_type='connection.replace'", [], |r| r.get(0))
+        .query_row(
+            "SELECT state FROM operations WHERE command_type='connection.replace'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(state, "unknown");
     assert!(f.held("allocate")[0].unknown);
@@ -1143,7 +1147,10 @@ pub(super) fn positive_resource_preserves_old_source(
     assert_eq!(first, repeated.unwrap());
     assert_eq!(before_replay, after_replay);
     // Confirmed in memory, written only by the switch-over (D4).
-    assert!(first.effects.iter().all(|effect| effect.provider != provider));
+    assert!(first
+        .effects
+        .iter()
+        .all(|effect| effect.provider != provider));
     let phase = provider.strip_prefix("native-replacement-").unwrap();
     let held = store.replacement_setup.held_for_test(phase);
     assert!(held.len() == 1 && held[0].observation.is_some() && !held[0].unknown);

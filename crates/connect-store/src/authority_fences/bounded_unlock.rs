@@ -10,6 +10,29 @@ struct Slot;
 impl Drop for Slot {
     fn drop(&mut self) {
         PARKED.fetch_sub(1, Ordering::AcqRel);
+        slot_freed().notify();
+    }
+}
+/// Notified whenever a waiter thread gives its slot back.
+fn slot_freed() -> &'static Arc<crate::wake::Signal> {
+    static FREED: OnceLock<Arc<crate::wake::Signal>> = OnceLock::new();
+    FREED.get_or_init(crate::wake::Signal::new)
+}
+/// A slot for one waiter thread. With all of them in use, wait for one to come
+/// back within this wait's own deadline; at the deadline `block` records that
+/// release for a recording attempt, as for any other blocking wait.
+fn slot(wait: &AuthorityWait) -> Result<Slot> {
+    loop {
+        let seen = slot_freed().seen();
+        if PARKED
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < MAX_PARKED).then_some(count + 1)
+            })
+            .is_ok()
+        {
+            return Ok(Slot);
+        }
+        wait.block(slot_freed(), seen)?;
     }
 }
 
@@ -21,12 +44,7 @@ pub(super) fn acquire(file: &File, mode: AuthorityMode, wait: &AuthorityWait) ->
     // A late kernel completion closes its last duplicate without publishing
     // authority. The cap also bounds waiters behind a stalled foreign process.
     let duplicate = file.try_clone().map_err(|_| unavailable())?;
-    PARKED
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            (count < MAX_PARKED).then_some(count + 1)
-        })
-        .map_err(|_| authority_busy())?;
-    let slot = Slot;
+    let slot = slot(wait)?;
     let ready = crate::wake::Signal::new();
     let seen = ready.seen();
     let outcome = Arc::new(OnceLock::new());
@@ -47,7 +65,17 @@ pub(super) fn acquire(file: &File, mode: AuthorityMode, wait: &AuthorityWait) ->
             let _ = saved.set(acquired);
             signal.notify();
         })
-        .map_err(|_| authority_busy())?;
+        .map_err(|error| {
+            // No thread means no wait and no release to record: refuse
+            // visibly rather than as contention.
+            tracing::warn!(
+                target: "connect_store::authority",
+                stage = "authority-wait-thread-unavailable",
+                %error,
+                "Authority lock wait could not start"
+            );
+            unavailable()
+        })?;
     wait.block(&ready, seen)?;
     if outcome.get() == Some(&true) {
         Ok(())
@@ -84,6 +112,50 @@ mod tests {
         );
         drop(obtained);
         FileExt::try_lock_exclusive(&holder).unwrap();
+    }
+
+    /// Take every free waiter slot, as 32 parked waiters would.
+    fn fill() -> Vec<Slot> {
+        std::iter::from_fn(|| {
+            PARKED
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                    (count < MAX_PARKED).then_some(count + 1)
+                })
+                .ok()
+                .map(|_| Slot)
+        })
+        .collect()
+    }
+
+    #[test]
+    fn a_waiter_beyond_the_cap_leaves_a_recorded_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let holder = File::create(&path).unwrap();
+        FileExt::lock_exclusive(&holder).unwrap();
+        let mut slots = fill();
+        let contender = File::open(&path).unwrap();
+        let wait = AuthorityWait::new(Duration::from_millis(50)).on_unlock();
+        let mut wake = crate::NativeRecoveryWait::default();
+        let refused = wake.recording(|| acquire(&contender, AuthorityMode::Write, &wait));
+        assert_eq!(refused.unwrap_err().code, "authority-busy");
+        assert!(wake.blocked(), "the cap's refusal must leave its release");
+        // A waiter that finds no slot takes the next one given back, then
+        // waits for the kernel lock as usual.
+        let wait = AuthorityWait::new(Duration::from_secs(5)).on_unlock();
+        let parked = wait.parked.clone();
+        let waiter = std::thread::spawn(move || acquire(&contender, AuthorityMode::Read, &wait));
+        while parked.lock().unwrap().is_empty() {
+            assert!(!waiter.is_finished(), "a full cap must not refuse at once");
+            std::thread::yield_now();
+        }
+        drop(slots.pop());
+        while PARKED.load(Ordering::Acquire) < MAX_PARKED {
+            std::thread::yield_now();
+        }
+        FileExt::unlock(&holder).unwrap();
+        waiter.join().unwrap().unwrap();
+        drop(slots);
     }
 
     #[test]

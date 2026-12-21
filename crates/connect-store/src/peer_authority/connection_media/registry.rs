@@ -31,21 +31,44 @@ impl Session {
     }
 }
 type Lane = Mutex<HashMap<String, Session>>;
+type Successors = Mutex<HashMap<String, Weak<NativeMediaOrigin>>>;
 pub(crate) struct Registry {
     hash: RandomState,
     lanes: [Lane; 64],
+    // Unscoped private-content lookups know only the published connection.
+    // Never hold one of these locks while entering a Session lane.
+    successors: [Successors; 64],
 }
 impl Default for Registry {
     fn default() -> Self {
         Self {
             hash: RandomState::new(),
             lanes: std::array::from_fn(|_| Lane::default()),
+            successors: std::array::from_fn(|_| Successors::default()),
         }
     }
 }
 impl Registry {
     fn lane(&self, sid: &str) -> &Lane {
         &self.lanes[self.hash.hash_one(sid) as usize % self.lanes.len()]
+    }
+
+    fn successors(&self, id: &str) -> &Successors {
+        &self.successors[self.hash.hash_one(id) as usize % self.successors.len()]
+    }
+
+    pub(crate) fn successor_session(&self, id: &str) -> Result<Option<String>> {
+        self.successors(id)
+            .lock()
+            .map_err(|_| Error::storage())?
+            .get(id)
+            .map(|origin| {
+                origin
+                    .upgrade()
+                    .map(|o| o.session_id().to_owned())
+                    .ok_or_else(Error::forbidden)
+            })
+            .transpose()
     }
 
     /// The published connection whose slot names `id`, as itself or as a
@@ -133,7 +156,19 @@ impl Registry {
             current.vacancy = Weak::new();
             old.invalidate(&std::mem::take(&mut current.generation));
         }
+        let mut successors = if matches!(&origin.attempt, NativeMediaAdmission::Runtime(_)) {
+            let index = self.successors(id).lock().map_err(|_| Error::storage())?;
+            if index.contains_key(id) {
+                return Err(Error::forbidden());
+            }
+            Some(index)
+        } else {
+            None
+        };
         set()?;
+        if let Some(index) = successors.as_mut() {
+            index.insert(id.to_owned(), Arc::downgrade(origin));
+        }
         let session = lane
             .entry(sid.to_owned())
             .or_insert_with(|| Session::new(origin.conversation_id()));
@@ -158,6 +193,12 @@ impl Registry {
         if removed {
             old.invalidate(&std::mem::take(&mut session.generation));
             session.members.remove(name);
+            if matches!(&origin.attempt, NativeMediaAdmission::Runtime(_)) {
+                self.successors(name)
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(name);
+            }
             if session.members.is_empty() {
                 lane.remove(sid);
             }
@@ -263,14 +304,42 @@ impl Store {
         cid: &str,
         sid: &str,
     ) -> Result<Vec<Arc<NativeMediaOrigin>>> {
+        self.session_origins_for(cid, sid, |origin, owner| {
+            origin.session_offer_live() == Some(true)
+                && check_original_runtime(origin, owner).is_ok()
+        })
+    }
+
+    /// A direct signal listener may survive a change to its media grants.
+    /// The caller still needs current named permission under the actual
+    /// identity intervals before observing or delivering the signal.
+    pub(in crate::peer_authority) fn session_signal_origins(
+        &self,
+        cid: &str,
+        sid: &str,
+    ) -> Result<Vec<Arc<NativeMediaOrigin>>> {
+        self.session_origins_for(cid, sid, |origin, owner| {
+            if matches!(origin.attempt, NativeMediaAdmission::Session(_)) {
+                origin.session_offer_custody() == Some(true)
+                    && check_installation(origin, owner).is_ok()
+            } else {
+                origin.session_offer_live() == Some(true)
+                    && check_original_runtime(origin, owner).is_ok()
+            }
+        })
+    }
+
+    fn session_origins_for(
+        &self,
+        cid: &str,
+        sid: &str,
+        current: impl Fn(&NativeMediaOrigin, &Arc<InstallationOwnership>) -> bool,
+    ) -> Result<Vec<Arc<NativeMediaOrigin>>> {
         let owner = self.require_runtime_owner()?;
         let Some((mut origins, stamp)) = owner.session_offers.snapshot(cid, sid)? else {
             return Ok(Vec::new());
         };
-        origins.retain(|origin| {
-            origin.session_offer_live() == Some(true)
-                && check_original_runtime(origin, &owner).is_ok()
-        });
+        origins.retain(|origin| current(origin, &owner));
         if !stamp.current() {
             return Err(Error::new("authority-busy", "Session roster changed"));
         }

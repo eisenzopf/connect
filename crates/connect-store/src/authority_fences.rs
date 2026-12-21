@@ -213,15 +213,36 @@ impl AuthorityWait {
     /// and the call becomes busy. Kernel waiters report their own release.
     #[track_caller]
     pub(crate) fn block(&self, signal: &Arc<crate::wake::Signal>, seen: u64) -> Result<()> {
+        self.block_with(signal, seen, |until, stop| {
+            signal.wait_past(seen, until, stop)
+        })
+    }
+    /// The same in line for the exclusive guard that `signal` reports.
+    #[track_caller]
+    pub(crate) fn block_turn(
+        &self,
+        signal: &Arc<crate::wake::Signal>,
+        seen: u64,
+        turn: &mut crate::wake::Turn<'_>,
+    ) -> Result<()> {
+        self.block_with(signal, seen, |until, stop| {
+            turn.wait_past(seen, until, stop)
+        })
+    }
+    #[track_caller]
+    fn block_with(
+        &self,
+        signal: &Arc<crate::wake::Signal>,
+        seen: u64,
+        park: impl FnOnce(Instant, &dyn Fn() -> bool),
+    ) -> Result<()> {
         self.check()?;
         #[cfg(feature = "test-support")]
         let began = Instant::now();
         if let Ok(mut parked) = self.parked.lock() {
             parked.push(signal.clone());
         }
-        signal.wait_past(seen, self.deadline, || {
-            self.cancelled.load(Ordering::Acquire)
-        });
+        park(self.deadline, &|| self.cancelled.load(Ordering::Acquire));
         if let Ok(mut parked) = self.parked.lock() {
             if let Some(index) = parked.iter().position(|one| Arc::ptr_eq(one, signal)) {
                 parked.swap_remove(index);
@@ -279,7 +300,7 @@ enum Held {
     // Release resource before admission, so a new reader cannot pass a writer
     // whose exclusive resource lock has not yet been released.
     Write {
-        _resource: File,
+        _resource: LockFile,
         _admission: LockFile,
     },
 }
@@ -300,8 +321,15 @@ struct RememberedLockFile {
 // only live readers may share it through the weak reader registry.
 struct LockFile {
     file: File,
+    name: String,
+    waits: Arc<LockWaits>,
+    /// Set once the lock is held. A refused description releases nothing.
+    held: std::sync::atomic::AtomicBool,
 }
 impl LockFile {
+    fn acquired(&self) {
+        self.held.store(true, Ordering::Release);
+    }
     fn file(&self) -> &File {
         &self.file
     }
@@ -311,7 +339,62 @@ impl Drop for LockFile {
         // The File field closes even if explicit unlock fails. No idle owner,
         // background task or later request is needed to release this descriptor.
         let _ = FileExt::unlock(&self.file);
+        if self.held.load(Ordering::Acquire) {
+            self.waits.released(&self.name);
+        }
     }
+}
+
+/// Attempts refused by one exact lock file wait for that file's release. A
+/// refused attempt also takes and drops other locks; those must not wake an
+/// attempt that a different holder keeps out.
+#[derive(Default)]
+struct LockWaits {
+    live: std::sync::atomic::AtomicUsize,
+    signals: Mutex<BTreeMap<String, Weak<crate::wake::Signal>>>,
+}
+impl LockWaits {
+    fn signals(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Weak<crate::wake::Signal>>> {
+        self.signals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// The caller tries the lock again after this. A holder that unlocks
+    /// after that try sees the count and notifies.
+    fn signal(&self, name: &str) -> Arc<crate::wake::Signal> {
+        let mut signals = self.signals();
+        signals.retain(|_, signal| signal.strong_count() > 0);
+        let signal = signals
+            .get(name)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(crate::wake::Signal::new);
+        signals.insert(name.into(), Arc::downgrade(&signal));
+        self.live.store(signals.len(), Ordering::SeqCst);
+        signal
+    }
+    fn released(&self, name: &str) {
+        if self.live.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        let signal = {
+            let mut signals = self.signals();
+            signals.retain(|_, signal| signal.strong_count() > 0);
+            self.live.store(signals.len(), Ordering::SeqCst);
+            signals.get(name).and_then(Weak::upgrade)
+        };
+        if let Some(signal) = signal {
+            signal.notify();
+        }
+    }
+}
+
+/// What kept an immediate admission out.
+pub(crate) enum Refused {
+    Lock(String),
+    /// The in-process file identity map.
+    Identities,
+    /// Other readers published first. Nothing is held.
+    Publication,
 }
 pub struct AuthorityGuardSet {
     scopes: BTreeMap<(Kind, String), AuthorityMode>,
@@ -464,6 +547,7 @@ type Readers = ArcSwap<BTreeMap<String, Weak<LockFile>>>;
 pub(crate) struct Manager {
     /// Notified after any guard set of this process released its files.
     released: Arc<crate::wake::Signal>,
+    lock_waits: Arc<LockWaits>,
     database: PathBuf,
     directory: PathBuf,
     _ephemeral_directory: Option<tempfile::TempDir>,
@@ -567,6 +651,7 @@ impl Manager {
         create_directory(&directory, fingerprint.2)?;
         let manager = Arc::new(Self {
             released: crate::wake::Signal::new(),
+            lock_waits: Arc::default(),
             database,
             state_identity: name.clone(),
             media_snapshots: Mutex::new(Weak::new()),
@@ -685,6 +770,45 @@ impl Manager {
     ) -> Result<Arc<AuthorityGuardSet>> {
         self.acquire_with(scopes, None)
     }
+    /// The same immediate admission, with what refused it.
+    #[track_caller]
+    pub(crate) fn try_acquire_refused(
+        self: &Arc<Self>,
+        scopes: &[AuthorityScope],
+    ) -> (Result<Arc<AuthorityGuardSet>>, Option<Refused>) {
+        self.try_acquire_with_notice(scopes, None)
+    }
+
+    /// Only a recording retry can retain the existing publication exclusion
+    /// when the exact Conversation resource is still in use. No file, admission
+    /// lock, authority or SQL handle is transferred to a waiter.
+    #[track_caller]
+    pub(crate) fn try_acquire_with_notice(
+        self: &Arc<Self>,
+        scopes: &[AuthorityScope],
+        notice: Option<&mut Option<crate::media_authorization::WriterNotice>>,
+    ) -> (Result<Arc<AuthorityGuardSet>>, Option<Refused>) {
+        let mut diagnostic = Admission::new(None);
+        let result = self.acquire_with_diagnostic(scopes, None, &mut diagnostic, notice);
+        let refused = diagnostic.immediate_cause().and_then(|cause| match cause {
+            ImmediateBusy::KernelAdmission | ImmediateBusy::KernelResource => {
+                diagnostic.refused_lock.take().map(Refused::Lock)
+            }
+            ImmediateBusy::IdentityLookup | ImmediateBusy::IdentityPublication => {
+                Some(Refused::Identities)
+            }
+            ImmediateBusy::ReaderRegistry => Some(Refused::Publication),
+        });
+        (result, refused)
+    }
+    /// The release to wait for. `None` means that nothing is held.
+    pub(crate) fn refused_signal(&self, refused: &Refused) -> Option<Arc<crate::wake::Signal>> {
+        match refused {
+            Refused::Lock(name) => Some(self.lock_waits.signal(name)),
+            Refused::Identities => Some(self.file_identities.released.clone()),
+            Refused::Publication => None,
+        }
+    }
     /// An overdue idle policy only requests writes. On contention, keep the
     /// exact failed name. A process-wide release event cannot see metadata
     /// contention, an abandoned partial set or another process unlocking.
@@ -695,7 +819,7 @@ impl Manager {
     ) -> Result<Arc<AuthorityGuardSet>> {
         *pending = None;
         let mut diagnostic = Admission::new(None);
-        let result = self.acquire_with_diagnostic(scopes, None, &mut diagnostic);
+        let result = self.acquire_with_diagnostic(scopes, None, &mut diagnostic, None);
         if result.as_ref().is_err_and(|e| e.code == "authority-busy") {
             let selected = AuthorityScope::merged(scopes)?
                 .into_iter()
@@ -732,7 +856,7 @@ impl Manager {
         wait: Option<&AuthorityWait>,
     ) -> Result<Arc<AuthorityGuardSet>> {
         let mut diagnostic = Admission::new(wait);
-        self.acquire_with_diagnostic(scopes, wait, &mut diagnostic)
+        self.acquire_with_diagnostic(scopes, wait, &mut diagnostic, None)
     }
     // Observation only: a successful read is dropped before returning. An
     // unavailable metadata map does not prove a kernel Writer is pending.
@@ -742,7 +866,7 @@ impl Manager {
     ) -> Result<crate::media_authorization::ProbeObservation> {
         use crate::media_authorization::ProbeObservation;
         let mut diagnostic = Admission::new(None);
-        match self.acquire_with_diagnostic(scopes, None, &mut diagnostic) {
+        match self.acquire_with_diagnostic(scopes, None, &mut diagnostic, None) {
             Ok(held) => {
                 drop(held);
                 Ok(ProbeObservation::Clear)
@@ -767,6 +891,7 @@ impl Manager {
         scopes: &[AuthorityScope],
         wait: Option<&AuthorityWait>,
         diagnostic: &mut Admission,
+        mut notice: Option<&mut Option<crate::media_authorization::WriterNotice>>,
     ) -> Result<Arc<AuthorityGuardSet>> {
         #[cfg(test)]
         self.admission_attempts.fetch_add(1, Ordering::Relaxed);
@@ -823,7 +948,11 @@ impl Manager {
                 *mode,
                 wait.map(|wait| (wait, &self.released)),
             )
-            .inspect_err(|error| diagnostic.busy(ImmediateBusy::KernelAdmission, error))?;
+            .inspect_err(|error| {
+                diagnostic.busy(ImmediateBusy::KernelAdmission, error);
+                diagnostic.refused_lock = Some(format!("{name}.admission"));
+            })?;
+            admission.acquired();
             if *mode == AuthorityMode::Write {
                 // Only withdraw this scope after the writer has reserved its
                 // admission. A writer parked at an earlier signaling scope
@@ -843,15 +972,31 @@ impl Manager {
                 let live_reader_identity = self
                     .live_reader_identity(&name, wait)
                     .inspect_err(|error| diagnostic.busy(ImmediateBusy::ReaderRegistry, error))?;
+                let resource_name = format!("{name}.resource");
                 let resource = self.file_with_wait_expected(
-                    &format!("{name}.resource"),
+                    &resource_name,
                     wait,
                     diagnostic,
                     live_reader_identity,
                 )?;
+                let resource = self.own_lock_file(resource, &resource_name);
                 diagnostic.stage = "lock-resource";
-                lock_with(&resource, wait.map(|wait| (wait, &self.released)))
-                    .inspect_err(|error| diagnostic.busy(ImmediateBusy::KernelResource, error))?;
+                lock_with(resource.file(), wait.map(|wait| (wait, &self.released))).inspect_err(
+                    |error| {
+                        diagnostic.busy(ImmediateBusy::KernelResource, error);
+                        diagnostic.refused_lock = Some(resource_name.clone());
+                        if wait.is_none()
+                            && error.code == "authority-busy"
+                            && ordered.len() == 1
+                            && key.0 == Kind::Conversation
+                        {
+                            if let Some(slot) = notice.take() {
+                                *slot = media_writers.pop().map(|notice| notice.defer_for_retry());
+                            }
+                        }
+                    },
+                )?;
+                resource.acquired();
                 held.push(Held::Write {
                     _resource: resource,
                     _admission: admission,
@@ -919,6 +1064,7 @@ impl Manager {
                 "Authority resource ownership is inconsistent",
             )
         })?;
+        file.acquired();
         let resource = Arc::new(file);
         // Another reader can prepare the same name under shared admission.
         // Prefer its still-active resource if it published first; release our
@@ -1187,9 +1333,7 @@ impl Manager {
     }
     #[cfg(test)]
     fn lock_file(self: &Arc<Self>, name: &str) -> Result<LockFile> {
-        Ok(LockFile {
-            file: self.file(name)?,
-        })
+        Ok(self.own_lock_file(self.file(name)?, name))
     }
     fn lock_file_with_wait(
         self: &Arc<Self>,
@@ -1197,9 +1341,16 @@ impl Manager {
         wait: Option<&AuthorityWait>,
         diagnostic: &mut Admission,
     ) -> Result<LockFile> {
-        Ok(LockFile {
-            file: self.file_with_wait(name, wait, diagnostic)?,
-        })
+        let file = self.file_with_wait(name, wait, diagnostic)?;
+        Ok(self.own_lock_file(file, name))
+    }
+    fn own_lock_file(&self, file: File, name: &str) -> LockFile {
+        LockFile {
+            file,
+            name: name.into(),
+            waits: self.lock_waits.clone(),
+            held: Default::default(),
+        }
     }
     fn lock_file_identity(&self, meta: &fs::Metadata) -> Result<LockFileIdentity> {
         if meta.file_type().is_symlink() || !meta.is_file() {

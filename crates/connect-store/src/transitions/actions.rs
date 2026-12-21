@@ -131,6 +131,36 @@ impl Store {
         credential: &str,
         action: OperationAction,
     ) -> Result<OperationRecord> {
+        if let OperationAction::Get { operation_id } = &action {
+            if let Some(record) = self.inspect_installed_operation(|c| {
+                id(operation_id)?;
+                let load = || {
+                    let actor = actor_from_connection(c, credential)?;
+                    actor.require("operation.get")?;
+                    let tenant = authority::tenant(c, &actor)?;
+                    let row = rows::find(c, &tenant, &actor.identity_id, operation_id)?
+                        .ok_or_else(Error::forbidden)?;
+                    Ok::<_, Error>((actor, row))
+                };
+                // Scope discovery never discloses or settles the operation.
+                let scopes = admission::owner_and_conversation_readers(&load()?.1)?;
+                let held = self.acquire_authority(
+                    &scopes,
+                    &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
+                )?;
+                crate::authority_facts::steady(c, |c| {
+                    let (actor, row) = load()?;
+                    if !self
+                        .authority_covers(&held, &admission::owner_and_conversation_readers(&row)?)
+                    {
+                        return Err(Error::forbidden());
+                    }
+                    rows::view(c, &actor, row)
+                })
+            })? {
+                return Ok(record);
+            }
+        }
         self.execute_unscoped_action(credential, action, None, None)
     }
     /// Protected composition retains an already owned sufficient write proof.
@@ -478,14 +508,23 @@ impl Store {
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(result);
         }
-        let decision: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1)",
-                [&row.record.record_id],
-                |r| r.get(0),
-            )
-            .map_err(|_| Error::storage())?;
-        if decision || native_control::decision(&tx, &row.record.record_id)?.is_some() {
+        // Offers and streams own their originals separately from control exchanges.
+        // A decision cannot itself be a target, including an installed cancel receipt.
+        let installed_command = native_command::get(&tx, &row.record.record_id)?;
+        let installed_target = installed_command.is_some()
+            || native_control::admission(&tx, &row.record.record_id)?.is_some();
+        if native_control::decision(&tx, &row.record.record_id)?.is_some() {
+            return Err(invalid());
+        }
+        let decision: bool = !installed_target
+            && tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1)",
+                    [&row.record.record_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| Error::storage())?;
+        if decision {
             return Err(invalid());
         }
         if let OperationAction::Reconcile {
@@ -499,7 +538,20 @@ impl Store {
                 if row.record.state != outcome.state() {
                     return Err(conflict());
                 }
-                let attributed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_evidence WHERE observation_id=?1 AND operation_record_id=?2 AND outcome=?3 AND (?3!='completed' OR source_kind='local-state'))",params![evidence_id,row.record.record_id,outcome.state().as_str()],|r|r.get(0)).map_err(|_|Error::storage())?;
+                // A command has no externally attributable terminal observations.
+                if installed_command.is_some() {
+                    return Err(Error::forbidden());
+                }
+                let attributed: bool = if installed_target {
+                    native_control::attributed(
+                        &tx,
+                        &row.record.record_id,
+                        evidence_id,
+                        outcome.state(),
+                    )?
+                } else {
+                    tx.query_row("SELECT EXISTS(SELECT 1 FROM operation_evidence WHERE observation_id=?1 AND operation_record_id=?2 AND outcome=?3 AND (?3!='completed' OR source_kind='local-state'))",params![evidence_id,row.record.record_id,outcome.state().as_str()],|r|r.get(0)).map_err(|_|Error::storage())?
+                };
                 if !attributed {
                     return Err(Error::forbidden());
                 }
@@ -537,7 +589,7 @@ impl Store {
             )?;
             return Ok(rows::by_record(&c, &record)?.record);
         }
-        if let Some(original) = native_command::get(&tx, &row.record.record_id)? {
+        if let Some(original) = installed_command {
             if !matches!(action, OperationAction::Cancel { .. }) {
                 return Err(Error::new(
                     "reconciliation-required",
@@ -566,7 +618,7 @@ impl Store {
             );
         }
 
-        if native_control::admission(&tx, &row.record.record_id)?.is_some() {
+        if installed_target {
             let (state, disposition) = if row.record.state.terminal() {
                 (row.record.state, "already_terminal")
             } else if !matches!(action, OperationAction::Cancel { .. }) {
@@ -574,15 +626,17 @@ impl Store {
                     "reconciliation-required",
                     "Native exchange requires attributed local runtime evidence",
                 ));
-            } else if row.record.state == OperationState::Unknown
-                || row.record.effects.iter().any(|e| e.attempt != 0)
-                || private_execution::sip::outstanding(&tx, &row.record.record_id)?
-                || (row.native_provider
-                    && private_execution::provider::spent(&tx, &row.record.record_id)?)
-            {
-                (OperationState::Unknown, "reconciliation_required")
             } else {
-                (OperationState::Cancelled, "cancelled_before_commit")
+                let possible = row.record.effects.iter().any(|e| e.attempt != 0)
+                    || private_execution::sip::outstanding(&tx, &row.record.record_id)?
+                    || (row.native_provider
+                        && private_execution::provider::spent(&tx, &row.record.record_id)?);
+                let choice = native_control::cancel_outcome(
+                    row.record.state,
+                    possible,
+                    row.record.operation_id == target.as_str() && actor.identity_id == row.owner,
+                )?;
+                (choice.state, choice.disposition)
             };
             let result = serde_json::json!({"target_operation_id":target,"state_at_decision":state,
                 "disposition":disposition,"evidence_id":match &action{OperationAction::Reconcile{evidence_id,..}=>Some(evidence_id),_=>None}});

@@ -2,7 +2,8 @@
 //! hook owns no subscription, transport, policy reader or client handle.
 use super::{Arc, Error, Result, Runtime};
 use connect_protocol::transitions::{OperationRecord, OperationState};
-use std::sync::{OnceLock, Weak};
+use rvoip_core::staged_streams::StreamController;
+use std::sync::{mpsc, OnceLock, Weak};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) type Slot = OnceLock<Weak<State>>;
@@ -14,6 +15,21 @@ pub(crate) struct State {
     record: OnceLock<String>,
     entered: CancellationToken,
     release: CancellationToken,
+    metadata_held: OnceLock<bool>,
+}
+
+/// Another thread owns the controller's metadata lock until this drops.
+pub(super) struct MetadataHolder {
+    release: Option<mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Drop for MetadataHolder {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 pub(super) fn watch(
@@ -25,6 +41,25 @@ pub(super) fn watch(
 }
 
 impl State {
+    pub(super) fn hold_metadata(&self, controller: Arc<StreamController>) -> MetadataHolder {
+        let (held, holding) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let owner = controller.clone();
+        let thread = std::thread::spawn(move || {
+            let _metadata = owner.hold_control_metadata_for_test();
+            let _ = held.send(());
+            let _ = released.recv();
+        });
+        let _ = holding.recv();
+        let _ = self
+            .metadata_held
+            .set(controller.try_subscription_metadata().is_err());
+        MetadataHolder {
+            release: Some(release),
+            thread: Some(thread),
+        }
+    }
+
     pub(super) async fn pause(&self, row: &OperationRecord) {
         if row.operation_id == self.operation
             && row.command_type == "stream.subscribe"
@@ -46,6 +81,12 @@ impl SelectionReplyProbe {
     pub async fn published(&self) -> &str {
         self.0.entered.cancelled().await;
         self.0.record.get().expect("published subscription")
+    }
+
+    /// Whether the stream metadata was locked elsewhere while the service
+    /// recorded this selection's result.
+    pub fn metadata_was_held(&self) -> bool {
+        self.0.metadata_held.get() == Some(&true)
     }
 
     pub fn release(&self) {

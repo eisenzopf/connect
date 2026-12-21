@@ -9,6 +9,7 @@ pub(crate) struct Pause {
     release: CancellationToken,
     left: CancellationToken,
     muted: std::sync::OnceLock<MutedActivation>,
+    successor: std::sync::OnceLock<std::sync::Weak<Connection>>,
 }
 /// The actual control that Core is about to consult for a muted phone leg.
 pub(crate) struct MutedActivation {
@@ -64,6 +65,38 @@ impl ReplacementProjectionPause {
     pub fn release(&self) {
         self.pause.release.cancel();
     }
+    /// Read both live packet directions from the exact post-Core programme.
+    /// No test attachment or grant is installed. A dead handle is an error,
+    /// never evidence that an unauthorized receiver was excluded.
+    pub fn pending_private_pair(
+        &self,
+        candidate: &str,
+        record: &str,
+        parent: &str,
+        runtime_peer: &str,
+    ) -> connect_protocol::Result<(String, bool)> {
+        let deny = connect_protocol::Error::forbidden;
+        let entry = self
+            .pause
+            .successor
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .ok_or_else(deny)?;
+        if self.pause.left.is_cancelled()
+            || entry.origin.connection_id() != candidate
+            || entry.origin.offer_record_id() != record
+            || entry
+                .origin
+                .private_successor_capture()
+                .is_none_or(|v| v["consultation_record_id"] != parent)
+        {
+            return Err(deny());
+        }
+        let target = entry.origin.runtime_connection_id();
+        let granted = entry.routes.pending_private_pair(target, runtime_peer)?;
+        Ok((target.to_owned(), granted))
+    }
+
     fn muted(&self) -> &MutedActivation {
         self.pause
             .muted
@@ -246,10 +279,23 @@ impl Policy {
             release: CancellationToken::new(),
             left: CancellationToken::new(),
             muted: Default::default(),
+            successor: Default::default(),
         });
         pauses.insert(record.into(), pause.clone());
         Ok(ReplacementProjectionPause { pause })
     }
+    pub(super) async fn await_private_successor_for_test(
+        &self,
+        record: &str,
+        entry: &Arc<Connection>,
+        deadline: tokio::time::Instant,
+        stop: &CancellationToken,
+    ) {
+        let _ = self
+            .await_pause_for_test(record, false, deadline, stop, None, Some(entry))
+            .await;
+    }
+
     pub(crate) async fn await_replacement_projection_for_test(
         &self,
         record: &str,
@@ -257,7 +303,7 @@ impl Policy {
         deadline: tokio::time::Instant,
         stop: &CancellationToken,
     ) -> connect_protocol::Result<()> {
-        self.await_pause_for_test(record, after_capture, deadline, stop, None)
+        self.await_pause_for_test(record, after_capture, deadline, stop, None, None)
             .await
     }
     /// Stop between the muted phone leg and its activation.
@@ -269,7 +315,7 @@ impl Policy {
         stop: &CancellationToken,
     ) -> connect_protocol::Result<()> {
         let key = format!("telephone-muted-activation:{operation}");
-        self.await_pause_for_test(&key, false, deadline, stop, Some(held))
+        self.await_pause_for_test(&key, false, deadline, stop, Some(held), None)
             .await
     }
     async fn await_pause_for_test(
@@ -279,6 +325,7 @@ impl Policy {
         deadline: tokio::time::Instant,
         stop: &CancellationToken,
         muted: Option<MutedActivation>,
+        successor: Option<&Arc<Connection>>,
     ) -> connect_protocol::Result<()> {
         let pause = {
             let mut pauses = self
@@ -298,6 +345,9 @@ impl Policy {
             let _leaving = Leaving(pause.clone());
             if let Some(muted) = muted {
                 let _ = pause.muted.set(muted);
+            }
+            if let Some(entry) = successor {
+                let _ = pause.successor.set(Arc::downgrade(entry));
             }
             pause.entered.cancel();
             tokio::select! { biased;

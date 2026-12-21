@@ -94,7 +94,7 @@ fn installed_effect_has_one_private_original_and_retains_its_inbox_order_on_reop
         "task_effect_authority",
         "task_effect_links",
     ] {
-        assert_eq!(count(&f, table), 0);
+        assert_eq!(retired_count(&f, table), 0);
     }
     let rows =
         connect_durable::session_journal::application_recovery(&f.store.connection().unwrap(), 0)

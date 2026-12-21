@@ -683,6 +683,57 @@ pub(crate) fn validate(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
+impl crate::Store {
+    /// Seed an existing room for restart tests that claim the journal only
+    /// after importing membership. Live room creation always requires its owner.
+    #[doc(hidden)]
+    pub fn import_prior_room_for_test(&self, cid: &str, owner: &str, peer: &str) {
+        assert!(
+            !self.has_session_journal(),
+            "import must precede installation"
+        );
+        seed_prior_room(self, cid, owner, Some((peer, 1)), false);
+    }
+}
+
+/// A pre-installation import, never a live command. Exercise the same
+/// coordinated writer and parent constraints as an actual stored room.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) fn seed_prior_room(
+    store: &crate::Store,
+    cid: &str,
+    alice: &str,
+    other: Option<(&str, u64)>,
+    with_message: bool,
+) {
+    use crate::{AuthorityMode, AuthorityScope};
+    use rusqlite::params;
+    let mut scopes = vec![
+        AuthorityScope::conversation(cid, AuthorityMode::Write).unwrap(),
+        AuthorityScope::identity(alice, AuthorityMode::Write).unwrap(),
+    ];
+    if let Some((bob, _)) = other {
+        scopes.push(AuthorityScope::identity(bob, AuthorityMode::Write).unwrap());
+    }
+    let proof = store.try_acquire_authority(&scopes).unwrap();
+    let mut c = store.connection_with_authority(&proof).unwrap();
+    let tx = c.transaction().unwrap();
+    tx.execute("INSERT INTO main.conversations(id,tenant_id,creator_identity,opened_at) VALUES(?1,'tnt_default',?2,?3)",params![cid,alice,crate::now()]).unwrap();
+    for (who, epoch, role) in std::iter::once((alice, 1, "owner"))
+        .chain(other.map(|(id, epoch)| (id, epoch, "participant")))
+    {
+        assert_eq!(tx.execute("INSERT INTO main.participants(conversation_id,identity_id,tenant_id,kind,role,membership_epoch)
+            SELECT ?1,id,tenant_id,kind,?3,?4 FROM identities WHERE id=?2",params![cid,who,role,epoch]).unwrap(),1);
+    }
+    if with_message {
+        assert_eq!(tx.execute("INSERT INTO main.messages(id,conversation_id,sender,body,sender_participant_id,accepted_at,audience_mode)
+            SELECT 'source',?1,?2,'source',participant_id,?3,'explicit' FROM main.participants
+            WHERE conversation_id=?1 AND identity_id=?2",params![cid,alice,crate::now()]).unwrap(),1);
+    }
+    tx.commit().unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,7 +835,7 @@ mod tests {
     }
     impl Room {
         /// A Conversation whose members are SQL rows from before any journal.
-        fn seeded() -> Self {
+        fn seeded(bob_epoch: u64) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let store =
                 Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
@@ -794,25 +845,15 @@ mod tests {
                 .issue(&alice, crate::Scope::operator(), crate::now() + 600)
                 .unwrap()
                 .id;
-            let Outcome::Conversation(room) = store
-                .execute(
-                    &key,
-                    &Operation::Create {
-                        request_id: "seeded".into(),
-                        request: CreateRequest::persistent(vec![bob.clone()]),
-                    },
-                )
-                .unwrap()
-            else {
-                panic!("conversation")
-            };
+            let cid = String::from("seeded");
+            super::seed_prior_room(&store, &cid, &alice, Some((&bob, bob_epoch)), true);
             Self {
                 _dir: dir,
                 store,
                 alice,
                 bob,
                 key,
-                cid: room.id,
+                cid,
             }
         }
         fn member(&self, identity: &str) -> connect_protocol::membership::MemberView {
@@ -863,13 +904,170 @@ mod tests {
         }
     }
 
+    /// ALIGN-022/052. An imported address never follows a person into a
+    /// later appearance. A new grant can restore only that named source.
+    #[test]
+    fn mounted_history_merges_imports_and_checks_live_grants_before_paging() {
+        use crate::{AuthorityMode, AuthorityScope};
+        use connect_protocol::{
+            membership::{
+                ContentKind, ContentRef, MembershipAction, MembershipOutcome, MembershipRequest,
+            },
+            messages::{HistoryQuery, MessageDraft},
+        };
+        let r = Room::seeded(1);
+        let peer = r
+            .store
+            .issue(
+                &r.bob,
+                crate::Scope::collaboration(vec!["*".into()]),
+                crate::now() + 600,
+            )
+            .unwrap()
+            .id;
+        {
+            let held = r
+                .store
+                .try_acquire_authority(&[
+                    AuthorityScope::conversation(&r.cid, AuthorityMode::Write).unwrap(),
+                    AuthorityScope::identity(&r.alice, AuthorityMode::Write).unwrap(),
+                    AuthorityScope::identity(&r.bob, AuthorityMode::Write).unwrap(),
+                ])
+                .unwrap();
+            let mut c = r.store.connection_with_authority(&held).unwrap();
+            let tx = c.transaction().unwrap();
+            assert_eq!(tx.execute(
+                "INSERT INTO main.message_audiences(message_id,conversation_id,participant_id,membership_epoch,purpose)
+                 SELECT 'source',conversation_id,participant_id,membership_epoch,
+                    CASE WHEN identity_id=?2 THEN 'sender' ELSE 'recipient' END
+                 FROM main.participants WHERE conversation_id=?1",
+                rusqlite::params![r.cid, r.alice],
+            ).unwrap(), 2);
+            tx.commit().unwrap();
+        }
+        let _writer = crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]);
+        let send = |id: &str| {
+            let mut message = MessageDraft::text_all(id);
+            message.msg_id = Some(id.into());
+            r.store
+                .execute(
+                    &r.key,
+                    &Operation::Send {
+                        request_id: format!("send-{id}"),
+                        conversation_id: r.cid.clone(),
+                        message,
+                    },
+                )
+                .unwrap();
+        };
+        let page = |cursor: Option<String>, since: Option<&str>, limit| {
+            let mut c = r.store.connection().unwrap();
+            let actor = crate::identity::actor_from_connection(&c, &peer).unwrap();
+            thread_local! { static SQL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+            SQL.set(0);
+            c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+            let result = crate::conversation_queries::history_query(
+                &c,
+                &actor,
+                &r.cid,
+                &HistoryQuery {
+                    cursor,
+                    since_msg_id: since.map(str::to_owned),
+                    limit: Some(limit),
+                    ..Default::default()
+                },
+                100,
+            );
+            c.trace(None);
+            assert_eq!(
+                SQL.get(),
+                0,
+                "mounted mixed history must use only runtime state"
+            );
+            result
+        };
+        let ids = |cursor, since, limit| {
+            let Outcome::History { messages, next } = page(cursor, since, limit).unwrap() else {
+                panic!("history")
+            };
+            (messages.into_iter().map(|m| m.id).collect::<Vec<_>>(), next)
+        };
+        send("current");
+        let Outcome::History { messages, next } = page(None, None, 1).unwrap() else {
+            panic!("history")
+        };
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, "source");
+        assert_eq!(messages[0].body, "source");
+        assert_eq!(messages[0].sender, r.alice);
+        assert_eq!(messages[0].audience.len(), 2);
+        assert!(next.is_some());
+        assert_eq!(ids(next, None, 1).0, ["current"]);
+        assert_eq!(ids(None, Some("source"), 1).0, ["current"]);
+        assert_eq!(ids(None, None, 2).0, ["source", "current"]);
+        r.readmit_bob();
+        let current = r.member(&r.bob);
+        assert!(current.membership_epoch > 1);
+        assert!(ids(None, None, 1).0.is_empty());
+        assert!(matches!(page(None, Some("source"), 1),Err(e) if e.code=="forbidden"));
+        send("new-epoch");
+        assert_eq!(ids(None, None, 1).0, ["new-epoch"]);
+        let grant = r
+            .store
+            .execute_membership(
+                &r.key,
+                MembershipRequest {
+                    operation_id: "share-import".into(),
+                    conversation_id: r.cid.clone(),
+                    expected_revision: r
+                        .store
+                        .membership_snapshot(&r.key, &r.cid)
+                        .unwrap()
+                        .revision,
+                    change: MembershipAction::ShareHistory {
+                        resources: vec![ContentRef {
+                            kind: ContentKind::Message,
+                            id: "source".into(),
+                        }],
+                        participants: vec![current.participant_id],
+                        provenance: "one source".into(),
+                    },
+                },
+            )
+            .unwrap();
+        let MembershipOutcome::Sharing {
+            sharing_id,
+            active: true,
+            ..
+        } = grant
+        else {
+            panic!("grant")
+        };
+        assert_eq!(ids(None, None, 2).0, ["source", "new-epoch"]);
+        assert_eq!(ids(None, Some("source"), 1).0, ["new-epoch"]);
+        {
+            let c = r.store.connection().unwrap();
+            let actor = crate::identity::actor_from_connection(&c, &peer).unwrap();
+            assert!(
+                matches!(crate::audience::require_original(&c, &actor, &r.cid, ContentKind::Message, "source"),
+                Err(e) if e.code == "forbidden")
+            );
+        }
+        r.change(
+            "revoke-import",
+            MembershipAction::RevokeHistoryShare { sharing_id },
+        );
+        assert_eq!(ids(None, None, 1).0, ["new-epoch"]);
+        assert!(matches!(page(None, Some("source"), 1),Err(e) if e.code=="forbidden"));
+    }
+
     /// ALIGN-021 M-021a: once a journal grant covers an identity, its older
     /// SQL participant row is never read beside the journaled appearance.
     #[test]
     fn a_journaled_grant_replaces_the_older_sql_participant_in_the_view() {
-        let r = Room::seeded();
-        let before = r.member(&r.bob);
+        let r = Room::seeded(1);
         let _writer = crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]);
+        let before = r.member(&r.bob);
         let epochs = |source: &str, identity: &str| -> Vec<u64> {
             r.store
                 .connection()
@@ -903,27 +1101,13 @@ mod tests {
     #[test]
     fn a_message_audience_row_requires_the_exact_participant_epoch() {
         for journaled in [false, true] {
-            let r = Room::seeded();
-            // A message addressed to nobody but its sender leaves the
-            // audience row for bob free to insert.
-            let mut message = connect_protocol::messages::MessageDraft::text_all("source");
-            message.msg_id = Some("source".into());
-            message.to = connect_protocol::messages::MessageAudience::Participants(vec![
-                r.member(&r.alice).participant_id,
-            ]);
-            r.store
-                .execute(
-                    &r.key,
-                    &Operation::Send {
-                        request_id: "source".into(),
-                        conversation_id: r.cid.clone(),
-                        message,
-                    },
-                )
-                .unwrap();
-            let _writer = journaled
-                .then(|| crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]));
-            r.readmit_bob();
+            // Either epoch 2 was already present at import or the mounted
+            // writer advanced the original SQL appearance by readmission.
+            let r = Room::seeded(if journaled { 1 } else { 2 });
+            let _writer = crate::artifacts::bind_test_writer(&r.store, &[&r.alice, &r.bob]);
+            if journaled {
+                r.readmit_bob();
+            }
             let bob = r.member(&r.bob);
             assert!(bob.membership_epoch > 1);
             // The coordinated writer, so only the parent guard can refuse.

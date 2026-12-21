@@ -1,6 +1,13 @@
 use super::*;
 
 impl SessionMembership {
+    /// A controlled Session host can stage a paired decision with no
+    /// publication of its provisional roster or routes.
+    #[cfg(feature = "test-support")]
+    pub fn preview_for_test(&self, session: &Session) -> Result<(Self, Session), Refusal> {
+        self.preview(session)
+    }
+
     /// Integration-test fixtures only (feature `test-support`, never on in
     /// production): take one decision directly, without a journal proposal.
     #[cfg(feature = "test-support")]
@@ -146,7 +153,7 @@ impl MembershipRequest {
                     return Err(Refusal::Forbidden);
                 }
                 use connect_orchestration::typed::connection_selection::{
-                    step, Event, GuardValues, SessionEngagement, State,
+                    step, Event, GuardValues, State,
                 };
                 use connect_orchestration::Effect;
                 let event = if *codec {
@@ -163,11 +170,7 @@ impl MembershipRequest {
                 };
                 let (_, row) = step(
                     State {
-                        session_engagement: if roster.phase == Phase::Accepted {
-                            SessionEngagement::Active
-                        } else {
-                            SessionEngagement::Negotiating
-                        },
+                        session_engagement: roster.chart_engagement(),
                         ..Default::default()
                     },
                     event,
@@ -254,6 +257,7 @@ impl SessionMembership {
             session: self.session.clone(),
             creator: self.creator.clone(),
             phase: self.phase,
+            started: self.started,
             routes: if self.phase == Phase::Reserved {
                 std::sync::Weak::new()
             } else {
@@ -361,6 +365,8 @@ impl Proposal {
             }
             _ => {}
         }
+        // A start may have committed after this preview. Never roll it back.
+        candidate.started = current.started;
         candidate.routes = Arc::downgrade(&session.route_view());
         let effects = &mut self.decision.effects;
         let had_public = session.public_participants() > 0;

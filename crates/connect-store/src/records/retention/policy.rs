@@ -232,7 +232,8 @@ mod tests {
     #[test]
     fn installed_policy_is_private_idempotent_and_restored_before_new_terminal_snapshots() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
+        // Exercise startup staging before binding the installation writer.
+        let store = Store::initialize(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
         store
             .stage_record_retention_for_activation(&named(60))
             .unwrap();
@@ -296,7 +297,9 @@ mod tests {
     #[test]
     fn failed_policy_append_preserves_previous_choice_and_retry_revision() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default())
+                .unwrap();
         let _writer = crate::artifacts::bind_test_writer(&store, &[]);
         store.load_runtime_memberships().unwrap();
         store
@@ -351,7 +354,9 @@ mod tests {
     #[test]
     fn replay_rejects_repeated_unchained_and_unclamped_sealed_choices() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default()).unwrap();
+        let store =
+            Store::initialize_owned_for_test(&dir.path().join("db.sqlite3"), Default::default())
+                .unwrap();
         let writer = crate::artifacts::bind_test_writer(&store, &[]);
         store.load_runtime_memberships().unwrap();
         store.configure_record_retention(&named(60)).unwrap();

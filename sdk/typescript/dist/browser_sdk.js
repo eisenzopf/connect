@@ -28,12 +28,16 @@ import { CanonicalError, } from "./canonical_error.js";
 import { BrowserMediaPeer, } from "./browser_media.js";
 import { BrowserMediaCapture, } from "./browser_media_capture.js";
 import { BrowserMediaRenderer } from "./browser_media_renderer.js";
+import { problemKind, problemUncertain } from "./canonical_validation.js";
 import { ConnectError } from "./errors.js";
 import { canonicalJson, parseCanonicalJson, jsonObject, } from "./uctp_json.js";
 import { identifier } from "./uctp_wire.js";
 export class BrowserSdkError extends CanonicalError {
-    constructor(kind, certainty, operation, problem) {
+    /** The recorded end of this operation, with the server's reason. */
+    observation;
+    constructor(kind, certainty, operation, problem, observation) {
         super(kind, certainty, operation, problem);
+        this.observation = observation;
         this.name = "BrowserSdkError";
     }
 }
@@ -529,25 +533,19 @@ function translated(error, certainty, key) {
             "media-input-failed": "application",
             "resync-required": "resync-required",
         };
-        // A signed, scoped unsupported-feature response is an explicit refusal,
-        // including its 501 code. Other 5xx failures retain submission uncertainty.
-        const unsupportedRefusal = error.code === "refused" &&
-            error.problem?.code === 501 &&
-            error.problem.category === "unsupported" &&
-            error.problem.reason === "unsupported_feature";
+        // A server problem maps by the shared table, as in every SDK: a read
+        // stays read-only, and a command the server answered is uncertain
+        // only when the problem says it may have happened.
+        if (error.code === "refused" && error.problem !== undefined)
+            return new BrowserSdkError(problemKind(error.problem), certainty === "read-only"
+                ? certainty
+                : problemUncertain(error.problem)
+                    ? "uncertain"
+                    : "refused", key, error.problem);
         const kind = error.code === "refused"
-            ? error.problem?.code === 401 || error.problem?.code === 403
-                ? "authentication"
-                : unsupportedRefusal
-                    ? "unsupported"
-                    : "application"
+            ? "application"
             : (kinds[error.code] ?? "transport-uncertain");
-        return new BrowserSdkError(kind, unsupportedRefusal ||
-            ["forbidden", "unauthorized"].includes(error.code) ||
-            (error.code === "refused" &&
-                error.problem !== undefined &&
-                error.problem.code >= 400 &&
-                error.problem.code < 500)
+        return new BrowserSdkError(kind, ["forbidden", "unauthorized"].includes(error.code)
             ? "refused"
             : certainty, key, error.problem);
     }
@@ -1010,7 +1008,7 @@ export class BrowserOperation {
                     return Object.freeze({ snapshot: o.snapshot, value });
                 }
                 if (["failed", "cancelled"].includes(o.snapshot.state))
-                    throw new BrowserSdkError("application", "recorded", this.reference);
+                    throw ended(o.snapshot);
                 await budget.news(moved, this.reference);
             }
         }
@@ -1026,7 +1024,7 @@ export class BrowserOperation {
                 if (["ready", "committing", "completed"].includes(s.state))
                     return s;
                 if (["failed", "cancelled"].includes(s.state))
-                    throw new BrowserSdkError("application", "recorded", this.reference);
+                    throw ended(s);
                 await budget.news(moved, this.reference);
             }
         }
@@ -1132,6 +1130,11 @@ function featureSet(values) {
         forEach: (callback, thisArg) => set.forEach((value) => callback.call(thisArg, value, value, result)),
     });
     return result;
+}
+/** A recorded end is the caller's own cancellation, or a failure whose reason
+ * is in the observation. */
+function ended(snapshot) {
+    return new BrowserSdkError(snapshot.state === "cancelled" ? "cancelled" : "application", "recorded", snapshot.key, undefined, snapshot);
 }
 const submit = Symbol("submit");
 export class BrowserSdkClient {

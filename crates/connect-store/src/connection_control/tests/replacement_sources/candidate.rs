@@ -468,7 +468,8 @@ fn candidate_claim_crash_recovery_settles_only_original_absence_and_never_prepar
         drop(p.proof.take());
         let path = p.f.store.path().to_owned();
         drop(p.f.store);
-        let successor = Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
+        let successor =
+            Store::open_owned_for_test(&path, connect_protocol::Limits::default()).unwrap();
         struct Recovery;
         impl crate::NativeOfferRecoveryObservation for Recovery {
             fn observe_retired(

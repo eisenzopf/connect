@@ -9581,7 +9581,7 @@
             "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
             "output_sha256": "c53e0420d8ec65d1c03dd1952342137b3f648e7e0fb3ab40b541b28144acb1eb",
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
-            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:178:9. See the recorded phase counts and findings.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
           },
           {
@@ -9590,7 +9590,7 @@
             "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
             "output_sha256": "530c41a4e472007613e05a6dfb96b5e3a086ee7dab8a76a53a63111093e9ac9e",
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
-            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:178:9. See the recorded phase counts and findings.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
           },
           {
@@ -9599,7 +9599,7 @@
             "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
             "output_sha256": "d43eaa1ac6c5ce58369d50afb3325fb23c4346680338b78a472666fa96a8ca0e",
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
-            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:178:9. See the recorded phase counts and findings.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::roles::production_telephone_role_observer_speaker_observer_then_native_move_preserves_role_and_receive -- --exact --test-threads=1 --nocapture"
           },
           {
@@ -9608,7 +9608,7 @@
             "source_identity": "e6d398701d1901865450c49221fc7f0dcdd94455",
             "output_sha256": "99eb623a6a944996c1020a4cf9c2dde9daa755476f7e325f64066344c0d1134d",
             "evidence_reference": "docs/developer/orchestration-readiness/observer-fence-sip-regressions.json",
-            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:177:9. See the recorded phase counts and findings.",
+            "observed": "The complete case failed at crates/connect-server/tests/support/canonical_native_connections/consultation/groups/replacement/telephone/return_native.rs:178:9. See the recorded phase counts and findings.",
             "command": "cargo test --locked --offline -p connect-server --test gate6_canonical_runtime canonical_native_connections::consultation::groups::replacement::telephone::return_native::production_telephone_source_returns_to_signed_native_generation_three_without_redial -- --exact --test-threads=1 --nocapture"
           },
           {
@@ -10720,7 +10720,7 @@
     "alignment_status": "53 tracked findings. 53 corrected at source. 0 remain open, including 0 P1s. No gate change.",
     "validation_plan": "connect-journal-validation-plan.md",
     "validation_requirements": "connect-action-expectations.json",
-    "validation_requirements_sha256": "6ab90b2aecc4ca7c53b18b08762788bcec57e71774061d938121b8c748c16008",
+    "validation_requirements_sha256": "849fa73f92ea3b1bc4d18da9ac8218c0f3a1d35a549fd2a597f1893d63a79748",
     "checkpoint_view": "connect-contract-master.html#checkpoints",
     "checkpoint_source": "connect-journal-checkpoints.json",
     "checkpoint_export": "connect-journal-checkpoints.csv",

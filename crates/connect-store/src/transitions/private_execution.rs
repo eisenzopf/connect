@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, RwLock, Weak},
     thread::ThreadId,
 };
+pub(super) mod consultation;
 mod control;
 #[cfg(test)]
 pub(crate) mod fixture;
@@ -302,6 +303,7 @@ struct Attempt {
     expires: i64,
     target: Option<Arc<Target>>,
     plan: Option<Arc<Plan>>,
+    remote: Option<Arc<str>>,
     started: bool,
     applied: Option<Arc<String>>,
     decoded: bool,
@@ -323,6 +325,8 @@ struct State {
     attempts: HashSet<String>,
     effects: HashSet<String>,
     returning: HashMap<String, String>,
+    // Prepared consultations by the exact physical remote they hold.
+    remotes: HashMap<Arc<str>, Vec<String>>,
     staged: Option<(ThreadId, Arc<Attempt>)>,
 }
 impl State {
@@ -344,6 +348,7 @@ impl State {
             expires: 0,
             target: None,
             plan: None,
+            remote: None,
             started: false,
             applied: None,
             decoded: false,
@@ -442,7 +447,10 @@ impl State {
         }
         if let Change::Prepare { plan: p, .. } | Change::Restore(p) = &e.change {
             let v = json(&p.plan)?;
-            json(&p.selection)?;
+            let selection = json(&p.selection)?;
+            if !a.origin.restore {
+                a.remote = selection["remote"]["connection_id"].as_str().map(Arc::from);
+            }
             if !v.is_object()
                 || (!e.origin.restore && v["operation_id"].as_str() != Some(id.as_str()))
                 || p.worker.is_empty()
@@ -459,6 +467,14 @@ impl State {
         Ok(a)
     }
     fn publish(&mut self, a: Arc<Attempt>) {
+        if a.version == 1 {
+            if let Some(remote) = &a.remote {
+                self.remotes
+                    .entry(remote.clone())
+                    .or_default()
+                    .push(a.origin.id.clone());
+            }
+        }
         if let Some(p) = &a.plan {
             self.effects.insert(p.effect.clone());
             self.attempts.insert(p.attempt.clone());
@@ -524,7 +540,7 @@ impl Replay {
     ) -> Result<()> {
         let s = &mut self.0;
         if links::matches(entry) {
-            return s.links.restore(entry, w, controls);
+            return s.links.restore(c, entry, w, controls);
         }
         if sip::handles(entry) {
             return s.restore_sip(c, entry, w, controls, media, &mut self.1);
@@ -742,6 +758,17 @@ fn stage_inner(
             deadline = (*expires).min(plan.until);
         }
         Change::Begin => {
+            // The original lease has already crossed the issue boundary.
+            // This is an attempt to reconcile, never another dispatch event.
+            if previous
+                .as_ref()
+                .is_some_and(|a| !a.origin.restore && a.started)
+            {
+                return Err(Error::new(
+                    "reconciliation-required",
+                    "Native consultation already attempted",
+                ));
+            }
             if let Some(t) = previous.as_ref().and_then(|a| a.target.as_ref()) {
                 let spent: bool = c
                     .query_row(
@@ -1019,8 +1046,7 @@ mod tests {
     fn mounted_movement_never_finishes_a_missing_private_attempt_on_ordinary_rows() {
         let dir = tempfile::tempdir().unwrap();
         let store =
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default())
-                .unwrap();
+            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
         {
             let c = store.connection().unwrap();
             require_standalone(&c).unwrap();

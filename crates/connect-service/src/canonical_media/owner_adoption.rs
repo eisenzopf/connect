@@ -27,12 +27,13 @@ impl Prepared {
         {
             return Err(Error::forbidden());
         }
-        let origin = runtime.media.store.runtime_successor_origin(
+        let origin = runtime.media.store.runtime_successor_with_scope(
             &root.source.origin,
             &allocated.credentials,
             &allocated.session,
             &start.target.connection,
             root.candidate.as_str(),
+            root.private.as_ref().map(|p| p.grant.clone()),
         )?;
         if origin.offer_record_id() != start.record
             || origin.runtime_successor_current() != Some(true)
@@ -60,6 +61,10 @@ impl Prepared {
             .get()
             .cloned()
             .ok_or_else(Error::forbidden)?;
+        let established_quic = root
+            .private
+            .as_ref()
+            .and_then(|_| established_native::NativeQuicBindings::for_view(&view, false));
         let entry = Arc::new(Connection {
             original_view: Arc::new(view),
             domain: Arc::downgrade(&runtime.media).into(),
@@ -72,7 +77,7 @@ impl Prepared {
             snapshots: Default::default(),
             private_audio_retired: Default::default(),
             physical_retirement: Default::default(),
-            established_quic: None,
+            established_quic,
             lifetime: Default::default(),
             negotiated_remote: Published::new(start.plan.remote_capabilities().clone()),
             activation: Published::new(Some(activation)),
@@ -109,7 +114,36 @@ impl Successor {
         root: &NativeMove,
         publication: &Publication,
     ) -> Result<String> {
-        let observation = root.observation(publication)?;
+        let observation = root.observation(publication, &self.entry.origin)?;
+        if let Some(private) = &root.private {
+            let next = publication
+                .handle
+                .private_successor()
+                .ok_or_else(Error::forbidden)?;
+            let mut active = runtime
+                .consultation_audiences
+                .lock()
+                .map_err(|_| Error::storage())?;
+            let prior = active
+                .get_mut(private.grant.consultation())
+                .ok_or_else(Error::forbidden)?;
+            if prior.session != self.entry.origin.session_id()
+                || !prior.handle.same_restoration(&private.handle)
+                || !next.succeeds(&prior.handle)
+                || next.primary_connection() != &root.candidate
+            {
+                return Err(Error::forbidden());
+            }
+            prior.handle = next.clone();
+            if prior
+                .original_receivers
+                .remove(publication.observed.replaced.as_str())
+            {
+                prior
+                    .original_receivers
+                    .insert(publication.observed.admitted.as_str().to_owned());
+            }
+        }
         let entry = &self.entry;
         if entry.origin.runtime_successor_current() != Some(true)
             || entry.physical_retirement.peer_ended()

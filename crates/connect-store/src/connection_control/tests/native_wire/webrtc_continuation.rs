@@ -1259,6 +1259,29 @@ fn repair_opens_with_a_begun_offer_and_leaves_it_to_the_next_runtime() {
     assert_eq!(next.state(&record), settled("failed"));
 }
 
+/// The startup fence settles what an earlier runtime left, never its own work.
+#[test]
+fn the_startup_fence_leaves_this_runtimes_own_offer_alone() {
+    let (f, _, request) = fixture();
+    let (origin, attempt) = begun(&f, &request, None);
+    let record = attempt.record_id().to_owned();
+    let facts = command_facts(&f.store);
+    assert!(f
+        .store
+        .fence_unsettled_native_commands()
+        .unwrap()
+        .is_empty());
+    assert_eq!(offer_state(&f.store, &record).0, "preparing");
+    assert_eq!(command_facts(&f.store), facts);
+    complete(&f, &origin, &attempt);
+    assert!(f
+        .store
+        .fence_unsettled_native_commands()
+        .unwrap()
+        .is_empty());
+    assert_eq!(offer_state(&f.store, &record).0, "completed");
+}
+
 /// Skipping journaled commands at open must not skip their authentication.
 #[test]
 fn restart_refuses_a_forged_journal_command() {

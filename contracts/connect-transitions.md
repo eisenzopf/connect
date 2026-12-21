@@ -334,3 +334,23 @@ recreate access. Before commit a superseded grant cannot authorize the original
 decision. Preserve known release observations under independent recording
 authority. On restart rebuild outstanding custody before serving the scope.
 A stored acceptance never proves a live attachment or completed cleanup.
+
+## Session membership during negotiation
+
+An accepted appearance can leave before the first confirmed media flow.
+A manager can change a live appearance’s Session role while the Session is
+negotiating or active. Both requests must name the current epoch and satisfy
+their authority and revision guards. The negotiation branches use
+`ORCH-SESSION-UPDATE/leave-negotiating` and `ORCH-SESSION-UPDATE/role-negotiating`.
+The active branches use `ORCH-SESSION-UPDATE/leave` and `ORCH-SESSION-UPDATE/role`.
+Only a correlated applied change can record the update. Neither command
+establishes readiness, starts media or transfers a Conversation role.
+A priority withdrawal of authority follows its own revocation rule.
+
+Before media start, an authorized manager may prepare a compatible medium
+upgrade or codec policy for a negotiating Session. This records the policy
+only. Live adapter actions still need an eligible, bound target and a separate
+observation. A Session in grace, an outstanding invitation without acceptance
+or a closing Session cannot prepare either policy change. The negotiation
+rules preserve the exact revision and the same applied-witness requirements
+as their active counterparts.

@@ -13,6 +13,7 @@ struct Fixture {
     admin: String,
     user: String,
     identity: String,
+    endpoint: String,
     cid: String,
     request: PeerAuthorityRequest,
 }
@@ -25,7 +26,8 @@ impl Fixture {
     fn with_scope(key_seconds: i64, scope: Scope) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default()).unwrap(),
+            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
+                .unwrap(),
         );
         let identity = store.create_identity("owner").unwrap().id;
         let admin = store
@@ -36,7 +38,10 @@ impl Fixture {
             .issue(&identity, scope, crate::now() + 600)
             .unwrap()
             .id;
-        store
+        let ProvisioningOutcome::Endpoint {
+            endpoint_id: endpoint,
+            ..
+        } = store
             .execute_provisioning(
                 &admin,
                 ProvisioningCommand::Endpoint {
@@ -53,7 +58,10 @@ impl Fixture {
                     secret_ref: None,
                 },
             )
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("expected the current endpoint")
+        };
         let bytes = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
         let pair = Ed25519KeyPair::from_pkcs8(bytes.as_ref()).unwrap();
         store
@@ -105,6 +113,7 @@ impl Fixture {
             admin,
             user,
             identity,
+            endpoint,
             cid: conversation.id,
             request,
         }

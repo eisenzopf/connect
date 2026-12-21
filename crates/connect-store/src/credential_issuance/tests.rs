@@ -283,19 +283,41 @@ fn receipt_capacity_and_transaction_failure_leave_no_unrecoverable_credential() 
         "capacity-exceeded"
     );
     assert_eq!(f.counts(), before);
-    f.store.connection().unwrap().execute_batch("CREATE TRIGGER refuse_issuance_receipt BEFORE INSERT ON operations WHEN NEW.command_type='credential.issue' BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
+    let receipts = || -> u64 {
+        f.store.connection().unwrap().query_row(
+            "SELECT count(*) FROM main.durable_journal_facts WHERE subject_kind=?1 AND mutation_id=?2",
+            rusqlite::params![connect_durable::session_journal::SUBJECT_PROVISIONING, &f.request.operation_id],
+            |r| r.get(0),
+        ).unwrap()
+    };
+    assert_eq!(receipts(), 0);
+    f.store
+        .connection()
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER refuse_issuance_receipt BEFORE INSERT ON main.durable_journal_facts
+         WHEN NEW.subject_kind={} BEGIN SELECT RAISE(ABORT,'fixture'); END;",
+            connect_durable::session_journal::SUBJECT_PROVISIONING
+        ))
+        .unwrap();
     assert!(f
         .store
         .issue_scoped_credential(&f.admin.credential_id, f.request.clone())
         .is_err());
     assert_eq!(f.counts(), before);
+    assert_eq!(receipts(), 0);
     f.store
         .connection()
         .unwrap()
         .execute_batch("DROP TRIGGER refuse_issuance_receipt")
         .unwrap();
     drop(f.issue());
-    assert_eq!(f.counts(), (before.0 + 1, before.1 + 1));
+    assert_eq!(
+        f.counts(),
+        before,
+        "no legacy credential or operation insert"
+    );
+    assert_eq!(receipts(), 1);
     // Existing original remains recoverable at capacity; a different ID is refused.
     drop(
         bounded

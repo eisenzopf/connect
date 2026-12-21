@@ -177,6 +177,11 @@ class Operation(Generic[T]):
                 object.__setattr__(self.reference, "_saved", freeze({**saved, "continuation":context}))
         return snapshot
 
+    def _observe_error(self, value: dict) -> None:
+        if self._record is not None and value.get("recordId") != self._record:
+            _bad()
+        self._observe(value)
+
     async def _run(self, action: dict, options: RequestOptions, decode: Callable[[Any], R],
                    key: OperationKey | None = None, mutation: bool = False) -> R:
         _require_issued(self.reference)
@@ -188,7 +193,8 @@ class Operation(Generic[T]):
                 "participantId":receipt.participant_id, "membershipEpoch":receipt.membership_epoch,
                 "recorded":receipt.recorded,
             }
-        return await self._client._helper.request(request, options, decode, key or self.reference._key, mutation)
+        observe = self._observe_error if action["type"] in ("wait", "wait_until_ready") else None
+        return await self._client._helper.request(request, options, decode, key or self.reference._key, mutation, observe)
 
     async def status(self, options: RequestOptions) -> OperationSnapshot:
         return await self._run({"type":"status"}, options, self._observe)

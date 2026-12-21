@@ -31,6 +31,19 @@ async fn a_guest_withdrawn_before_a_recovered_end_cannot_read_it() {
     let guest_pid = participants[&guest_config.identity_id].clone();
     let cursor = position(&f, &guest_config.credential, &cid).await;
     let observer_cursor = position(&f, &f.client.credential, &cid).await;
+    // Resolve the removal target and revision from one consistent
+    // snapshot before the held End takes its publication permit.
+    let owner = sdk::Client::connect(f.client.clone(), "tnt_default".parse().unwrap())
+        .await
+        .unwrap();
+    let room_handle = owner.conversation_by_id(cid.parse().unwrap());
+    let snapshot = room_handle.refresh(options()).await.unwrap();
+    let revision = snapshot.revision;
+    let member = snapshot
+        .participants
+        .into_iter()
+        .find(|p| p.id.as_str() == guest_pid && p.active)
+        .unwrap();
     let (reached, held) = std::sync::mpsc::channel();
     connect_service::fault::arm(END_AFTER_ISSUE, ID, reached);
     let mut manager = http(&f, &f.client.credential).await;
@@ -46,19 +59,6 @@ async fn a_guest_withdrawn_before_a_recovered_end_cannot_read_it() {
         .expect("the End reached the point after its attempt was committed");
     // Withdraw the guest while the End is held. The withdrawal may wait for
     // the End, so it is not awaited before the stop.
-    let owner = sdk::Client::connect(f.client.clone(), "tnt_default".parse().unwrap())
-        .await
-        .unwrap();
-    let room_handle = owner.conversation_by_id(cid.parse().unwrap());
-    let revision = room_handle.refresh(options()).await.unwrap().revision;
-    let member = room_handle
-        .refresh(options())
-        .await
-        .unwrap()
-        .participants
-        .into_iter()
-        .find(|p| p.id.as_str() == guest_pid && p.active)
-        .unwrap();
     let removing = {
         let removal = room_handle.participant_by_id(member.id.clone());
         tokio::spawn(async move {

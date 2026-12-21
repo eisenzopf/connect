@@ -479,7 +479,7 @@ fn mutation(id: &str) -> Result<()> {
 impl Fact {
     /// Installation policy has no user principal or room. Its reserved
     /// singleton address cannot claim a user's operation or a delivery.
-    fn is_system_route(&self) -> bool {
+    pub(crate) fn is_system_route(&self) -> bool {
         self.subject_kind == SUBJECT_ROUTING
             && self.actor_k == 0
             && self.conversation_k.is_none()
@@ -528,6 +528,20 @@ impl Fact {
             && self.deliveries.is_empty()
             && self.revision == Some(1)
             && self.body.starts_with(b"{\"finished\":")
+    }
+
+    /// An attributed observation is private to the control reducer. It does
+    /// not allocate a public decision or send a duplicate terminal event.
+    pub(crate) fn is_terminal_evidence(&self) -> bool {
+        self.subject_kind == SUBJECT_NATIVE_CONTROL
+            && self.conversation_k.is_some()
+            && self.session_k.is_none()
+            && self.deliveries.is_empty()
+            && self.revision == Some(1)
+            && matches!(&self.phase,Phase::Immediate{mutation_id,..}
+                if mutation_id.starts_with("obs_") &&
+                serde_json::from_slice::<serde_json::Value>(&self.body).is_ok_and(|v|
+                    v["data"]["change"]["evidence"]["id"].as_str()==Some(mutation_id.as_str())))
     }
 
     /// Grant revision two closes an existing grant. There is no new user
@@ -776,6 +790,12 @@ fn execute(c: &Connection, sql: &str, args: impl Params, expected: usize) -> Res
     Ok(())
 }
 
+mod consultation;
+pub use consultation::{
+    consultation_child, consultation_children, consultation_children_digest,
+    consultation_join_input,
+};
+
 /// A Session task and its private receipt are one mutation. This is the
 /// only exception to the reserved task subject on the Session worker.
 /// Task policy and the installation witness live in the Store reducer.
@@ -808,9 +828,53 @@ fn task_session_charge(tx: &Tx<'_>, facts: &[Fact]) -> Result<u64> {
         wire_request_id: String,
     }
     let invalid = || Error::Invalid("unmatched Session task receipt");
-    let [parent, effect] = facts else {
+    let [departures @ .., parent, effect] = facts else {
         return Err(invalid());
     };
+    // Explicit End alone may close appearances in front of the signed
+    // pair. The Session owner also checks the signed issue against every
+    // exact row at restore. No other auxiliary subject can use this path.
+    if !departures.is_empty() {
+        if !matches!(parent.phase, Phase::Settlement { terminal: true, .. }) {
+            return Err(invalid());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for row in departures {
+            let event: serde_json::Value =
+                serde_json::from_slice(&row.body).map_err(|_| invalid())?;
+            let left = &event["data"]["data"];
+            let calculated: [u8; 32] = Sha256::digest(&row.body).into();
+            let mut name = String::from("life_");
+            use std::fmt::Write as _;
+            for byte in calculated {
+                write!(name, "{byte:02x}").map_err(|_| invalid())?;
+            }
+            if row.subject_kind != 8
+                || row.subject_k != parent.subject_k
+                || row.tenant_k != parent.tenant_k
+                || row.actor_k != parent.actor_k
+                || row.session_k != parent.session_k
+                || row.conversation_k != parent.conversation_k
+                || row.occurred_ms != parent.occurred_ms
+                || row
+                    .deliveries
+                    .iter()
+                    .any(|d| !parent.deliveries.contains(d))
+                || event["data"]["kind"] != "session_participant_left"
+                || event["terminal"] != false
+                || !seen.insert(
+                    left["participant_id"]
+                        .as_str()
+                        .ok_or_else(invalid)?
+                        .to_owned(),
+                )
+                || !matches!(&row.phase, Phase::Immediate { mutation_id, digest }
+                    if mutation_id == &name && *digest == calculated)
+            {
+                return Err(invalid());
+            }
+        }
+    }
     if parent.subject_kind != 7
         || parent.session_k != Some(parent.subject_k)
         || parent.conversation_k.is_none()
@@ -870,7 +934,8 @@ impl Tx<'_> {
         }
         #[cfg(feature = "fault-injection")]
         self.arm_commit_fault(facts)?;
-        match task_session_charge(self, facts)
+        match consultation::standalone(facts)
+            .and_then(|()| task_session_charge(self, facts))
             .and_then(|count| self.charge_task_events(count))
             .and_then(|()| self.append_session_batch(facts))
         {
@@ -932,7 +997,7 @@ impl Tx<'_> {
         }) {
             return self.poison(Error::Invalid("reserved journal subject"));
         }
-        match self.append_session_batch(facts) {
+        match consultation::standalone(facts).and_then(|()| self.append_session_batch(facts)) {
             Ok(sequences) => Ok(sequences),
             Err(error) => self.poison(error),
         }
@@ -1004,11 +1069,18 @@ impl Tx<'_> {
             .map(|f| f.deliveries.len() as u64)
             .sum();
         self.record_deliveries(deliveries)?;
+        if let Some(store) = &self.live.originals.store {
+            store.lock().map_err(|_| Error::Storage)?.check(
+                facts,
+                None,
+                &self.live.originals.pending,
+            )?;
+        }
         let (sequences, bytes) = append(
             self.sql,
             self.keys.session_seq,
             facts,
-            self.keys.shared_operations,
+            self.keys.shared_operations && self.live.originals.store.is_none(),
             self.keys.shared_journal,
         )?;
         self.bytes += bytes;
@@ -1553,10 +1625,13 @@ pub fn record_snapshot_page(sql: &Connection, after: i64) -> Result<Vec<Entry>> 
 
 /// Every physical receiver has one ordered stream revision, including
 /// changes that alternate between private consultation and handoff.
+/// Read configured Session child candidates too. A truncated private
+/// binding must be detectable even if its own fact has disappeared.
 pub fn native_attempts(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
     page_in(
         sql,
-        "WHERE f.seq>?1 AND f.subject_kind IN (?2,?3,?4,?5,?6) ORDER BY f.seq LIMIT 64",
+        "WHERE f.seq>?1 AND (f.subject_kind IN (?2,?3,?4,?5,?6)
+            OR (f.subject_kind=7 AND f.mutation_id GLOB 'pvj_*')) ORDER BY f.seq LIMIT 64",
         [
             after,
             SUBJECT_NATIVE_COMMAND,
@@ -1605,14 +1680,16 @@ pub fn room_opening(
 }
 
 /// A role transfer is one sealed topology change followed by issuer
-/// progress and its two addressed default role notices.
+/// progress and its two addressed default role notices. Include terminal
+/// explicit closures in order so later withdrawals see their real revision.
 pub fn membership_recovery(sql: &Connection, after: i64) -> Result<Vec<Entry>> {
     page_in(
         sql,
         "WHERE f.seq>?1 AND (f.subject_kind IN (26,27,28,30)
+        OR (f.subject_kind=?2 AND f.kind IN (1,3))
         OR (f.subject_kind=7 AND f.mutation_id GLOB 'topology_*'))
         ORDER BY f.seq LIMIT 64",
-        [after],
+        [after, SUBJECT_CONVERSATION_CLOSE],
         None,
     )
 }

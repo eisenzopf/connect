@@ -85,6 +85,7 @@ def scan():
         (rust('D/movement_ledger'), 'fact.append_bytes'),
         (rust('D/session_journal'), 'fact.append_bytes'),
         (rust('S/session_runtime/membership_journal/recovery'), 'repair.append_bytes'),
+        (rust('S/session_runtime/membership_journal/delivery/lifecycle'), 'row.append_bytes'),
         (rust('transitions/native_replacements/allocation/start/commit/scoped_mutation'), 'append'),
     }
     seen, definitions, callbacks, appends, sql = set(), set(), set(), set(), set()
@@ -214,7 +215,7 @@ HOOKS = {
 # Append callers classified after their owner's last review. Recorded on each row.
 UNREVIEWED_CALLERS = {
     'runtime_membership/topology/attempts/control/finished': 'Needs independent review: caller added by 9ba179632.',
-    'S/session_runtime/membership_journal/catalog': 'Needs independent review: caller added by 0a4513318.',
+    'S/session_runtime/membership_journal/catalog': 'Needs independent review of ordinary and paired Task restart settlements.',
 }
 
 # Entry into the shared append functions. Dynamic SQL and callbacks are handled separately.
@@ -247,11 +248,11 @@ EMITTERS = {
     63:'transitions/native_command/writes',
     65:'participant_routes/bindings/journal',
     66:'voice/journal voice/journal/commands sip_legs/journal',
-    3:('runtime_journal runtime_journal/ends S/session_runtime/durable_open events/journal journal_append journal_append/bound '
+    3:('runtime_journal runtime_journal/ends S/session_runtime/durable_open journal_append journal_append/bound '
        'D/transition D/worker_ending S/session_runtime/durable_binding S/session_runtime/ending '
        'S/session_runtime/ending/dispatch S/session_runtime/replace_recovery '
        'S/session_runtime/replace_recovery_journal S/session_runtime/replace_recovery_lifetimes'),
-    4:'D/session_journal D/movement D/movement_ledger/write D/worker_commit',
+    4:'D/session_journal D/session_journal/consultation D/movement D/movement_ledger/write D/worker_commit',
     5:'S/session_runtime/membership_journal/close_journal/driver S/session_runtime/membership_journal/close_journal/installed',
     # catalog: 0a4513318 settles an interrupted end at restart (needs independent review).
     6:'S/session_runtime/membership_journal/receipt S/session_runtime/membership_journal/recovery S/session_runtime/membership_journal/withdrawal S/session_runtime/membership_journal/end_attempt S/session_runtime/membership_journal/catalog',
@@ -260,8 +261,7 @@ EMITTERS = {
     9:'D/operations',
     10:'S/canonical_session_codecs/aggregate/journal',
     11:'D/movement_ledger/setup S/session_runtime/durable_binding/finish',
-    13:'membership/mutations',
-    14:'conversations recipient_receipts',
+    14:'conversations',
     15:'records/mutations records/outcomes',
     17:'transitions/rows',
     18:'events/session_journal transitions/native_offers transitions/native_offers/observations connection_control',
@@ -464,6 +464,8 @@ def participant_schema(store, binding, digest):
     incoming = 'migrations/073_incoming_contact_routing.sql'
     creator = 'migrations/154_conversation_creator.sql'
     parent_pairs = {
+        (' delivery_id TEXT NOT NULL REFERENCES context_deliveries(id),\n memory_kind',
+         ' delivery_id TEXT NOT NULL,\n memory_kind'): 'migrations/064_agent_observation_contracts.sql',
         ('provider_call_id TEXT REFERENCES provider_session_voice(id)','provider_call_id TEXT'): incoming,
         ('actor_credential_id TEXT NOT NULL REFERENCES credentials(id)','actor_credential_id TEXT NOT NULL'): incoming,
         ('creator_identity TEXT REFERENCES identities(id)','creator_identity TEXT'): creator,
@@ -487,8 +489,8 @@ def participant_schema(store, binding, digest):
         ('actor TEXT NOT NULL REFERENCES identities(id),operation_id TEXT NOT NULL);',
          'actor TEXT NOT NULL,operation_id TEXT NOT NULL);'): 'migrations/027_event_provenance.sql',
     }
-    # Ten declarations before 61efa376a; fourteen with its four owner-resolved parents.
-    require(set(parent_pairs.values()) <= adapted and len(clauses)==declarations.count('.replace(')==14 and
+    # Three removed participant references plus the exact mapped parent clauses.
+    require(set(parent_pairs.values()) <= adapted and len(clauses)==declarations.count('.replace(')==len(parent_pairs)+3 and
             set((a,b) for a,b in clauses if b)==set(parent_pairs) and
             all(' REFERENCES participants(' in a for a,b in clauses if not b),
             'Review parent declaration transformation')
@@ -514,6 +516,7 @@ def participant_schema(store, binding, digest):
         replacements = contacts | {('conversations','creator_identity','identities','id','NO ACTION','NO ACTION')}
         replacements.update((table, column, parent, key, 'NO ACTION', 'NO ACTION')
                             for table,column,parent,key in (
+                                ('agent_observation_contracts','delivery_id','context_deliveries','id'),
                                 ('sip_legs','actor_id','identities','id'),
                                 ('sip_legs','credential_id','credentials','id'),
                                 ('media_end_intents','credential_id','credentials','id'),
@@ -697,6 +700,16 @@ def map_writes(scan, tables):
         source='crates/connect-store/migrations/019_gate6.sql:7'))
     return temporary
 
+# Replacements are explicitly named in WR-013/014/019/038/039/043/047/048.
+# Even a single direct mutation on a historical relation is a regression.
+RETIRED_RUNTIME_WRITERS = {
+    'native_consultation_joins', 'native_consultation_attempts', 'native_consultation_returns',
+    'agent_observation_contracts', 'connector_incoming', 'history_shares',
+    'membership_invitations', 'message_attachments', 'native_data_messages',
+    'native_data_recipients', 'receipt_preferences', 'task_claims',
+    'task_effect_authority', 'task_effects', 'task_events', 'task_replies', 'task_requests',
+}
+
 def retired_writers(tables):
     empty = {k for k,v in tables.items() if not v['writes']}
     # Historical declarations remain in schema 162. Their replacements own
@@ -714,7 +727,7 @@ def retired_writers(tables):
     for table, trigger in [('voice_calls', 'call_state_revision'), ('sip_legs', 'sip_state_revision')]:
         require([(r.get('trigger_on'),r['symbol'],r['action']) for r in tables[table]['writes']]
                 == [(table,trigger,'UPDATE')], f'Unexpected historical writer for {table}')
-    retired = retired_signals | retired_media | retired_contacts | retired_voice | retired_admissions | {'identity_subjects'}
+    retired = retired_signals | retired_media | retired_contacts | retired_voice | retired_admissions | {'identity_subjects'} | RETIRED_RUNTIME_WRITERS
     require(empty == retired, f'Review changed SQL writer coverage {sorted(empty ^ retired)}')
 
 def historical():
@@ -795,11 +808,15 @@ def resolve(owners, symbols):
     return transactions
 
 EXACT_APPEND_PATHS = {
+    (4, 'append_consultation_join', 'append_session_batch'): ['D/session_journal/consultation'],
     (4, 'append_task_session', 'append_session_batch'): ['D/session_journal'],
-    (6, 'submit', 'append_task_session'): ['S/session_runtime/membership_journal/receipt'],
-    (6, 'submit', 'append_session_facts'): ['S/session_runtime/membership_journal/receipt'],
+    (6, 'submit_group', 'append_consultation_join'): ['S/session_runtime/membership_journal/receipt'],
+    (6, 'submit_group', 'append_task_session'): ['S/session_runtime/membership_journal/receipt'],
+    (6, 'submit_group', 'append_session_facts'): ['S/session_runtime/membership_journal/receipt'],
     # 0a4513318: restart settlement of an interrupted end (needs independent review).
     (6, 'load_installed_with', 'append_session_facts'): ['S/session_runtime/membership_journal/catalog'],
+    (6, 'load_installed_with', 'append_task_session'): ['S/session_runtime/membership_journal/catalog'],
+    (6, 'issue_bound', 'append_session_facts'): ['S/session_runtime/membership_journal/end_attempt'],
     (43, 'commit', 'append_application'): ['membership/journal/idle'],
     (55, 'commit_if', 'append_application'): ['transitions/private_execution', 'transitions/private_execution/sip'],
     (66, 'commit', 'append_application'): ['voice/journal', 'sip_legs/journal'],
@@ -894,9 +911,13 @@ def validate(data):
         (65, 'stage_availability', 'stage_application'),
         (66, 'commit', 'append_application'),
         (66, 'stage', 'stage_application'),
-        (6, 'submit', 'append_session_facts'),
+        (6, 'submit_group', 'append_consultation_join'),
+        (6, 'submit_group', 'append_session_facts'),
         (6, 'load_installed_with', 'append_session_facts'),
-        (6, 'submit', 'append_task_session'),
+        (6, 'load_installed_with', 'append_task_session'),
+        (6, 'issue_bound', 'append_session_facts'),
+        (6, 'submit_group', 'append_task_session'),
+        (4, 'append_consultation_join', 'append_session_batch'),
         (4, 'append_task_session', 'append_session_batch'),
         (4, 'append_session_facts', 'append_session_batch'),
         (4, 'append_session_batch', 'write_batch'),
@@ -1064,12 +1085,13 @@ def main():
                          for (group, caller, method), paths in EXACT_APPEND_PATHS.items()
                          for path in paths),
                        *(lambda d, t=t: d['tables'][t]['writes'].append(dict(action='INSERT',symbol='unreviewed'))
-                         for t in ('voice_calls','sip_legs','media_end_intents','media_start_admissions','vapi_session_setups')),
+                         for t in ('voice_calls','sip_legs','media_end_intents','media_start_admissions','vapi_session_setups',*sorted(RETIRED_RUNTIME_WRITERS))),
                        remove_call('append_application_group','commit',58),
                        remove_call('stage_application','open'),
                        remove_call('stage_directory_fact','invitation_turn'),
                        remove_call('append_application','commit_if'),
                        remove_call('append_application_group','append_application'),
+                       remove_call('append_session_batch','append_consultation_join',4),
                        remove_call('append_session_batch','append_session_facts',4),
                        remove_call('append', 'write_batch'),
                        remove_call('append', 'append_new'),

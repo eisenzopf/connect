@@ -194,3 +194,32 @@ fn definitive_non_submission_releases_without_accepting_a_later_success() {
     .is_err());
     assert!(!rows.by_id["original"].held());
 }
+
+#[test]
+fn imported_sequence_gaps_and_both_operation_names_survive_without_provider_authority() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE context_deliveries(sequence INTEGER);
+        INSERT INTO context_deliveries VALUES(2),(12);
+        CREATE TABLE native_assistant_providers(owner_id TEXT,operation_id TEXT);
+        CREATE TABLE native_assistant_context_updates(owner_id TEXT,operation_id TEXT);
+        INSERT INTO native_assistant_providers VALUES('owner','start');
+        INSERT INTO native_assistant_context_updates VALUES('owner','update');",
+    )
+    .unwrap();
+    let mut rows = Rows::default();
+    assert_eq!(import_prior(&c, &mut rows).unwrap(), 12);
+    assert!(rows.by_id.is_empty() && rows.references.is_empty() && rows.pending.is_empty());
+    for operation in ["start", "update"] {
+        let mut change = prepare(target(), false);
+        let Prepare { admission } = &mut change else {
+            unreachable!()
+        };
+        admission.seed.operation = operation.into();
+        assert_eq!(original(&mut rows, change).unwrap_err().code, "conflict");
+    }
+    assert!(rows.anchors.is_empty());
+    c.execute_batch("INSERT INTO native_assistant_context_updates VALUES('owner','start')")
+        .unwrap();
+    assert!(import_prior(&c, &mut Rows::default()).is_err());
+}

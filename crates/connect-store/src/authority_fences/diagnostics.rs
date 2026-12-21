@@ -50,6 +50,8 @@ pub(super) struct Admission {
     began: Option<Instant>,
     immediate: bool,
     immediate_busy: Option<ImmediateBusy>,
+    /// The exact lock file behind a kernel refusal.
+    pub refused_lock: Option<String>,
     pub stage: &'static str,
     pub kind: &'static str,
     pub write: bool,
@@ -63,6 +65,7 @@ impl Admission {
             began: (wait.is_some_and(|w| w.projection_diagnostic) && enabled()).then(Instant::now),
             immediate: wait.is_none(),
             immediate_busy: None,
+            refused_lock: None,
             stage: "initial",
             kind: "none",
             write: false,

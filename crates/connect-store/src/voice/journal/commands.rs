@@ -203,6 +203,16 @@ pub(crate) fn stage(
         new_receipt: true,
     })
 }
+pub(crate) fn source_revision(c: &Connection, cid: &str, id: &str) -> Result<i64> {
+    let index = required(c)?;
+    let state = index.read()?;
+    Ok(state
+        .calls
+        .get(id)
+        .filter(|r| r.scope.cid == cid)
+        .ok_or_else(Error::forbidden)?
+        .revision)
+}
 pub(crate) fn owner(c: &Connection, cid: &str, id: &str) -> Result<Option<String>> {
     let index = required(c)?;
     let rows = index.read()?;

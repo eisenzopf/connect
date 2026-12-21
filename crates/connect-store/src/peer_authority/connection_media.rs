@@ -49,6 +49,7 @@ pub(crate) use replacement::NativeReplacementPacketFacts;
 mod registry;
 mod replacement_activation;
 mod runtime_successor;
+pub use runtime_successor::NativePrivateReplacement;
 mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
@@ -1108,12 +1109,58 @@ impl Store {
         source: &NativeMediaOrigin,
         target: &NativeMediaOrigin,
     ) -> Result<(Vec<AuthorityScope>, i64)> {
-        if source.runtime_connection_id() == target.runtime_connection_id() {
+        self.dtmf_pair_views(c, source, target)
+            .map(|(_, _, scopes, expires)| (scopes, expires))
+    }
+
+    fn dtmf_pair_views(
+        &self,
+        c: &Connection,
+        source: &NativeMediaOrigin,
+        target: &NativeMediaOrigin,
+    ) -> Result<(
+        PeerConnectionProjection,
+        PeerConnectionProjection,
+        Vec<AuthorityScope>,
+        i64,
+    )> {
+        if source.runtime_connection_id() == target.runtime_connection_id()
+            || source.session_id() != target.session_id()
+            || source.conversation_id() != target.conversation_id()
+        {
             return Err(Error::forbidden());
         }
+        let sender = self.native_signal_actor(c, source)?;
+        let receiver = self.native_signal_actor(c, target)?;
+        sender.require("dtmf.send")?;
+        receiver.require("dtmf.receive")?;
         let (to, from, scopes, expires) =
-            views_for(self, c, target, Some(source), ReadPurpose::Signal)?;
-        let from = from.ok_or_else(Error::forbidden)?;
+            if matches!(source.attempt, NativeMediaAdmission::Session(_))
+                && matches!(target.attempt, NativeMediaAdmission::Session(_))
+            {
+                // Only original Session registrations have independent signed
+                // physical lifetimes. Keep the exact private route and both
+                // recipient ceilings even when RTP permission has been removed.
+                let owner = signal_owner(self, target)?;
+                let (to, mut scopes, until) = self.native_signal_facts_at(c, target)?;
+                let (from, dependencies, source_until) = self.native_signal_facts_at(c, source)?;
+                if to.handoff_preparation || from.handoff_preparation {
+                    return Err(Error::forbidden());
+                }
+                require_private_scope(&owner, target, source)?;
+                require_pair_recipient_ceilings(&receiver, &sender, &to, &from)?;
+                scopes.extend(dependencies);
+                (
+                    to,
+                    from,
+                    AuthorityScope::merged(&scopes)?,
+                    until.min(source_until),
+                )
+            } else {
+                let (to, from, scopes, expires) =
+                    views_for(self, c, target, Some(source), ReadPurpose::Signal)?;
+                (to, from.ok_or_else(Error::forbidden)?, scopes, expires)
+            };
         for view in [&to, &from] {
             if !view.session.session.media.iter().any(|m| m == "audio")
                 || !view.endpoint_capabilities.iter().any(|m| m == "audio")
@@ -1124,11 +1171,7 @@ impl Store {
                 ));
             }
         }
-        self.native_media_route_actor(c, source)?
-            .require("dtmf.send")?;
-        self.native_media_route_actor(c, target)?
-            .require("dtmf.receive")?;
-        Ok((scopes, expires))
+        Ok((to, from, scopes, expires))
     }
     /// Fresh signal readers preserve the same physical/audience fences while
     /// requiring independent send/receive permissions at the named boundary.
@@ -1144,9 +1187,8 @@ impl Store {
         };
         let held = wake.signal_authority(self, &scopes)?;
         let c = wake.signal_sql(self)?;
-        let (scopes, expires_at) = self.native_dtmf_pair_at(&c, source, target)?;
-        let (target_view, source_view, _, _) =
-            views_for(self, &c, target, Some(source), ReadPurpose::Signal)?;
+        let (target_view, source_view, scopes, expires_at) =
+            self.dtmf_pair_views(&c, source, target)?;
         if !self.authority_covers(&held, &scopes) || crate::now() >= expires_at {
             return Err(Error::forbidden());
         }
@@ -1155,9 +1197,9 @@ impl Store {
             _source_live: None,
             established: None,
             target: target_view,
-            source: source_view,
+            source: Some(source_view),
             _scopes: held,
-            owner: current_owner(self, target)?,
+            owner: signal_owner(self, target)?,
             expires_at,
             may_subscribe: false,
         }))
@@ -1181,9 +1223,8 @@ impl Store {
         }
         let projected = self.validate_native_stream_attempt(credential, proof, lease)?;
         let c = self.try_connection()?;
-        self.native_media_route_actor(&c, target)?
-            .require("dtmf.send")?;
-        let (view, _, scopes, expiry) = views_for(self, &c, target, None, ReadPurpose::Signal)?;
+        self.native_signal_actor(&c, target)?.require("dtmf.send")?;
+        let (view, scopes, expiry) = self.native_signal_facts_at(&c, target)?;
         if projected.connection.runtime_connection_id != view.runtime_connection_id
             || projected.connection.connection != view.connection
             || view.runtime_connection_id != lease.runtime_connection_id()
@@ -1212,7 +1253,7 @@ impl Store {
             serde_json::json!({"connection_id":origin.connection_id(),"runtime_connection_id":origin.runtime_connection_id(),"participant_id":origin.participant_id(),"membership_epoch":origin.membership_epoch(),"generation":origin.generation(),"credential_epoch":origin.credential_epoch,"credential_id":actor.credential_id,"identity_id":actor.identity_id,"endpoint_id":origin.endpoint_id,"device_id":origin.binding.device.id,"key_id":origin.binding.key_id}),
         )
     }
-    /// Only named SIP signals use this boundary, after acquiring the identity
+    /// Named signals use this boundary after acquiring the identity
     /// interval. An operations edit cannot grant a new direction to an old port.
     pub(crate) fn native_signal_actor(
         &self,

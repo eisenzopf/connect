@@ -386,7 +386,16 @@ async fn a_queue_full_of_reads_releases_the_captured_frame_without_a_commit() {
     let key = source.key();
     let receipt = Arc::new(Receipt::new(source, address, digest, original, created));
     index.entries.lock().unwrap().insert(key, receipt.clone());
-    receipt.start(&store, "to-a", "frame-a", "native").unwrap();
+    receipt
+        .start(
+            &store,
+            "to-a",
+            "frame-a",
+            "native",
+            SignalReservation::direct(),
+            || true,
+        )
+        .unwrap();
     let progress = writer.write_progress();
     let before = progress.generation();
 

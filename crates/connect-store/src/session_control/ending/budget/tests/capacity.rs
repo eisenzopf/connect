@@ -98,6 +98,7 @@ impl Room {
         let tx = c.transaction_with_behavior(Immediate).unwrap();
         self.insert(&tx, id, body);
         tx.commit().unwrap();
+        c.pragma_update(None, "foreign_keys", true).unwrap();
     }
     fn insert(&self, tx: &Connection, id: &str, body: &str) {
         let sender = crate::audience::member(tx, &self.owner, &self.cid, true).unwrap();
@@ -111,6 +112,12 @@ impl Room {
             )
             .unwrap();
         tx.execute_batch("DROP TRIGGER main.register_message_source")
+            .unwrap();
+        // Imports reserve the body through the installation owner. SQL only
+        // stores the historical bytes and cannot debit the live Rust ledger.
+        self.store
+            .authority_writer_boundary
+            .message_body(body)
             .unwrap();
         tx.execute(
             "INSERT INTO messages(id,conversation_id,sender,body,sender_participant_id,accepted_at,
@@ -252,6 +259,7 @@ fn an_aborted_group_leaves_both_parts_of_the_byte_ledger_unchanged() {
         write("1");
         assert_eq!(room.budget().1, 6);
         tx.rollback().unwrap();
+        c.pragma_update(None, "foreign_keys", true).unwrap();
     }
     assert_eq!(room.budget(), before);
 
@@ -462,13 +470,12 @@ fn a_table_insert_charges_its_own_bytes_until_its_transaction_rolls_back() {
     };
     let held = room.store.try_acquire_authority(&scopes).unwrap();
     let mut c = room.store.connection_with_authority(&held).unwrap();
-    c.pragma_update(None,"foreign_keys",false).unwrap();
+    c.pragma_update(None, "foreign_keys", false).unwrap();
     for keep in [false, true] {
         let tx = c.transaction_with_behavior(Immediate).unwrap();
         // Historical import is the only table path. The current Send path
         // uses the journal and is exercised by the concurrent writer test.
         let body = "né";
-        room.store.authority_writer_boundary.message_body(body).unwrap();
         room.insert(&tx, "historical", body);
         assert_eq!(room.budget().1, 4, "two letters, three bytes");
         if keep {
@@ -478,6 +485,7 @@ fn a_table_insert_charges_its_own_bytes_until_its_transaction_rolls_back() {
             assert_eq!(room.budget(), before);
         }
     }
+    c.pragma_update(None, "foreign_keys", true).unwrap();
     drop(c);
     drop(held);
     assert_eq!(room.budget().1, 4);

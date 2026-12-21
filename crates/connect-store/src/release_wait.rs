@@ -14,15 +14,17 @@
 //! thread or across awaits: it is `Send`, and every thread that runs the
 //! attempt's Store work enters it, so those releases count as its own.
 //!
-//! `NativeRecoveryWait::recording` uses the same capture on the one lock that
-//! refused (`StoreRelease::exact`), so unrelated releases do not wake it.
+//! Every refusing lock names itself to the live captures, so `busy` waits for
+//! exactly those locks: a refused attempt that gives back its other locks
+//! wakes nobody it did not keep out. Only a busy refusal that named no lock
+//! falls back to every release of this Store.
 use crate::wake::Signal;
 use std::{
     cell::RefCell,
     marker::PhantomData,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 
@@ -38,6 +40,23 @@ struct Attempt {
     own: AtomicU64,
     /// A lock that reports on one of the signals refused the attempt.
     refused: AtomicBool,
+    /// The state that refused the attempt has already changed.
+    changed: AtomicBool,
+    /// The exact locks that refused the attempt.
+    exact: Mutex<Vec<Exact>>,
+}
+/// One refusing lock's own signal, as a capture of only that signal.
+struct Exact {
+    signal: Arc<Signal>,
+    seen: u64,
+    own: u64,
+}
+impl Attempt {
+    fn exact(&self) -> std::sync::MutexGuard<'_, Vec<Exact>> {
+        self.exact
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// The release count of one or two signals before an attempt, and how many
@@ -89,15 +108,28 @@ impl Capture {
     }
     /// Listen first, then compare the count, so no release is lost.
     fn arm(&self) -> StoreReleaseWait {
-        let listeners = self
-            .signals
-            .each_ref()
-            .map(|signal| signal.as_ref().map(|signal| signal.listen()));
+        let exact = std::mem::take(&mut *self.attempt.exact());
+        if !exact.is_empty() || self.attempt.changed.load(Ordering::Acquire) {
+            let listeners = exact.iter().map(|one| one.signal.listen()).collect();
+            #[cfg(test)]
+            tests::between_listen_and_compare();
+            return StoreReleaseWait {
+                released: self.attempt.changed.load(Ordering::Acquire)
+                    || exact
+                        .iter()
+                        .any(|one| one.signal.seen().wrapping_sub(one.seen) > one.own),
+                _signals: exact.into_iter().map(|one| one.signal).collect(),
+                listeners,
+            };
+        }
+        let signals = self.signals.iter().flatten().cloned().collect::<Vec<_>>();
+        let listeners = signals.iter().map(|signal| signal.listen()).collect();
         #[cfg(test)]
         tests::between_listen_and_compare();
         let changed = self.total().wrapping_sub(self.seen);
         StoreReleaseWait {
             released: changed > self.attempt.own.load(Ordering::Acquire),
+            _signals: signals,
             listeners,
         }
     }
@@ -116,6 +148,58 @@ pub(crate) fn note_own(signal: &Signal) {
     each_live(signal, |attempt| {
         attempt.own.fetch_add(1, Ordering::AcqRel);
     });
+    each_capture(|entry| {
+        for one in entry.attempt.exact().iter_mut() {
+            if key(&one.signal) == key(signal) {
+                one.own += 1;
+            }
+        }
+    });
+}
+/// The exact lock behind a refusal that `note_refused` already reported on
+/// `store_wide`. `seen` was read before an attempt that this lock refused.
+pub(crate) fn note_exact(store_wide: &Signal, lock: &Arc<Signal>, seen: u64) {
+    each_live(store_wide, |attempt| {
+        let mut exact = attempt.exact();
+        if !exact.iter().any(|one| Arc::ptr_eq(&one.signal, lock)) {
+            exact.push(Exact {
+                signal: lock.clone(),
+                seen,
+                own: 0,
+            });
+        }
+    });
+}
+/// A blocking wait of this attempt ended busy. Its signal reports the release
+/// of the one lock it waited for.
+pub(crate) fn note_expired(lock: &Arc<Signal>, seen: u64) {
+    each_capture(|entry| {
+        // Only a capture of a whole Store still looks for its exact lock.
+        let [Some(store_wide), Some(_)] = entry.keys else {
+            return;
+        };
+        if store_wide == key(lock) {
+            return;
+        }
+        entry.attempt.refused.store(true, Ordering::Release);
+        entry.attempt.exact().push(Exact {
+            signal: lock.clone(),
+            seen,
+            own: 0,
+        });
+    });
+}
+/// What refused the attempt is already gone; its retry needs no wait.
+pub(crate) fn note_changed(store_wide: &Signal) {
+    each_live(store_wide, |attempt| {
+        attempt.changed.store(true, Ordering::Release);
+    });
+}
+/// Whether an attempt on this thread wants to know its exact refusing lock.
+pub(crate) fn capturing(store_wide: &Signal) -> bool {
+    let live = std::cell::Cell::new(false);
+    each_live(store_wide, |_| live.set(true));
+    live.get()
 }
 /// A lock whose holder notifies `signal` refused work on this thread.
 pub(crate) fn note_refused(signal: &Signal) {
@@ -125,11 +209,16 @@ pub(crate) fn note_refused(signal: &Signal) {
 }
 fn each_live(signal: &Signal, f: impl Fn(&Attempt)) {
     let key = key(signal);
+    each_capture(|entry| {
+        if entry.keys.contains(&Some(key)) {
+            f(&entry.attempt);
+        }
+    });
+}
+fn each_capture(f: impl Fn(&Entry)) {
     let _ = OWN.try_with(|entries| {
         if let Ok(entries) = entries.try_borrow() {
-            for entry in entries.iter().filter(|e| e.keys.contains(&Some(key))) {
-                f(&entry.attempt);
-            }
+            entries.iter().for_each(f);
         }
     });
 }
@@ -144,7 +233,9 @@ pub struct StoreRelease {
 /// An armed wait for another holder's release.
 pub struct StoreReleaseWait {
     released: bool,
-    listeners: [Option<event_listener::EventListener>; 2],
+    /// Keeps a lock's own signal registered while this wait is armed.
+    _signals: Vec<Arc<Signal>>,
+    listeners: Vec<event_listener::EventListener>,
 }
 
 impl StoreRelease {
@@ -283,7 +374,6 @@ impl std::future::Future for StoreReleaseWait {
             || this
                 .listeners
                 .iter_mut()
-                .flatten()
                 .any(|listener| Pin::new(listener).poll(cx).is_ready())
         {
             this.released = true;

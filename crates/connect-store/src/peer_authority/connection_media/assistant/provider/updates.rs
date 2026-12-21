@@ -82,6 +82,9 @@ fn bind(c: &Connection, update: &AssistantProviderUpdate) -> Result<()> {
             Err(Error::forbidden())
         };
     }
+    if journal::installed(c).is_some() {
+        return Err(Error::forbidden());
+    }
     let same:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN native_assistant_providers p ON p.delivery_id=u.instance_delivery_id WHERE u.delivery_id=?1 AND u.attempt_id=?2 AND u.instance_delivery_id=?3 AND p.provider_ref=?4)",params![update.delivery,update.attempt,update.context.delivery,update.reference],|r|r.get(0)).map_err(|_|Error::storage())?;
     if same {
         Ok(())
@@ -301,6 +304,8 @@ impl Store {
                     .clone()
                     .ok_or_else(|| Error::new("conflict", "Logical operation already reserved"))?,
             ))
+        } else if root.is_some() {
+            None
         } else {
             tx.query_row("SELECT delivery_id,attempt_id,instance_delivery_id FROM native_assistant_context_updates WHERE owner_id=?1 AND operation_id=?2",params![owner,operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|Error::storage())?
         };
@@ -318,7 +323,9 @@ impl Store {
                 reference: applied.reference.clone(),
             });
         }
-        let conflict:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_providers WHERE owner_id=?1 AND operation_id=?2) OR EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?3 AND d.state='pending')",params![owner,operation_id,context.delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
+        // The journal owner checks name collisions and pending siblings
+        // atomically when staging an update.
+        let conflict:bool=root.is_none() && tx.query_row("SELECT EXISTS(SELECT 1 FROM native_assistant_providers WHERE owner_id=?1 AND operation_id=?2) OR EXISTS(SELECT 1 FROM native_assistant_context_updates u JOIN context_deliveries d ON d.id=u.delivery_id WHERE u.instance_delivery_id=?3 AND d.state='pending')",params![owner,operation_id,context.delivery],|r|r.get(0)).map_err(|_|Error::storage())?;
         if conflict {
             return Err(Error::new(
                 "conflict",

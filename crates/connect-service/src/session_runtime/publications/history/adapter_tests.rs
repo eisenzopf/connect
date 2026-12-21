@@ -25,6 +25,49 @@ pub(super) fn verify(
         read(row, &proof).is_err(),
         "a native cut must carry real cursors"
     );
+    let mut private = row.clone();
+    scope(&mut private).candidate_connection_id = None;
+    scope(&mut private).private_consultation = Some("consult".into());
+    let mut receipt = body.clone();
+    receipt["native_activation"]["audience"] =
+        json!({"scope":"private-consultation","original_operation":"consult"});
+    let mut slot = json!({
+        "connection_id":"old","generation":1,"runtime_connection_id":"before",
+        "participant_id":body["participant_id"],"membership_epoch":body["membership_epoch"],
+        "physical_expires_at":777
+    });
+    let prior = slot.clone();
+    slot["runtime_connection_id"] = json!("after");
+    for name in ["connection_id", "generation", "endpoint_id", "device_id"] {
+        slot[name] = body[name].clone();
+    }
+    receipt["private_successor"] = json!({
+        "original_primary_connection_id":"old","consultation_record_id":"consult",
+        "original_selection_sha256":"1".repeat(64),"predecessor_record_id":"old-offer",
+        "private_expires_at":777,"predecessor":prior,"target":slot
+    });
+    assert!(
+        read(&private, &receipt).is_ok(),
+        "an expired private interval can only restore metadata"
+    );
+    assert!(
+        read(row, &receipt).is_err(),
+        "the original did not select that private audience"
+    );
+    assert!(
+        read(&private, body).is_err(),
+        "a private move cannot prove a public activation"
+    );
+    for (key, value) in [
+        ("consultation_record_id", json!("foreign")),
+        ("private_expires_at", json!(778)),
+        ("predecessor_capture_sha256", json!("2".repeat(64))),
+        ("target", json!({})),
+    ] {
+        let mut corrupt = receipt.clone();
+        corrupt["private_successor"][key] = value;
+        assert!(read(&private, &corrupt).is_err(), "{key}");
+    }
     scope(&mut changed).transport = None;
     assert!(
         read(&changed, &proof).is_err(),

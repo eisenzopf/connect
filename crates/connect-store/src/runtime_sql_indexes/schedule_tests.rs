@@ -86,8 +86,6 @@ fn retention_priority_and_vm_steps_are_independent_of_due_and_pending_backlog() 
     }
 }
 
-
-
 #[test]
 fn scheduling_partial_indexes_keep_one_statement_and_bounded_write_cost() {
     let prior = fixture(false);

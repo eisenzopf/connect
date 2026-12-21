@@ -47,10 +47,21 @@ struct Fixture {
 }
 impl Fixture {
     fn new(algorithm: SigningAlgorithm, transport: EnrollmentTransport) -> Self {
+        Self::setup(algorithm, transport, true)
+    }
+    fn setup(algorithm: SigningAlgorithm, transport: EnrollmentTransport, installed: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(
-            Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Default::default()).unwrap(),
-        );
+        let store =
+            Store::initialize(&dir.path().join("state.sqlite3"), Default::default()).unwrap();
+        let store = Arc::new(if installed {
+            store.owned_for_test().unwrap()
+        } else {
+            // Import the original physical route before the first live grant.
+            store
+                .session_capacity(crate::runtime_transition_journal())
+                .unwrap();
+            store
+        });
         let owner = store.create_identity("backend").unwrap().id;
         let target = store.create_identity("client").unwrap().id;
         let peer = store.create_identity("peer").unwrap().id;
@@ -1498,7 +1509,8 @@ fn installed_bad_claims_exhaust_one_original_without_creating_sql_parents() {
 
 #[test]
 fn installed_rotation_uses_the_exact_bootstrap_route_and_denies_after_identity_loss() {
-    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
+    let f = Fixture::setup(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic, false);
+    assert!(!f.store.has_session_journal());
     let target = &f.request.identity_id;
     let old = f
         .store
@@ -1510,7 +1522,7 @@ fn installed_rotation_uses_the_exact_bootstrap_route_and_denies_after_identity_l
         .unwrap();
     let parent = f
         .store
-        .execute_provisioning(
+        .import_provisioning_for_test(
             &f.admin.credential_id,
             ProvisioningCommand::Endpoint {
                 operation_id: "bootstrap-route".into(),
@@ -1637,4 +1649,55 @@ fn installed_enrollment_history_binds_only_the_verified_child_at_the_attempt() {
         1
     );
     assert!(History::default().before(&c, completed + 1).is_err());
+}
+
+#[test]
+fn mounted_approval_misses_and_retired_key_names_stay_in_the_runtime() {
+    let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
+    thread_local! { static LEGACY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    {
+        let mut c = f.store.connection().unwrap();
+        c.trace(Some(|sql| {
+            let sql = sql.trim_start().to_ascii_lowercase();
+            if sql.starts_with("select")
+                && (sql.contains("from client_enrollments")
+                    || sql.contains("from peer_signing_keys")
+                    || sql.contains("from operations where tenant_id"))
+            {
+                LEGACY.set(LEGACY.get() + 1);
+            }
+        }));
+        LEGACY.set(0);
+        assert!(matches!(load(&c,"missing"), Err(e) if e.code=="forbidden"));
+    }
+    let offer = f.offer();
+    assert_eq!(f.offer().enrollment_id, offer.enrollment_id);
+    f.store
+        .revoke_enrollment(
+            &f.admin.credential_id,
+            &offer.enrollment_id,
+            "withdraw-once",
+        )
+        .unwrap();
+    let mut second = f.request.clone();
+    second.operation_id = "second".into();
+    second.completion_operation_id = "second-complete".into();
+    assert_eq!(
+        f.store
+            .approve_enrollment(&f.admin.credential_id, second.clone())
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    second.key_id = "other-key".into();
+    second.completion_operation_id = f.request.operation_id.clone();
+    assert_eq!(
+        f.store
+            .approve_enrollment(&f.admin.credential_id, second)
+            .unwrap_err()
+            .code,
+        "conflict"
+    );
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(LEGACY.get(), 0);
 }

@@ -1219,7 +1219,13 @@ async fn restart_while_ringing_does_not_redial_and_the_natives_rejoin() {
             route.phone.methods.lock().unwrap()
         ),
     );
-    assert_ne!(state_of(&after), "completed");
+    // Close-outs run inside startup, before any intake opens: the very first
+    // read after the restart already sees the settled record.
+    assert!(
+        matches!(state_of(&after).as_str(), "failed" | "unknown"),
+        "{}",
+        serde_json::to_value(&after).unwrap()
+    );
     let replay = controller
         .http
         .transition(transfer.command.clone())

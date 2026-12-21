@@ -355,6 +355,7 @@ impl TestStore {
         use super::replace_wiring;
         self.store.prepare_runtime_identities(db).unwrap();
         self.store.load_runtime_memberships().unwrap();
+        self.store.bind_session_writer(db).unwrap();
         let observer: std::sync::Arc<dyn connect_store::RuntimeSessionMedia> =
             runtime.block_on(async {
                 let (owner, _replacer) = replace_wiring::start_owner(
@@ -388,7 +389,6 @@ impl TestStore {
     }
 
     fn from_store(store: connect_store::Store) -> Self {
-        use connect_protocol::{Operation, Outcome};
         let store = std::sync::Arc::new(store);
         store.load_runtime_memberships().unwrap();
         // Activation binds existing identities in (tenant, identity) order.
@@ -404,26 +404,18 @@ impl TestStore {
             .issue(&owner, connect_store::Scope::operator(), expiry)
             .unwrap()
             .id;
-        let Outcome::Conversation(conversation) = store
-            .execute(
-                &key,
-                &Operation::Create {
-                    request_id: "create".into(),
-                    request: connect_protocol::conversations::CreateRequest::persistent(vec![peer]),
-                },
-            )
-            .unwrap()
-        else {
-            panic!("conversation")
-        };
-        let conversation_k = store.conversation_key(&conversation.id).unwrap().unwrap();
+        // This fixture starts before the journal is claimed. Its only bootstrap
+        // facts must be the two identity assignments verified by after_assignments.
+        let conversation = format!("conv_{}", uuid::Uuid::new_v4());
+        store.import_prior_room_for_test(&conversation, &owner, &peer);
+        let conversation_k = store.conversation_key(&conversation).unwrap().unwrap();
         Self {
             session_view: Default::default(),
             offer_directory: Default::default(),
             store,
             owner,
             key,
-            conversation: conversation.id,
+            conversation,
             conversation_k,
         }
     }
@@ -460,6 +452,7 @@ impl TestStore {
             .find(|p| p.identity_id != self.owner)
             .unwrap();
         durable::ReplacementAuthority {
+            private_consultation: None,
             transport: Some(connect_durable::ReplacementTransport::Native),
             actor_participant_id: actor.participant_id.clone(),
             actor_epoch: actor.membership_epoch,

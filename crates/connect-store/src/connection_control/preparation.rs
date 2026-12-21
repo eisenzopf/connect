@@ -511,64 +511,52 @@ pub(crate) fn stage(
     let tenant = info.tenant;
     let room = info.key;
     let (tenant_k, actor_k) = crate::identity::directory::keys(c, &actor.identity_id, &tenant)?;
-    let installation = originals.identities.installation()?;
-    let sequence: i64 = c
-        .query_row_cached(
-            "SELECT coalesce(max(seq),0)+1 FROM durable_journal_facts",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(io)?;
+    let (installation, sequence) = crate::ephemeral_journal::application_address(c)?;
     let mut recipients = Vec::new();
-    let (session_revision, runtime_connection_id, problem) = match validate(
-        c, actor, request, store,
-    ) {
-        Ok((m, scope, ids, revision)) => {
-            if m.participant_id != member.participant_id
-                || m.membership_epoch != member.membership_epoch
-                || scope != tenant
-                || resources != ids
-            {
-                return Err(Error::forbidden());
-            }
-            let mut q = c.prepare_cached("SELECT i.id, i.durable_principal_k FROM json_each(?1) a
-                JOIN identities i ON i.id=a.value AND i.tenant_id=?2 AND i.revoked=0 ORDER BY a.key").map_err(io)?;
-            let mut rows = q
-                .query(params![serde_json::to_string(&ids).map_err(io)?, tenant])
-                .map_err(io)?;
-            for id in ids {
-                let a = crate::audience::member(c, &id, &r.conversation_id, true)?;
-                let row = rows.next().map_err(io)?.ok_or_else(Error::forbidden)?;
-                if row.get::<_, String>(0).map_err(io)? != id {
+    let (session_revision, runtime_connection_id, problem) =
+        match validate(c, actor, request, store) {
+            Ok((m, scope, ids, revision)) => {
+                if m.participant_id != member.participant_id
+                    || m.membership_epoch != member.membership_epoch
+                    || scope != tenant
+                    || resources != ids
+                {
                     return Err(Error::forbidden());
                 }
-                recipients.push(Address {
-                    identity: id,
-                    participant: a.participant_id,
-                    epoch: a.membership_epoch,
-                    principal: row.get(1).map_err(io)?,
-                });
+                for id in ids {
+                    let a = crate::audience::member(c, &id, &r.conversation_id, true)?;
+                    let (recipient_tenant, principal) =
+                        crate::identity::directory::keys(c, &id, &tenant)?;
+                    if recipient_tenant != tenant_k {
+                        return Err(Error::forbidden());
+                    }
+                    recipients.push(Address {
+                        identity: id,
+                        participant: a.participant_id,
+                        epoch: a.membership_epoch,
+                        principal,
+                    });
+                }
+                (
+                    revision,
+                    format!("conn_{}", uuid::Uuid::new_v4().simple()),
+                    None,
+                )
             }
-            (
-                revision,
-                format!("conn_{}", uuid::Uuid::new_v4().simple()),
-                None,
-            )
-        }
-        Err(e)
-            if matches!(
-                e.code.as_str(),
-                "storage-unavailable"
-                    | "authority-unavailable"
-                    | "authority-busy"
-                    | "forbidden"
-                    | "unauthorized"
-            ) =>
-        {
-            return Err(e)
-        }
-        Err(e) => (0, String::new(), Some(e)),
-    };
+            Err(e)
+                if matches!(
+                    e.code.as_str(),
+                    "storage-unavailable"
+                        | "authority-unavailable"
+                        | "authority-busy"
+                        | "forbidden"
+                        | "unauthorized"
+                ) =>
+            {
+                return Err(e)
+            }
+            Err(e) => (0, String::new(), Some(e)),
+        };
     let mut offer = r.offer.clone();
     let mut object = None;
     if let Some(slot) = offer.pointer_mut("/substrate_setup/sdp") {

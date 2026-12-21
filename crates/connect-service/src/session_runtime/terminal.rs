@@ -6,8 +6,8 @@ use std::{collections::HashMap, sync::Mutex};
 use tokio::sync::oneshot;
 
 mod joins;
-pub(super) use joins::{Joins, Release};
 pub(crate) use joins::Retirement;
+pub(super) use joins::{Joins, Release};
 
 type Named = (SlotRef, OriginalId);
 

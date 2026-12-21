@@ -27,6 +27,10 @@ pub(in crate::peer_authority::connection_media) struct Successor {
 }
 
 impl SignedRole {
+    pub(in crate::peer_authority::connection_media) fn retained(&self) -> &str {
+        &self.original.retained
+    }
+
     pub(in crate::peer_authority::connection_media) fn capture(
         replacement: &RuntimeReplacement,
         metadata: &CredentialMetadata,

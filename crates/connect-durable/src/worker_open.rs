@@ -356,6 +356,7 @@ impl Durable {
                     keys,
                     tally,
                     live: Live {
+                        store_identities: false,
                         moves,
                         tenants,
                         period,

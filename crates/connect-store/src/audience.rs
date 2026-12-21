@@ -90,12 +90,53 @@ pub(crate) fn session_history(
     .map_err(|_| Error::storage())
 }
 
+fn indexed_source(
+    c: &Connection,
+    cid: &str,
+    kind: ContentKind,
+    id: &str,
+    member: Option<&MemberView>,
+) -> Result<Option<(String, bool)>> {
+    match kind {
+        ContentKind::Message | ContentKind::Observation | ContentKind::Transcript => {
+            crate::messages::journal::message_source(c, cid, id, kind, member)
+        }
+        ContentKind::ContextDelivery => match id.strip_prefix("provider-job:") {
+            Some(job) => crate::messages::journal::providers::context_source(c, cid, job, member),
+            None => crate::assistant_lifecycle::session_context::source(c, cid, id, member),
+        },
+        ContentKind::Record => Ok(crate::records::objects::current(c, id)?
+            .filter(|d| d.epochs.is_some() && d.scope.conversation_id == cid)
+            .map(|d| {
+                let original = member.is_some_and(|m| {
+                    d.groups(&m.participant_id, m.membership_epoch)
+                        .contains("session")
+                });
+                (d.owner, original)
+            })),
+        _ => Err(Error::storage()),
+    }
+}
+fn uses_index(kind: ContentKind) -> bool {
+    matches!(
+        kind,
+        ContentKind::Message
+            | ContentKind::Transcript
+            | ContentKind::Observation
+            | ContentKind::ContextDelivery
+            | ContentKind::Record
+    )
+}
+
 pub(crate) fn source_owner(
     c: &Connection,
     conversation: &str,
     kind: ContentKind,
     id: &str,
 ) -> Result<Option<String>> {
+    if uses_index(kind) && crate::membership::journal::index(c).is_some() {
+        return Ok(indexed_source(c, conversation, kind, id, None)?.map(|(owner, _)| owner));
+    }
     if kind == ContentKind::SipLeg {
         return crate::sip_legs::owner(c, conversation, id);
     }
@@ -156,14 +197,19 @@ fn identity_audience(
     id: &str,
     history: bool,
 ) -> Result<bool> {
-    if history && crate::membership::journal::index(c).is_some() {
+    let installed = crate::membership::journal::index(c).is_some();
+    if installed {
         let current = match member(c, identity, conversation, true) {
             Ok(m) => m,
             Err(e) if e.code == "forbidden" => return Ok(false),
             Err(e) => return Err(e),
         };
-        if crate::membership::journal::shared(c, &current, kind, id)? {
+        if history && crate::membership::journal::shared(c, &current, kind, id)? {
             return Ok(true);
+        }
+        if uses_index(kind) {
+            return Ok(indexed_source(c, conversation, kind, id, Some(&current))?
+                .is_some_and(|(_, original)| original));
         }
     }
     if kind == ContentKind::SipLeg {
@@ -222,7 +268,7 @@ fn identity_audience(
             .any(|(who, pid, epoch)| {
                 who == identity && pid == m.participant_id && epoch == m.membership_epoch
             });
-        if original || !history {
+        if original || !history || installed {
             return Ok(original);
         }
         return c.query_row("SELECT EXISTS(SELECT 1 FROM history_share_items x JOIN history_shares s ON s.id=x.sharing_id AND s.active=1
@@ -264,6 +310,18 @@ pub(crate) fn visible(
     kind: ContentKind,
     id: &str,
 ) -> Result<bool> {
+    if crate::membership::journal::index(c).is_some() && uses_index(kind) {
+        let m = match member(c, &actor.identity_id, conversation, true) {
+            Ok(m) => m,
+            Err(e) if e.code == "forbidden" => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        let Some((owner, original)) = indexed_source(c, conversation, kind, id, Some(&m))? else {
+            return Ok(false);
+        };
+        return Ok(actor.permits_recipient(&owner)
+            && (original || crate::membership::journal::shared(c, &m, kind, id)?));
+    }
     if kind == ContentKind::Session {
         let Some((owner, original)) = session_runtime(c)?.memberships.session_access(
             conversation,
@@ -282,7 +340,9 @@ pub(crate) fn visible(
     if !actor.permits_recipient(&owner) {
         return Ok(false);
     }
-    if matches!(kind, ContentKind::Call | ContentKind::SipLeg) {
+    if crate::membership::journal::index(c).is_some()
+        || matches!(kind, ContentKind::Call | ContentKind::SipLeg)
+    {
         return visible_to_identity(c, &actor.identity_id, conversation, kind, id);
     }
     let same_tenant: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM identities i JOIN conversations v ON v.tenant_id=i.tenant_id WHERE i.id=?1 AND v.id=?2)",params![owner,conversation],|r|r.get(0)).map_err(|_|Error::storage())?;
@@ -369,6 +429,21 @@ pub(crate) fn source_members(
     if kind == ContentKind::Call {
         return crate::voice::journal::members(c, conversation, id);
     }
+    if uses_index(kind) && kind != ContentKind::Message {
+        if let Some(current) = crate::membership::journal::active(c, conversation)? {
+            let mut members = Vec::new();
+            for (m, _) in current {
+                if indexed_source(c, conversation, kind, id, Some(&m))?
+                    .is_some_and(|(_, original)| original)
+                    || crate::membership::journal::shared(c, &m, kind, id)?
+                {
+                    members.push(m.identity_id);
+                }
+            }
+            members.sort();
+            return Ok(members);
+        }
+    }
     if matches!(kind, ContentKind::Message | ContentKind::Artifact) {
         let original = if kind == ContentKind::Artifact {
             Some(
@@ -379,12 +454,7 @@ pub(crate) fn source_members(
                     .collect::<std::collections::BTreeSet<_>>(),
             )
         } else {
-            crate::messages::journal::lookup(c, conversation, id)?.map(|(_, m)| {
-                m.audience
-                    .into_iter()
-                    .map(|a| (a.participant_id, a.membership_epoch))
-                    .collect()
-            })
+            crate::messages::journal::reader_epochs(c, conversation, id)?
         };
         if let (Some(ceiling), Some(current)) = (
             original,
@@ -428,6 +498,14 @@ pub(crate) fn source_members(
         else {
             return Ok(Vec::new());
         };
+        if let Some(current) = crate::membership::journal::active(c, conversation)? {
+            for (m, _) in current {
+                if crate::membership::journal::shared(c, &m, kind, id)? {
+                    identities.insert(m.identity_id);
+                }
+            }
+            return Ok(identities.into_iter().collect());
+        }
         let readers = crate::authority_facts::all(c,
             "SELECT p.identity_id FROM history_share_items x
              JOIN history_shares s ON s.id=x.sharing_id AND s.active=1

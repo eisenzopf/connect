@@ -2,8 +2,8 @@
 //! grants and the Session's attachment generations. Readers use the exact
 //! signed live source until terminal release, then the committed outcome.
 mod history;
-mod telephone;
 mod successor;
+mod telephone;
 use super::{ConnectionId, Session, SessionRuntime, SlotRef};
 use crate::canonical_media::owner_telephone::line::Line;
 use connect_protocol::{events::ConnectionState, Error, Result};
@@ -22,7 +22,8 @@ impl Origin {
     fn refresh(&self, target: &mut ConnectionState) -> bool {
         match self {
             Self::Native(origin) => {
-                let Some(revision) = origin.upgrade().and_then(|o| o.successor_stream_revision()) else {
+                let Some(revision) = origin.upgrade().and_then(|o| o.successor_stream_revision())
+                else {
                     return false;
                 };
                 target.stream_revision = Some(revision);

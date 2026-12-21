@@ -52,14 +52,20 @@ fn failed_late_recipient_aborts_the_whole_audience_and_enclosing_mutation() {
     .unwrap();
     let data = serde_json::json!({"participant_id":"changed"});
     let append = |db: &Connection| {
-        let rows: Vec<_> = recipients.iter().map(|recipient| crate::journal_append::JournalRow {
-            data_json: Some(data.to_string()),
-            resource_revision: Some(2),
-            operation_record_id: Some("original"),
-            ..crate::journal_append::JournalRow::new(
-                uuid::Uuid::new_v4().to_string(), recipient, "conv", "conversation_participant_updated",
-            )
-        }).collect();
+        let rows: Vec<_> = recipients
+            .iter()
+            .map(|recipient| crate::journal_append::JournalRow {
+                data_json: Some(data.to_string()),
+                resource_revision: Some(2),
+                operation_record_id: Some("original"),
+                ..crate::journal_append::JournalRow::new(
+                    uuid::Uuid::new_v4().to_string(),
+                    recipient,
+                    "conv",
+                    "conversation_participant_updated",
+                )
+            })
+            .collect();
         crate::journal_append::append_all(db, &rows)
     };
     let audience = |db: &Connection| -> Vec<String> {

@@ -166,7 +166,9 @@ fn matching_replay_after_restart_and_consumption_never_advances_twice() {
         expected_revision: task.revision,
     });
     let consumed = f.run(&consume).unwrap();
-    let restored = Store::open_owned_for_test(&f._dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let restored =
+        Store::open_owned_for_test(&f._dir.path().join("state.sqlite3"), Limits::default())
+            .unwrap();
     assert_eq!(
         restored.execute_task(&f.key.id, &consume).unwrap(),
         consumed

@@ -80,71 +80,51 @@ pub(crate) fn history_query(
             connect_protocol::membership::ContentKind::Message,
             id,
         )?;
-        let sequence = if let Some((seq, _)) =
-            crate::messages::journal::lookup(connection, conversation_id, id)?
-        {
-            seq
-        } else {
-            let external: i64 = connection
-                .query_row(
-                    "SELECT sequence FROM messages WHERE id=?1 AND conversation_id=?2",
-                    params![id, conversation_id],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::forbidden())?;
-            crate::messages::journal::legacy_cursor(connection, external, true)?
-        };
-        after = after.max(sequence);
+        after = after.max(crate::messages::journal::since_rank(
+            connection,
+            conversation_id,
+            id,
+        )?);
     }
-    let maximum: i64 = connection
-        .query_row(
-            "SELECT COALESCE(MAX(sequence),0) FROM messages",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    let maximum = crate::messages::journal::maximum(connection, maximum)?;
-    if after > maximum {
+    let bounds = crate::messages::journal::history_bounds(connection, conversation_id, after)?;
+    if after > bounds.maximum {
         return Err(invalid("Cursor is newer than this state snapshot"));
     }
 
-    let mut statement = connection
-        .prepare(
-            "SELECT m.sequence,m.id,m.conversation_id,m.sender,m.body FROM messages m JOIN content_audiences a ON a.kind='message' AND a.id=m.id AND a.conversation_id=m.conversation_id JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 JOIN identities sender ON sender.id=m.sender AND sender.tenant_id=p.tenant_id WHERE m.conversation_id=?1 AND m.sequence>?2 AND p.identity_id=?4 AND (m.sender=?4 OR EXISTS(SELECT 1 FROM json_each(?5) WHERE value IN (m.sender,'*'))) AND (?6 IS NULL OR m.accepted_at>=?6) AND (?7 IS NULL OR m.accepted_at<=?7) ORDER BY m.sequence LIMIT ?3",
-        )
-        .map_err(|_| Error::storage())?;
-    let rows = statement
-        .query_map(
-            params![
-                conversation_id,
-                crate::messages::journal::legacy_cursor(connection, after, false)?,
-                limit,
-                actor.identity_id,
-                serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?,
-                query.since,
-                query.until
-            ],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-        )
-        .map_err(|_| Error::storage())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|_| Error::storage())?;
-    let mut ordered = crate::messages::journal::history(
+    let ordered = if let Some(page) = crate::messages::journal::history(
         connection,
         actor,
         conversation_id,
         query,
         after,
+        bounds.prefix_after,
         limit as usize,
-    )?;
-    for (sequence, id) in rows {
-        ordered.push((
-            crate::messages::journal::legacy_cursor(connection, sequence, true)?,
-            id,
-        ));
-    }
-    ordered.sort_unstable_by_key(|(seq, _)| *seq);
-    ordered.truncate(limit as usize);
+    )? {
+        page
+    } else {
+        let mut statement = connection
+            .prepare(
+                "SELECT m.sequence,m.id FROM messages m JOIN content_audiences a ON a.kind='message' AND a.id=m.id AND a.conversation_id=m.conversation_id JOIN participants p ON p.participant_id=a.participant_id AND p.membership_epoch=a.membership_epoch AND p.active=1 JOIN identities sender ON sender.id=m.sender AND sender.tenant_id=p.tenant_id WHERE m.conversation_id=?1 AND m.sequence>?2 AND p.identity_id=?4 AND (m.sender=?4 OR EXISTS(SELECT 1 FROM json_each(?5) WHERE value IN (m.sender,'*'))) AND (?6 IS NULL OR m.accepted_at>=?6) AND (?7 IS NULL OR m.accepted_at<=?7) ORDER BY m.sequence LIMIT ?3",
+            )
+            .map_err(|_| Error::storage())?;
+        let rows = statement
+            .query_map(
+                params![
+                    conversation_id,
+                    after,
+                    limit,
+                    actor.identity_id,
+                    serde_json::to_string(&actor.scope.recipients).map_err(|_| Error::storage())?,
+                    query.since,
+                    query.until
+                ],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .map_err(|_| Error::storage())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|_| Error::storage())?;
+        rows
+    };
     let projected = ordered
         .into_iter()
         .map(|(seq, id)| {

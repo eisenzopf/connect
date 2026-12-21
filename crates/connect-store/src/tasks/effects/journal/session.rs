@@ -102,6 +102,64 @@ impl RuntimeTaskSession {
         self.pending.fact(writer, Some(parent))
     }
 
+    /// Finalize a staged End after physical release. Authority was checked at
+    /// the private issue commit. The caller must still be current to read it.
+    pub fn settle_end(&mut self, writer: &Durable, parent: &Fact) -> Result<Fact> {
+        if !matches!(parent.phase, Phase::Settlement { terminal: true, .. })
+            || !matches!(self.request.action, Action::End { .. })
+            || self.pending.decision.paired.is_none()
+        {
+            return Err(Error::storage());
+        }
+        self.pending.fact(writer, Some(parent))
+    }
+
+    /// Rebind a frozen private receipt only to the witnessed Settlement of
+    /// its exact original End. No live task, credential or roster is needed.
+    pub fn recover_end(writer: &Durable, parent: &Fact, draft: &str) -> Result<Fact> {
+        let mut envelope: Envelope = serde_json::from_str(draft).map_err(err)?;
+        let d = &mut envelope.decision;
+        d.validate()?;
+        let saved = d.original.as_ref().ok_or_else(Error::storage)?;
+        let mut body: serde_json::Value = serde_json::from_slice(&parent.body).map_err(err)?;
+        let witness = body
+            .as_object_mut()
+            .and_then(|v| v.remove("end_witness"))
+            .ok_or_else(Error::storage)?;
+        let _: [u8; 32] = serde_json::from_value(witness).map_err(err)?;
+        let original = serde_jcs::to_vec(&body).map_err(err)?;
+        let wire: Parent = serde_json::from_slice(&original).map_err(err)?;
+        if envelope.witness != d.sign(writer)?
+            || !matches!(parent.phase, Phase::Settlement { original_seq, attempt_seq, terminal: true }
+                if original_seq > 0 && original_seq.checked_add(1) == Some(attempt_seq))
+            || !matches!(saved.operation, Operation::SessionEnd { .. })
+            || !matches!(wire.request.action, Action::End { .. })
+            || !wire.matches(saved)
+            || parent.tenant_k != d.tenant
+            || parent.actor_k != d.actor
+            || parent.conversation_k != Some(d.conversation)
+            || parent.subject_kind != 7
+            || parent.session_k != Some(parent.subject_k)
+            || d.paired
+                != Some((
+                    parent.subject_k,
+                    parent.occurred_ms,
+                    Sha256::digest(original).into(),
+                ))
+        {
+            return Err(Error::storage());
+        }
+        d.paired = Some((
+            parent.subject_k,
+            parent.occurred_ms,
+            Sha256::digest(&parent.body).into(),
+        ));
+        envelope.witness = d.sign(writer)?;
+        envelope
+            .decision
+            .fact(serde_json::to_vec(&envelope).map_err(err)?)
+    }
+
     /// The Session owner declined the admitted request before staging any
     /// side effect. Only a definitive business rejection may take this path.
     pub fn refused(self) -> Result<()> {

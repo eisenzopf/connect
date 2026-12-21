@@ -155,7 +155,7 @@ def generate():
     tx = audit['transactions']
     exact(list(tx), [r[0] for r in source['tx']], 'transaction assessments')
     exact(list(audit['methods']), list(methods), 'SDK methods')
-    require(len(tx)==27 and len(methods)==28 and len(rules)==249, 'Review changed baseline')
+    require(len(tx)==27 and len(methods)==28 and len(rules)==253, 'Review changed baseline')
     require(all(r['implementation_qualified'] is False for r in methods.values()), 'Review SDK qualification')
     require(all(r['status'] in ('conflict','partial') for r in tx.values()), 'Review assessments')
     counts = Counter(r['status'] for r in tx.values())
@@ -253,12 +253,12 @@ def generate():
     add(table(['Recipients','Writes','Controls','Reads','Triggers','Bodies','Worker callbacks','Worker µs',
                'Fixture VM steps','Fixture µs median (range)'],rows))
     add(para(refs(['crates/connect-durable/tests/session_journal.rs:65','crates/connect-durable/tests/session_journal_design.rs:92',
-                   'crates/connect-durable/src/session_journal.rs:533','crates/connect-durable/src/session_journal.rs:549',
+                   'crates/connect-durable/src/session_journal.rs:533','crates/connect-durable/src/session_journal.rs:551',
                    'crates/connect-durable/src/meter.rs:36'])))
     add(para('<b>Complete commands cost more.</b> A native offer can update the operation and external effect, '
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
         'The remaining Store journal also has a per-row validation trigger. The validation plan separates server observations from the isolated native movement writer. '+
-        refs(['crates/connect-durable/src/operations.rs:582','crates/connect-durable/src/external_effects.rs:218',
+        refs(['crates/connect-durable/src/operations.rs:578','crates/connect-durable/src/external_effects.rs:218',
               'crates/connect-store/src/transitions/native_handoffs.rs:664','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '
@@ -274,7 +274,7 @@ def generate():
     require(len(historical)==19 and historical<=owners.keys(),'Review superseded selectors')
     add(section('rules','05   Executable YAML v3',
         f"{len(rules)} rows including {len(historical)} superseded selectors, {len(chart['events'])} events and {len(families)} families. "
-        'The <a href="../../crates/connect-orchestration/build.rs#L38">compiler</a> reads this chart. '
+        'The <a href="../../crates/connect-orchestration/build.rs#L44">compiler</a> reads this chart. '
         'Each row links to its transaction assessment and governing documents. '
         'The last column gives up to three literal Event or EventId symbol locations in Rust src files. '
         'Inline tests and unrelated names may match. Aliases and general selectors may be missed. A match cannot establish execution. '
@@ -335,6 +335,8 @@ def generate():
     files=subprocess.check_output(['git','ls-files','contracts'],cwd=ROOT,text=True).splitlines()
     witness='contracts/sdk-api/rust/participant_surface.rs'
     artifacts[witness]={'sha256':None, 'target_owner':'Added for ALIGN-045, shared and native Rust SDK consumers'}
+    artifacts['contracts/fixtures/problem-status-kinds.json'] = {
+        'sha256': None, 'target_owner': 'Shared public problem kinds for Rust, Node, browser and Python'}
     exact(files, list(artifacts), 'review added or removed contracts')
     changed = {name for name in files if artifacts[name]['sha256']!=digest(name)}
     add(section('inventory','08   Contract currency',
@@ -352,7 +354,7 @@ def generate():
     rows=[]
     for name in sorted(files,key=lambda p:(p not in changed,p)):
         prior=artifacts[name]
-        rows.append(('',[ref(name,name.removeprefix('contracts/')), 'New' if name==witness else 'Changed' if name in changed else 'Same digest',
+        rows.append(('',[ref(name,name.removeprefix('contracts/')), 'New' if prior['sha256'] is None else 'Changed' if name in changed else 'Same digest',
                     escape(prior['target_owner']),links(sorted(chart_refs[name])) or 'No direct row citation',
                     '<code title="'+digest(name)+'">'+digest(name)[:12]+'</code>']))
     add(table(['Artifact','vs. baseline','Prior scope','Direct v3 links','SHA-256'],rows))
@@ -445,4 +447,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 28 SDK methods, 27 transactions, 249 chart rows, 70 envelopes, 29 HTTP pairs and 169 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 253 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')

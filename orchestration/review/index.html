@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252</code></p>
-<p>20 regions, 219 input events, 249 transitions and 88 effects.</p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>ac5a346ef02fd7a43af0ed884055e276c3c4fea2ca4b9e5cd4c28be82fcb3fc5</code></p>
+<p>20 regions, 219 input events, 253 transitions and 88 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
 <dt>Input</dt><dd>conversation.close</dd>
@@ -2146,6 +2146,42 @@
 <dt>Effects in declaration order</dt><dd>authority.withdrawSessionPermit</dd>
 <dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md</dd>
 <dt>Proof</dt><dd>COS-T03</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/leave-negotiating</h3><dl>
+<dt>Input</dt><dd>session.update:leave</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {negotiating}; Session.update ∈ {idle}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Session.update = preparing</dd>
+<dt>Effects in declaration order</dt><dd>authority.withdrawAppearance</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/role-negotiating</h3><dl>
+<dt>Input</dt><dd>session.update:role</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {negotiating}; Session.update ∈ {idle}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Session.update = preparing</dd>
+<dt>Effects in declaration order</dt><dd>authority.installRoleDelta</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/upgrade-negotiating</h3><dl>
+<dt>Input</dt><dd>session.update:upgrade</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {negotiating}; Session.update ∈ {idle}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Session.update = preparing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.prepareSessionParameters</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
+</dl></article>
+<article><h3>ORCH-SESSION-UPDATE/renegotiate-negotiating</h3><dl>
+<dt>Input</dt><dd>session.update:renegotiate</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {negotiating}; Session.update ∈ {idle}</dd>
+<dt>Guards in evaluation order</dt><dd>currentAuthority, currentRevision, compatible</dd>
+<dt>Atomic assignments</dt><dd>Session.update = preparing</dd>
+<dt>Effects in declaration order</dt><dd>adapter.prepareSessionParameters</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T02</dd>
 </dl></article>
 </details>
 <details><summary>ORCH-SIGNAL</summary>

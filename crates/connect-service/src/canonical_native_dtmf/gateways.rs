@@ -92,9 +92,14 @@ impl Policy {
             .core
             .native_sip_dtmf_audience_fence(disclosure, &connection, &controller, &principal)
             .map_err(|_| DtmfWriteError::Refused)?;
+        // The existing frame lease includes writer admission. A lock wake
+        // must not restart it or extend the original route deadline.
+        let mut deadline = self
+            .deadline
+            .min(Instant::now() + connect_store::session_signal::SignalReservation::FRAME_LEASE);
         loop {
             if self.leg.cancelled()
-                || Instant::now() >= self.deadline
+                || Instant::now() >= deadline
                 || runtime.stop.is_cancelled()
                 || self
                     .flight
@@ -111,9 +116,9 @@ impl Policy {
                 .store
                 .try_native_dtmf_gateway_read_waiting(&self.target, &mut wake)
             {
-                Ok(read) => Arc::new(read),
+                Ok(read) => read,
                 Err(e) if e.code == "authority-busy" => {
-                    if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                    if !wait::released(&mut wake, &runtime.stop, deadline).await {
                         return Err(DtmfWriteError::Refused);
                     }
                     continue;
@@ -126,20 +131,37 @@ impl Policy {
             if !read.current() {
                 return Err(DtmfWriteError::Refused);
             }
+            deadline = deadline.min(wait::expiry(read.expires_at()));
+            let physical = match &self.leg {
+                SipLeg::Initial(leg) => &leg.cancel,
+                SipLeg::Established(_) => &runtime.stop,
+            };
             let reservation = read.clone();
             let store = runtime.media.store.clone();
             let frame_id = self.attempt.clone();
             let reserved = self
                 .flight
-                .reserve(&mut wake, move |wake| {
-                    store.try_start_native_dtmf_gateway_write_waiting(&reservation, &frame_id, wake)
-                })
+                .reserve(
+                    &mut wake,
+                    deadline,
+                    &runtime.stop,
+                    physical,
+                    Some(&self.leg),
+                    move |wake, admission| {
+                        store.try_start_native_dtmf_gateway_write_waiting(
+                            &reservation,
+                            &frame_id,
+                            wake,
+                            admission,
+                        )
+                    },
+                )
                 .await?;
             match reserved {
                 Ok(()) => (),
                 Err(e) if e.code == "authority-busy" => {
                     drop(read);
-                    if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                    if !wait::released(&mut wake, &runtime.stop, deadline).await {
                         return Err(DtmfWriteError::Refused);
                     }
                     continue;
@@ -149,10 +171,6 @@ impl Policy {
             // Only these exact named-signal readers survive into IO. No media
             // owner or RTP permission is constructed from a signal read.
             let current = Arc::downgrade(&read);
-            let remaining = chrono::DateTime::from_timestamp(read.expires_at(), 0)
-                .map(|at| at - chrono::Utc::now())
-                .and_then(|v| v.to_std().ok())
-                .unwrap_or(Duration::ZERO);
             let stop = runtime.stop.clone();
             let leg = self.leg.clone();
             return DtmfWriteLease::new(
@@ -160,7 +178,7 @@ impl Policy {
                     read: Some(read),
                     flight: self.flight.clone(),
                 },
-                Instant::now() + remaining.min(Duration::from_millis(200)),
+                deadline,
                 move || {
                     current.upgrade().is_some_and(|r| r.current())
                         && !stop.is_cancelled()

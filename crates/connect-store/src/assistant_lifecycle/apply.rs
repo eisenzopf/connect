@@ -28,10 +28,10 @@ impl Rows {
     fn prepare(&self, d: &Decision, a: &Admission) -> Result<Row> {
         let s = &a.seed;
         let t = &s.target;
+        let key = (t.owner.clone(), s.operation.clone());
         if self.by_id.contains_key(&d.id)
-            || self
-                .operations
-                .contains_key(&(t.owner.clone(), s.operation.clone()))
+            || self.operations.contains_key(&key)
+            || self.prior_operations.contains(&key)
         {
             return Err(conflict());
         }

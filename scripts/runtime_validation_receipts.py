@@ -30,6 +30,13 @@ def require(ok, message):
 # Registry keys are permanent. The recovered index removed even the first
 # SQL read from RTEST-255, so only the new zero-read test may prove it.
 TEST_RENAMES = {
+    # A bound writer now excludes standalone replacement before the host mounts.
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/custody.rs'
+    '#mounting_the_session_owner_invalidates_an_existing_standalone_read':
+        'writer_before_replacement_mount_refuses_standalone_work_and_preserves_the_pair',
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/custody.rs'
+    '#mounting_the_session_owner_bars_an_already_reserved_preparation_from_starting':
+        'replacement_mount_serializes_with_the_last_standalone_reservation_and_bars_reentry',
     'Regression/crates/connect-service/src/session_runtime/offer_journal/tests/dispatch.rs'
     '#the_shared_lookup_reads_once_when_cold_and_never_on_the_live_path':
         'the_shared_lookup_uses_only_the_recovered_index_and_live_owners',
@@ -126,6 +133,8 @@ def validate_receipts(manifest, register):
 
 def node_names(name):
     """The browser fixtures expand one declaration into two or four tests."""
+    if name == 'typed replacement ${mode} cannot allocate target media':
+        return [name.replace('${mode}', mode) for mode in ('bad-flag', 'foreign-scope')]
     matrix = ' ${path}/${algorithm}'
     if name.endswith(matrix):
         return [name.removesuffix(matrix) + f' {transport}/{algorithm}'
@@ -162,10 +171,19 @@ def regression_batches(manifest, register, groups):
         if runner == 'cargo':
             args = ['cargo', 'test', '--locked', '--offline', '--no-fail-fast', '-p', area]
             if area in {'connect-durable', 'connect-store', 'connect-service', 'connect-server'}:
-                args.extend(['--features', 'test-support'])
+                # The interrupted End rehearsal is compiled out without
+                # the named local fault point. An exact filter alone runs zero.
+                features = ['test-support']
+                if area == 'connect-server' and any(
+                    tests[key][0] == 'crates/connect-server/tests/behaviour/session_end/interrupted.rs'
+                    and tests[key][1] == 'a_guest_withdrawn_before_a_recovered_end_cannot_read_it'
+                    for key in cases
+                ):
+                    features.append('fault-injection')
+                args.extend(['--features', ','.join(features)])
             for target in sorted({target for target, _ in cases.values()}):
                 args.extend(['--lib'] if target == '--lib' else ['--test', target])
-            args.extend(['--', '--exact', '--test-threads=1'])
+            args.extend(['--', '--exact', '--test-threads=1', '--show-output'])
             args.extend(sorted({name for _, name in cases.values()}))
         elif runner == 'node':
             pattern = '|'.join(re.escape(name) for names in cases.values() for name in names)

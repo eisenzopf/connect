@@ -226,17 +226,9 @@ fn normalized_sms_final_receipt_after_stop_does_not_authorize_send_or_resurrect_
     );
     assert_eq!(count(&f, "messages"), 1);
     assert_eq!(count(&f, "task_effects"), 1);
-    let stopped: bool = f
-        .store
-        .connection()
-        .unwrap()
-        .query_row(
-            "SELECT stopped FROM sms_controls WHERE phone=?1",
-            [PHONE],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(stopped);
+    let installed =
+        crate::participant_routes::bindings::installed(&f.store.connection().unwrap()).unwrap();
+    assert!(installed.routing.suppressed(PHONE).unwrap());
     // Reply-bearing observations remain subject to the current SMS policy.
     let mut response = delivered.clone();
     response.observation.event_id = "forbidden-reply".into();
@@ -313,17 +305,19 @@ fn normalized_sms_status_after_lease_expiry_retains_effect_without_refresh_or_ne
     );
     assert_eq!(count(&f, "messages"), 1);
     assert_eq!(count(&f, "task_effects"), 1);
-    let valid_until: i64 = f
-        .store
-        .connection()
+    let installed =
+        crate::participant_routes::bindings::installed(&f.store.connection().unwrap()).unwrap();
+    // The enrollment is retained as evidence, but its lease cannot be
+    // refreshed by a provider receipt.
+    assert!(installed
+        .routing
+        .evidence("reviewed", "selected", &f.cid, None)
         .unwrap()
-        .query_row(
-            "SELECT valid_until FROM sms_authorities WHERE source='reviewed'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(valid_until, 0);
+        .is_some());
+    assert_eq!(
+        installed.routing.eligible(PHONE, SENDER, &f.cid).unwrap(),
+        Err("enrollment-required-or-expired")
+    );
     f.run(&send(
         &f,
         &task,

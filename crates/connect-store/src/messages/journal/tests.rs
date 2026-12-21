@@ -180,6 +180,291 @@ fn pref() -> Appearance {
 }
 
 #[test]
+fn mounted_history_reserves_old_names_and_ranks_from_one_cold_fold() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE messages(id,sequence,conversation_id,accepted_at,sender DEFAULT 'sender',
+             body DEFAULT 'body',sender_participant_id,content_type DEFAULT 'text/plain',
+             body_encoding DEFAULT 'utf8',label DEFAULT 'message',in_reply_to_msg_id);
+         CREATE TABLE conversations(id,tenant_id);
+         CREATE TABLE participants(conversation_id,participant_id,identity_id,tenant_id);
+         CREATE TABLE identities(id,tenant_id);
+         CREATE TABLE audience_resources(kind,id,conversation_id,owner_id);
+         CREATE TABLE message_audiences(message_id,conversation_id,participant_id,membership_epoch);
+         CREATE TABLE resource_audiences(kind,id,conversation_id,participant_id,membership_epoch);
+         CREATE TABLE message_attachments(message_id,conversation_id,artifact_id,content_type,size_bytes);
+         INSERT INTO conversations VALUES('room','t'),('other','t');
+         INSERT INTO identities VALUES('sender','t');
+         INSERT INTO messages(id,sequence,conversation_id,accepted_at)
+             VALUES('first',8,'room',45),('m',3,'room',23),('third',9,'other',11);
+         INSERT INTO audience_resources SELECT 'message',id,conversation_id,sender FROM messages;
+         INSERT INTO messages(id,sequence,conversation_id,accepted_at)
+             VALUES('unaddressed',7,'reserved',35);",
+    ).unwrap();
+    let mut state = State::default();
+    state.restore_history(&c).unwrap();
+    drop(c);
+    assert_eq!(state.historical_high, 9);
+    assert!(state.unaddressed.contains("unaddressed"));
+    assert!(!state.historical.contains_key("unaddressed"));
+    assert_eq!(state.last_activity["room"], 45);
+    assert_eq!(state.last_activity["other"], 11);
+    let mut next = send();
+    next.legacy_anchor = state.historical_high;
+    assert!(matches!(state.check(&next), Err(e) if e.code == "conflict"));
+    next.message = Some("fresh".into());
+    state.check(&next).unwrap();
+    state.apply(1, next, &Originals::default()).unwrap();
+    assert_eq!(state.messages["fresh"].0, 10);
+    assert_eq!(
+        state.history_bounds("room", 7).unwrap().prefix_after,
+        Some(7)
+    );
+    assert_eq!(state.history_bounds("room", 8).unwrap().prefix_after, None);
+    assert_eq!(
+        state.history_bounds("other", 8).unwrap().prefix_after,
+        Some(8)
+    );
+    let fresh = state.history_bounds("new-room", 0).unwrap();
+    assert_eq!((fresh.maximum, fresh.prefix_after), (10, None));
+    // A replayed send anchored before the final prefix occupies rank 4.
+    state.anchors = vec![3, 9];
+    assert_eq!(
+        state.history_bounds("room", 4).unwrap().prefix_after,
+        Some(3)
+    );
+    assert_eq!(state.history_bounds("room", 9).unwrap().prefix_after, None);
+    assert_eq!(
+        state.history_bounds("other", 9).unwrap().prefix_after,
+        Some(8)
+    );
+    assert_eq!(
+        state.history_bounds("other", 10).unwrap().prefix_after,
+        None
+    );
+}
+
+#[test]
+fn mounted_history_and_replies_page_without_legacy_message_sql() {
+    use connect_protocol::{
+        conversations::CreateRequest,
+        tasks::{TaskCommand, TaskOutcome, TaskRequest},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("history.sqlite3"), Default::default()).unwrap();
+    let sender = store.create_identity("sender").unwrap().id;
+    let reader = store.create_identity("reader").unwrap().id;
+    let issue = |who: &str, recipients: Vec<String>| {
+        let mut scope = crate::Scope::collaboration(recipients);
+        scope.operations.push("task_replies".into());
+        store.issue(who, scope, crate::now() + 600).unwrap().id
+    };
+    let owner = issue(&sender, vec!["*".into()]);
+    let key = issue(&reader, vec!["*".into()]);
+    let restricted = issue(&reader, vec![reader.clone()]);
+    let _writer = crate::artifacts::bind_test_writer(&store, &[&sender, &reader]);
+    let Outcome::Conversation(room) = store
+        .execute(
+            &owner,
+            &Operation::Create {
+                request_id: "history-room".into(),
+                request: CreateRequest::persistent(vec![reader.clone()]),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("conversation")
+    };
+    for id in ["first-message", "second-message"] {
+        let mut message = MessageDraft::text_all(id);
+        message.msg_id = Some(id.into());
+        store
+            .execute(
+                &owner,
+                &Operation::Send {
+                    request_id: format!("send-{id}"),
+                    conversation_id: room.id.clone(),
+                    message,
+                },
+            )
+            .unwrap();
+    }
+    thread_local! { static SQL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    let mut c = store.connection().unwrap();
+    let actor = crate::identity::actor_from_connection(&c, &key).unwrap();
+    let excluded = crate::identity::actor_from_connection(&c, &restricted).unwrap();
+    assert!(index(&c).is_some());
+    SQL.set(0);
+    c.trace(Some(|sql| {
+        let sql = sql.to_ascii_lowercase();
+        if sql.contains("from messages")
+            || sql.contains("join messages")
+            || sql.contains("main.messages")
+            || sql.contains("content_audiences")
+        {
+            SQL.set(SQL.get() + 1);
+        }
+    }));
+    let page = |who: &Actor, cursor: Option<String>, since_msg_id: Option<&str>| {
+        crate::conversation_queries::history_query(
+            &c,
+            who,
+            &room.id,
+            &HistoryQuery {
+                cursor,
+                since_msg_id: since_msg_id.map(str::to_owned),
+                limit: Some(1),
+                ..Default::default()
+            },
+            100,
+        )
+    };
+    let Outcome::History { messages, next } = page(&actor, None, None).unwrap() else {
+        panic!("first page")
+    };
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, "first-message");
+    assert!(next.is_some());
+    for result in [
+        page(&actor, next, None),
+        page(&actor, None, Some("first-message")),
+    ] {
+        assert!(matches!(result, Ok(Outcome::History { messages, .. })
+            if messages.len() == 1 && messages[0].id == "second-message"));
+    }
+    for (who, id) in [(&actor, "missing"), (&excluded, "first-message")] {
+        assert!(matches!(page(who, None, Some(id)), Err(e) if e.code == "forbidden"));
+    }
+    let future = crate::cursor::encode(&c, &reader, &format!("history:{}", room.id), 3).unwrap();
+    assert!(matches!(page(&actor, Some(future), None), Err(e) if e.code == "invalid-request"));
+    drop(c);
+    let replies = store
+        .execute_task(
+            &key,
+            &TaskRequest::new(TaskCommand::Replies {
+                conversation_id: room.id,
+                after: None,
+                limit: 10,
+            }),
+        )
+        .unwrap();
+    store.connection().unwrap().trace(None);
+    assert!(matches!(replies, TaskOutcome::Replies { items, .. } if items.len() == 2));
+    assert_eq!(SQL.get(), 0);
+}
+
+#[test]
+fn yaml_send_requires_live_authority_reservations_and_an_exact_commit() {
+    let env = Envelope {
+        change: send(),
+        seal: [5; 32],
+    };
+    let fact = env.change.fact(serde_json::to_vec(&env).unwrap()).unwrap();
+    let group = std::slice::from_ref(&fact);
+    let admit = || rule::admit_staged(group, true, true).unwrap().unwrap();
+    assert!(rule::admit_staged(group, false, true).is_err());
+    assert!(rule::admit_staged(group, true, false).is_err());
+    assert!(admit().commit(group, 0).is_err());
+    assert!(admit().commit(&[], 1).is_err());
+    for alter in [
+        (|f: &mut Fact| f.actor_k += 1) as fn(&mut Fact),
+        |f| f.tenant_k += 1,
+        |f| f.conversation_k = Some(8),
+        |f| f.deliveries[1].membership_epoch = Some(3),
+        |f| f.body.push(0),
+        |f| f.revision = Some(9),
+    ] {
+        let mut crossed = fact.clone();
+        alter(&mut crossed);
+        assert!(admit().commit(&[crossed], 5).is_err());
+    }
+    let mut crossed = fact.clone();
+    crossed.deliveries[1].membership_epoch = Some(2);
+    assert!(rule::admit_staged(&[crossed], true, true).is_err());
+    let mut crossed = fact.clone();
+    let Phase::Immediate { digest, .. } = &mut crossed.phase else {
+        unreachable!()
+    };
+    digest[0] ^= 1;
+    assert!(rule::admit_staged(&[crossed], true, true).is_err());
+    let mut empty = send();
+    let Operation::Send { message, .. } = &mut empty.operation else {
+        unreachable!()
+    };
+    message.body.clear();
+    assert!(rule::submit(&fact, &empty, true, true).is_err());
+    let replay = |change: &Change| {
+        let entry = Entry {
+            seq: 5,
+            fact: change.fact(vec![1]).unwrap(),
+        };
+        rule::restore(&entry, change, None)
+    };
+    assert!(replay(&empty).is_err());
+    let mut unnamed = send();
+    unnamed.message = Some(String::new());
+    assert!(replay(&unnamed).is_err());
+    replay(&env.change).unwrap();
+    admit().commit(group, 5).unwrap();
+}
+
+#[test]
+fn yaml_receipt_requires_the_right_lane_and_positive_commit_witness() {
+    use DeliveryState::{Accepted, Delivered, Failed, Queued, Read, Unknown};
+    for (prior, next, provider) in [
+        (Queued, Delivered, false),
+        (Queued, Read, false),
+        (Delivered, Read, false),
+        (Queued, Delivered, true),
+        (Accepted, Delivered, true),
+        (Unknown, Delivered, true),
+    ] {
+        let select =
+            |matched, visible| rule::Advance::select(prior, next, provider, matched, visible);
+        assert!(select(false, true).is_err());
+        assert!(select(true, false).is_err());
+        let observed = || select(true, true).unwrap().unwrap();
+        assert!(observed().commit(true, 0).is_err());
+        assert!(observed().commit(false, 1).is_err());
+        observed().commit(true, 1).unwrap();
+    }
+    assert!(rule::Advance::select(Queued, Read, true, true, true).is_err());
+    assert!(rule::Advance::select(Failed, Delivered, true, true, true).is_err());
+    for (prior, next) in [(Delivered, Delivered), (Read, Read), (Read, Delivered)] {
+        assert!(rule::Advance::select(prior, next, false, true, true)
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[test]
+fn yaml_receipt_replay_checks_the_private_answer_even_when_delivery_is_suppressed() {
+    let mut state = State::default();
+    let originals = Originals::default();
+    state.apply(1, send(), &originals).unwrap();
+    let mut v = report("read", 200, true);
+    // No read opt-in. The visible acknowledgement is only delivery.
+    assert!(state.check(&v).is_err());
+    v.receipt = Some(DeliveryState::Delivered);
+    let verify = |s: &State, seq| {
+        let entry = Entry {
+            seq,
+            fact: v.fact(vec![1]).unwrap(),
+        };
+        rule::restore(&entry, &v, s.check(&v).unwrap())
+    };
+    assert!(verify(&state, 0).is_err());
+    verify(&state, 2).unwrap();
+    state.preferences.insert(pref(), (false, false));
+    assert!(state.check(&v).is_err());
+    v.receipt = None;
+    v.publish = false;
+    state.check(&v).unwrap();
+    v.actor.epoch += 1;
+    assert!(state.check(&v).is_err());
+}
+
+#[test]
 fn receipt_replay_rejects_another_original_recipient_and_forged_principals() {
     let mut state = State::default();
     state.apply(1, send(), &Originals::default()).unwrap();
@@ -217,11 +502,21 @@ fn a_later_report_does_not_downgrade_read_or_leak_the_read_timestamp() {
         state.apply(seq, change, &originals).unwrap();
     }
     assert_eq!(
-        state.decision("m", &pref(), ClientReceiptState::Delivered),
+        state
+            .report(
+                &report("later", 200, false),
+                "m",
+                ClientReceiptState::Delivered
+            )
+            .unwrap()
+            .result(),
         (Some(DeliveryState::Delivered), false)
     );
     assert_eq!(
-        state.decision("m", &pref(), ClientReceiptState::Read),
+        state
+            .report(&report("later", 200, true), "m", ClientReceiptState::Read)
+            .unwrap()
+            .result(),
         (Some(DeliveryState::Read), false)
     );
     let mut candidate = report("late", 200, false).acknowledgement().unwrap();
@@ -245,7 +540,10 @@ fn a_later_report_does_not_downgrade_read_or_leak_the_read_timestamp() {
     candidate.channel = "provider".into();
     assert!(state.visible_channel(candidate).is_none());
     assert_eq!(
-        state.decision("m", &pref(), ClientReceiptState::Read),
+        state
+            .report(&report("later", 200, true), "m", ClientReceiptState::Read)
+            .unwrap()
+            .result(),
         (None, false)
     );
 }
@@ -284,8 +582,16 @@ fn a_persisted_suppression_applies_to_its_own_epoch_only() {
         INSERT INTO receipt_preferences VALUES('participant_2',1,0,0);").unwrap();
     let mut state = State::default();
     state.bootstrap_reports(&c).unwrap();
+    state.apply(1, send(), &Originals::default()).unwrap();
     assert_eq!(
-        state.decision("m", &pref(), ClientReceiptState::Read),
+        state
+            .report(
+                &report("suppressed", 101, true),
+                "m",
+                ClientReceiptState::Read
+            )
+            .unwrap()
+            .result(),
         (None, false)
     );
     assert_eq!(state.flags(&(address(2).participant, 2)), (true, false));

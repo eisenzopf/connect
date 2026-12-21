@@ -64,6 +64,7 @@ interface Job {
     abort: () => void;
     timer: ReturnType<typeof setTimeout>;
     decode: (value: Json) => unknown;
+    observeError?: (value: JsonObject) => Json;
     resolve: (value: any) => void;
     reject: (error: NodeSdkError) => void;
 }
@@ -150,6 +151,7 @@ export class SdkHelper {
         decode: (value: Json) => T,
         key?: OperationKey,
         mutation = false,
+        observeError?: (value: JsonObject) => Json,
     ): Promise<T> {
         const started = performance.now();
         let captured: JsonObject;
@@ -225,6 +227,7 @@ export class SdkHelper {
                 operationWait,
                 timing: this.timing.capture(started),
                 decode,
+                observeError,
                 resolve,
                 reject,
                 abort,
@@ -537,7 +540,7 @@ export class SdkHelper {
                     p === null
                         ? undefined
                         : (p as unknown as NodeSdkError["problem"]),
-                    e.observation === null ? undefined : e.observation,
+                    errorObservation(job, e),
                 );
             } else {
                 if (v.phase !== "request") throw new Error();
@@ -627,4 +630,33 @@ function wireKey(key?: OperationKey): Json {
               },
           }
         : null;
+}
+
+// Rust attaches a snapshot to terminal wait errors and to failures projecting
+// a completed result. A refusal, local cancellation or hint is not that proof.
+function errorObservation(job: Job, error: JsonObject): Json | undefined {
+    const snapshot = error.observation;
+    const terminal = error.certainty === "recorded" &&
+        (error.kind === "application" || error.kind === "cancelled");
+    if (snapshot === null) {
+        if (terminal && job.observeError) throw new Error();
+        return undefined;
+    }
+    if (
+        !job.observeError || !job.key || error.operation === null ||
+        !jsonObject(snapshot) || Object.keys(snapshot).length !== 7 ||
+        canonicalJson(snapshot.key) !== canonicalJson(error.operation) ||
+        error.problem !== null ||
+        (terminal
+            ? snapshot.state !== (error.kind === "application" ? "failed" : "cancelled")
+            : snapshot.state !== "completed" || !jsonObject(job.action.action) ||
+              job.action.action.type !== "wait" ||
+              !["read-only", "uncertain"].includes(String(error.certainty)) ||
+              !["protocol", "receipt-unavailable", "validation"].includes(String(error.kind)))
+    )
+        throw new Error();
+    // Like a late success, an abandoned wait must not change a live handle.
+    if (job.abandoned || (job.operationWait && performance.now() >= job.expires))
+        return undefined;
+    return job.observeError(snapshot);
 }

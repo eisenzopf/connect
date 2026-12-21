@@ -419,6 +419,21 @@ impl Durable {
             .unwrap_or_else(|p| p.into_inner()) = Some(Box::new(hit));
     }
 
+    /// Resolve the original, validated device acceptance. The Store must
+    /// still check the caller, appearance and recipient ceiling at disclosure.
+    pub fn device_acceptance(
+        &self,
+        owner: crate::PrincipalKey,
+        conversation: i64,
+        id: &str,
+        original: Option<i64>,
+    ) -> Result<Option<Arc<crate::device_ledger::Projection>>> {
+        self.published.sequence.ensure_current()?;
+        self.published
+            .devices
+            .accepted(owner, conversation, id, original)
+    }
+
     /// Exposes no owner or operation data. This is only a veto for a
     /// preparation that might reuse an active or retired device name.
     pub fn device_name_taken(&self, id: &str) -> Result<bool> {
@@ -487,6 +502,62 @@ impl Durable {
         effect: crate::EffectKey,
     ) -> [u8; external_effects::IDEMPOTENCY_KEY_BYTES] {
         external_effects::idempotency_key(&self.installation, effect)
+    }
+
+    /// Stop standalone setup before Store snapshots the address frontier.
+    /// This ordered barrier runs after earlier writes have committed or rolled
+    /// back. Later jobs must use the signed Store identity decision. There is
+    /// no second tenant or principal allocator while this writer is installed.
+    pub fn seal_identity_setup(&self) -> Result<()> {
+        if self.journal_database.is_none()
+            || self
+                .thread
+                .as_ref()
+                .is_none_or(|t| t.thread().id() == std::thread::current().id())
+        {
+            return Err(Error::Invalid("expected a shared Store installation"));
+        }
+        let (reply, done) = std::sync::mpsc::sync_channel(1);
+        let job = Job::Other(Box::new(move |state| {
+            state.live.store_identities = true;
+            let _ = reply.send(());
+        }));
+        self.sender()?.try_send(job).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Busy,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
+        done.recv().map_err(|_| Error::Closed)
+    }
+
+    /// Finish Store imports and retire the shared operation-name table.
+    /// Runs once at installation on this writer's own file, before intake.
+    /// The caller must release its own Store transaction before entering.
+    pub fn mount_store_originals(&self, receipt_limit: u64) -> Result<()> {
+        if self.journal_database.is_none()
+            || self
+                .thread
+                .as_ref()
+                .is_none_or(|t| t.thread().id() == std::thread::current().id())
+        {
+            return Err(Error::Invalid("expected a shared Store installation"));
+        }
+        let (reply, done) = std::sync::mpsc::sync_channel(1);
+        let job = Job::Other(Box::new(move |state| {
+            let result = state.installation_lease().and_then(|_lease| {
+                state.published.sequence.mount_originals(
+                    &mut state.connection,
+                    &mut state.keys,
+                    &mut state.live.originals,
+                    receipt_limit,
+                )
+            });
+            let _ = reply.send(result);
+        }));
+        self.sender()?.try_send(job).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Busy,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
+        done.recv().map_err(|_| Error::Closed)?
     }
 
     fn sender(&self) -> Result<&mpsc::Sender<Job>> {

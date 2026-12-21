@@ -213,6 +213,70 @@ pub(super) struct Directory {
     decisions: HashMap<String, (String, native_control::Decision, i64, String)>,
 }
 impl Directory {
+    /// Ready already verified the connected event's core, stream revision
+    /// and private audio. Match this selection to that exact live child.
+    pub(super) fn require_private_ready(
+        &self,
+        parent: &str,
+        runtime: &str,
+        candidate: &links::Candidate,
+        selection: &str,
+    ) -> Result<()> {
+        let child = self.children.get(parent).ok_or_else(Error::forbidden)?;
+        let start = &child.start;
+        let source = &start.source;
+        let connected = json(child.connected.as_deref().ok_or_else(Error::forbidden)?)?;
+        let selection = json(selection)?;
+        let pair = selection["private"]
+            .as_array()
+            .filter(|p| p.len() == 2)
+            .ok_or_else(Error::forbidden)?;
+        let selected = pair
+            .iter()
+            .find(|x| x["connection_id"] == candidate.connection)
+            .ok_or_else(Error::forbidden)?;
+        if self.discarded.contains(parent)
+            || start.public.is_some()
+            || source.parent.record_id() != parent
+            || child.runtime != runtime
+            || child.name != candidate.connection
+            || child.state != OperationState::Completed
+            || child.attempt.is_none()
+            || child.effect.is_none()
+            || child.answered.is_none()
+            || !child.accepted
+            || child.acceptance.is_some()
+            || child.ready.is_none()
+            || child.retired.is_some()
+            || connected["private_audio"] != true
+            || connected["private_consultation_record_id"] != parent
+            || connected["connection_id"] != candidate.connection
+            || connected["runtime_connection_id"].as_str() != child.core.as_deref()
+            || connected["call_id"].as_str() != child.call.as_deref()
+            || connected["stream_revision"] != 2
+            || source.endpoint_id != candidate.endpoint
+            || source.endpoint_revision != candidate.revision
+            || selected["source_kind"] != "private-initial-sip"
+            || selected["consultation_record_id"] != parent
+            || selected["generation"] != 1
+            || selected["record_id"] != start.record
+            || child.core.is_none()
+            || child.call.is_none()
+            || selected["runtime_connection_id"].as_str() != child.core.as_deref()
+            || selected["sip_call_id"].as_str() != child.call.as_deref()
+            || selected["endpoint_id"] != source.endpoint_id
+            || selected["endpoint_revision"] != source.endpoint_revision
+            || selected["endpoint_credential_id"] != start.policy.endpoint_credential_id
+            || selected["participant_id"] != source.target.participant_id
+            || selected["membership_epoch"] != source.target.membership_epoch
+            || !pair
+                .iter()
+                .any(|x| x["connection_id"] == candidate.primary && x["source_kind"].is_null())
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
     pub(super) fn releases(&self) -> impl Iterator<Item = (String, String, String)> + '_ {
         self.children
             .values()

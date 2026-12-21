@@ -114,6 +114,9 @@ impl Index {
             }
             if let Some(ticket) = entries.suspended.get(&sid) {
                 refresh.include(ticket.refresh);
+                if let Some(settled) = ticket.settled.get() {
+                    retired.invalidate(settled);
+                }
             }
             if let Some(current) = entries.sessions.get(sid.as_str()) {
                 if let Some(roster) = current.enrollment.get() {
@@ -127,7 +130,10 @@ impl Index {
                     retired.invalidate(&current.generation);
                 }
             }
-            let ticket = Arc::new(Ticket { refresh });
+            let ticket = Arc::new(Ticket {
+                refresh,
+                settled: OnceLock::new(),
+            });
             entries.suspended.insert(sid.clone(), ticket.clone());
             pending.insert(sid, ticket);
         }
@@ -149,6 +155,9 @@ impl Index {
                 continue;
             }
             entries.suspended.remove(&id);
+            if let Some(settled) = ticket.settled.get() {
+                retired.invalidate(settled);
+            }
             // Provisioning changes close grants synchronously. The conversation
             // owner publishes the new generation after reconciling withdrawals.
             // A connection observation does not change membership or role.

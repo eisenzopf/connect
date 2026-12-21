@@ -323,6 +323,59 @@ pub(crate) fn finish(
     )
 }
 
+pub(crate) fn source_revision(c: &Connection, cid: &str, id: &str) -> Result<i64> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let rows = index.0.read().map_err(err)?;
+    if let Some(r) = rows.sessions.get(id).filter(|r| r.scope.0 == cid) {
+        return Ok(r.version);
+    }
+    Ok(rows
+        .by_id
+        .get(id)
+        .filter(|r| r.seed.target.conversation == cid)
+        .ok_or_else(Error::forbidden)?
+        .version)
+}
+
+/// Metadata only. The selection and provider capabilities remain private to
+/// the original admitted credential, including after a history grant.
+pub(crate) fn source(
+    c: &Connection,
+    cid: &str,
+    id: &str,
+    member: Option<&connect_protocol::membership::MemberView>,
+) -> Result<Option<(String, bool)>> {
+    let index = installed(c).ok_or_else(Error::storage)?;
+    let rows = index.0.read().map_err(err)?;
+    if let Some(r) = rows.sessions.get(id).filter(|r| r.scope.0 == cid) {
+        return Ok(Some((
+            r.owner.clone(),
+            member.is_some_and(|m| {
+                r.owner == m.identity_id
+                    && r.scope.1 == m.participant_id
+                    && r.scope.2 == m.membership_epoch
+            }),
+        )));
+    }
+    Ok(rows
+        .by_id
+        .get(id)
+        .map(|r| &r.seed.target)
+        .filter(|t| t.conversation == cid)
+        .map(|t| {
+            (
+                t.owner.clone(),
+                member.is_some_and(|m| {
+                    t.audience.iter().any(|(identity, pid, epoch)| {
+                        identity == &m.identity_id
+                            && pid == &m.participant_id
+                            && *epoch == m.membership_epoch
+                    })
+                }),
+            )
+        }))
+}
+
 pub(crate) fn is_session(c: &Connection, id: &str) -> Result<bool> {
     let Some(index) = installed(c) else {
         return Ok(false);
@@ -386,6 +439,18 @@ mod tests {
                 .runtime_conversation_authority(|_| Ok(vec![cid.clone()]))
                 .unwrap();
             let mut c = store.connection_with_authority(&held).unwrap();
+            thread_local! { static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+            READS.set(0);
+            c.trace(Some(|sql| {
+                let sql = sql.to_lowercase();
+                if sql.trim_start().starts_with("select")
+                    && (sql.contains("context_deliveries")
+                        || sql.contains("from installation ")
+                        || sql.contains("max(seq)"))
+                {
+                    READS.set(READS.get() + 1);
+                }
+            }));
             let before = c.total_changes();
             let tx = c
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -403,6 +468,8 @@ mod tests {
                 crate::now() + 60,
             )
             .unwrap();
+            c.trace(None);
+            assert_eq!(READS.get(), 0, "selection must not reseed from SQL");
             assert_eq!(
                 c.total_changes() - before,
                 1,

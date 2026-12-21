@@ -425,3 +425,78 @@ fn a_remembered_permission_check_ends_with_the_revocation_that_commits() {
     other.identity_id = f.ids[1].clone();
     assert!(row.require_read(&c, &other).is_err());
 }
+
+#[test]
+fn mounted_scope_walk_keeps_the_original_audience_without_sql_members_or_decisions() {
+    use crate::{AuthorityMode, AuthorityScope};
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let f = Fixture::new();
+    let issued = f.admit("scope-issued");
+    let decision = f.cancel("scope-cancelled", &issued.operation_id);
+    let send = "scope-sent";
+    f.store
+        .execute(
+            &f.keys[0],
+            &Operation::Send {
+                request_id: send.into(),
+                conversation_id: f.cid.clone(),
+                message: connect_protocol::messages::MessageDraft::text_all("scope proof"),
+            },
+        )
+        .unwrap();
+
+    let c = f.store.connection().unwrap();
+    let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
+    let claim = |name: &str| crate::PeerOperationClaim {
+        action: OperationAction::Get {
+            operation_id: name.into(),
+        },
+        conversation_id: Some(f.cid.clone()),
+        session_id: None,
+        connection_id: None,
+    };
+    let claims = [
+        claim(&issued.operation_id),
+        claim(&decision.operation_id),
+        claim(send),
+    ];
+    let scopes = |actor: &Actor, claim: &crate::PeerOperationClaim| {
+        peer::operation_source_scopes(&c, actor, claim, true)
+    };
+    let expected = claims
+        .each_ref()
+        .map(|request| scopes(&actor, request).unwrap());
+    for footprint in &expected {
+        for identity in &f.ids[1..] {
+            assert!(footprint
+                .contains(&AuthorityScope::identity(identity, AuthorityMode::Read).unwrap()));
+        }
+    }
+    // Refuse even a read returning zero rows. Flush prepared statements so
+    // a previous lookup cannot bypass the prepare-time SQLite authorizer.
+    c.flush_prepared_statement_cache();
+    c.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read {
+            table_name: "operation_members" | "operation_decisions",
+            ..
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }));
+    assert!(c
+        .prepare("SELECT identity_id FROM operation_members")
+        .is_err());
+    assert!(c.prepare("SELECT action FROM operation_decisions").is_err());
+    for (request, before) in claims.iter().zip(expected) {
+        assert_eq!(scopes(&actor, request).unwrap(), before);
+    }
+    let mut limited = actor.clone();
+    limited.scope.operations = vec!["operation.get".into(), "operation.cancel".into()];
+    assert_eq!(
+        scopes(&limited, &claims[1]).unwrap_err().code,
+        "forbidden",
+        "the journal edge must still require the original consultation grant"
+    );
+    // An unindexed record must still consult its historical members.
+    assert!(handoff_control::identities(&c, "unindexed-record").is_err());
+    c.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+}

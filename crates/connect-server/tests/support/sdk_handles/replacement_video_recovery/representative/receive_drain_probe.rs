@@ -28,7 +28,8 @@ impl Visit for Fields {
         self.0.insert(field.name().into(), json!(value));
     }
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0.insert(field.name().into(), json!(format!("{value:?}")));
+        self.0
+            .insert(field.name().into(), json!(format!("{value:?}")));
     }
 }
 

@@ -4,7 +4,7 @@ use crate::{
     canonical_runtime::Runtime,
 };
 use async_trait::async_trait;
-use connect_store::{NativeStreamCommitted, NativeStreamLease, NativeStreamNoEffect, Store};
+use connect_store::{NativeStreamLease, Store};
 use rvoip_auth_core::{
     bearer::ValidatedBearer,
     sig9421::{PrincipalVerificationKey, ResolvedVerificationKey},
@@ -171,11 +171,18 @@ impl Policy {
                 return Err(DispatchError::Authority);
             }
             let operation = format!("reconcile_{}", uuid::Uuid::new_v4().simple());
+            let id = ConnectionId::from_string(self.entry.origin.runtime_connection_id());
+            let controller = runtime
+                .connection_native_adapter(&id)
+                .map_err(|_| DispatchError::Authority)?
+                .media_controller(&id)
+                .map_err(|_| DispatchError::Authority)?;
             let grant = runtime.media.reconciliation_grant(
                 self.domain.clone(),
                 self.entry.clone(),
                 scope,
                 plan.clone(),
+                &controller,
                 operation.clone(),
                 runtime.stop.clone(),
                 stop.clone(),
@@ -299,8 +306,12 @@ impl Policy {
             let runtime = self.runtime.upgrade().ok_or(DispatchError::Closed)?;
             let lease = attempt.lease.take().ok_or(DispatchError::Authority)?;
             let recording = Arc::new(Recording::new(captured));
-            let id = ConnectionId::from_string(self.entry.origin.runtime_connection_id());
-            self.capture(&runtime, &id, lease, recording.clone())?;
+            // Core finished this attempt's commit before its result came here.
+            let bindings = match recording.captured {
+                Captured::Success(revision, _) => grant.and_then(|g| g.committed(revision)),
+                _ => None,
+            };
+            self.capture(&runtime, lease, recording.clone(), bindings)?;
             attempt.captured = Some(recording);
             Err(DispatchError::SubmissionUnknown)
         })

@@ -404,6 +404,11 @@ impl Policy {
                 },
             )
             .await?;
+            // The existing frame lease includes writer admission. A lock wake
+            // must not restart it or extend the original route deadline.
+            let mut deadline = self.deadline.min(
+                Instant::now() + connect_store::session_signal::SignalReservation::FRAME_LEASE,
+            );
             loop {
                 if self.stopped(&runtime) {
                     return Err(DtmfWriteError::Refused);
@@ -414,9 +419,9 @@ impl Policy {
                     .store
                     .try_received_dtmf_read_waiting(&self.target, &mut wake)
                 {
-                    Ok(r) => Arc::new(r),
+                    Ok(r) => r,
                     Err(e) if e.code == "authority-busy" => {
-                        if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                        if !wait::released(&mut wake, &runtime.stop, deadline).await {
                             return Err(DtmfWriteError::Refused);
                         }
                         continue;
@@ -443,11 +448,8 @@ impl Policy {
                     .ok_or(DtmfWriteError::Refused)?
                     .current(owner)
                     .map_err(|_| DtmfWriteError::Refused)?;
-                let remaining = (chrono::DateTime::from_timestamp(read.expires_at(), 0)
-                    .ok_or(DtmfWriteError::Refused)?
-                    - chrono::Utc::now())
-                .to_std()
-                .map_err(|_| DtmfWriteError::Refused)?;
+                deadline = deadline.min(wait::expiry(read.expires_at()));
+
                 if !read.current() {
                     return Err(DtmfWriteError::Refused);
                 }
@@ -456,16 +458,28 @@ impl Policy {
                 let frame_id = frame.id().to_owned();
                 let reserved = self
                     .flight
-                    .reserve(&mut wake, move |wake| {
-                        store.try_start_received_dtmf_write_waiting(&reservation, &frame_id, wake)
-                    })
+                    .reserve(
+                        &mut wake,
+                        deadline,
+                        &runtime.stop,
+                        &self.listener.physical,
+                        Some(&self.leg),
+                        move |wake, admission| {
+                            store.try_start_received_dtmf_write_waiting(
+                                &reservation,
+                                &frame_id,
+                                wake,
+                                admission,
+                            )
+                        },
+                    )
                     .await?;
                 match reserved {
                     Ok(()) => (),
                     Err(e) if e.code == "authority-busy" => {
                         drop(owner);
                         drop(read);
-                        if !wait::released(&mut wake, &runtime.stop, self.deadline).await {
+                        if !wait::released(&mut wake, &runtime.stop, deadline).await {
                             return Err(DtmfWriteError::Refused);
                         }
                         continue;
@@ -482,7 +496,7 @@ impl Policy {
                         _owner: owner,
                         flight: self.flight.clone(),
                     },
-                    Instant::now() + remaining.min(Duration::from_millis(200)),
+                    deadline,
                     move || {
                         current.upgrade().is_some_and(|r| r.current())
                             && !stop.is_cancelled()

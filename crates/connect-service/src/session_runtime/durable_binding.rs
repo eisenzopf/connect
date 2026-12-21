@@ -135,10 +135,11 @@ impl JournalWriter for connect_store::Store {
     }
     fn conversation_in(
         &self,
-        tx: &mut durable::Tx<'_>,
+        _tx: &mut durable::Tx<'_>,
         key: i64,
     ) -> durable::Result<Option<String>> {
-        tx.transition_conversation(key)
+        self.recovery_conversation(key)
+            .map_err(|_| durable::Error::Storage)
     }
 }
 

@@ -3,10 +3,10 @@
 use super::*;
 #[path = "replacement_av/established.rs"]
 mod established;
-#[path = "replacement_av/pair.rs"]
-mod pair;
 #[path = "replacement_av/owner.rs"]
 mod owner;
+#[path = "replacement_av/pair.rs"]
+mod pair;
 #[path = "replacement_av/private_marker.rs"]
 mod private_marker;
 #[cfg(feature = "test-support")]
@@ -568,8 +568,22 @@ async fn full_replacement_case(
 ) {
     let check_established = contention == Some(established::CASE);
     let pair::Pair {
-        f, host, cid, initiator, mut first, mut second, peers, mut senders,
-        red, blue, green, directory, mut a, mut b, retained_marker, established_markers,
+        f,
+        host,
+        cid,
+        initiator,
+        mut first,
+        mut second,
+        peers,
+        mut senders,
+        red,
+        blue,
+        green,
+        directory,
+        mut a,
+        mut b,
+        retained_marker,
+        established_markers,
     } = pair::connected(algorithm, delay_after_admit, check_established).await;
     if check_established {
         let result = established::verify(

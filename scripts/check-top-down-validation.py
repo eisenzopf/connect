@@ -273,8 +273,19 @@ def validate_ledger_and_yaml(index):
                     require(v[6:] in fields, 'Missing event field '+v+' for '+code)
 
 
+def check_rust_step(key, title, ref, site):
+    require(site and title.split('::')[-1] == site[2].split('::')[-1],
+            f'Wrong Rust function for {key} at {ref}. Expected {title}, found {site}')
+
+
 def self_test_ledger_and_yaml(index):
     validate_ledger_and_yaml(index)
+    for wrong in (None, (10, 14, 'Runtime::stage_consultation_accept')):
+        try:
+            check_rust_step('countercase', 'Runtime::reserve_membership_commit', 'file.rs:11', wrong)
+        except ValueError:
+            continue
+        raise ValueError('Accepted a shifted SDK source anchor')
     checks = [
         ('Contract field','Policy selectors','Codec fields'),
         ('SDK variant','Variant implementations','Invitation variant'),
@@ -397,7 +408,13 @@ def build(numbers):
             edge(src,docs[path],'Governing documents','VoIP 3 action')
             if ref not in citations:
                 title = (ROOT/path).read_text().splitlines()[int(line)-1].strip()
-                citations[ref] = add('contracts', docs[path], 'Citation/'+ref, title or path, 'Governing text', ref)
+                # C014 numbers identify the same language after insertion of
+                # the public problem table. Display the current source line.
+                original = ref
+                if path == 'contracts/connect-uctp.md':
+                    moved = {199: 185, 216: 202, 218: 204, 219: 205, 224: 210, 229: 215, 437: 423}
+                    original = f'{path}:{moved.get(int(line), line)}'
+                citations[ref] = add('contracts', docs[path], 'Citation/'+original, title or path, 'Governing text', ref)
                 edge(citations[ref],docs[path],'Document','Citations')
                 for key, record in rows.items():
                     if record['source']==ref:
@@ -618,6 +635,10 @@ def build(numbers):
                 continue
             file, ext, n = match.groups()
             site, calls = sources[file]['sites'][n]
+            if kind.startswith('Call · ') and ext == 'rs' and ref == r['source']:
+                # Branch links may name another function. The primary link
+                # must land inside the Rust function printed on the step.
+                check_rust_step(key, r['title'], ref, site)
             if not site:
                 if file=='crates/connect-client/src/sdk/ids.rs' and kind=='Rust SDK':
                     # Literal methods inside macro_rules! remain token trees to the parser.
@@ -666,6 +687,8 @@ def build(numbers):
     # A renamed function leaves a navigable historical number. A broken
     # anchor or an unreviewed deletion still fails Numbers.verify().
     for file, former, current in (
+        ('crates/connect-service/src/canonical_native_streams/projection.rs', 'captured_projection', 'committed_projection'),
+        ('crates/connect-service/src/canonical_native_streams/projection.rs', 'controller_projection', 'committed_projection'),
         ('crates/connect-client/src/sdk/helper/managed/events.rs', 'Reader::new', 'Slot::new'),
         ('crates/connect-client/src/sdk/helper/managed/events.rs', 'Reader::poll', 'Reader::wait'),
         ('crates/connect-session-runtime/src/membership/lifecycle/staging.rs', 'Owner::precommit', 'Owner::reserve_commit'),
@@ -677,6 +700,63 @@ def build(numbers):
         edge(prior,target,'Replacement','Former name')
     # A source move keeps its published number and links to the new definition.
     for previous, current, note in (
+        ('crates/connect-store/src/messages/journal/read.rs#maximum',
+         'crates/connect-store/src/messages/journal/read.rs#history_bounds',
+         'Compute the combined high watermark using the mounted history index, or use the unmounted SQL reader.'),
+        ('crates/connect-store/src/messages/journal/read.rs#legacy_cursor',
+         'crates/connect-store/src/messages/journal/read.rs#State::history_bounds',
+         'Map the shared cursor to an unconsumed historical prefix in the requested Conversation.'),
+        ('crates/connect-store/src/events/snapshots.rs#capture',
+         'crates/connect-store/src/events/snapshots.rs#read_sources',
+         'The snapshot capture wrapper remains in fixtures. The installed reader calls read_sources directly.'),
+        ('crates/connect-store/src/conversation_control.rs#create',
+         'crates/connect-store/src/membership/journal/opening.rs#open',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/messages.rs#write',
+         'crates/connect-store/src/messages/journal/command.rs#Store::commit_message',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/messages.rs#write_members',
+         'crates/connect-store/src/messages/journal/command.rs#Store::prepare_message',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/membership/control.rs#apply',
+         'crates/connect-store/src/membership/journal/command.rs#stage',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/membership/mutations.rs#apply',
+         'crates/connect-store/src/membership/journal/command.rs#decide',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/membership/mutations.rs#emit',
+         'crates/connect-store/src/membership/journal.rs#Decision::fact',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/events/journal.rs#append_member_events',
+         'crates/connect-store/src/membership/journal/events.rs#extend_history',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/membership/mutations.rs#stop_presence',
+         'crates/connect-store/src/authority_writer_boundary/route_changes.rs#State::stage_membership',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/conversation_control.rs#close',
+         'crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs#Writer::append_close',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/sessions.rs#ensure_conversation_closable',
+         'crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs#Writer::reserve_close',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/recipient_receipts.rs#set_preferences',
+         'crates/connect-store/src/messages/journal/rule.rs#preferences',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/recipient_receipts.rs#acknowledge',
+         'crates/connect-store/src/messages/journal/rule.rs#State::report',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/transitions/native_streams/data.rs#accept',
+         'crates/connect-store/src/transitions/native_streams/data.rs#stage',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-service/src/session_runtime/replace_wiring.rs#open_and_recover',
+         'crates/connect-service/src/session_runtime/replace_wiring.rs#recover',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs#issue',
+         'crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs#issue_bound',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
+        ('crates/connect-store/src/messages/journal.rs#State::decision',
+         'crates/connect-store/src/messages/journal/rule.rs#State::report',
+         'The installed path uses the linked journal or runtime owner. The previous entry is retained for traceability.'),
         ('crates/connect-store/src/session_control.rs#emit_transition_inner',
          "crates/connect-store/src/events/session_journal.rs#SessionJournal<'_>::append",
          'The addressed event uses the common Session journal.'),
@@ -722,15 +802,15 @@ def build(numbers):
         ('crates/connect-service/src/session_runtime/membership_journal.rs#Turn::stage',
          'crates/connect-service/src/session_runtime/membership_journal.rs#Turn::stage_bound',
          '303dab80b: production staging is Turn::stage_bound; Turn::stage remains a test-only wrapper.'),
-        ('crates/connect-server/src/cli/sdk_stdio.rs#Backend::decode',
-         'crates/connect-server/src/cli/sdk_stdio.rs#serve_stream',
-         'Backend::decode is still defined at sdk_stdio.rs:82. The managed-client steps anchor its production call in serve_stream (sdk_stdio.rs:253), never the test-only Backend::execute.'),
     ):
         active = names[current]
         former = add('code','RS',previous,previous.split('#')[1],'Former function name',
                      graph.items[active]['source'],note, 'Historical')
         edge(former,active,'Replacement','Former name')
     witness = docs['contracts/sdk-api/rust/participant_surface.rs']
+    problems = docs['contracts/fixtures/problem-status-kinds.json']
+    for finding in ('ALIGN-034', 'ALIGN-037'):
+        edge(problems, finding, 'Checks binding', 'Shared error fixture')
     edge(witness, 'ALIGN-045', 'Checks binding', 'Compile witness')
     for method in ('conversation.snapshot', 'session.reject', 'session.cancel'):
         edge(witness, names['SDK/'+method], 'Shared method', 'Compile witness')
@@ -842,8 +922,8 @@ def check_index(index):
                 actual = [index.items[k]['source'] for k in links['SDK implementation']]
                 require(any('/browser' in x for x in actual) and any('/node_' in x for x in actual),
                         'Require browser and Node sources '+key)
-    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',230),('Historical rule',19),
-                   ('Transaction',27),('Journal path',65),('Contract file',169),('Gate acceptance',93),
+    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',234),('Historical rule',19),
+                   ('Transaction',27),('Journal path',65),('Contract file',170),('Gate acceptance',93),
                    ('Wire',70),('HTTP route',29),('Requirement',63)]:
         require(counts[kind]==n, f'Review {kind} inventory {counts[kind]}')
     return counts

@@ -1,6 +1,4 @@
 //! Current-authority administrative provisioning, serialized with durable receipts.
-#[cfg(test)]
-pub(crate) mod endpoint_fixture;
 mod claims;
 #[cfg(test)]
 pub(crate) mod endpoint_fixture;
@@ -565,4 +563,70 @@ pub(crate) fn ledger_result(
     actor.require("admin")?;
     let value = serde_json::from_value(value).map_err(|_| Error::storage())?;
     serde_json::to_value(authorize_outcome(c, actor, tenant, value)?).map_err(|_| Error::storage())
+}
+
+/// Import parents produced by an earlier installation. This test setup
+/// cannot run after mounting, or create live work for an unbound command.
+#[cfg(test)]
+impl Store {
+    pub(crate) fn import_provisioning_for_test(
+        &self,
+        credential_id: &str,
+        mut command: ProvisioningCommand,
+    ) -> Result<ProvisioningOutcome> {
+        assert!(!self.has_session_journal());
+        command.normalize()?;
+        let held = self.provisioning_authority(credential_id, &command, None)?;
+        let mut connection = self.connection()?;
+        connection.bind_available_mutation_authority(self, &held)?;
+        crate::identity::directory::require_unmounted(&connection)?;
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Error::storage())?;
+        let actor = actor_from_connection(&tx, credential_id)?;
+        actor.require("admin")?;
+        let tenant = identity_tenant(&tx, &actor.identity_id, true)?;
+        let mut intent = serde_json::to_value(&command).map_err(|_| Error::storage())?;
+        intent
+            .as_object_mut()
+            .ok_or_else(Error::storage)?
+            .remove("operation_id");
+        let intent = canonical_json(&intent)?;
+        let digest = hex::encode(Sha256::digest(intent.as_bytes()));
+        let outcome = match &command {
+            ProvisioningCommand::Endpoint { .. } | ProvisioningCommand::SigningKey { .. } => {
+                apply(&tx, &actor, &tenant, &command, self)?
+            }
+            ProvisioningCommand::RevokeIdentity {
+                identity_id,
+                expected_revision,
+                ..
+            } if identity_id == &actor.identity_id => {
+                let changed = tx.execute("UPDATE main.identities SET revoked=1,revision=revision+1 WHERE id=?1 AND revision=?2 AND revoked=0",
+                    params![identity_id, expected_revision]).map_err(storage)?;
+                assert_eq!(changed, 1);
+                identity(&tx, identity_id)?
+            }
+            _ => panic!("unexpected historical fixture"),
+        };
+        crate::operations::namespace::insert!(
+            tx,
+            "digest,command_type,intent_json,state,result_json,created_at,updated_at",
+            "?5,?6,?7,'completed',?8,?9,?9",
+            params![
+                format!("opr_{}", uuid::Uuid::new_v4()),
+                tenant,
+                actor.identity_id,
+                command.operation_id(),
+                digest,
+                command.command_type(),
+                intent,
+                serde_json::to_string(&outcome).map_err(|_| Error::storage())?,
+                now()
+            ],
+            storage,
+        )?;
+        tx.commit().map_err(|_| Error::storage())?;
+        Ok(outcome)
+    }
 }

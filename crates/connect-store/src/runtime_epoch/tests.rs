@@ -289,9 +289,19 @@ fn journal_only_appearance_fences_the_previous_connection_before_writer_activati
             .unwrap(),
             0
         );
+        // Reproduce the pre-cutover schema inside this fixture transaction.
+        // The old owner had both the journal appearance and its live roster.
+        // Keep all Store writer proofs and restore the seal before COMMIT.
+        let seal: String = tx.query_row(
+            "SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name='retired_connections_create_v1'",
+            [], |r| r.get(0),
+        ).unwrap();
+        tx.execute_batch("DROP TRIGGER retired_connections_create_v1")
+            .unwrap();
         tx.execute(r#"INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id,observed_at,readiness_json)
             VALUES('journal-connection','journal-session',?1,?2,?3,'tnt_default','epoch-endpoint',4,'active',?4,100,'{"ingress":true,"egress":true}')"#,
             params![appearance.participant_id,appearance.membership_epoch,f.identity,f.store.runtime_epoch()]).unwrap();
+        tx.execute_batch(&seal).unwrap();
         tx.commit().unwrap();
         appearance
     };
@@ -323,6 +333,13 @@ fn journal_only_appearance_fences_the_previous_connection_before_writer_activati
     f.store.bind_session_writer(&writer).unwrap();
     assert_eq!(f.store.fence_unobserved_connections(1000).unwrap(), 0);
     let c = f.store.connection().unwrap();
+    // Mount must have closed the old namespace again.
+    let refusal = c
+        .execute("INSERT INTO connections(id) VALUES('late-connection')", [])
+        .unwrap_err();
+    assert!(refusal
+        .to_string()
+        .contains("connection names have moved to the journal"));
     let row: (String,u64,bool) = c.query_row(
         "SELECT state,generation,observed_runtime_id IS NULL AND observed_at IS NULL AND readiness_json IS NULL
            FROM connections WHERE id='journal-connection'", [],

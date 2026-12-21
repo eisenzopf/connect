@@ -9,6 +9,8 @@ use std::{path::PathBuf, sync::OnceLock};
 mod applied;
 #[path = "successive_interruption/external_audio.rs"]
 mod external_audio;
+#[path = "successive_interruption/journal.rs"]
+mod journal;
 #[path = "successive_interruption/model.rs"]
 mod model;
 #[path = "successive_interruption/reconnect.rs"]
@@ -17,6 +19,8 @@ mod reconnect;
 mod reconnect_original;
 #[path = "successive_interruption/recovery.rs"]
 mod recovery;
+#[path = "successive_interruption/roster.rs"]
+mod roster;
 pub(super) use external_audio::ExternalAudio;
 use external_audio::ExternalPeer;
 
@@ -49,28 +53,9 @@ pub(super) fn child_directory() -> Option<PathBuf> {
     std::env::var_os(WORKER_DIR).map(PathBuf::from)
 }
 
-fn write_ready(dir: &Path, name: &str, data: &Value) {
-    let mut temp = tempfile::NamedTempFile::new_in(dir).unwrap();
-    serde_json::to_writer(temp.as_file_mut(), data).unwrap();
-    temp.persist_noclobber(dir.join(name)).unwrap();
-}
-
-async fn read_when_ready(dir: &Path, name: &str) -> Value {
-    let path = dir.join(name);
-    tokio::time::timeout(Duration::from_secs(55), async {
-        loop {
-            match std::fs::read(&path) {
-                Ok(bytes) => return serde_json::from_slice(&bytes).unwrap(),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    tokio::time::sleep(Duration::from_millis(8)).await;
-                }
-                Err(e) => panic!("read {name}: {e}"),
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for child checkpoint {name}"))
-}
+#[path = "successive_interruption/checkpoint.rs"]
+mod checkpoint;
+use checkpoint::{read_when_ready, write_ready};
 
 static CUT: OnceLock<(String, &'static str, PathBuf)> = OnceLock::new();
 

@@ -2,6 +2,9 @@
 //! These controls deliberately fail if the existing signed private replacement
 //! cannot reach the actual move or cannot retain its ordinary private audience.
 use super::*;
+#[path = "private_continuation/evidence.rs"]
+mod evidence;
+use evidence::{assert_private_ancestry, movement, Wake};
 #[path = "private_continuation/publication_retirement.rs"]
 mod publication_retirement;
 
@@ -104,7 +107,6 @@ async fn exercise(case: Case) {
         2,
     )
     .await;
-    assert_private_ancestry(&f, &group.record, &peers[1].id, &peers[2].id);
     probe(&mut peers, 1, &[2], "private-original-primary-to-partner").await;
     probe(&mut peers, 2, &[1], "private-original-partner-to-primary").await;
     probe(
@@ -117,16 +119,49 @@ async fn exercise(case: Case) {
 
     let consultation = wait_state(&f, &group.key.id, &group.command.operation_id, true).await;
     assert_eq!(consultation.record_id, group.record);
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let established: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM native_private_lifetimes WHERE operation_record_id=?1 AND runtime_epoch=?2 AND restored_at IS NULL)",
-        rusqlite::params![group.record, f.server.store.runtime_epoch()], |r| r.get(0),
-    ).unwrap();
-    assert!(
-        established,
-        "the original consultation must have its completed ordinary lifetime before replacement"
+    let plan = assert_private_ancestry(&f, &group.record, &peers[1].id, &peers[2].id);
+    let [effect] = consultation.effects.as_slice() else {
+        panic!("one private audience cut required")
+    };
+    assert_eq!(effect.id, plan["effect"]);
+    assert_eq!(effect.state, EffectState::Confirmed);
+    assert_eq!(effect.attempt, 1);
+    assert_eq!(
+        consultation.result.as_ref().unwrap()["admitted_connection_ids"],
+        json!([peers[2].id])
     );
-    drop(db);
+    let selection: Value = serde_json::from_str(plan["selection"].as_str().unwrap()).unwrap();
+    let physical = |peer: &Peer| {
+        let read = f
+            .server
+            .service
+            .private_audio_routes_for_test(&peer.id)
+            .unwrap();
+        let observed = read["runtime_connection"].as_str().unwrap();
+        let groups = read["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["record"], group.record);
+        assert_eq!(groups[0]["alive"], true);
+        assert_eq!(groups[0]["selected"], true);
+        assert_eq!(groups[0]["members_registered"], true);
+        let ports = selection["private"].as_array().unwrap();
+        let port = ports
+            .iter()
+            .find(|p| p["connection_id"] == peer.id)
+            .unwrap();
+        assert_eq!(port["runtime_connection_id"], observed);
+        observed.to_owned()
+    };
+    let old_core = physical(&peers[1]);
+    let partner_core = physical(&peers[2]);
+    let held = f
+        .server
+        .store
+        .held_origin_for_test("native-session", &peers[0].id)
+        .unwrap();
+    let public_core = held.runtime_connection_id().to_owned();
+    assert_eq!(selection["remote"]["runtime_connection_id"], public_core);
+    drop(held);
 
     if matches!(case, Case::OriginalPrivate) {
         restore(&f, &mut peers, &cid, &group).await;
@@ -160,16 +195,7 @@ async fn exercise(case: Case) {
         vec!["audio".into()],
         target_scope,
     );
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
     let endpoint = endpoint_of(&f, &target.device_id);
-    let old_core: String = db
-        .query_row(
-            "SELECT runtime_connection_id FROM connection_offers WHERE connection_id=?1",
-            [&peers[1].id],
-            |r| r.get(0),
-        )
-        .unwrap();
-    drop(db);
     let old_owners = if matches!(
         case,
         Case::RevokedPartnerAfterCommit | Case::RevokedRemoteAfterCommit
@@ -218,29 +244,48 @@ async fn exercise(case: Case) {
         },
         payload_extensions: Default::default(),
     };
+    let prepared_wake = Wake::arm(&f, &command.operation_id, true);
+    let finished = Wake::arm(&f, &command.operation_id, false);
     let root = controller
         .transition(command.clone())
         .await
         .expect("actual private source must be accepted without rewriting its context");
-    let prepared = wait_prepared(&f, &key.id, &command.operation_id).await;
-    let cutoff = decoded_readiness::original_cutoff(&prepared);
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let plan: String = db
-        .query_row(
-            "SELECT plan_json FROM native_replacements WHERE operation_record_id=?1",
-            [&prepared.record_id],
-            |r| r.get(0),
+    let record = root.record_id.as_ref().unwrap().as_str();
+    prepared_wake
+        .before(
+            tokio::time::Instant::now() + Duration::from_secs(10),
+            record,
         )
+        .await;
+    let reply = controller
+        .request_value(
+            "operation.get",
+            json!({"operation_id":command.operation_id}),
+            CommandScope {
+                conversation_id: Some(cid.clone()),
+                session_id: Some(command.session_id.clone()),
+                connection_id: command.connection_id.clone(),
+                ..Default::default()
+            },
+        )
+        .await
         .unwrap();
-    let plan: Value = serde_json::from_str(&plan).unwrap();
-    let candidate = plan["candidate_connection_id"].as_str().unwrap().to_owned();
-    let target_core = plan["candidate_runtime_id"].as_str().unwrap().to_owned();
-    assert_eq!(plan["generation"], 2);
-    drop(db);
+    reply.ack().unwrap();
+    assert_eq!(reply.frames.len(), 2);
+    let update = &reply.frames[0];
+    assert_eq!(update.kind(), "operation.updated");
+    let payload = &update.original()["payload"];
+    assert_eq!(payload["operation_id"], command.operation_id);
+    assert_eq!(payload["record_id"], record);
+    assert_eq!(payload["state"], "preparing");
+    assert_eq!(payload["native_replacement_prepared"], true);
+    let prepared = status(&f, &key.id, &command.operation_id).await;
+    assert_eq!(prepared.state, OperationState::Preparing);
+    assert_eq!(prepared.record_id, record);
+    let cutoff = decoded_readiness::original_cutoff(&prepared);
     let mut client = CanonicalClient::open(target.clone()).await.unwrap();
     let offer = json!({"substrate":"quic", "capabilities":capabilities(),
-        "streams_offered":[{"id":"private-replacement-voice", "kind":"audio", "direction":"sendrecv", "codec_preferences":["g.711-mu"]}],
-        "replacement_preparation":{"profile":"connect-replacement-preparation-v1", "operation_record_id":prepared.record_id}});
+        "streams_offered":[{"id":"private-replacement-voice", "kind":"audio", "direction":"sendrecv", "codec_preferences":["g.711-mu"]}]});
     client
         .allocate_native_replacement_target(
             &command,
@@ -276,6 +321,14 @@ async fn exercise(case: Case) {
         callback.original()
     );
     let decoder = decoded_readiness::answer(&mut client, &callback, &scope, cutoff).await;
+    let candidate = scope.connection_id.clone().unwrap();
+    assert_eq!(
+        client
+            .native_replacement_readiness()
+            .unwrap()
+            .target_generation(),
+        2
+    );
     let pause = if matches!(
         case,
         Case::PausedReplacement | Case::RevokedPartnerAfterCommit | Case::RevokedRemoteAfterCommit
@@ -314,7 +367,7 @@ async fn exercise(case: Case) {
             prepared,
             candidate,
             old_core,
-            target_core,
+            partner_core,
             cutoff,
             pause.unwrap(),
             old_owners,
@@ -324,13 +377,22 @@ async fn exercise(case: Case) {
         .await;
         return;
     }
-    let frozen = decoded_readiness::confirm(
-        &mut peers[3],
-        decoder,
-        None,
-        &mut controller,
-        &command,
-        &prepared,
+    let (established, moving) = peers.split_at_mut(3);
+    let speaker = &mut established[2];
+    let frozen = decoded_readiness::while_retained_audio(
+        &speaker.client,
+        speaker.handle,
+        &mut speaker.sequence,
+        speaker.clock,
+        cutoff,
+        decoded_readiness::confirm(
+            &mut moving[0],
+            decoder,
+            None,
+            &mut controller,
+            &command,
+            &prepared,
+        ),
     )
     .await;
     if let Some(pause) = pause {
@@ -344,9 +406,24 @@ async fn exercise(case: Case) {
             panic!("actual private replacement never reached Core commit; refusal witness is NOT qualified: {:?}", status(&f, &key.id, &command.operation_id).await);
         }
         let current = status(&f, &key.id, &command.operation_id).await;
-        assert_eq!(current.state, OperationState::Preparing);
+        assert_eq!(current.state, OperationState::Committing);
         assert!(current.result.is_none());
-        unpublished(&f, &candidate, &prepared.record_id);
+        movement(&f, &command, &group.record, false);
+        assert!(f
+            .server
+            .store
+            .held_origin_for_test("native-session", &candidate)
+            .is_err());
+        let (target_core, partner_granted) = pause
+            .pending_private_pair(
+                &candidate,
+                &prepared.record_id,
+                &group.record,
+                &partner_core,
+            )
+            .unwrap();
+        assert!(partner_granted);
+        assert_ne!(target_core, old_core);
         let session = f
             .server
             .service
@@ -372,24 +449,12 @@ async fn exercise(case: Case) {
             );
         }
         assert_private_ancestry(&f, &group.record, &peers[1].id, &peers[2].id);
-        let until = cutoff.min(tokio::time::Instant::now() + Duration::from_secs(2));
-        let refusal = loop {
-            let refusal = f
-                .server
-                .service
-                .canonical_replacement_continuation_refusal_for_test(&prepared.record_id)
-                .unwrap();
-            if refusal != "authority-busy" {
-                break refusal;
-            }
-            assert!(
-                tokio::time::Instant::now() < until,
-                "private continuation stayed metadata-busy; no definitive refusal observed"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        assert_eq!(
-            refusal, "forbidden",
+        let (observed, public_granted) = pause
+            .pending_private_pair(&candidate, &prepared.record_id, &group.record, &public_core)
+            .expect("the live grant must remain observable");
+        assert_eq!(observed, target_core);
+        assert!(
+            !public_granted,
             "actual private ancestry must definitively refuse public continuation"
         );
         peers[1].live = false;
@@ -423,21 +488,37 @@ async fn exercise(case: Case) {
         with_private_writer_and_sql_held(&f, &cid, verify).await;
         #[cfg(not(feature = "test-support"))]
         verify.await;
-        unpublished(&f, &candidate, &prepared.record_id);
+        movement(&f, &command, &group.record, false);
+        assert!(f
+            .server
+            .store
+            .held_origin_for_test("native-session", &candidate)
+            .is_err());
         pause.release();
         tokio::time::timeout_at(cutoff, pause.left()).await.unwrap();
     }
-    let done =
-        tokio::time::timeout_at(cutoff, wait_state(&f, &key.id, &command.operation_id, true))
-            .await
-            .expect("private replacement must complete within its original deadline");
+    finished.before(cutoff, &prepared.record_id).await;
+    let done = status(&f, &key.id, &command.operation_id).await;
+    assert_eq!(done.state, OperationState::Completed, "{done:?}");
     assert_eq!(done.record_id, prepared.record_id);
     assert_eq!(done.result.as_ref().unwrap()["connection_id"], candidate);
     assert_eq!(done.result.as_ref().unwrap()["generation"], 2);
-    assert!(done
-        .effects
-        .iter()
-        .all(|effect| effect.state == EffectState::Confirmed && effect.attempt == 1));
+    movement(&f, &command, &group.record, true);
+    let active = f
+        .server
+        .store
+        .held_origin_for_test("native-session", &candidate)
+        .unwrap();
+    assert_eq!(active.offer_record_id(), prepared.record_id);
+    assert_eq!(active.generation(), 2);
+    let seal = active.private_successor_capture().unwrap();
+    assert_eq!(seal["consultation_record_id"], group.record);
+    assert_eq!(seal["predecessor"]["runtime_connection_id"], old_core);
+    assert_eq!(
+        seal["target"]["runtime_connection_id"],
+        active.runtime_connection_id()
+    );
+    drop(active);
     peers[1].live = false;
     // This is a required existing-policy control, not permission to invent a
     // public route for a private source. A stale primary floor must fail here;
@@ -471,6 +552,7 @@ async fn exercise(case: Case) {
     assert_eq!(replay.result, done.result);
     let replayed = status(&f, &key.id, &command.operation_id).await;
     assert_eq!(replayed.effects, done.effects);
+    movement(&f, &command, &group.record, true);
     let returning = TransitionCommand {
         operation_id: "private-successor-return-to-held-remote".into(),
         conversation_id: cid.clone(),
@@ -545,25 +627,4 @@ async fn exercise(case: Case) {
     }
     drop(controller);
     f.server.shutdown().await.unwrap();
-}
-
-fn assert_private_ancestry(f: &Fixture, record: &str, primary: &str, partner: &str) {
-    let db = rusqlite::Connection::open(&f.config.database).unwrap();
-    let pairs: Vec<(String, String)> = db.prepare("SELECT connection_id,partner_connection_id FROM native_private_content_floors WHERE operation_record_id=?1 ORDER BY connection_id").unwrap()
-        .query_map([record], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
-        .collect::<std::result::Result<_, _>>().unwrap();
-    let mut expected = vec![
-        (primary.to_owned(), partner.to_owned()),
-        (partner.to_owned(), primary.to_owned()),
-    ];
-    expected.sort();
-    assert_eq!(
-        pairs, expected,
-        "real established private context must precede replacement"
-    );
-    let applied: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM native_consultation_attempts n JOIN operation_effects e ON e.id=n.effect_id WHERE n.operation_record_id=?1 AND n.started=1 AND n.applied_json IS NOT NULL AND e.state='confirmed')", [record], |r| r.get(0)).unwrap();
-    assert!(
-        applied,
-        "private audience must be a real captured consult, never synthetic SQL"
-    );
 }
