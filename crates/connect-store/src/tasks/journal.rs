@@ -27,6 +27,8 @@ struct State {
     originals: HashMap<Key, Receipt>,
     imported_active: u64,
     tasks: HashMap<String, (TaskRecord, String, u64)>,
+    // Allocated only for a task with an observed native media binding.
+    media: HashMap<String, crate::runtime_membership::Generation>,
     initiating: std::collections::HashSet<String>,
     active: std::collections::BTreeSet<(i64, String)>,
     claims: HashMap<Key, TaskStepClaim>,
@@ -255,7 +257,22 @@ impl Work {
         }
         Ok(Self(RwLock::new(state)))
     }
+    /// Pin terminality before revalidating a native task binding. The original
+    /// delegation and a later grant can have distinct backing credentials.
+    pub(crate) fn media_lifetime(
+        &self,
+        id: &str,
+    ) -> Result<(String, crate::runtime_membership::Generation)> {
+        let mut state = self.0.write().map_err(err)?;
+        let (record, owner, _) = state.tasks.get(id).ok_or_else(Error::forbidden)?;
+        if record.state.is_terminal() || record.expires_at <= crate::now() {
+            return Err(Error::forbidden());
+        }
+        let owner = owner.clone();
+        Ok((owner, state.media.entry(id.to_owned()).or_default().clone()))
+    }
     fn install(&self, v: Decision, effects: &super::EffectIndex) -> Result<()> {
+        let mut retired = crate::runtime_membership::Withdrawals::default();
         let key = (v.owner.clone(), v.id.clone());
         let mut state = self.0.write().map_err(err)?;
         if state.originals.contains_key(&key) {
@@ -283,7 +300,7 @@ impl Work {
                             (r.as_ref().clone(), credential.clone(), *epoch),
                         );
                     } else {
-                        state.advance(r)?;
+                        state.advance(r, &mut retired)?;
                     }
 
                     if r.state.is_terminal() {
@@ -678,7 +695,11 @@ mod tests {
     }
 }
 impl State {
-    fn advance(&mut self, next: &TaskRecord) -> Result<()> {
+    fn advance(
+        &mut self,
+        next: &TaskRecord,
+        retired: &mut crate::runtime_membership::Withdrawals,
+    ) -> Result<()> {
         let (old, _, _) = self.tasks.get_mut(&next.id).ok_or_else(Error::storage)?;
         if old.revision.checked_add(1) != Some(next.revision)
             || old.state.is_terminal()
@@ -696,14 +717,18 @@ impl State {
         }
         if next.state.is_terminal() {
             self.active.remove(&(old.expires_at, next.id.clone()));
+            if let Some(lifetime) = self.media.remove(&next.id) {
+                retired.invalidate(&lifetime);
+            }
         }
         *old = next.clone();
         Ok(())
     }
 }
 pub(crate) fn advance(work: &Work, next: &TaskRecord) -> Result<()> {
+    let mut retired = crate::runtime_membership::Withdrawals::default();
     let mut state = work.0.write().map_err(err)?;
-    state.advance(next)
+    state.advance(next, &mut retired)
 }
 pub(crate) fn managed(c: &Connection, id: &str) -> Result<bool> {
     let Some(index) = installed(c) else {

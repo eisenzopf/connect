@@ -292,6 +292,13 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         tail.durable.executed(),
         tail.durable.controls + tail.durable.reads + tail.durable.writes
     );
+    for (statement, _) in &shapes {
+        assert!(
+            !statement.contains("issued_native_handoffs")
+                && !statement.contains("parent_life.generation"),
+            "ordinary mounted move consulted historical handoff ancestry: {statement}"
+        );
+    }
     // JRN-022 limits each append, including an independent retirement.
     assert!(appends.observed > 0 && appends.max_writes <= 2);
     assert_eq!(appends.over_limit, 0);

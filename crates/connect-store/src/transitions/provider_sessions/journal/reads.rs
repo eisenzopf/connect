@@ -125,7 +125,7 @@ pub(crate) fn occupied(
         owner.into(),
         id.into(),
     );
-    Ok(state.resources.contains_key(&key) || state.historical.contains(&key))
+    Ok(state.resources.contains_key(&key) || state.historical.contains_key(&key))
 }
 impl Index {
     pub(crate) fn require_disjoint(

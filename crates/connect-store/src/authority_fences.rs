@@ -3,6 +3,10 @@
 //! supported Store authority writer must participate in this protocol.
 mod bounded_unlock;
 mod diagnostics;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod media_unlock;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod media_wake;
 #[cfg(any(test, feature = "test-support"))]
 mod raw_probe;
 use arc_swap::ArcSwap;
@@ -406,6 +410,8 @@ pub struct AuthorityGuardSet {
     _timing: Option<AuthorityTiming>,
     // Ends notification only after original resource guards have released.
     _media_writers: Vec<crate::media_authorization::WriterNotice>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    _external_writer: Option<media_wake::Intent>,
     // Drop the last Manager after all of this guard's file owners.
     manager: Arc<Manager>,
 }
@@ -555,6 +561,9 @@ pub(crate) struct Manager {
     fingerprint: (u64, u64, u32),
     state_identity: String,
     media_snapshots: Mutex<Weak<crate::media_authorization::Registry>>,
+    // One bounded set of unlock observers survives registry handover.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) media_unlocks: Arc<media_unlock::Unlocks>,
     // Bounded namespace metadata only: never a file, lock, reader or grant.
     names: Mutex<BTreeMap<(Kind, String), String>>,
     // Warm admission loads only its own weak metadata snapshot. Cold readers
@@ -587,10 +596,14 @@ impl Manager {
         // The manager never strongly owns the registry. Its probe holds only
         // a weak manager, avoiding a manager/worker/snapshot ownership cycle.
         let manager = Arc::downgrade(self);
-        let registry = crate::media_authorization::Registry::new_with_probe(move |scopes| {
-            let manager = manager.upgrade().ok_or_else(Error::forbidden)?;
-            manager.observe_external_scope_probe(scopes)
-        });
+        let registry = crate::media_authorization::Registry::new_with_probe(
+            Some(manager.clone()),
+            self.file_identities.poisoned.clone(),
+            move |scopes| {
+                let manager = manager.upgrade().ok_or_else(Error::forbidden)?;
+                manager.observe_external_scope_probe(scopes)
+            },
+        );
         *saved = Arc::downgrade(&registry);
         Ok(registry)
     }
@@ -655,6 +668,8 @@ impl Manager {
             database,
             state_identity: name.clone(),
             media_snapshots: Mutex::new(Weak::new()),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            media_unlocks: Arc::default(),
             directory,
             _ephemeral_directory: ephemeral_directory,
             secret: secret.as_bytes().to_vec(),
@@ -713,6 +728,12 @@ impl Manager {
             Some((&AuthorityWait::new(Duration::from_secs(1)), &self.released)),
         )
         .unwrap();
+        // Same cross-process transport as an administration-only Manager.
+        // It identifies no scope and never calls any local WriterNotice.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut remote = None;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        media_wake::Intent::reserve(&mut remote, self).unwrap();
         // A distinct actual kernel description, with no local WriterNotice.
         // The resource still has original real Readers, so no DML can follow.
         let result = observe();
@@ -930,6 +951,8 @@ impl Manager {
         // Drop acquired file guards before their publication exclusions, also
         // when a later scope fails to acquire.
         let mut media_writers = Vec::new();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let mut external_writer = None;
         let mut held = Vec::with_capacity(ordered.len());
         for (key, mode) in &ordered {
             let scope_started = Instant::now();
@@ -949,6 +972,18 @@ impl Manager {
                 wait.map(|wait| (wait, &self.released)),
             )
             .inspect_err(|error| {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if wait.is_none() && *mode == AuthorityMode::Read && error.code == "authority-busy"
+                {
+                    media_unlock::admission(
+                        || AuthorityScope {
+                            kind: key.0,
+                            id: key.1.clone(),
+                            mode: *mode,
+                        },
+                        admission.file(),
+                    );
+                }
                 diagnostic.busy(ImmediateBusy::KernelAdmission, error);
                 diagnostic.refused_lock = Some(format!("{name}.admission"));
             })?;
@@ -963,6 +998,10 @@ impl Manager {
                         id: key.1.clone(),
                         mode: AuthorityMode::Write,
                     }])?);
+                }
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                if !registry.as_ref().is_some_and(|owner| owner.watching()) {
+                    media_wake::Intent::reserve(&mut external_writer, self)?;
                 }
                 diagnostic.stage = "open-resource";
                 // The metadata LRU may have evicted this name while its
@@ -1037,6 +1076,8 @@ impl Manager {
             _released: crate::wake::Released(self.released.clone()),
             _timing: AuthorityTiming::capture(wait.is_some()),
             _media_writers: media_writers,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            _external_writer: external_writer,
         }))
     }
     // The caller owns this scope's shared admission description. A writer
@@ -1190,7 +1231,11 @@ impl Manager {
                     // Every guard of this map notifies when released.
                     match wait {
                         Some(wait) => wait.block(&self.file_identities.released, seen)?,
-                        None => return Err(authority_busy()),
+                        None => {
+                            #[cfg(any(target_os = "macos", target_os = "linux"))]
+                            media_unlock::metadata(&self.file_identities.released, seen);
+                            return Err(authority_busy());
+                        }
                     }
                 }
                 Err(std::sync::TryLockError::Poisoned(_)) => return Err(Error::storage()),

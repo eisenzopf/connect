@@ -335,3 +335,22 @@ pub(crate) fn issued_key(
     sources.add("device", device);
     sources.pin(owner, until)?.ok_or_else(Error::forbidden)
 }
+
+/// Negative-only hint for an installed provider call. Include any backing
+/// issuer and enrollment dependencies, without manufacturing another grant.
+pub(crate) fn provider_changes(
+    owner: &Arc<InstallationOwnership>,
+    mut keys: BTreeSet<Key>,
+    credentials: &[RuntimeCredentialWitness],
+) -> Result<impl std::future::Future<Output = ()> + Send + 'static> {
+    for credential in credentials {
+        keys.extend(credential.dependencies().cloned());
+    }
+    let pins = owner.credential_generations.observe(owner, keys)?;
+    // A loss between reading the grant and installing this subscription
+    // cannot be hidden by a new grant with the same ID.
+    if credentials.iter().any(|credential| !credential.current()) {
+        return Err(Error::forbidden());
+    }
+    Ok(async move { pins.invalidated().await })
+}

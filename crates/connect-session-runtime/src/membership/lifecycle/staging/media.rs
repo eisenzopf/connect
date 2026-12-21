@@ -2,6 +2,31 @@
 //! A registry cannot publish a permit or a new topology over an owned roster.
 use super::*;
 
+impl SessionMembership {
+    /// Apply a verified, committed SessionStarted receipt to the matching
+    /// roster. A partially ready public set does not establish activation.
+    pub fn confirm_start(
+        &mut self,
+        routes: &Session,
+        conversation: &str,
+        session: &str,
+        revision: u64,
+    ) -> Result<(), Refusal> {
+        self.require_routes(routes)?;
+        if self.conversation.as_str() != conversation || self.session.as_str() != session {
+            return Err(Refusal::WrongScope);
+        }
+        if self.revision() != revision {
+            return Err(Refusal::StaleRevision);
+        }
+        if self.started || self.phase != Phase::Accepted || self.joining.is_some() {
+            return Err(Refusal::WrongState);
+        }
+        self.started = true;
+        Ok(())
+    }
+}
+
 impl Session {
     /// Fold the confirmed SessionStarted receipt in source order. A roster
     /// acceptance or a device attachment cannot supply this observation.
@@ -12,18 +37,10 @@ impl Session {
         revision: u64,
     ) -> Result<(), Refusal> {
         self.with_membership(|owner, routes| {
-            let live = owner.current()?;
-            live.require_routes(routes)?;
-            if live.conversation.as_str() != conversation || live.session.as_str() != session {
-                return Err(Refusal::WrongScope);
-            }
-            if live.revision() != revision {
-                return Err(Refusal::StaleRevision);
-            }
-            if live.started || live.phase != Phase::Accepted || live.joining.is_some() {
-                return Err(Refusal::WrongState);
-            }
-            owner.live.started = true;
+            owner.current()?;
+            owner
+                .live
+                .confirm_start(routes, conversation, session, revision)?;
             Ok(())
         })
     }
@@ -116,13 +133,7 @@ impl Session {
                 return Err(Refusal::Unavailable);
             }
             let live = owner.current()?;
-            let from = match live.phase {
-                Phase::Invited => EndFrom::Inviting,
-                Phase::Accepted if live.grace.is_some() => EndFrom::Grace,
-                Phase::Accepted if s.public_participants() == 0 => EndFrom::Negotiating,
-                Phase::Accepted => EndFrom::Active,
-                _ => return Err(Refusal::WrongState),
-            };
+            let from = live.end_from()?;
             let authorized = live.actor(actor).is_some_and(|id| {
                 live.state_of(id) == Some(PresenceState::Accepted) || live.is_manager(actor)
             });
@@ -245,12 +256,13 @@ impl Session {
         })
     }
 
-    /// Restored active Sessions have no recovered physical devices.
+    /// Recovery may only supply a committed start, joined appearance or
+    /// an existing grace receipt. No lost physical device is resurrected.
     pub fn recover_public_loss(&mut self, remaining_ms: Option<u64>) -> Result<(), Refusal> {
         self.with_membership(|owner, s| {
             owner.current()?;
             if s.public_participants() == 0 {
-                owner.live.lost_last(s);
+                owner.live.lost_last(s, true);
                 if let (Some(timer), Some(remaining)) = (&mut owner.live.grace, remaining_ms) {
                     timer.at = timer.at.min(s.owner_tick().saturating_add(remaining));
                 }

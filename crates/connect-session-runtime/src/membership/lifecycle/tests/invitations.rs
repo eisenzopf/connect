@@ -29,7 +29,10 @@ fn only_an_active_roster_reserves_an_additional_issue() {
         applied(owner.invite(&mut routes, &issue, &alice, Some(1), vec![guest])).revision,
         2
     );
-    owner.lost_last(&routes);
+    owner.lost_last(&routes, false);
+    assert!(owner.grace_timer().is_none());
+    owner.confirm_start(&routes, "c1", "s1", 2).unwrap();
+    owner.lost_last(&routes, true);
     assert!(owner.grace_timer().is_some());
     assert_eq!(
         owner.invite(

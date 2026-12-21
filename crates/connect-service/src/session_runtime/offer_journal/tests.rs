@@ -139,13 +139,28 @@ pub(in crate::session_runtime) async fn setup_with_reply(
     offer
 }
 
+/// Match canonical startup before the first recovery close-out. A metered
+/// offer fixture installs a Session observer but leaves the Store writer
+/// unbound. Only the successor writer can resolve the saved room address.
+fn bind_recovery_writer(world: &TestStore, db: &Arc<durable::Durable>) {
+    world.store.load_runtime_memberships().unwrap();
+    world.store.bind_session_writer(db).unwrap();
+    assert_eq!(
+        world
+            .store
+            .recovery_conversation(world.conversation_k)
+            .unwrap()
+            .as_deref(),
+        Some(world.conversation.as_str())
+    );
+}
+
 /// A released observer cannot grant a post-restart cursor. Recover the
 /// Session from its own persisted grants on the successor installation.
 async fn restored_reader(world: TestStore, db: &Arc<durable::Durable>) -> TestStore {
     use crate::session_runtime::{membership_journal, replace_wiring};
     let world = world.reopen();
-    world.store.prepare_runtime_identities(db).unwrap();
-    world.store.load_runtime_memberships().unwrap();
+    bind_recovery_writer(&world, db);
     let (owner, _replacer) = replace_wiring::start_owner(
         crate::RuntimeModel::compiled(),
         world.store.clone(),
@@ -413,6 +428,7 @@ fn restart_closes_once_and_retry_preserves_the_original_scope() {
     world.release_view();
     Arc::try_unwrap(first).ok().unwrap().close();
     let db = Arc::new(durable::Durable::open(&path, durable_open::test_config(2)).unwrap());
+    bind_recovery_writer(&world, &db);
     let recover = || {
         rt.block_on(recover_unfinished(
             &db,

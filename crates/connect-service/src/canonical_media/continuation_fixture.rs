@@ -8,9 +8,36 @@ pub(crate) struct Pause {
     entered: CancellationToken,
     release: CancellationToken,
     left: CancellationToken,
+    sip: std::sync::OnceLock<Arc<SipReaders>>,
     muted: std::sync::OnceLock<MutedActivation>,
     successor: std::sync::OnceLock<std::sync::Weak<Connection>>,
 }
+/// Two already-issued packet epochs. Keeping an epoch alive retains
+/// neither the physical connection nor its grants.
+pub(crate) struct SipReaders {
+    pub(super) retained: String,
+    pub(super) record: String,
+    pub(super) to_phone: Arc<dyn rvoip_core::staged_streams::PacketEpoch>,
+    pub(super) to_native: Arc<dyn rvoip_core::staged_streams::PacketEpoch>,
+    pub(super) dormant: bool,
+    pub(super) lost: CancellationToken,
+    pub(super) recovered: CancellationToken,
+}
+impl SipReaders {
+    pub(crate) fn finish_reply(&self, record: &str) -> bool {
+        if self.record != record {
+            return false;
+        }
+        assert!(self.to_phone.current() && self.to_native.current());
+        if !self.lost.is_cancelled() {
+            self.lost.cancel();
+            return true;
+        }
+        self.recovered.cancel();
+        false
+    }
+}
+
 /// The actual control that Core is about to consult for a muted phone leg.
 pub(crate) struct MutedActivation {
     policy: Arc<Policy>,
@@ -59,6 +86,21 @@ pub struct ReplacementProjectionPause {
     pause: Arc<Pause>,
 }
 impl ReplacementProjectionPause {
+    /// Return the exact incoming and outgoing directions of the staged
+    /// physical pair. Never look up the current programme by participant.
+    pub fn sip_readers(&self, retained: &str) -> Option<(bool, bool)> {
+        let probe = self.pause.sip.get()?;
+        assert!(
+            probe.dormant,
+            "a SIP direction admitted before the physical cut"
+        );
+        (retained == probe.retained).then(|| (probe.to_phone.current(), probe.to_native.current()))
+    }
+    pub async fn sip_recovered(&self) {
+        let probe = self.pause.sip.get().expect("no physical SIP cut");
+        probe.lost.cancelled().await;
+        probe.recovered.cancelled().await;
+    }
     pub async fn entered(&self) {
         self.pause.entered.cancelled().await;
     }
@@ -278,6 +320,7 @@ impl Policy {
             entered: CancellationToken::new(),
             release: CancellationToken::new(),
             left: CancellationToken::new(),
+            sip: Default::default(),
             muted: Default::default(),
             successor: Default::default(),
         });
@@ -306,6 +349,35 @@ impl Policy {
         self.await_pause_for_test(record, after_capture, deadline, stop, None, None)
             .await
     }
+    pub(super) fn stage_sip_readers_for_test(
+        &self,
+        root: &owner_move::NativeMove,
+        pair: &owner_program::Pair,
+        record: &str,
+    ) -> Option<Arc<SipReaders>> {
+        let key = format!("sip-cut:{}", root.operation);
+        let pauses = self.replacement_projection_pauses.lock().unwrap();
+        pauses
+            .contains_key(&key)
+            .then(|| pair.sip_readers(root, record))
+    }
+
+    pub(super) async fn await_sip_cut_for_test(
+        &self,
+        root: &owner_move::NativeMove,
+        readers: Arc<SipReaders>,
+    ) {
+        let key = format!("sip-cut:{}", root.operation);
+        {
+            let pauses = self.replacement_projection_pauses.lock().unwrap();
+            let pause = pauses.get(&key).expect("armed SIP cut");
+            assert!(pause.sip.set(readers).is_ok());
+        }
+        let _ = self
+            .await_replacement_projection_for_test(&key, false, root.deadline, &root.cancel)
+            .await;
+    }
+
     /// Stop between the muted phone leg and its activation.
     pub(super) async fn await_muted_activation_for_test(
         &self,

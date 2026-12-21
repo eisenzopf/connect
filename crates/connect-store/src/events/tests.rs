@@ -6,8 +6,7 @@ mod roster;
 use crate::{AuthorityMode, AuthorityScope, Scope};
 use connect_protocol::{membership::*, messages::*, Limits, Operation, Outcome};
 struct Fixture {
-    // The runtime test Session host, started by a test that sends Session
-    // commands. Session commands run there.
+    // Keep the installed Session reader alive for the entire cursor lifetime.
     session_host: std::sync::OnceLock<crate::connection_control::TaskSessionHost>,
     dir: tempfile::TempDir,
     store: Store,
@@ -21,7 +20,12 @@ impl Fixture {
         let store =
             Store::initialize_owned_for_test(&dir.path().join("state.sqlite3"), Limits::default())
                 .unwrap();
-        Self::from_store(dir, store)
+        let f = Self::from_store(dir, store);
+        // Creation has already appended durable facts. The mounted history
+        // reader must participate even before the first Session starts.
+        f.session_host
+            .get_or_init(|| f.store.session_host_for_test());
+        f
     }
 
     fn from_store(dir: tempfile::TempDir, store: Store) -> Self {
@@ -2448,7 +2452,7 @@ fn message_catch_up_ignores_unrelated_suspended_sessions_but_topology_does_not()
 
 #[test]
 fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
-    use crate::media_authorization::established::Key;
+    use crate::{identity::lookup::actor_reads, media_authorization::established::Key};
     thread_local! {
         static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
@@ -2484,21 +2488,25 @@ fn suspended_topology_refuses_snapshot_and_events_after_one_admission() {
         .unwrap()
         .trace(Some(trace));
     READS.set(0);
+    let admissions = actor_reads();
     let snapshot = f
         .store
         .conversation_snapshot(&f.keys[1], &f.cid, SnapshotQuery::default());
     f.store.snapshot_reader.take(None).unwrap().trace(None);
     assert_eq!(snapshot.unwrap_err(), refusal);
-    assert_eq!(READS.get(), 1);
+    assert_eq!(actor_reads() - admissions, 1);
+    assert_eq!(READS.get(), 0, "mounted admission ran a credential SELECT");
 
     f.store.connection().unwrap().trace(Some(trace));
     READS.set(0);
+    let admissions = actor_reads();
     let events = f
         .store
         .conversation_events(&f.keys[1], &f.cid, EventQuery::default());
     f.store.connection().unwrap().trace(None);
     assert_eq!(events.unwrap_err(), refusal);
-    assert_eq!(READS.get(), 1);
+    assert_eq!(actor_reads() - admissions, 1);
+    assert_eq!(READS.get(), 0, "mounted admission ran a credential SELECT");
     assert_eq!(snapshot_capture_count(), before);
     assert!(f.store.events.snapshots.lock().unwrap().is_empty());
 

@@ -38,6 +38,11 @@ pub enum InitialTelephonePacketPhase {
     PrivateEstablished,
 }
 impl SnapshotFacts for Facts {
+    fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        if let Read::Pair(pair) = &self.read {
+            pair.native().watch(watch);
+        }
+    }
     fn current(&self) -> bool {
         self.read.current()
     }

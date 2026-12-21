@@ -210,6 +210,7 @@ fn unknown_is_not_reported_as_a_cancellation_or_as_an_interrupted_restart() {
         )
         .unwrap(),
     );
+    bind_recovery_writer(&world, &db);
     let recover = || {
         rt.block_on(recover_unfinished(
             &db,

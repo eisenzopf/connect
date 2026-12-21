@@ -25,6 +25,13 @@ pub(super) fn previous_members(
     session: &str,
     source_runtime: &str,
 ) -> Result<BTreeSet<String>> {
+    if crate::runtime_membership::topology::attempts::excludes_handoff(
+        c,
+        store.runtime_epoch(),
+        session,
+    )? {
+        return Ok(BTreeSet::new());
+    }
     let plan: Option<String> = c.query_row(
         "SELECT n.plan_json FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state='confirmed' WHERE n.runtime_epoch=?1 AND o.session_id=?2 AND n.applied_json IS NOT NULL AND EXISTS(SELECT 1 FROM json_each(n.plan_json,'$.private_connections') g WHERE g.value=?3) ORDER BY json_extract(n.applied_json,'$.audience_revision') DESC,o.record_id DESC LIMIT 1",
         params![store.runtime_epoch(),session,source_runtime],|r|r.get(0)
@@ -54,6 +61,13 @@ pub(super) fn current_except(
     own_unpublished: Option<&str>,
     purpose: Use,
 ) -> Result<Option<Current>> {
+    if crate::runtime_membership::topology::attempts::excludes_handoff(
+        c,
+        store.runtime_epoch(),
+        origin.session_id(),
+    )? {
+        return Ok(None);
+    }
     let ancestors = serde_json::to_string(&lineage::predecessors(store, c, origin)?)
         .map_err(|_| Error::storage())?;
     let saved:Option<(String,String,String,String,Option<String>,String,Option<String>)>=crate::authority_facts::row(c, "SELECT /*completed replacements only*/ n.operation_record_id,o.intent_json,n.plan_json,n.selection_json,n.applied_json,o.operation_id,connect_topology_result_v1(o.record_id) FROM issued_native_handoffs n JOIN handoff_operations o ON o.record_id=n.operation_record_id JOIN handoff_effects e ON e.id=n.effect_id AND e.operation_record_id=n.operation_record_id AND e.state IN ('submitting','unknown','confirmed') WHERE n.runtime_epoch=?1 AND n.operation_record_id IS NOT ?3 AND n.started=1 AND n.operation_state IN ('preparing','unknown','completed') AND EXISTS(SELECT 1 FROM json_each(n.selection_json) s WHERE json_extract(s.value,'$.connection_id') IN (SELECT value FROM json_each(?2)) AND (json_extract(s.value,'$.participant_id')=json_extract(o.intent_json,'$.intent.source_participant') OR json_extract(s.value,'$.runtime_connection_id') IN (json_extract(n.plan_json,'$.handoff.incoming'),json_extract(n.plan_json,'$.handoff.retained')))) ORDER BY o.created_at DESC,o.record_id DESC LIMIT 1", params![store.runtime_epoch(),ancestors,own_unpublished], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;

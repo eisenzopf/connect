@@ -656,6 +656,13 @@ pub struct NativeReplacementSceneRead {
     telephone_pairs: std::collections::BTreeMap<String, (bool, bool)>,
 }
 impl NativeReplacementSceneRead {
+    pub(crate) fn watch_media(&self, watch: &mut crate::media_authorization::Watch) {
+        use crate::media_authorization::SnapshotFacts;
+        self.media.source.watch_media(watch);
+        for read in self.reads.values() {
+            read.watch(watch);
+        }
+    }
     /// This exact Started physical cut holds public Native QUIC route seals.
     pub fn supports_native_quic_established_cut(&self) -> bool {
         self.cut_routes

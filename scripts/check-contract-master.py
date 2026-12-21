@@ -151,7 +151,7 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:74','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1280','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1294','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:48','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
@@ -744,7 +744,7 @@ def graph():
         ('durable_operation_outcomes',DURABLE+'operations.rs:312',['offer','control','select','replace']),
         ('durable_external_effects',DURABLE+'external_effects.rs:231',['offer','control','select','replace']),
         ('journal',STORE+'journal_append.rs:86',['member','room','message','handoff','consult','offer','control','select','replace']),
-        ('journal',STORE+'transitions/rows.rs:725',['decision'])]:
+        ('journal',STORE+'transitions/rows.rs:740',['decision'])]:
         require(t in location(ref),'Lost SQL binding '+ref)
         record(ref,related(targets)+(['session.end'] if t.startswith('durable_journal_') else
                                      ['connection.end'] if t=='journal' and 'append.rs' in ref else []))
@@ -893,8 +893,8 @@ def verify(rows):
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':285,'Wire':70,'SQL table':168,
-                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':234,'Historical rule':19,'Artifact':170,
-                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':167}.items():
+                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':237,'Historical rule':19,'Artifact':170,
+                   'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':168}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
 

@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Canonical messaging, exact provider accounts and verified SMS callbacks.
 #![allow(clippy::unwrap_used)]
 use base64::{

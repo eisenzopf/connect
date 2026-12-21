@@ -188,15 +188,14 @@ async fn public_sdk_configured_receipts_preserve_original_channel_facts_and_surv
         assert_eq!(restored[0].delivery_id, observed.delivery_id);
         assert_eq!(restored[0].state, observed.state);
         assert_eq!(restored[0].observed_at, observed.observed_at);
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM messages WHERE id='sdk-receipts-message'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            1
+        super::journal::message(
+            &f,
+            room.id().as_str(),
+            &f.client.identity_id,
+            participant.as_str(),
+            "sdk-receipts-send",
+            "sdk-receipts-message",
+            "SDK receipts source",
         );
         fresh.close(options()).await.unwrap();
         f.server.shutdown().await.unwrap();
@@ -256,7 +255,7 @@ async fn public_sdk_receipts_follow_current_preferences_and_membership_epochs() 
             .unwrap_err();
         assert_eq!(
             (e.kind, e.certainty),
-            (sdk::ErrorKind::Authentication, sdk::Certainty::Refused)
+            (sdk::ErrorKind::Authentication, sdk::Certainty::ReadOnly)
         );
         let current = room.refresh(options()).await.unwrap();
         let replacement = room

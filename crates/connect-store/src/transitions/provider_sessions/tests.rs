@@ -2620,3 +2620,36 @@ fn fresh_provider_dispatch_caps_original_attempt_by_shortened_current_credential
     );
     assert_eq!(effect_states(&f), vec![("failed".into(), None)]);
 }
+
+#[test]
+fn provider_lifetime_latches_relevant_authority_and_projection_before_first_poll() {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+    for loss in ["endpoint", "credential", "projection"] {
+        let f = Fixture::incoming();
+        let o = f.origin();
+        let (until, changed) = f.store.provider_session_voice_lifetime(&o, false).unwrap();
+        assert!(until > crate::now() && until <= o.expires_at());
+        let (_, late) = f.store.provider_session_voice_lifetime(&o, false).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut changed = pin!(changed);
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        f.revoke(2);
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        match loss {
+            "endpoint" => crate::provisioning::endpoint_fixture::withdraw(
+                &f.store,
+                &f.keys[0],
+                &f.policy.assistant_endpoint_id,
+            ),
+            "credential" => f.revoke(1),
+            _ => f.store.withdraw_runtime_roster(o.session_id()).unwrap(),
+        }
+        assert!(changed.as_mut().poll(&mut cx).is_ready(), "{loss}");
+        assert!(pin!(late).poll(&mut cx).is_ready(), "{loss}");
+        assert!(f.store.provider_session_voice_current(&o, false).is_err());
+    }
+}

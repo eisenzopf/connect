@@ -669,7 +669,7 @@
         "crates/connect-durable/src/movement.rs:278",
         "crates/connect-durable/src/session_journal.rs:1158",
         "crates/connect-durable/src/session_journal.rs:1218",
-        "crates/connect-store/src/messages/journal.rs:746"
+        "crates/connect-store/src/messages/journal.rs:782"
       ],
       "authority": {
         "model": "Message send · Conversation continue",
@@ -717,7 +717,7 @@
         "crates/connect-durable/src/movement.rs:278",
         "crates/connect-durable/src/session_journal.rs:1158",
         "crates/connect-durable/src/session_journal.rs:1218",
-        "crates/connect-store/src/messages/journal.rs:746",
+        "crates/connect-store/src/messages/journal.rs:782",
         "crates/connect-store/src/transitions/peer.rs:99"
       ],
       "authority": {
@@ -840,7 +840,7 @@
       "guard": "Restore both IDs after a lost reply. Cover missing, pending, refused and already-settled targets across peer and HTTP transports.",
       "refs": [
         "crates/connect-store/src/transitions/actions.rs:523",
-        "crates/connect-store/src/transitions/rows.rs:725",
+        "crates/connect-store/src/transitions/rows.rs:740",
         "crates/connect-store/src/transitions/actions.rs:842",
         "crates/connect-service/src/canonical_operations.rs:108"
       ],
@@ -1142,7 +1142,7 @@
         "crates/connect-store/src/sip_legs/termination.rs:44",
         "crates/connect-store/src/tasks/media_setup_binding.rs:12",
         "crates/connect-store/src/tasks/media_setup.rs:29",
-        "crates/connect-store/src/tasks/grants/journal.rs:376",
+        "crates/connect-store/src/tasks/grants/journal.rs:405",
         "crates/connect-store/src/sip_legs/tests.rs:93",
         "crates/connect-store/src/sip_legs/tests.rs:172",
         "crates/connect-store/src/sip_legs/tests.rs:198",
@@ -1208,10 +1208,10 @@
         "crates/connect-store/src/tasks/effects/journal/session.rs:399",
         "crates/connect-store/src/tasks/effects/journal.rs:223",
         "crates/connect-store/src/tasks/effects/journal.rs:290",
-        "crates/connect-store/src/tasks/grants/journal.rs:299",
+        "crates/connect-store/src/tasks/grants/journal.rs:300",
         "crates/connect-store/src/tasks/media_setup_binding.rs:12",
         "crates/connect-store/src/tasks/media_setup.rs:29",
-        "crates/connect-store/src/tasks/grants/journal.rs:376",
+        "crates/connect-store/src/tasks/grants/journal.rs:405",
         "crates/connect-service/src/session_runtime/membership_journal/tests/task_session.rs:42",
         "crates/connect-store/src/operations/mod.rs:284",
         "crates/connect-store/src/sip_legs/commands.rs:248",
@@ -1265,7 +1265,7 @@
         "crates/connect-store/src/membership/journal/idle.rs:134",
         "crates/connect-store/src/tasks/effects/journal.rs:223",
         "crates/connect-store/src/tasks/effects/journal.rs:290",
-        "crates/connect-store/src/tasks/grants/journal.rs:299",
+        "crates/connect-store/src/tasks/grants/journal.rs:300",
         "crates/connect-store/src/sip_legs/journal.rs:440",
         "crates/connect-store/src/sip_legs/worker.rs:122",
         "crates/connect-store/src/sip_legs/termination.rs:44",
@@ -1493,7 +1493,7 @@
             "crates/connect-durable/src/movement.rs:278",
             "crates/connect-durable/src/session_journal.rs:1158",
             "crates/connect-durable/src/session_journal.rs:1218",
-            "crates/connect-store/src/messages/journal.rs:746",
+            "crates/connect-store/src/messages/journal.rs:782",
             "crates/connect-client/src/sdk/conversations.rs:184"
           ]
         },
@@ -1523,7 +1523,7 @@
           ]
         }
       ],
-      "route_sha256": "cb007ffc7cdbaa32c69b9accd2b097665076cfb1c2668cf770bc47c18f9eed62"
+      "route_sha256": "a66229a61699bfa17af4362b376f06a7ce513291a30dcf884501752495025d03"
     },
     "conversation.snapshot": {
       "stages": [
@@ -1582,8 +1582,8 @@
           "guard": "A pending Session publication must block capture. record_get alone must reveal no Session topology.",
           "refs": [
             "crates/connect-store/src/events/snapshots.rs:463",
-            "crates/connect-store/src/events/snapshots.rs:682",
-            "crates/connect-store/src/events/snapshots.rs:696"
+            "crates/connect-store/src/events/snapshots.rs:689",
+            "crates/connect-store/src/events/snapshots.rs:703"
           ]
         },
         {
@@ -1592,7 +1592,7 @@
           "why": "Replace the identity scan plus member lookup per participant with one ordered join projecting MemberView fields, then apply the actor recipient ceiling.",
           "guard": "Match active, tenant and revocation filters and participant ID order. Compare a restricted caller’s visible items and page boundaries.",
           "refs": [
-            "crates/connect-store/src/events/snapshots.rs:681",
+            "crates/connect-store/src/events/snapshots.rs:688",
             "crates/connect-store/src/audience.rs:39",
             "crates/connect-store/src/events/snapshots.rs:564"
           ]
@@ -1623,7 +1623,7 @@
           ]
         }
       ],
-      "route_sha256": "c61c0cd52060be576a1588cb28ac3faaa15dbad1435b3543ac03c99440005cbd"
+      "route_sha256": "a163758dcaaefca065c0e52fef69650acd7aa0f6bb16be1949d2ede888c48a4b"
     },
     "participant.add": {
       "stages": [
@@ -2150,7 +2150,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1303",
+            "crates/connect-service/src/lib.rs:1317",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -2462,7 +2462,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1303",
+            "crates/connect-service/src/lib.rs:1317",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -2784,7 +2784,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1303",
+            "crates/connect-service/src/lib.rs:1317",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -3116,7 +3116,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1303",
+            "crates/connect-service/src/lib.rs:1317",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -3825,7 +3825,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1303",
+            "crates/connect-service/src/lib.rs:1317",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -4149,7 +4149,7 @@
           "refs": [
             "crates/connect-service/src/canonical_sessions.rs:141",
             "crates/connect-service/src/canonical_sessions.rs:149",
-            "crates/connect-service/src/lib.rs:1303",
+            "crates/connect-service/src/lib.rs:1317",
             "crates/connect-service/src/canonical_invitations.rs:272",
             "crates/connect-service/src/canonical_http.rs:59",
             "crates/connect-service/src/canonical.rs:299",
@@ -4233,9 +4233,9 @@
           "why": "Prepare the exact terminal ticket in the preview. The resulting end proposal cannot confirm physical release.",
           "guard": "A stale revision or different original cannot claim an existing end ticket.",
           "refs": [
-            "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:156",
+            "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:166",
             "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:90",
-            "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:242"
+            "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:246"
           ]
         },
         {
@@ -4268,7 +4268,7 @@
           "refs": [
             "crates/connect-service/src/session_runtime/membership_journal/host.rs:198",
             "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:419",
-            "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:188",
+            "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:199",
             "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs:478",
             "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:174"
           ]
@@ -4374,7 +4374,7 @@
           ]
         }
       ],
-      "route_sha256": "96ef4f29c01421a07177d9c34fdad674bb23c63a66b1ef985f819cf98c7ef74b"
+      "route_sha256": "60e1913fa613b5a11fa7d52ccd1c5a7d20d6160f64197070bbeb0e80c27ea85b"
     },
     "connection.offer": {
       "stages": [
@@ -4501,12 +4501,12 @@
           "guard": "Cancel before negotiation and during the exchange. Preserve the existing attempt and never publish readiness on a lost worker.",
           "refs": [
             "crates/connect-service/src/canonical_native.rs:268",
-            "crates/connect-service/src/canonical_native/worker.rs:68",
+            "crates/connect-service/src/canonical_native/worker.rs:69",
             "crates/connect-service/src/canonical_native/negotiation.rs:6"
           ]
         }
       ],
-      "route_sha256": "886e56650f0d723ff288a59d6fd51c30019d5eedf48a59a5a87b70ea1635f74b"
+      "route_sha256": "b236d0dfaaffe968b5e1cdcb7e22eb062706341968ef56d3fbc694cdc150d0ee"
     },
     "connection.update": {
       "stages": [
@@ -4906,10 +4906,10 @@
           "why": "Keep the mailbox handoff to the existing connection owner and the release callback. Both worker references describe one retirement.",
           "guard": "Require FenceAndJoin before release. An omitted revision uses the reserved revision only for the chart. Refuse duplicate begin or a release from another owner.",
           "refs": [
-            "crates/connect-service/src/canonical_native/worker.rs:145",
+            "crates/connect-service/src/canonical_native/worker.rs:146",
             "crates/connect-service/src/canonical_native_streams/end.rs:73",
             "crates/connect-session-runtime/src/connection/control.rs:64",
-            "crates/connect-service/src/canonical_native/worker.rs:156",
+            "crates/connect-service/src/canonical_native/worker.rs:157",
             "crates/connect-service/src/session_runtime/offer_journal/control.rs:249",
             "crates/connect-service/src/canonical_native_streams/end.rs:91"
           ]
@@ -4973,7 +4973,7 @@
           ]
         }
       ],
-      "route_sha256": "3908b4c57a821e9740722d57b253495548bafade3ca582bb3b239939839a57c7"
+      "route_sha256": "741f004f740578b2586428c9e723e9327d3e9c0c27932b2a2b964ade9804d0d8"
     },
     "stream.subscribe": {
       "stages": [
@@ -6321,7 +6321,7 @@
             "crates/connect-durable/src/movement.rs:278",
             "crates/connect-durable/src/session_journal.rs:1158",
             "crates/connect-durable/src/session_journal.rs:1218",
-            "crates/connect-store/src/messages/journal.rs:746",
+            "crates/connect-store/src/messages/journal.rs:782",
             "crates/connect-store/src/transitions/peer.rs:99",
             "crates/connect-store/src/canonical_control.rs:50",
             "crates/connect-store/src/conversations.rs:46"
@@ -6359,7 +6359,7 @@
           ]
         }
       ],
-      "route_sha256": "806677c603a454c70da0449e853261a07d72c3414da98ec5fa60bd0bb35b8a7b"
+      "route_sha256": "6b1fc1a10eb955794470f5e1f363c06141be2c00d185863ff4d64be73500108f"
     }
   }
 }

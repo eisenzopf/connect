@@ -151,7 +151,22 @@ pub(crate) fn create_plan(
     Ok((target, AuthorityScope::merged(&scopes)?))
 }
 pub(crate) fn view(c: &Connection, actor: &Actor, cid: &str) -> Result<Conversation> {
-    authorized_conversation(c, actor, cid)?;
+    view_in_phase(c, actor, cid, None)
+}
+
+pub(crate) fn view_in_phase(
+    c: &Connection,
+    actor: &Actor,
+    cid: &str,
+    phase: Option<&[connect_protocol::membership::MemberView]>,
+) -> Result<Conversation> {
+    if grants::index(c).is_some() {
+        // The current membership lookup verifies revocation and tenant.
+        // Authorizing a single reader does not require enumerating the room.
+        crate::audience::member(c, &actor.identity_id, cid, true)?;
+    } else {
+        authorized_conversation(c, actor, cid)?;
+    }
     let info = grants::room(c, cid)?;
     let (tenant, policy, idle, metadata, opened, revision, closed, closed_at, reason_code, reason) = (
         info.tenant,
@@ -182,17 +197,34 @@ pub(crate) fn view(c: &Connection, actor: &Actor, cid: &str) -> Result<Conversat
         };
     let mut participants = vec![];
     if grants::index(c).is_some() {
-        for member in grants::roster(c, cid, 128)? {
+        let owned;
+        let members = match phase {
+            Some(members) if members.len() > 128 => {
+                return Err(Error::new(
+                    "capacity-exceeded",
+                    "Authority member scope capacity exceeded",
+                ))
+            }
+            Some(members) => members,
+            None => {
+                owned = grants::roster(c, cid, 128)?;
+                &owned
+            }
+        };
+        for member in members {
+            if !member.active || member.conversation_id != cid {
+                return Err(Error::forbidden());
+            }
             let person = crate::identity::directory::lookup(c, &member.identity_id)?;
             if person.tenant_id == tenant
                 && !person.revoked
                 && actor.permits_recipient(&member.identity_id)
             {
                 participants.push(Participant {
-                    participant_id: member.participant_id,
-                    identity_id: member.identity_id,
-                    kind: member.kind,
-                    role: member.role,
+                    participant_id: member.participant_id.clone(),
+                    identity_id: member.identity_id.clone(),
+                    kind: member.kind.clone(),
+                    role: member.role.clone(),
                     display_name: person.display_name,
                 });
             }

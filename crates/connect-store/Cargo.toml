@@ -47,6 +47,12 @@ tempfile.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+nix = { version = "=0.26.4", default-features = false, features = ["event", "fs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "=0.26.4", default-features = false, features = ["inotify", "fs", "poll"] }
+
 [dev-dependencies]
 # Enable the same isolated writer fixtures when running this crate alone.
 connect-store = { path = ".", features = ["test-support"] }

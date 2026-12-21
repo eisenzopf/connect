@@ -2,8 +2,35 @@
 use connect_connector_api::DeliveryRequest;
 use connect_connectors::{Connector, Failure, Telnyx, Vapi};
 use connect_service::Service;
+use futures_util::FutureExt;
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Wake {
+    Stop,
+    Queue,
+    Renew,
+}
+
+async fn wait_for_work(
+    cancelled: &CancellationToken,
+    queue: &tokio::sync::Notify,
+    renewal: Option<tokio::time::Instant>,
+) -> Wake {
+    let deadline = async {
+        match renewal {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = cancelled.cancelled() => Wake::Stop,
+        _ = queue.notified() => Wake::Queue,
+        _ = deadline => Wake::Renew,
+    }
+}
 
 pub struct Worker {
     stop: CancellationToken,
@@ -171,6 +198,9 @@ impl Worker {
         let selected_routes = endpoint_routes
             .as_ref()
             .map(|(_, p, _)| p.iter().map(|p| p.route_id.clone()).collect::<Vec<_>>());
+        let queue = Arc::new(tokio::sync::Notify::new());
+        let signal = queue.clone();
+        let scope = selected_routes.clone();
         let role = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let role = setup_store.acquire_provider_worker()?;
             if expire {
@@ -194,6 +224,7 @@ impl Worker {
                 }
             }
             setup_store.recover_provider_jobs()?;
+            setup_store.register_provider_queue_wake(&role, scope.as_deref(), &signal)?;
             Ok(role)
         })
         .await??;
@@ -206,9 +237,24 @@ impl Worker {
             stop.clone(),
             async move {
                 let mut next_refresh = tokio::time::Instant::now();
+                // Drain at startup, including jobs queued before registration.
+                let mut drain = true;
                 loop {
                     if cancelled.is_cancelled() {
                         break;
+                    }
+                    if !drain {
+                        match wait_for_work(
+                            &cancelled,
+                            &queue,
+                            authority.as_ref().map(|_| next_refresh),
+                        )
+                        .await
+                        {
+                            Wake::Stop => break,
+                            Wake::Queue => drain = true,
+                            Wake::Renew => (),
+                        }
                     }
                     if let Some(authority) = &authority {
                         if tokio::time::Instant::now() >= next_refresh {
@@ -221,9 +267,17 @@ impl Worker {
                                 "SMS enrollment refresh failed; stale grants expire automatically"
                             );
                             }
-                            next_refresh = tokio::time::Instant::now() + Duration::from_secs(30);
+                            next_refresh = tokio::time::Instant::now()
+                                + Duration::from_secs(connect_store::SMS_LEASE_SECONDS as u64 / 3);
                         }
                     }
+                    // Renewals must not rescan an idle queue. A permit already
+                    // present is covered by the impending read. Never clear a
+                    // permit after that read, even if the result was empty.
+                    if !drain {
+                        continue;
+                    }
+                    let _ = queue.notified().now_or_never();
                     let store = service.store.clone();
                     let routes = selected_routes.clone();
                     let job = tokio::task::spawn_blocking(move || match routes {
@@ -327,12 +381,7 @@ impl Worker {
                             }
                             service.notify_changed();
                         }
-                        Ok(Ok(None)) => {
-                            tokio::select! {
-                                _ = cancelled.cancelled() => break,
-                                _ = tokio::time::sleep(Duration::from_millis(100)) => {},
-                            }
-                        }
+                        Ok(Ok(None)) => drain = false,
                         _ => {
                             tracing::warn!("Provider storage unavailable; stopping worker");
                             anyhow::bail!("Provider storage unavailable");
@@ -504,4 +553,27 @@ fn driver_contract(
         "Connector is not ready"
     );
     Ok((descriptor, manifest))
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn parked_provider_waits_for_a_claim_hint_lease_or_shutdown() {
+        let stop = CancellationToken::new();
+        let queue = tokio::sync::Notify::new();
+        assert!(wait_for_work(&stop, &queue, None).now_or_never().is_none());
+        queue.notify_one();
+        assert_eq!(wait_for_work(&stop, &queue, None).await, Wake::Queue);
+        assert_eq!(
+            wait_for_work(&stop, &queue, Some(tokio::time::Instant::now())).await,
+            Wake::Renew
+        );
+        let mut waiting = std::pin::pin!(wait_for_work(&stop, &queue, None));
+        assert!(waiting.as_mut().now_or_never().is_none());
+        queue.notify_one();
+        stop.cancel();
+        assert_eq!(waiting.await, Wake::Stop);
+    }
 }

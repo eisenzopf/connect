@@ -245,8 +245,73 @@ impl Job {
         }
     }
 }
+// One worker owns delivery for the installation. Its wake is a single
+// latched hint, never a claim. The queue outlives an individual worker.
+struct QueueWake {
+    routes: Option<HashSet<String>>,
+    signal: std::sync::Weak<tokio::sync::Notify>,
+}
+
+impl Store {
+    /// Install under the same lock as the live message projection. The
+    /// worker must drain existing jobs immediately after registration.
+    pub fn register_provider_queue_wake(
+        &self,
+        role: &crate::ProviderWorkerOwnership,
+        routes: Option<&[String]>,
+        signal: &Arc<tokio::sync::Notify>,
+    ) -> Result<()> {
+        self.require_provider_worker(role)?;
+        let owner = self.require_runtime_owner()?;
+        let writer = owner
+            .session_writer
+            .get()
+            .filter(|writer| writer.available() && writer.durable.upgrade().is_some())
+            .ok_or_else(Error::storage)?;
+        let mut state = writer.messages.0.write().map_err(storage)?;
+        state.routes.register_wake(routes, signal)
+    }
+}
+
+impl Routes {
+    fn register_wake(
+        &mut self,
+        routes: Option<&[String]>,
+        signal: &Arc<tokio::sync::Notify>,
+    ) -> Result<()> {
+        if self
+            .wake
+            .as_ref()
+            .is_some_and(|old| old.signal.upgrade().is_some())
+        {
+            return Err(Error::new(
+                "runtime-role-busy",
+                "Provider queue is already observed",
+            ));
+        }
+        self.wake = Some(QueueWake {
+            routes: routes.map(|ids| ids.iter().cloned().collect()),
+            signal: Arc::downgrade(signal),
+        });
+        Ok(())
+    }
+}
+impl QueueWake {
+    fn accepts(&self, route: &str) -> bool {
+        self.routes.as_ref().is_none_or(|ids| ids.contains(route))
+    }
+
+    fn changed(&self) {
+        // notify_one retains a permit if publication beats the first wait.
+        if let Some(wake) = self.signal.upgrade() {
+            wake.notify_one();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Routes {
+    wake: Option<QueueWake>,
     pub(super) jobs: HashMap<String, Job>,
     early: early::EarlyFinals,
     rooms: HashMap<String, Vec<String>>,
@@ -527,6 +592,14 @@ impl Routes {
                 .push(j.id.clone());
             self.jobs.insert(j.id.clone(), job);
         }
+        if let Some(wake) = &self.wake {
+            if v.jobs
+                .iter()
+                .any(|job| job.supported && wake.accepts(&job.route))
+            {
+                wake.changed();
+            }
+        }
         Ok(())
     }
     fn validate_progress(&self, p: &Progress) -> Result<(&Job, Option<rule::Advance>)> {
@@ -626,7 +699,11 @@ impl Routes {
             )?;
         }
         let j = self.jobs.get_mut(&p.id).ok_or_else(Error::storage)?;
-        self.pending.remove(&(j.seq, j.id.clone()));
+        let removed_pending = self.pending.remove(&(j.seq, j.id.clone()));
+        let released_route = !j.task
+            && (j.state == "sending" && p.state != "sending"
+                || matches!(j.state.as_str(), "uncertain" | "failed")
+                    && !matches!(p.state.as_str(), "uncertain" | "failed"));
         if let Some(jobs) = self.pending_sms.get_mut(&j.route) {
             jobs.remove(&(j.seq, j.id.clone()));
         }
@@ -722,6 +799,14 @@ impl Routes {
             j.rank = candidate;
             j.provenance = provenance;
             j.reported = p.at;
+        }
+        // A declined candidate can return None despite a second runnable
+        // job. Settlement and explicit discard can also unblock chat order.
+        if !self.pending.is_empty() && (released_route || (removed_pending && j.state != "sending"))
+        {
+            if let Some(wake) = self.wake.as_ref().filter(|wake| wake.accepts(&j.route)) {
+                wake.changed();
+            }
         }
         Ok(())
     }

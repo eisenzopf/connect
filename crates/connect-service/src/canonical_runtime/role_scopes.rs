@@ -13,6 +13,7 @@ impl Drop for Occupied {
     }
 }
 pub(crate) type Scope = AsyncMutex<Occupied>;
+pub(crate) type RoleWake = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
 pub(crate) type Turn<'a> = tokio::sync::MutexGuard<'a, Occupied>;
 type Sessions = BTreeMap<String, Weak<Scope>>;
 
@@ -36,6 +37,41 @@ impl RoleScopes {
     /// Register on this before an attempt that may find the registry full.
     pub(crate) fn vacated(&self) -> Arc<Notify> {
         self.vacated.clone()
+    }
+
+    /// Keep the physical owner responsive to stop and revocation while a
+    /// projection turn is occupied. A wake grants no role or turn.
+    pub(crate) fn try_projection(
+        &self,
+        session: &str,
+        blocked: &mut Option<RoleWake>,
+    ) -> Option<tokio::sync::OwnedMutexGuard<Occupied>> {
+        let scope = match self.session(session) {
+            Ok(scope) => scope,
+            Err(error) if error.code == "capacity-exceeded" => {
+                // A scope may have left between refusal and subscription.
+                let mut left = Box::pin(self.vacated().notified_owned());
+                left.as_mut().enable();
+                match self.session(session) {
+                    Ok(scope) => scope,
+                    Err(error) if error.code == "capacity-exceeded" => {
+                        *blocked = Some(left);
+                        return None;
+                    }
+                    Err(_) => return None,
+                }
+            }
+            Err(_) => return None,
+        };
+        match scope.clone().try_lock_owned() {
+            Ok(held) => Some(held),
+            Err(_) => {
+                *blocked = Some(Box::pin(async move {
+                    drop(scope.lock_owned().await);
+                }));
+                None
+            }
+        }
     }
 
     // Waiters and outstanding native preparations hold strong references, so
@@ -111,6 +147,34 @@ mod tests {
             }
         }
         assert!(scopes.session("b").is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn projection_waits_for_its_blocker_and_retains_early_vacancy() {
+        let scopes = RoleScopes::new(2);
+        let held = scopes.session("a").unwrap().lock_owned().await;
+        let other = scopes.session("b").unwrap().lock_owned().await;
+        let mut blocked = None;
+        assert!(scopes.try_projection("a", &mut blocked).is_none());
+        let mut release = blocked.take().unwrap();
+        let mut vacancy = None;
+        assert!(scopes.try_projection("c", &mut vacancy).is_none());
+        drop(other);
+        let start = tokio::time::Instant::now();
+        tokio::time::timeout(std::time::Duration::from_secs(1), vacancy.unwrap())
+            .await
+            .unwrap();
+        tokio::select! {biased;
+            _=&mut release=>panic!("another Session released this scope"),
+            _=tokio::task::yield_now()=>{},
+        }
+        drop(held);
+        tokio::time::timeout(std::time::Duration::from_secs(1), release)
+            .await
+            .unwrap();
+        assert!(scopes.try_projection("a", &mut blocked).is_some());
+        assert!(blocked.is_none());
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
     }
 
     #[tokio::test]

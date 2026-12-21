@@ -38,6 +38,10 @@ pub(crate) struct Registry {
     // Unscoped private-content lookups know only the published connection.
     // Never hold one of these locks while entering a Session lane.
     successors: [Successors; 64],
+    // A trusted observation adapter has only a public Connection ID.
+    // Resolve it without scanning unrelated Sessions or assuming global
+    // uniqueness. The scoped lookup rechecks physical custody afterwards.
+    observations: [Mutex<HashMap<String, Vec<Weak<NativeMediaOrigin>>>>; 64],
 }
 impl Default for Registry {
     fn default() -> Self {
@@ -45,6 +49,7 @@ impl Default for Registry {
             hash: RandomState::new(),
             lanes: std::array::from_fn(|_| Lane::default()),
             successors: std::array::from_fn(|_| Successors::default()),
+            observations: std::array::from_fn(|_| Mutex::default()),
         }
     }
 }
@@ -55,6 +60,19 @@ impl Registry {
 
     fn successors(&self, id: &str) -> &Successors {
         &self.successors[self.hash.hash_one(id) as usize % self.successors.len()]
+    }
+
+    fn observations(&self, id: &str) -> &Mutex<HashMap<String, Vec<Weak<NativeMediaOrigin>>>> {
+        &self.observations[self.hash.hash_one(id) as usize % self.observations.len()]
+    }
+
+    pub(crate) fn observation_origin(&self, id: &str) -> Result<Option<Arc<NativeMediaOrigin>>> {
+        let names = self.observations(id).lock().map_err(|_| Error::storage())?;
+        match names.get(id).map(Vec::as_slice) {
+            None => Ok(None),
+            Some([one]) => one.upgrade().map(Some).ok_or_else(Error::forbidden),
+            Some(_) => Err(Error::forbidden()),
+        }
     }
 
     pub(crate) fn successor_session(&self, id: &str) -> Result<Option<String>> {
@@ -165,7 +183,12 @@ impl Registry {
         } else {
             None
         };
+        let mut observations = self.observations(id).lock().map_err(|_| Error::storage())?;
         set()?;
+        observations
+            .entry(id.to_owned())
+            .or_default()
+            .push(Arc::downgrade(origin));
         if let Some(index) = successors.as_mut() {
             index.insert(id.to_owned(), Arc::downgrade(origin));
         }
@@ -198,6 +221,19 @@ impl Registry {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(name);
+            }
+            {
+                let mut names = self
+                    .observations(name)
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(origins) = names.get_mut(name) {
+                    let exact = Arc::downgrade(origin);
+                    origins.retain(|o| !o.ptr_eq(&exact));
+                    if origins.is_empty() {
+                        names.remove(name);
+                    }
+                }
             }
             if session.members.is_empty() {
                 lane.remove(sid);

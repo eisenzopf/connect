@@ -368,6 +368,42 @@ impl Change {
     }
 }
 impl Store {
+    /// Check a row selected independently by a server fixture against the
+    /// bound writer. Rebuild its exact digest, headers and delivery set without
+    /// replaying anything into the live indexes or exposing installation keys.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn verify_sdk_original_for_test(&self, seq: i64, body: &[u8]) -> Result<()> {
+        let owner = self.require_runtime_owner()?;
+        let writer = owner
+            .session_writer
+            .get()
+            .and_then(|binding| binding.durable.upgrade())
+            .ok_or_else(Error::storage)?;
+        let connection = self.connection()?;
+        let after = seq.checked_sub(1).ok_or_else(Error::storage)?;
+        let entry = application_recovery(&connection, after)
+            .map_err(storage)?
+            .into_iter()
+            .next()
+            .filter(|entry| entry.seq == seq && entry.fact.body.as_slice() == body)
+            .ok_or_else(Error::storage)?;
+        match entry.fact.subject_kind {
+            SUBJECT_MESSAGE => {
+                Self::check_message_entry(&entry)?;
+                let env: Envelope = serde_json::from_slice(body).map_err(storage)?;
+                if env.change.seal(&writer)? != env.seal {
+                    return Err(Error::storage());
+                }
+            }
+            connect_durable::session_journal::SUBJECT_PROVISIONING => {
+                crate::provisioning::journal::grants(&entry, &writer)?;
+            }
+            _ => return Err(Error::storage()),
+        }
+        Ok(())
+    }
+
     pub fn check_message_entry(entry: &Entry) -> Result<()> {
         let env: Envelope = serde_json::from_slice(&entry.fact.body).map_err(storage)?;
         if env.change.fact(entry.fact.body.clone())? != entry.fact {

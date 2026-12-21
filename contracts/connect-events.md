@@ -127,3 +127,15 @@ records confirmed final termination of the appearance's Connections. Use
 accounting for pending replacements and applicable grace. It records a loss
 of connected presence, without asserting voluntary departure, removal or
 termination of the Session. Never collapse a more specific recorded cause.
+
+## Returning during reconnect grace
+
+Under [GAP6-03](../docs/decisions/013-gate-6-model.md), losing the last
+observed public Connection starts reconnect grace even during negotiation.
+Acceptance or allocation alone cannot arm it. A verified public flow under
+the exact attachment, generation, membership epoch and deadline cancels
+the timer. Without a committed start, return to negotiation and require
+the full set of accepted Participants for initial activation. After start,
+one such flow can resume the same engagement without another start.
+Private flow, stale generation and allocation without flow cannot resume it.
+Expiry still requires the absence of a permitted pending negotiation.

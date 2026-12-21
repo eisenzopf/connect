@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Backend worker fixtures, independent of the retired public call dialect.
 #![allow(clippy::unwrap_used)]
 use async_trait::async_trait;

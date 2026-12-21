@@ -54,6 +54,8 @@ pub(crate) fn receipt(c: &Connection, actor: &str, id: &str) -> Result<Option<Sa
     record.map(|record| by_record(c, &record)).transpose()
 }
 pub(crate) fn by_record(c: &Connection, record: &str) -> Result<Saved> {
+    #[cfg(test)]
+    crate::events::snapshot_test_probe::source_read(|reads| reads.receipts += 1);
     if let Some(original) = crate::operations::application::get(c, record)? {
         return original
             .receipt

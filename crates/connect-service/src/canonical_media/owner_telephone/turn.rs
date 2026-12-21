@@ -144,6 +144,10 @@ impl Ready {
                 leg.programme_staged().map_err(|_| Error::forbidden())?;
                 staged = true;
             }
+            #[cfg(feature = "test-support")]
+            let readers = runtime
+                .media
+                .stage_sip_readers_for_test(root, &pair, record);
             // If metadata prevents entering the managed turn, keep this
             // exact prepared token. Never reacquire a new external attempt.
             let mut entering = Some(token);
@@ -221,6 +225,15 @@ impl Ready {
                 }
             };
             finish_post(&runtime, post).await;
+            #[cfg(feature = "test-support")]
+            if let (Some(readers), Outcome::Moved(_)) = (readers, &outcome) {
+                runtime
+                    .replacer
+                    .get()
+                    .expect("Session owner")
+                    .lose_sip_finish_reply(readers.clone());
+                runtime.media.await_sip_cut_for_test(root, readers).await;
+            }
             return Ok(outcome);
         }
     }

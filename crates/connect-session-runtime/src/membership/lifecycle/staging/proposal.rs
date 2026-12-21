@@ -408,7 +408,7 @@ impl Proposal {
             // A grace timer depends on actual public flow at publication.
             // Never retain the isolated preview's clock or route handle.
             if candidate.live == 0 || (had_public && session.public_participants() == 0) {
-                candidate.lost_last(session);
+                candidate.lost_last(session, had_public || candidate.started);
             }
         }
         if self.reserved.is_some() {

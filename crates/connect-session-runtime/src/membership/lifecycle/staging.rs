@@ -575,7 +575,7 @@ impl Owner {
             let had_public = session.public_participants() != 0;
             let effects = session.permit(id, None);
             if had_public && session.public_participants() == 0 {
-                self.live.lost_last(session);
+                self.live.lost_last(session, true);
             }
             Ok(effects)
         } else {

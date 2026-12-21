@@ -37,6 +37,25 @@ impl SessionLifetime {
             self.1.as_ref().map(|grant| grant.given(role)),
         )
     }
+    pub(crate) fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        if let Some(role) = &self.1 {
+            role.watch_media(watch);
+        }
+        if let Some(active) = self.0.as_ref().and_then(Weak::upgrade) {
+            // Subscribe before sampling the phase. Active::current uses the
+            // complete media credential even where signal custody is narrower.
+            watch.listen(active.phase_changed.listen());
+            watch.generation(&active.generation);
+            if active.phase.load(Ordering::Acquire) == PENDING {
+                watch.generation(&active.admission);
+                watch.deadline(active.until);
+            }
+            let credentials = active.credentials.clone();
+            let endpoint = active.endpoint.clone();
+            watch.listen(async move { credentials.invalidated().await });
+            watch.listen(async move { endpoint.invalidated().await });
+        }
+    }
     pub(crate) fn current(&self) -> bool {
         self.valid_with(Active::current)
     }

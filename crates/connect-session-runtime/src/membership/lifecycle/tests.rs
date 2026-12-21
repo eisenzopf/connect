@@ -639,6 +639,7 @@ fn revocation_fences_attachments_this_owner_did_not_record() {
 fn removing_the_last_live_participant_fences_now_and_ends_only_after_grace_and_join() {
     let (mut m, mut s, _) = opened("alice", &[]);
     m.attach(&mut s, &a("alice"), c("alice-1")).unwrap();
+    m.confirm_start(&s, "c1", "s1", m.revision()).unwrap();
     let d = m.revoke(&mut s, &revocation("alice", 1)).unwrap();
     assert_eq!(m.phase(), Phase::Accepted);
     assert!(d.intent.is_some());
@@ -816,6 +817,7 @@ fn membership_is_not_public_presence_and_duplicates_never_restart_grace() {
     m.detach(&mut s, &c("a")).unwrap();
     assert_eq!(s.public_devices(&participant), 1);
     assert!(m.grace_timer().is_none());
+    m.confirm_start(&s, "c1", "s1", m.revision()).unwrap();
     s.at(100);
     m.detach(&mut s, &c("b")).unwrap();
     let first = m.grace_timer().unwrap().clone();
@@ -848,6 +850,7 @@ fn rejoining_before_the_deadline_still_requires_verified_flow_in_time() {
     m.attach(&mut s, &a("alice"), c("old")).unwrap();
     let g = s.attachment(&c("old")).unwrap().generation;
     m.public_flow(&mut s, &c("old"), g).unwrap();
+    m.confirm_start(&s, "c1", "s1", m.revision()).unwrap();
     m.detach(&mut s, &c("old")).unwrap();
     let timer = m.grace_timer().unwrap().clone();
     s.at(timer.at - 1);
@@ -893,8 +896,47 @@ fn pending_and_grace_refuse_roster_updates_without_mutating_the_target() {
     m.attach(&mut s, &alice, c("device")).unwrap();
     let generation = s.attachment(&c("device")).unwrap().generation;
     m.public_flow(&mut s, &c("device"), generation).unwrap();
+    m.confirm_start(&s, "c1", "s1", m.revision()).unwrap();
     m.detach(&mut s, &c("device")).unwrap();
     let grace = m.grace_timer().unwrap().clone();
     refuse(&mut m, &mut s, 1);
     assert_eq!(m.grace_timer(), Some(&grace));
+}
+
+#[test]
+fn last_public_loss_restores_negotiation_before_start_and_resumes_active_only_after_start() {
+    let (mut m, mut s, _) = opened("alice", &["bob"]);
+    applied(m.accept(&mut s, &orig("yes"), &a("bob"), Some(0)));
+    let observed = |m: &mut SessionMembership, s: &mut Session, who: &str, device: &str| {
+        m.attach(s, &a(who), c(device)).unwrap();
+        let generation = s.attachment(&c(device)).unwrap().generation;
+        m.public_flow(s, &c(device), generation).unwrap();
+    };
+    observed(&mut m, &mut s, "alice", "a1");
+    observed(&mut m, &mut s, "alice", "a2");
+    assert_eq!(s.public_participants(), 1);
+    assert_eq!(m.end_from().unwrap(), EndFrom::Negotiating);
+    m.detach(&mut s, &c("a1")).unwrap();
+    assert!(m.grace_timer().is_none());
+    m.detach(&mut s, &c("a2")).unwrap();
+    assert!(m.grace_timer().is_some());
+    observed(&mut m, &mut s, "alice", "a3");
+    assert!(m.grace_timer().is_none());
+    assert_eq!(m.end_from().unwrap(), EndFrom::Negotiating);
+    observed(&mut m, &mut s, "bob", "b1");
+    m.confirm_start(&s, "c1", "s1", 1).unwrap();
+    m.detach(&mut s, &c("a3")).unwrap();
+    assert!(m.grace_timer().is_none());
+    m.detach(&mut s, &c("b1")).unwrap();
+    let timer = m.grace_timer().unwrap().clone();
+    assert_eq!(m.end_from().unwrap(), EndFrom::Grace);
+    m.attach(&mut s, &a("bob"), c("b2")).unwrap();
+    let generation = s.attachment(&c("b2")).unwrap().generation;
+    assert!(m.public_flow(&mut s, &c("b2"), generation + 1).is_err());
+    assert_eq!(m.grace_timer(), Some(&timer));
+    assert!(m.public_flow(&mut s, &c("b2"), generation).unwrap());
+    assert_eq!(s.public_participants(), 1);
+    assert!(m.grace_timer().is_none());
+    assert_eq!(m.end_from().unwrap(), EndFrom::Active);
+    assert_eq!(m.confirm_start(&s, "c1", "s1", 1), Err(Refusal::WrongState));
 }

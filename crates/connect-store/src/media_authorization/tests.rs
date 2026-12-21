@@ -506,13 +506,18 @@ fn scope_probe_has_one_healthy_call_and_deduplicated_busy_fallback() {
     });
     let input = [a.clone(), b.clone(), a.clone()];
     assert!(registry
-        .blocked_external_scopes(&input)
+        .blocked_external_scopes(&input, &mut Watch::new(&registry.changed))
         .unwrap()
         .is_some_and(|scopes| scopes.is_empty()));
     assert_eq!(calls.lock().unwrap().len(), 1);
     calls.lock().unwrap().clear();
     busy_scope.store(true, Ordering::Release);
-    assert!(registry.blocked_external_scopes(&input).unwrap() == Some(vec![b]));
+    assert!(
+        registry
+            .blocked_external_scopes(&input, &mut Watch::new(&registry.changed))
+            .unwrap()
+            == Some(vec![b])
+    );
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 3); // One aggregate + exactly two unique scopes.
     assert_eq!(calls[0].len(), 2);
@@ -539,12 +544,16 @@ fn hard_external_probe_failure_still_revokes_every_scope_and_old_epoch() {
     let b = admit(&second);
     let old_a = a.stamp();
     let old_b = b.stamp();
+    // This synthetic probe has no kernel transport. Its two explicit
+    // state transitions are the test's only observation requests.
     fail.store(true, Ordering::Release);
+    f.registry.owner_changed();
     until(|| !a.current() && !b.current());
     let both_refused = first.admit().is_err() && second.admit().is_err();
     drop(a);
     drop(b);
     fail.store(false, Ordering::Release);
+    f.registry.owner_changed();
     let restored_a = admit(&first);
     let restored_b = admit(&second);
     let old_not_reused =

@@ -85,6 +85,17 @@ async fn exercise(case: Case) {
             th,
         ),
     ];
+    // Movement needs a committed public start. Exercise both physical
+    // directions with the original sender clocks before adding a private leg.
+    probe(&mut peers, 0, &[1], "public-before-private-in").await;
+    probe(&mut peers, 1, &[0], "public-before-private-out").await;
+    crate::canonical_native_connections::session_activation::observed(
+        &f,
+        &cid,
+        &["codec-source", "codec-target"],
+        "active",
+    )
+    .await;
     let private = enroll(
         &f,
         &mut peers[1].client,

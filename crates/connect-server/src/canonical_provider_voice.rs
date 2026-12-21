@@ -818,6 +818,39 @@ async fn cleanup(
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
+// The installed telephone connector has no authenticated remote push
+// capability. Keep the existing pull-only observation cadence for discovery
+// and known resources. Local authority changes never trigger remote reads.
+const REMOTE_OBSERVATION: Duration = Duration::from_secs(2);
+
+async fn wait_for_voice_change(
+    cancel: &CancellationToken,
+    change: impl std::future::Future<Output = ()>,
+    expires: Option<i64>,
+    next_status: tokio::time::Instant,
+) {
+    let mut deadline = next_status;
+    if let Some(at) = expires {
+        let remaining = at
+            .saturating_mul(1000)
+            .saturating_sub(chrono::Utc::now().timestamp_millis());
+        if remaining <= 0 {
+            return;
+        }
+        let now = tokio::time::Instant::now();
+        let ttl = Duration::from_millis(remaining as u64);
+        if ttl < deadline.saturating_duration_since(now) {
+            deadline = now + ttl;
+        }
+    }
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {},
+        _ = change => {},
+        _ = tokio::time::sleep_until(deadline) => {},
+    }
+}
+
 async fn run(
     store: Arc<Store>,
     role: Arc<Role>,
@@ -898,22 +931,59 @@ async fn run(
         }
         let s = store.clone();
         let o = origin.clone();
-        match database(move || s.provider_session_voice_current(&o, established)).await {
-            Ok(true) => (),
-            Ok(false) => return cleanup(store, role, origin, profile).await,
-            Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => {
-                return cleanup(store, role, origin, profile).await
+        let (until, changed) =
+            match database(move || s.provider_session_voice_lifetime(&o, established)).await {
+                Ok(watch) => watch,
+                Err(e) if matches!(e.code.as_str(), "forbidden" | "unauthorized") => {
+                    return cleanup(store, role, origin, profile).await
+                }
+                Err(_) => {
+                    // A suspended projection has its own settlement latch. For
+                    // other transient failures recheck at the next observation
+                    // boundary and never issue provider I/O on a failed check.
+                    let suspended = store
+                        .media_projection_lifetime(origin.session_id())
+                        .ok()
+                        .flatten()
+                        .filter(|pin| pin.settling());
+                    let now = tokio::time::Instant::now();
+                    let retry = if next_status > now {
+                        next_status
+                    } else {
+                        now + REMOTE_OBSERVATION
+                    };
+                    wait_for_voice_change(
+                        &cancel,
+                        async move {
+                            match suspended {
+                                Some(pin) => pin.changed().await,
+                                None => std::future::pending::<()>().await,
+                            }
+                        },
+                        (!established).then_some(origin.expires_at()),
+                        retry,
+                    )
+                    .await;
+                    continue;
+                }
+            };
+        if chrono::Utc::now().timestamp() >= until {
+            continue;
+        }
+        if tokio::time::Instant::now() >= next_status {
+            let current =
+                refresh(store.clone(), role.clone(), origin.clone(), profile.clone()).await?;
+            if current.closed_at.is_some() {
+                return Ok(());
             }
-            Err(_) => {
-                tokio::select! {_ =cancel.cancelled()=>(),_ =tokio::time::sleep(Duration::from_millis(100))=>()};
+            next_status = tokio::time::Instant::now() + REMOTE_OBSERVATION;
+            if !established && current.state == ProviderCallState::Active {
+                // Re-arm immediately without the caller's admission token.
+                established = true;
                 continue;
             }
         }
-        if tokio::time::Instant::now() >= next_status {
-            refresh(store.clone(), role.clone(), origin.clone(), profile.clone()).await?;
-            next_status = tokio::time::Instant::now() + Duration::from_secs(2);
-        }
-        tokio::select! {_ =cancel.cancelled()=>(),_ =tokio::time::sleep(Duration::from_millis(100))=>()}
+        wait_for_voice_change(&cancel, changed, Some(until), next_status).await;
     }
 }
 
@@ -1001,7 +1071,7 @@ async fn scan_loop(
                 }
             }
         }
-        tokio::select! {biased;_=stop.cancelled()=>return Ok(()),_=tokio::time::sleep(Duration::from_secs(2))=>()}
+        tokio::select! {biased;_=stop.cancelled()=>return Ok(()),_=tokio::time::sleep(REMOTE_OBSERVATION)=>()}
     }
 }
 
@@ -1061,5 +1131,42 @@ mod outcome_recording_tests {
             assert_eq!(result.unwrap_err().code, code);
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod observation_wait_tests {
+    use super::*;
+    use futures_util::FutureExt;
+
+    #[tokio::test]
+    async fn provider_wait_respects_authority_shutdown_and_remote_deadlines() {
+        let cancel = CancellationToken::new();
+        let later = tokio::time::Instant::now() + Duration::from_secs(120);
+        let wait = || wait_for_voice_change(&cancel, std::future::pending(), None, later);
+        assert!(wait().now_or_never().is_none());
+        let lost = tokio::sync::Notify::new();
+        lost.notify_one();
+        assert!(wait_for_voice_change(&cancel, lost.notified(), None, later)
+            .now_or_never()
+            .is_some());
+        assert!(
+            wait_for_voice_change(&cancel, std::future::pending(), Some(0), later)
+                .now_or_never()
+                .is_some()
+        );
+        assert!(tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_for_voice_change(
+                &cancel,
+                std::future::pending(),
+                None,
+                tokio::time::Instant::now(),
+            )
+        )
+        .await
+        .is_ok());
+        cancel.cancel();
+        assert!(wait().now_or_never().is_some());
     }
 }

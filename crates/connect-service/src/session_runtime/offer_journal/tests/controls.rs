@@ -193,6 +193,7 @@ fn restart_does_not_redeliver_end_and_reholds_the_same_unconfirmed_stream_origin
         )
         .unwrap(),
     );
+    bind_recovery_writer(&f.world, &db);
     let recover = || {
         f.rt.block_on(recover_unfinished(
             &db,

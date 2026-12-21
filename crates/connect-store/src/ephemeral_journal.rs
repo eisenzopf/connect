@@ -374,6 +374,7 @@ impl Store {
         // A failed bind retains its restored indexes and original writer.
         // Retry the idempotent tail, including any outstanding handoffs.
         if !bound.ready.load(Ordering::Acquire) {
+            self.media_authorization_registry().owner_changed();
             *bound.recovering.write().map_err(|_| Error::storage())? =
                 Some(std::thread::current().id());
             let _recovery = Recovery(bound);
@@ -429,6 +430,7 @@ impl Store {
             )?;
             owner.check(&self.path)?;
             bound.ready.store(true, Ordering::Release);
+            self.media_authorization_registry().owner_changed();
         }
         Ok(())
     }

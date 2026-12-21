@@ -155,7 +155,7 @@ def generate():
     tx = audit['transactions']
     exact(list(tx), [r[0] for r in source['tx']], 'transaction assessments')
     exact(list(audit['methods']), list(methods), 'SDK methods')
-    require(len(tx)==27 and len(methods)==28 and len(rules)==253, 'Review changed baseline')
+    require(len(tx)==27 and len(methods)==28 and len(rules)==256, 'Review changed baseline')
     require(all(r['implementation_qualified'] is False for r in methods.values()), 'Review SDK qualification')
     require(all(r['status'] in ('conflict','partial') for r in tx.values()), 'Review assessments')
     counts = Counter(r['status'] for r in tx.values())
@@ -447,4 +447,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 28 SDK methods, 27 transactions, 253 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 256 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')

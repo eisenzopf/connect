@@ -18,6 +18,39 @@ impl Drop for Pair {
 }
 
 impl Pair {
+    #[cfg(feature = "test-support")]
+    pub(in crate::canonical_media) fn sip_readers(
+        &self,
+        root: &owner_move::NativeMove,
+        record: &str,
+    ) -> Arc<continuation_fixture::SipReaders> {
+        let [(_, target), (_, remote)] = self.programs.as_slice() else {
+            panic!("expected the exact selected SIP pair");
+        };
+        let to_phone = target.epoch.audio.clone();
+        let to_native = remote.epoch.audio.clone();
+        assert_eq!(
+            to_phone.from.as_str(),
+            root.retained.origin.runtime_connection_id()
+        );
+        assert_eq!(to_phone.to.as_str(), root.candidate.as_str());
+        assert_eq!(to_native.from, to_phone.to);
+        assert_eq!(to_native.to, to_phone.from);
+        assert_ne!(
+            to_phone.from.as_str(),
+            root.source.origin.runtime_connection_id()
+        );
+        Arc::new(continuation_fixture::SipReaders {
+            retained: root.retained.origin.connection_id().to_owned(),
+            record: record.to_owned(),
+            dormant: self.pending() && !to_phone.current() && !to_native.current(),
+            to_phone,
+            to_native,
+            lost: Default::default(),
+            recovered: Default::default(),
+        })
+    }
+
     /// Both directions were staged from this one attempt and Session view.
     /// The Session can withdraw it between resource capture and Core's cut.
     pub(in crate::canonical_media) fn pending(&self) -> bool {

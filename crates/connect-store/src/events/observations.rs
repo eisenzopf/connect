@@ -36,6 +36,7 @@ struct Route {
     pid: String,
     epoch: u64,
     connection: String,
+    source: Option<std::sync::Weak<crate::NativeMediaOrigin>>,
     generation: u64,
     provider: String,
     correlation: String,
@@ -122,6 +123,14 @@ fn endpoint_current(c: &Connection, endpoint: &str, identity: &str) -> Result<bo
     }
     c.query_row("SELECT EXISTS(SELECT 1 FROM endpoints e JOIN devices d ON d.id=e.device_id AND d.revoked=0 WHERE e.id=?1 AND e.verification_state='verified')",[endpoint],|r|r.get(0)).map_err(|_|Error::storage())
 }
+fn audience_identity(c: &Connection, cid: &str, pid: &str, epoch: u64) -> Result<Option<String>> {
+    match crate::membership::journal::participant(c, cid, pid) {
+        Ok(m) if m.membership_epoch == epoch => Ok(Some(m.identity_id)),
+        Ok(_) => Ok(None),
+        Err(error) if error.code == "forbidden" => Ok(None),
+        Err(error) => Err(error),
+    }
+}
 fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
     if !memory::current(store, c, route)? || !work::current(store, c, route)? {
         return Ok(false);
@@ -176,7 +185,51 @@ fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
     {
         return Err(Error::forbidden());
     }
-    let endpoint:Option<(String,String)>=crate::authority_facts::row(c,"SELECT v.endpoint_id,p.identity_id FROM current_native_connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND v.state IN ('ready','active','held')",params![route.connection,route.sid,route.pid,route.epoch,route.generation,store.runtime_epoch()],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let endpoint = if let Some(original) = &route.source {
+        let Some(origin) = original.upgrade() else {
+            return Ok(false);
+        };
+        let held = match crate::peer_authority::held_connection(c, &route.sid, &route.connection) {
+            Ok(Some(held)) => held,
+            Ok(None) => return Ok(false),
+            Err(error) if error.code == "forbidden" => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if !std::ptr::eq(held.origin(), origin.as_ref())
+            || origin.generation() != route.generation
+            || origin.participant_id() != route.pid
+            || origin.membership_epoch() != route.epoch
+            || origin.conversation_id() != route.cid
+            || audience_identity(c, &route.cid, &route.pid, route.epoch)?.as_deref()
+                != Some(held.identity()?)
+        {
+            return Ok(false);
+        }
+        Some((held.endpoint().to_owned(), held.identity()?.to_owned()))
+    } else if let Some(prepared) =
+        crate::connection_control::preparation::get(c, &route.connection)?
+    {
+        let p = &prepared.value;
+        if p.conversation_id != route.cid
+            || p.session_id != route.sid
+            || p.participant_id != route.pid
+            || p.membership_epoch != route.epoch
+            || crate::transitions::native_command::observation_generation(
+                c,
+                &route.connection,
+                store.runtime_epoch(),
+            )? != Some(route.generation)
+            || audience_identity(c, &route.cid, &route.pid, route.epoch)?.as_deref()
+                != Some(prepared.owner.as_str())
+        {
+            return Ok(false);
+        }
+        Some((prepared.endpoint.clone(), prepared.owner.clone()))
+    } else {
+        // The separate Store issuer can still own a non-Session adapter.
+        // It never supplies a fallback for a withdrawn resident origin.
+        crate::authority_facts::row(c,"SELECT v.endpoint_id,p.identity_id FROM current_native_connections v JOIN participants p ON p.participant_id=v.participant_id AND p.membership_epoch=v.membership_epoch AND p.active=1 JOIN identities i ON i.id=p.identity_id AND i.revoked=0 JOIN conversations room ON room.id=p.conversation_id AND room.closed=0 WHERE v.id=?1 AND v.session_id=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.generation=?5 AND v.observed_runtime_id=?6 AND v.state IN ('ready','active','held')",params![route.connection,route.sid,route.pid,route.epoch,route.generation,store.runtime_epoch()],|r|Ok((r.get(0)?,r.get(1)?)))?
+    };
     let valid = match endpoint {
         Some((endpoint, identity)) => endpoint_current(c, &endpoint, &identity)?,
         None => false,
@@ -185,7 +238,7 @@ fn route_current(c: &Connection, route: &Route, store: &Store) -> Result<bool> {
         return Ok(false);
     }
     for (pid, epoch) in &route.audience {
-        let identity:Option<String>=crate::authority_facts::row(c, "SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=?1 AND p.conversation_id=?2 AND p.membership_epoch=?3 AND p.active=1", params![pid,route.cid,epoch], |r|r.get(0))?;
+        let identity = audience_identity(c, &route.cid, pid, *epoch)?;
         // Removed recipients stop receiving; they do not prevent safe delivery to
         // remaining originals. A narrowed publisher ceiling does stop publishing.
         if let Some(identity) = identity {
@@ -215,7 +268,7 @@ fn reader(
     {
         return Ok(false);
     }
-    let identity:Option<String>=c.query_row("SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2 AND membership_epoch=?3 AND active=1",params![route.pid,cid,route.epoch],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
+    let identity = audience_identity(c, cid, &route.pid, route.epoch)?;
     Ok(identity.is_some_and(|identity| actor.permits_recipient(&identity)))
 }
 fn validate(cap: &ObservationCapabilities, data: &ObservationDraft) -> Result<()> {
@@ -361,7 +414,50 @@ impl Store {
         let actor = actor_from_connection(&tx, credential)?;
         actor.require("session.observation.publish")?;
         actor.require("session_get")?;
-        let (cid,sid,pid,epoch,generation,owner):(String,String,String,u64,u64,String)=tx.query_row("SELECT s.conversation_id,v.session_id,v.participant_id,v.membership_epoch,v.generation,v.identity_id FROM current_native_connections v JOIN participants s ON s.participant_id=v.participant_id WHERE v.id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?;
+        let origin = match crate::authority_facts::active_owner(&tx) {
+            Some(owner) => {
+                crate::authority_facts::used_process_state();
+                owner.session_offers.observation_origin(connection)?
+            }
+            None => None,
+        };
+        let (cid, sid, pid, epoch, generation, owner): (String, String, String, u64, u64, String) =
+            if let Some(source) = &origin {
+                let held =
+                    crate::peer_authority::held_connection(&tx, source.session_id(), connection)?
+                        .ok_or_else(Error::forbidden)?;
+                if !std::ptr::eq(source.as_ref(), held.origin()) {
+                    return Err(Error::forbidden());
+                }
+                (
+                    source.conversation_id().into(),
+                    source.session_id().into(),
+                    source.participant_id().into(),
+                    source.membership_epoch(),
+                    source.generation(),
+                    held.identity()?.into(),
+                )
+            } else if let Some(prepared) =
+                crate::connection_control::preparation::get(&tx, connection)?
+            {
+                let p = &prepared.value;
+                let generation = crate::transitions::native_command::observation_generation(
+                    &tx,
+                    connection,
+                    self.runtime_epoch(),
+                )?
+                .ok_or_else(Error::forbidden)?;
+                (
+                    p.conversation_id.clone(),
+                    p.session_id.clone(),
+                    p.participant_id.clone(),
+                    p.membership_epoch,
+                    generation,
+                    prepared.owner.clone(),
+                )
+            } else {
+                tx.query_row("SELECT s.conversation_id,v.session_id,v.participant_id,v.membership_epoch,v.generation,v.identity_id FROM current_native_connections v JOIN participants s ON s.participant_id=v.participant_id WHERE v.id=?1",[connection],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(|_|Error::storage())?.ok_or_else(Error::forbidden)?
+            };
         if owner != actor.identity_id {
             actor.require("session.observation.publish.any")?;
         }
@@ -371,9 +467,8 @@ impl Store {
         let mut selected = vec![];
         for participant in participants {
             connect_protocol::transitions::id(participant)?;
-            let identity:Option<String>=tx.query_row("SELECT identity_id FROM participants WHERE participant_id=?1 AND conversation_id=?2 AND active=1",params![participant,cid],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-            let identity = identity.ok_or_else(Error::forbidden)?;
-            let member = audience::member(&tx, &identity, &cid, true)?;
+            let member = crate::membership::journal::participant(&tx, &cid, participant)?;
+            let identity = member.identity_id;
             if !actor.permits_recipient(&identity)
                 || !audience::original_to_identity(
                     &tx,
@@ -404,6 +499,7 @@ impl Store {
             pid,
             epoch,
             connection: connection.into(),
+            source: origin.as_ref().map(Arc::downgrade),
             generation,
             provider: provider.into(),
             correlation: correlation.into(),

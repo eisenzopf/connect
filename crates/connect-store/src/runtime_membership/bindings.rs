@@ -117,6 +117,24 @@ impl Index {
             .ok_or_else(Error::forbidden)
     }
 
+    /// A writer can suspend a live projection while applying an observation.
+    /// Wait for that exact ticket. Suspension is not an observed terminal fact.
+    pub(crate) fn projection_lifetime(&self, sid: &str) -> Result<Option<(Generation, bool)>> {
+        let index = self.0.get().ok_or_else(Error::storage)?;
+        let entries = index.directory.read().map_err(|_| Error::storage())?;
+        if let Some(ticket) = entries.suspended.get(sid) {
+            return Ok(Some((
+                ticket.settled.get_or_init(Generation::default).clone(),
+                true,
+            )));
+        }
+        Ok(entries
+            .sessions
+            .get(sid)
+            .filter(|live| live.generation.current() && live.attachable())
+            .map(|live| (live.generation.clone(), false)))
+    }
+
     pub(crate) fn terminal_bindings(&self, ids: &[String]) -> Result<Vec<String>> {
         let index = self.0.get().ok_or_else(Error::forbidden)?;
         let entries = index.directory.read().map_err(|_| Error::storage())?;

@@ -522,7 +522,7 @@ async fn public_sdk_durable_event_cursor_survives_restart_without_reusing_the_ol
         send(
             &room,
             NonEmpty {
-                first: mine,
+                first: mine.clone(),
                 rest: vec![],
             },
             1,
@@ -538,15 +538,14 @@ async fn public_sdk_durable_event_cursor_survives_restart_without_reusing_the_ol
         )
         .await;
         assert_ne!(fresh.event_id, event.event_id);
-        let db = rusqlite::Connection::open(&f.config.database).unwrap();
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM messages WHERE id='live-event-message-0'",
-                [],
-                |r| r.get::<_, u64>(0)
-            )
-            .unwrap(),
-            1
+        super::journal::message(
+            &f,
+            room.id().as_str(),
+            &f.client.identity_id,
+            mine.as_str(),
+            "live-event-send-0",
+            "live-event-message-0",
+            "journal message 0",
         );
         resumed.close().await.unwrap();
         next.close(options()).await.unwrap();

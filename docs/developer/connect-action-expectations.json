@@ -1,7 +1,7 @@
 {
   "format": "connect/action-expectations/1",
   "model_table_sha256": "13450133ef845001fc74caab8697d33268d882a0b946be39469fb5f46c3ac721",
-  "yaml_sha256": "e8640b1a2aacd75a75be8cd71a5c6cd598d58babf9ac6f7ad824918667a2b437",
+  "yaml_sha256": "c237ae127fd4626f33d076226eb438e1e58ac91623e35b81f44f0840ded2327c",
   "sdk_revision": 7,
   "actions": {
     "Conversation.open": {
@@ -267,7 +267,10 @@
         "ORCH-END/session-ended",
         "ORCH-END/grace",
         "ORCH-END/resume-grace",
-        "ORCH-END/grace-expiry"
+        "ORCH-END/grace-expiry",
+        "ORCH-END/resume-public-flow",
+        "ORCH-END/grace-negotiating",
+        "ORCH-END/resume-negotiating"
       ],
       "boundary": "Explicit end fences the Session. Last-Connection loss follows reconnect grace. Record finalization can follow the terminal event.",
       "must": "Join the owned resources, record one immutable terminal fact and schedule the outcome record. Preserve Conversation access.",
@@ -866,7 +869,7 @@
     "contracts/atomic-media-subscriptions.md": "853291c3381463c883125d1074ceee1975bfd512b6a8b4590ae0902542c27ea2",
     "contracts/connect-audiences.md": "cbf1c844f6db5c9ee5dc4230a9d67f55cbc20063f50945dda093ca67182670af",
     "contracts/connect-control-v1.md": "faa8fc35679a6cade063b9c4c5a5d36926d0bb4586334c8ea570bbfcda4539f7",
-    "contracts/connect-events.md": "69f4cd795fb8ff0f9fda9e46115cfcc274e337249884a20ac14998010e4d72d4",
+    "contracts/connect-events.md": "a7ff5e3067abe8936652dcf2db02bbd30ef13d549c41757f0c4eb8ee765cfcee",
     "contracts/connect-media-v2.md": "79d582e875d1c13b58903bc0c38d081c145b4b0d777656e2a1acc80302619de1",
     "contracts/connect-media-vp8-v1.md": "1a7665a3fb49447eb755b160b872af6c0f8b9a341e51d573778167fbd866aff3",
     "contracts/connect-operations.md": "cd7d7f1cd332579422908c71e35cbe9e69a938fc660747e5f662fe130b33eae2",
@@ -1032,8 +1035,8 @@
     "contracts/webrtc-public-video.md": "0b07c5610ef4550e7b04d75b6eca88609bf31cfc464f448e066dd8e2c3a7363b",
     "contracts/sdk-api/rust/participant_surface.rs": "5a68ebebb3c02c4a501bf0c74b14c474ae7e87b30efca2858258408ab23929b8"
   },
-  "batch_checks_sha256": "a6622f8fd77bfc438681e4ebf2122f80bf315d17a3901a5157d0492c524e5e09",
-  "journal_sha256": "e0ae07d4077c0655367d327d71279b6238f65f0426a78041f1d257e219841aaa",
+  "batch_checks_sha256": "7434107bbd6fbb4bd8630b698ccdf79fb4ae2b4f4abe0f03d2fbd2b93aa9b0c5",
+  "journal_sha256": "e95089f6c5cd46f07c81bfd5e5ea9d35df925a57b655ac67847199f9b3fb5f86",
   "transactions_sha256": "11cf02e499d2596b7f0e3e17d1f6402a5e244cf8a8dbf3d07388991fda5ad0e4",
   "related_rule_flows": {
     "Participant.join": [
@@ -1057,6 +1060,6 @@
       "handoff"
     ]
   },
-  "model_sha256": "907ce87ddc4bc8b310879b4a175fbeb2b18749795443102f2de58bd9e9d142b6",
+  "model_sha256": "d36c93f433a8e2867c32e855167fa273b649bff82e15499f01a9f14d80657ee8",
   "superseded_sha256": "60b8c8b0ac684487284d380e3b5210b3df2e716d20ea2247c4cadb50e5ed4c17"
 }

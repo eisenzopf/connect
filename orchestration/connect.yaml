@@ -1941,6 +1941,24 @@
       "fields": {
         "custody": "token"
       }
+    },
+    "session.public-flow-restored": {
+      "origin": "normalized-control-input",
+      "source": "session.public-flow-restored",
+      "fields": {
+        "custody": "token",
+        "binding": "token",
+        "now": "u64"
+      }
+    },
+    "session.negotiating-flow-restored": {
+      "origin": "normalized-control-input",
+      "source": "session.negotiating-flow-restored",
+      "fields": {
+        "custody": "token",
+        "binding": "token",
+        "now": "u64"
+      }
     }
   },
   "guards": {
@@ -9794,6 +9812,87 @@
         "contracts/connection-handoff.md"
       ],
       "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-END/resume-public-flow",
+      "family": "ORCH-END",
+      "on": "session.public-flow-restored",
+      "from": {
+        "Session.engagement": [
+          "grace"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentBinding",
+        "targetAuthorized",
+        "graceInTime"
+      ],
+      "assign": {
+        "Session.engagement": "active"
+      },
+      "emit": [],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "proof": "COS-T08"
+    },
+    {
+      "id": "ORCH-END/grace-negotiating",
+      "family": "ORCH-END",
+      "on": "session.last-loss",
+      "from": {
+        "Session.engagement": [
+          "negotiating"
+        ]
+      },
+      "guards": [
+        "remainingSessionEmpty",
+        "correlated"
+      ],
+      "assign": {
+        "Session.engagement": "grace"
+      },
+      "emit": [
+        "executor.armGraceTimer"
+      ],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "proof": "COS-T08"
+    },
+    {
+      "id": "ORCH-END/resume-negotiating",
+      "family": "ORCH-END",
+      "on": "session.negotiating-flow-restored",
+      "from": {
+        "Session.engagement": [
+          "grace"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentBinding",
+        "targetAuthorized",
+        "graceInTime"
+      ],
+      "assign": {
+        "Session.engagement": "negotiating"
+      },
+      "emit": [],
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "proof": "COS-T08"
     }
   ],
   "facts": {

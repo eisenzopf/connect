@@ -1153,6 +1153,18 @@ impl Store {
 /// Project the same media generation and observed handoff revision as a live
 /// command. Take one immutable value under the directory read guard, then
 /// release it before consulting the receiver's topology.
+/// Only a committed appearance for this runtime can supply observation
+/// provenance. A prepared Connection has no media authority on its own.
+pub(crate) fn observation_generation(c: &Connection, id: &str, epoch: &str) -> Result<Option<u64>> {
+    Ok(read(c, |state| {
+        let media = state.media.get(id)?;
+        (media.runtime.as_deref() == Some(epoch)
+            && matches!(media.state.as_str(), "ready" | "active" | "held"))
+        .then_some(media.generation)
+    })?
+    .flatten())
+}
+
 pub(crate) fn project_connection(
     c: &Connection,
     state: &mut connect_protocol::events::ConnectionState,

@@ -95,7 +95,19 @@ impl Runtime {
             // blocking admission. It may never activate after the original cap.
             phase = "authorize-activation";
             let original = resource.invocation_cancellation();
-            let fresh=current_scene::capture(deadline,[&self.stop,&physical_cancel,&original],|| {
+            use rvoip_core::staged_streams::metadata_release::{self, Refused};
+            let release =
+                std::sync::Mutex::new(None::<(connect_store::NativeRecoveryWait, Refused)>);
+            let take_release = || {
+                let (mut wait, core) = release.lock().ok()?.take()?;
+                Some(async move {
+                    tokio::select! {
+                        _ = wait.released(), if wait.blocked() => {},
+                        _ = core.released(), if !core.is_empty() => {},
+                    }
+                })
+            };
+            let fresh=current_scene::capture(deadline,[&self.stop,&physical_cancel,&original],take_release, || {
             // Type erasure only: this SAME attempt future is awaited and joined
             // by capture; no task, cancellation select or custody is introduced.
             let attempt: std::pin::Pin<Box<dyn std::future::Future<Output = Result<Arc<StreamInvocation>>> + Send + '_>> = Box::pin(async {
@@ -154,13 +166,17 @@ impl Runtime {
                     if probe.load(std::sync::atomic::Ordering::Acquire)!=2 {return Err(Error::forbidden());}
                 }
             }
-            let fresh = self.media.stream_invocation_with_activation(
+            let mut blocked = connect_store::NativeRecoveryWait::default();
+            let (fresh, metadata) = metadata_release::recording(|| blocked.recording(|| self.media.stream_invocation_with_activation(
                 resource.clone(),
                 Plan::Subscriptions(plan.clone()),
                 &lease,
                 deadline,
                 Some(resumed.clone()),
-            );
+            )));
+            if blocked.blocked() || !metadata.is_empty() {
+                *release.lock().map_err(|_| Error::forbidden())? = Some((blocked, metadata));
+            }
             match fresh {
                 Ok(fresh)=>{
                     #[cfg(feature = "test-support")]

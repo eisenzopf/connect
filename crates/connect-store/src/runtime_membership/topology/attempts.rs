@@ -30,10 +30,49 @@ pub(super) struct Index(OnceLock<Ledger>);
 struct Ledger {
     signer: Seal,
     receivers: RwLock<receivers::Receivers>,
-    records: RwLock<HashMap<String, Arc<Attempt>>>,
+    records: RwLock<Attempts>,
     media: RwLock<media::Index>,
     controls: RwLock<control::State>,
     commands: native_command::Index,
+}
+
+// Reserving a physical handoff permanently takes the Session out of the
+// ordinary fast path for this runtime. A miss can only exclude a handoff.
+// A hit never grants media rights or establishes a successful cut.
+#[derive(Default)]
+struct Attempts {
+    by_record: HashMap<String, Arc<Attempt>>,
+    sessions: HashMap<String, std::collections::HashSet<String>>,
+}
+
+impl Attempts {
+    fn publish(&mut self, record: String, attempt: Arc<Attempt>) {
+        if !self.by_record.contains_key(&record) {
+            self.sessions
+                .entry(attempt.binding.runtime.clone())
+                .or_default()
+                .insert(attempt.progress.session.clone());
+        }
+        self.by_record.insert(record, attempt);
+    }
+
+    fn contains(&self, runtime: &str, session: &str) -> bool {
+        self.sessions
+            .get(runtime)
+            .is_some_and(|sessions| sessions.contains(session))
+    }
+}
+
+pub(crate) fn excludes_handoff(c: &Connection, runtime: &str, session: &str) -> Result<bool> {
+    let Some(names) = crate::operations::application::history::installed(c)? else {
+        return Ok(false);
+    };
+    if names.prior_handoffs(runtime) {
+        return Ok(false);
+    }
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let attempts = ledger(&owner)?.records.read().map_err(err)?;
+    Ok(!attempts.contains(runtime, session))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -302,7 +341,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
         )
         .map_err(err)?;
     let signer = Seal::new_from_slice(key.as_bytes()).map_err(err)?;
-    let mut records: HashMap<String, Arc<Attempt>> = HashMap::new();
+    let mut records = Attempts::default();
     let mut media = media::Index::new();
     let mut receivers = receivers::Receivers::restore(c)?;
     let mut private = crate::transitions::private_execution::Replay::default();
@@ -355,7 +394,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                 {
                     recovering(
                         "native-controls",
-                        controls.replay(c, &signer, &entry, &records, &mut private),
+                        controls.replay(c, &signer, &entry, &records.by_record, &mut private),
                     )?;
                     continue;
                 }
@@ -364,8 +403,9 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                     return Err(Error::storage());
                 }
                 let p = &env.data.progress;
-                if !controls.validates(&env.data, records.get(&p.record).map(Arc::as_ref))?
-                    && !records.contains_key(&p.record)
+                if !controls
+                    .validates(&env.data, records.by_record.get(&p.record).map(Arc::as_ref))?
+                    && !records.by_record.contains_key(&p.record)
                 {
                     let Step::Reserve(binding) = &env.data.step else {
                         return Err(Error::storage());
@@ -388,7 +428,9 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                         return Err(Error::storage());
                     }
                 }
-                let next = env.data.advance(records.get(&p.record).map(Arc::as_ref))?;
+                let next = env
+                    .data
+                    .advance(records.by_record.get(&p.record).map(Arc::as_ref))?;
                 for projection in media::fold(c, &media, &next.binding, &env.data.step)? {
                     media.insert(projection.connection.clone(), projection);
                 }
@@ -397,7 +439,7 @@ pub(crate) fn restore(c: &Connection, owner: &InstallationOwnership) -> Result<(
                 {
                     receivers.publish(change);
                 }
-                records.insert(p.record.clone(), Arc::new(next));
+                records.publish(p.record.clone(), Arc::new(next));
             }
         }
         if !joining.is_empty() {
@@ -427,7 +469,7 @@ fn get(c: &Connection, id: &str) -> Result<Option<Arc<Attempt>>> {
     }
     crate::authority_facts::used_process_state();
     let map = ledger(&owner)?.records.read().map_err(err)?;
-    Ok(map.get(id).cloned())
+    Ok(map.by_record.get(id).cloned())
 }
 
 pub(crate) fn owns(c: &Connection, id: &str) -> Result<bool> {
@@ -566,7 +608,10 @@ pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
                 return Ok(0);
             };
             let records = index.records.read().map_err(|_| SqlError::InvalidQuery)?;
-            Ok(records.get(&id).map_or(0, |a| a.events.len() as i64))
+            Ok(records
+                .by_record
+                .get(&id)
+                .map_or(0, |a| a.events.len() as i64))
         },
     )
     .map_err(err)?;
@@ -586,7 +631,7 @@ pub(super) fn register(c: &Connection, owner: &Weak<InstallationOwnership>) -> R
                 return Ok(Value::Null);
             };
             let records = index.records.read().map_err(|_| SqlError::InvalidQuery)?;
-            let Some(a) = records.get(&id) else {
+            let Some(a) = records.by_record.get(&id) else {
                 return Ok(Value::Null);
             };
             let b = &a.binding;
@@ -815,7 +860,7 @@ impl Pending {
         )?;
         let mut records = ledger.records.write().map_err(err)?;
         let record = self.next.progress.record.clone();
-        let expected = match (records.get(&record), self.before.as_ref()) {
+        let expected = match (records.by_record.get(&record), self.before.as_ref()) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
             _ => false,
@@ -849,7 +894,7 @@ impl Pending {
             }
         }
         let session = self.next.progress.session.clone();
-        records.insert(record, self.next);
+        records.publish(record, self.next);
         if let Some((mut index, change)) = receivers {
             index.publish(change);
         }
@@ -918,6 +963,13 @@ mod tests {
         let mut value = reservation();
         let reserved = value.advance(None).unwrap();
         assert!(!reserved.started);
+        // The same publication is used for replay and for a live commit.
+        let mut index = Attempts::default();
+        assert!(!index.contains("boot-a", "session"));
+        index.publish("record".into(), Arc::new(value.advance(None).unwrap()));
+        assert!(index.contains("boot-a", "session"));
+        assert!(!index.contains("boot-b", "session"));
+        assert!(!index.contains("boot-a", "unrelated"));
         assert!(value.advance(Some(&reserved)).is_err());
         next(&mut value, Step::Begin);
         assert!(value.advance(None).is_err());

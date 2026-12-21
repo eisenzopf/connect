@@ -44,6 +44,25 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
     let issued = s
         .issue_as(&a, &bob.id, Scope::operator(), now() + 3600)
         .unwrap();
+    let check_refresh = |store: &Store| {
+        let mut connection = store.connection().unwrap();
+        thread_local! {static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+        READS.set(0);
+        connection.trace(Some(|sql| {
+            let sql = sql.to_ascii_lowercase();
+            if sql.contains("from credentials") || sql.contains("from main.credentials") {
+                READS.set(READS.get() + 1);
+            }
+        }));
+        crate::identity::direct::Directory::refresh_subject(&connection, &bob.id).unwrap();
+        connection.trace(None);
+        assert_eq!(
+            READS.get(),
+            0,
+            "a journal-born subject cannot have bootstrap credentials"
+        );
+    };
+    check_refresh(&s);
     let keys = s.identity_durable_keys(&bob.id).unwrap().keys.unwrap();
     assert_eq!(
         s.credential_metadata(&issued.id).unwrap().durable_keys,
@@ -79,6 +98,7 @@ fn mounted_identity_and_first_grant_are_private_and_restart_without_sql_parents(
     let s = Store::open_owned_for_test(&path, Default::default()).unwrap();
     let _writer = bind_test_writer(&s, &[]);
     assert_eq!(counts(&s), committed);
+    check_refresh(&s);
     let a = s.authenticate(&key.token).unwrap();
     assert_eq!(s.resolve(&a, "connect:bob@local").unwrap().id, bob.id);
     assert_eq!(s.identity_durable_keys(&bob.id).unwrap().keys, Some(keys));

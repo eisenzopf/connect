@@ -200,3 +200,80 @@ fn provider_history_is_scoped_to_rooms_with_pre_activation_jobs() {
     assert!(!routes.historical_sms("old", Some(&["empty".into()])));
     assert!(!routes.historical_sms("fresh", None));
 }
+
+fn signalled(signal: &tokio::sync::Notify) -> bool {
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+    let mut wake = std::pin::pin!(signal.notified());
+    wake.as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_ready()
+}
+
+#[test]
+fn provider_queue_coalesces_committed_work_and_skips_unselected_routes() {
+    let mut routes = Routes::default();
+    let signal = Arc::new(tokio::sync::Notify::new());
+    routes.register_wake(Some(&["r".into()]), &signal).unwrap();
+    let other = Arc::new(tokio::sync::Notify::new());
+    assert!(routes.register_wake(None, &other).is_err());
+    let mut unrelated = source();
+    unrelated.jobs[0].route = "foreign".into();
+    unrelated.jobs[0].id = "outside".into();
+    routes.install(1, &unrelated).unwrap();
+    let mut refused = source();
+    refused.jobs[0].id = "denied".into();
+    refused.jobs[0].supported = false;
+    routes.install(2, &refused).unwrap();
+    let initial = source();
+    routes.validate(&initial).unwrap();
+    assert!(!signalled(&signal), "validation cannot wake a worker");
+    routes.install(3, &initial).unwrap();
+    let mut second = source();
+    second.jobs[0].id = "next".into();
+    routes.install(4, &second).unwrap();
+    assert!(signalled(&signal), "both commits beat the first wait");
+    assert!(!signalled(&signal));
+    let denied = routes.jobs["bound"].next("cancelled").unwrap();
+    routes.progress(5, denied.clone()).unwrap();
+    assert!(
+        signalled(&signal),
+        "None after a denied claim must not strand next"
+    );
+    assert_eq!(routes.jobs["next"].state, "pending");
+    assert!(routes.progress(6, denied).is_err());
+    assert!(!signalled(&signal));
+    drop(signal);
+    routes.register_wake(None, &other).unwrap();
+    assert!(
+        !signalled(&other),
+        "startup drains existing committed entries directly"
+    );
+}
+
+#[test]
+fn provider_queue_wakes_when_sending_and_failed_chat_blockers_are_removed() {
+    let mut routes = claimed();
+    let signal = Arc::new(tokio::sync::Notify::new());
+    let mut next = source();
+    next.jobs[0].id = "later".into();
+    routes.install(3, &next).unwrap();
+    routes.register_wake(None, &signal).unwrap();
+    assert!(!signalled(&signal));
+    let failure = routes.jobs["bound"].next("failed").unwrap();
+    routes.progress(4, failure).unwrap();
+    assert!(signalled(&signal));
+    assert!(routes.unresolved["r"].contains("bound"));
+    let mut discard = routes.jobs["bound"].next("cancelled").unwrap();
+    discard.discard = Some(Discard {
+        principal: 10,
+        recipients: vec![address(1), address(2)],
+    });
+    routes.progress(5, discard).unwrap();
+    assert!(signalled(&signal));
+    assert!(routes.unresolved["r"].is_empty());
+    assert_eq!(routes.jobs["later"].state, "pending");
+    assert!(!signalled(&signal));
+}

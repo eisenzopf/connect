@@ -750,6 +750,7 @@ fn physical_closure_starts_grace_at_last_flow_loss_even_when_reload_is_required(
         s.attach(connection.clone(), host.clone()).unwrap();
         let generation = s.attachment(&connection).unwrap().generation;
         assert!(s.public_flow(&connection, &host, 1, generation).unwrap());
+        s.confirm_member_start("c1", "s1", 0).unwrap();
         s.roster.as_mut().unwrap().reload = true;
     })
     .unwrap();

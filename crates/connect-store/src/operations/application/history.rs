@@ -17,6 +17,7 @@ pub(crate) struct Names {
     issuers: HashMap<Box<str>, Issuer>,
     private: std::collections::HashSet<String>,
     connections: std::collections::HashSet<Box<str>>,
+    handoff_epochs: std::collections::HashSet<String>,
 }
 
 // Keep existing connection IDs and reserved candidates occupied. The original
@@ -27,6 +28,9 @@ fn seal_connection_names(c: &Connection) -> Result<()> {
     for (table, column) in [
         ("connections", "id"),
         ("native_replacements", "candidate_connection_id"),
+        // Pre-cutover handoffs can still finish. They cannot appear under
+        // another physical owner or create another reservation after mount.
+        ("native_handoffs", "runtime_epoch"),
     ] {
         for (suffix, event) in [
             ("create", "INSERT".to_owned()),
@@ -69,6 +73,10 @@ impl Names {
         let names = Self::restore(&tx, limit)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(names)
+    }
+
+    pub(crate) fn prior_handoffs(&self, runtime: &str) -> bool {
+        self.handoff_epochs.contains(runtime)
     }
 
     pub(crate) fn prior_connection(&self, id: &str) -> bool {
@@ -124,6 +132,14 @@ impl Names {
         Ok(Self {
             issuers: names,
             connections: historical_connections(c)?,
+            handoff_epochs: crate::authority_facts::all(
+                c,
+                "SELECT DISTINCT runtime_epoch FROM main.native_handoffs",
+                rusqlite::params![],
+                |row| row.get(0),
+            )?
+            .into_iter()
+            .collect(),
             private,
         })
     }
@@ -234,11 +250,20 @@ fn mounted_application_misses_never_query_physical_operation_names() {
                 || sql.contains("from connections")
                 || sql.contains("from main.connections")
                 || sql.contains("native_replacements")
+                || sql.contains("native_handoffs")
             {
                 READS.set(READS.get() + 1);
             }
         }));
         READS.set(0);
+        assert!(
+            crate::runtime_membership::topology::attempts::excludes_handoff(
+                &c,
+                store.runtime_epoch(),
+                "fresh-session",
+            )
+            .unwrap()
+        );
         assert!(!crate::connection_control::ledger_name_taken(&c, "fresh-id").unwrap());
         assert!(receipts::receipt(&c, &owner, "fresh-id").unwrap().is_none());
         assert!(receipts::receipt(&c, &other, id).unwrap().is_none());
@@ -259,12 +284,25 @@ fn mounted_connection_names_retain_occupied_candidates_and_forbid_late_sql_birth
     c.execute_batch(
         "CREATE TABLE connections(id TEXT PRIMARY KEY, generation INTEGER);
        CREATE TABLE native_replacements(candidate_connection_id TEXT);
+       CREATE TABLE native_handoffs(runtime_epoch TEXT, started INTEGER);
+       INSERT INTO native_handoffs VALUES('old',0);
        INSERT INTO connections VALUES('incumbent',2);
        INSERT INTO native_replacements VALUES('candidate');",
     )
     .unwrap();
     seal_connection_names(&c).unwrap();
     seal_connection_names(&c).unwrap();
+    assert!(c
+        .execute("INSERT INTO native_handoffs VALUES('new',0)", [])
+        .is_err());
+    assert!(c
+        .execute("UPDATE native_handoffs SET runtime_epoch='new'", [])
+        .is_err());
+    assert_eq!(
+        c.execute("UPDATE native_handoffs SET started=1", [])
+            .unwrap(),
+        1
+    );
     let names = historical_connections(&c).unwrap();
     assert!(names.contains("incumbent") && names.contains("candidate"));
     assert!(!names.contains("unclaimed"));

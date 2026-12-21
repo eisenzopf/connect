@@ -679,7 +679,7 @@ def build(numbers):
                 edge(src,names[path+'#'+site[2]],field,'Preparation variant')
         for path,symbol in variant['checks']:
             ref=binding_source({'path':path,'symbol':symbol},'symbol')
-            case='PreparationCheck/'+path+'#'+symbol
+            case=regression_key(path,symbol).replace('Regression/', 'PreparationCheck/', 1)
             if case not in names:
                 add('proof','PCHECK',case,symbol,'Preparation assertion',ref,
                     'Check the named test result before qualification.','Reference')
@@ -922,7 +922,7 @@ def check_index(index):
                 actual = [index.items[k]['source'] for k in links['SDK implementation']]
                 require(any('/browser' in x for x in actual) and any('/node_' in x for x in actual),
                         'Require browser and Node sources '+key)
-    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',234),('Historical rule',19),
+    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',237),('Historical rule',19),
                    ('Transaction',27),('Journal path',65),('Contract file',170),('Gate acceptance',93),
                    ('Wire',70),('HTTP route',29),('Requirement',63)]:
         require(counts[kind]==n, f'Review {kind} inventory {counts[kind]}')

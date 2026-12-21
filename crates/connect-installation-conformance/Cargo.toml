@@ -17,6 +17,7 @@ tracing-subscriber.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+serde_jcs.workspace = true
 connect-server = { path = "../connect-server" }
 connect-orchestration = { path = "../connect-orchestration" }
 connect-client = { path = "../connect-client" }

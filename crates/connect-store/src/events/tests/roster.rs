@@ -74,18 +74,24 @@ fn snapshot_and_subscription_read_each_roster_and_control_receipt_once_per_phase
             }
         };
         let before = snapshot_capture_count();
+        snapshot_test_probe::take_reads();
         READS.set(Reads::default());
         observe(Some(trace));
         let page = capture(&f, events, 0, 100).unwrap();
         observe(None);
-        let counts = READS.get();
+        let counts = snapshot_test_probe::take_reads();
+        let sql = READS.get();
         assert_eq!(snapshot_capture_count() - before, 1);
         assert_eq!(counts.rosters, 2, "{counts:?}");
         assert_eq!(counts.owners, 2, "{counts:?}");
         assert_eq!(counts.operations, 2, "{counts:?}");
         assert_eq!(counts.receipts, 2, "{counts:?}");
-        assert_eq!(counts.repeated_members, 0, "{counts:?}");
-        assert!(counts.participants <= 10, "{counts:?}");
+        assert_eq!(sql.rosters, 0, "{sql:?}");
+        assert_eq!(sql.owners, 0, "{sql:?}");
+        assert_eq!(sql.operations, 0, "{sql:?}");
+        assert_eq!(sql.receipts, 0, "{sql:?}");
+        assert_eq!(sql.repeated_members, 0, "{sql:?}");
+        assert!(sql.participants <= 10, "{sql:?}");
         assert!(page.next.is_none());
         assert_eq!(
             page.items
@@ -115,16 +121,50 @@ fn snapshot_and_subscription_read_each_roster_and_control_receipt_once_per_phase
 }
 
 fn active(f: &Fixture, who: usize, present: bool) {
-    assert_eq!(
-        f.conversation_fixture_writer()
-            .execute(
-                "UPDATE participants SET active=?3,membership_epoch=membership_epoch+?3
-                 WHERE conversation_id=?1 AND identity_id=?2",
-                params![f.cid, f.ids[who], present],
-            )
-            .unwrap(),
-        1
-    );
+    // A different operator changes the grant, so the subject cannot gain a
+    // receipt merely because this test rotated their appearance.
+    let issuer = &f.keys[usize::from(who == 0)];
+    let before = f.store.membership_snapshot(issuer, &f.cid).unwrap();
+    let change = if present {
+        MembershipAction::Add {
+            identity_id: f.ids[who].clone(),
+            kind: connect_protocol::provisioning::IdentityKind::Human,
+            role: "participant".into(),
+        }
+    } else {
+        let prior = before
+            .participants
+            .iter()
+            .find(|m| m.identity_id == f.ids[who])
+            .unwrap();
+        MembershipAction::Remove {
+            participant_id: prior.participant_id.clone(),
+            reason: None,
+        }
+    };
+    let MembershipOutcome::Participant {
+        participant,
+        revision,
+        ..
+    } = f
+        .store
+        .execute_membership(
+            issuer,
+            MembershipRequest {
+                operation_id: format!("roster-{who}-{}", before.revision),
+                conversation_id: f.cid.clone(),
+                expected_revision: before.revision,
+                change,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("Expected a participant mutation")
+    };
+    assert_eq!(revision, before.revision + 1);
+    assert_eq!(participant.identity_id, f.ids[who]);
+    assert_eq!(participant.active, present);
+    assert_eq!(participant.membership_epoch, if present { 2 } else { 1 });
 }
 
 #[test]

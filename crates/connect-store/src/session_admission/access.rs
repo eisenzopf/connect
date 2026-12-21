@@ -624,6 +624,17 @@ fn installed_http_get_includes_admission_and_rejects_a_revoked_witness_without_s
         0,
         "loss of authority must invalidate a retained witness immediately"
     );
+    let unknown = "0".repeat(64);
+    for token in [&reader.token, &unknown] {
+        assert!(matches!(store.admit_http_credential(token), Err(e) if e.code == "unauthorized"));
+        assert!(matches!(store.authenticate_metadata(token), Err(e) if e.code == "unauthorized"));
+        assert!(matches!(store.authenticate(token), Err(e) if e.code == "unauthorized"));
+    }
+    assert!(store.authenticate(&admin.token).is_ok());
     store.connection().unwrap().trace(None);
-    assert!(store.admit_http_credential(&reader.token).is_err());
+    assert_eq!(
+        SQL.get(),
+        0,
+        "fresh denied and unrelated live grants must stay resident"
+    );
 }

@@ -104,10 +104,33 @@ impl Connection {
         (until, subscribed.then_some(changed))
     }
 
+    /// First registration creates the event source. Subscribe to it before
+    /// observing its generation, including when the factory finishes inline.
+    /// A direct signed lifetime remains observable if registration is busy.
+    pub(crate) fn custody_lifetime(
+        &self,
+        store: &Arc<Store>,
+    ) -> (
+        i64,
+        Option<impl std::future::Future<Output = ()> + Send + 'static>,
+    ) {
+        let _ = self.prepare_lifetime_snapshot(store);
+        let (signed, changed) = self.observe_lifetime();
+        let until = signed.unwrap_or_else(|| {
+            self.origin
+                .original_lifetime_deadline()
+                .saturating_mul(1000)
+        });
+        (until, changed)
+    }
+
     pub(super) fn prepare_lifetime_snapshot(
         &self,
         store: &Arc<Store>,
     ) -> connect_protocol::Result<()> {
+        if self.lifetime.snapshot().is_ok_and(|slot| slot.is_some()) {
+            return Ok(());
+        }
         let mut slot = self.lifetime.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => busy(),
             std::sync::TryLockError::Poisoned(_) => connect_protocol::Error::forbidden(),

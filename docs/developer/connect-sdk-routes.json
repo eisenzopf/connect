@@ -254,7 +254,7 @@
       {
         "layer": "store",
         "fn": "messages::journal::State::apply",
-        "ref": "crates/connect-store/src/messages/journal.rs:746",
+        "ref": "crates/connect-store/src/messages/journal.rs:782",
         "note": "Install history, original and audience in Rust after commit, before returning acceptance.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:340",
@@ -377,8 +377,8 @@
         "ref": "crates/connect-store/src/events/snapshots.rs:557",
         "note": "Combine current roster and topology sources. Legacy connection and participant readers apply only to their fallback paths.",
         "branch_refs": [
-          "crates/connect-store/src/events/snapshots.rs:618",
-          "crates/connect-store/src/events/snapshots.rs:684",
+          "crates/connect-store/src/events/snapshots.rs:624",
+          "crates/connect-store/src/events/snapshots.rs:691",
           "crates/connect-store/src/events/snapshots/connections.rs:62"
         ]
       },
@@ -4461,7 +4461,7 @@
       {
         "layer": "runtime",
         "fn": "SessionMembership::begin_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:156",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:166",
         "note": "Prepare a scoped terminal ticket against the preview or recognize replay."
       },
       {
@@ -4473,7 +4473,7 @@
       {
         "layer": "runtime",
         "fn": "SessionMembership::project_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:242",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/ending.rs:246",
         "note": "Stage the terminal result in the preview. The live join still has to succeed."
       },
       {
@@ -4512,7 +4512,7 @@
       {
         "layer": "runtime",
         "fn": "Session::fence_staged_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:151",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:162",
         "note": "Fence only the stamped Session with an issued release. Authority was checked at the irreversible issue boundary.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/membership_journal/host.rs:219"
@@ -4527,7 +4527,7 @@
       {
         "layer": "runtime",
         "fn": "Session::confirm_staged_end",
-        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:188",
+        "ref": "crates/connect-session-runtime/src/membership/lifecycle/staging/media.rs:199",
         "note": "Match the actual release to the stamped turn and bind settlement to that same issue.",
         "branch_refs": [
           "crates/connect-service/src/session_runtime/membership_journal/host.rs:286",
@@ -4813,7 +4813,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:68",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:69",
         "note": "Start negotiation under the original worker lifetime."
       },
       {
@@ -5466,7 +5466,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:145",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:146",
         "note": "The original connection worker takes the pending end claim from its retirement mailbox."
       },
       {
@@ -5490,7 +5490,7 @@
       {
         "layer": "service",
         "fn": "Runtime::native_worker",
-        "ref": "crates/connect-service/src/canonical_native/worker.rs:156",
+        "ref": "crates/connect-service/src/canonical_native/worker.rs:157",
         "note": "End the one Core connection, drain and return an observed release fact."
       },
       {
@@ -7467,7 +7467,7 @@
       {
         "layer": "store",
         "fn": "messages::journal::State::apply",
-        "ref": "crates/connect-store/src/messages/journal.rs:746",
+        "ref": "crates/connect-store/src/messages/journal.rs:782",
         "note": "Install the committed rank and original in Rust, then return the currently authorized projection.",
         "branch_refs": [
           "crates/connect-store/src/messages/journal/command.rs:340",

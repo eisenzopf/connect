@@ -63,6 +63,13 @@ pub(super) struct Active {
     first_flow: std::sync::OnceLock<Box<NativeConnectionFlowFact>>,
 }
 
+impl Drop for Active {
+    fn drop(&mut self) {
+        // Negative observers deliberately hold only Weak<Active>.
+        self.phase_changed.notify(usize::MAX);
+    }
+}
+
 impl Active {
     pub(super) fn data_ready(&self) -> bool {
         self.phase.load(Ordering::Acquire) == READY && self.current() && self.presence.active()

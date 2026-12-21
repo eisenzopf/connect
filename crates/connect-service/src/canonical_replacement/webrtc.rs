@@ -247,11 +247,11 @@ impl Runtime {
         if admitted {
             let source = owned.source.as_ref().ok_or_else(Error::forbidden)?;
             let driver = owned.driver.as_ref().ok_or_else(Error::forbidden)?;
-            let mut reconciled_role = None;
             let mut events = crate::canonical_consultation::MovementWait::new(&self.media.store);
-            let mut first = true;
-            let mut busy = false;
             loop {
+                if events.arm().is_err() {
+                    break;
+                }
                 let id = source.policy.pending.binding().connection().clone();
                 let observation = watch::observe(self.as_ref(), &id);
                 let pending = source.adopted.get().is_none();
@@ -279,10 +279,34 @@ impl Runtime {
                         .policy
                         .root
                         .upgrade()
+                        .filter(|root| !root.handle.is_committed())
                         .map(|r| r.handle.cancellation())
                 } else {
                     None
                 };
+                // Arm *before* current(). A withdrawal during this read must
+                // wake this pass even before the select is first polled.
+                let busy = match events.turn_sync(|| source.current()) {
+                    Ok(()) => false,
+                    Err(error)
+                        if matches!(
+                            error.code.as_str(),
+                            "authority-busy" | "storage-unavailable" | "handoff-pending"
+                        ) =>
+                    {
+                        error.code != "handoff-pending"
+                    }
+                    Err(error) => {
+                        tracing::debug!(target:"connect_service::original_replacement_terminal",boundary="service-rtc-lifetime-exit",stage="source-current-lifetime",
+                            connection=%source.policy.pending.binding().connection(),source_identity=?Arc::as_ptr(source),
+                            record=?owned.root.as_ref().map(|root|root.origin.record_id()),result_code=%error.code,
+                            elapsed_us=diagnostic_started.elapsed().as_micros() as u64,"Original replacement terminal boundary");
+                        break;
+                    }
+                };
+                // Once activated, watch_moved_replacement owns the one role
+                // projection for both native and RTC. This owner retains the
+                // original physical binding and driver shutdown.
                 tokio::select! {biased;
                     _=self.stop.cancelled()=>{
                         tracing::debug!(target:"connect_service::original_replacement_terminal",boundary="service-rtc-lifetime-exit",stage="runtime-cancelled",
@@ -307,44 +331,12 @@ impl Runtime {
                             elapsed_us=diagnostic_started.elapsed().as_micros() as u64,"Original replacement terminal boundary");
                         break;
                     },
-                    _=std::future::ready(()), if first=>{},
                     _=source.published.cancelled(), if pending=>{},
                     _=watch::optional(cancelled.map(|c|c.cancelled_owned()))=>{},
                     _=watch::optional(expiry.map(tokio::time::sleep_until))=>{},
                     _=watch::optional(lifetime.map(|(_,wake)|wake))=>{},
                     _=observation=>{},
                     _=events.changed(busy)=>{},
-                }
-                first = false;
-                busy = false;
-                if events.arm().is_err() {
-                    break;
-                }
-                match source.current() {
-                    Ok(()) => {}
-                    Err(error)
-                        if matches!(
-                            error.code.as_str(),
-                            "authority-busy" | "storage-unavailable" | "handoff-pending"
-                        ) =>
-                    {
-                        busy = error.code != "handoff-pending";
-                        continue;
-                    }
-                    Err(error) => {
-                        tracing::debug!(target:"connect_service::original_replacement_terminal",boundary="service-rtc-lifetime-exit",stage="source-current-lifetime",
-                            connection=%source.policy.pending.binding().connection(),source_identity=?Arc::as_ptr(source),
-                            record=?owned.root.as_ref().map(|root|root.origin.record_id()),result_code=%error.code,
-                            elapsed_us=diagnostic_started.elapsed().as_micros() as u64,"Original replacement terminal boundary");
-                        break;
-                    }
-                }
-                if source.adopted.get().is_some() {
-                    self.reconcile_connection_role_generation(
-                        source.policy.pending.binding().connection(),
-                        &mut reconciled_role,
-                    )
-                    .await;
                 }
             }
         }

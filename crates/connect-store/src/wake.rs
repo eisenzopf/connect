@@ -179,11 +179,25 @@ impl Drop for Released {
 pub(crate) struct NotifyingRwLock<T> {
     lock: std::sync::RwLock<T>,
     pub(crate) released: Arc<Signal>,
+    // A parked authority observer must also see a failed metadata writer
+    // even when the writer made no filesystem changes.
+    pub(crate) poisoned: Arc<event_listener::Event>,
+}
+struct PoisonNotice(Option<Arc<event_listener::Event>>);
+impl Drop for PoisonNotice {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            if let Some(changed) = &self.0 {
+                changed.notify(usize::MAX);
+            }
+        }
+    }
 }
 /// A guard of `NotifyingRwLock`; the guard is released before the notice.
 pub(crate) struct Notifying<G> {
     guard: G,
     _released: Released,
+    _poison: PoisonNotice,
 }
 impl<G: std::ops::Deref> std::ops::Deref for Notifying<G> {
     type Target = G::Target;
@@ -203,13 +217,20 @@ impl<T> NotifyingRwLock<T> {
         Self {
             lock: std::sync::RwLock::new(value),
             released: Signal::new(),
+            poisoned: Arc::default(),
         }
     }
     fn wrap<G>(&self, guard: G) -> Notifying<G> {
         Notifying {
             guard,
             _released: Released(self.released.clone()),
+            _poison: PoisonNotice(None),
         }
+    }
+    fn wrap_writer<G>(&self, guard: G) -> Notifying<G> {
+        let mut wrapped = self.wrap(guard);
+        wrapped._poison = PoisonNotice(Some(self.poisoned.clone()));
+        wrapped
     }
     pub(crate) fn read(&self) -> std::sync::LockResult<ReadGuard<'_, T>> {
         self.lock
@@ -220,7 +241,7 @@ impl<T> NotifyingRwLock<T> {
     pub(crate) fn write(&self) -> std::sync::LockResult<WriteGuard<'_, T>> {
         self.lock
             .write()
-            .map(|g| self.wrap(g))
+            .map(|g| self.wrap_writer(g))
             .map_err(|p| std::sync::PoisonError::new(self.wrap(p.into_inner())))
     }
     pub(crate) fn try_read(&self) -> std::sync::TryLockResult<ReadGuard<'_, T>> {
@@ -237,7 +258,7 @@ impl<T> NotifyingRwLock<T> {
     pub(crate) fn try_write(&self) -> std::sync::TryLockResult<WriteGuard<'_, T>> {
         self.lock
             .try_write()
-            .map(|g| self.wrap(g))
+            .map(|g| self.wrap_writer(g))
             .map_err(|e| match e {
                 std::sync::TryLockError::WouldBlock => std::sync::TryLockError::WouldBlock,
                 std::sync::TryLockError::Poisoned(p) => std::sync::TryLockError::Poisoned(

@@ -170,7 +170,11 @@ impl Snapshot {
         let members = self
             .members
             .iter()
-            .filter(|m| self.accepted.contains_key(&m.participant))
+            .filter(|m| {
+                self.accepted
+                    .get(&m.participant)
+                    .is_some_and(|p| p.epoch == m.epoch)
+            })
             .cloned()
             .collect::<Vec<_>>();
         let mut out = Vec::new();
@@ -763,6 +767,66 @@ fn example_appearance() -> (Snapshot, SessionSnapshot) {
 
 #[cfg(test)]
 #[test]
+fn start_counts_current_participant_epochs_not_the_number_of_ready_devices() {
+    let (mut snapshot, mut view) = example_appearance();
+    snapshot.started = false;
+    view.state = "accepted".into();
+    let mut other = snapshot.members[0].clone();
+    other.identity = "id2".into();
+    other.participant = "pid2".into();
+    other.principal = 2;
+    other.epoch = 8;
+    snapshot.members.push(other);
+    snapshot.accepted.insert(
+        "pid2".into(),
+        Accepted {
+            epoch: 8,
+            role: "participant".into(),
+            display_name: "Second".into(),
+        },
+    );
+    let mut second = (*snapshot.flows[0]).clone();
+    second.physical = 2;
+    second.connection.connid = "second-device".into();
+    snapshot.flows.push(Arc::new(second));
+    let starts = |s: &Snapshot| {
+        s.changes(&view, 4000)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.data {
+                JournalData::SessionStarted(v) => Some(v),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(starts(&snapshot).is_empty());
+    let mut peer = (*snapshot.flows[0]).clone();
+    peer.physical = 3;
+    peer.connection.connid = "peer-device".into();
+    peer.connection.participant_id = "pid2".into();
+    snapshot.flows.push(Arc::new(peer.clone()));
+    assert!(
+        starts(&snapshot).is_empty(),
+        "old appearance cannot supply readiness"
+    );
+    peer.epoch = 8;
+    snapshot.flows[2] = Arc::new(peer);
+    snapshot.members[1].epoch = 9;
+    assert!(
+        starts(&snapshot).is_empty(),
+        "a new admission never inherits earlier flow"
+    );
+    snapshot.members[1].epoch = 8;
+    let rows = starts(&snapshot);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].participants_present.len(), 2);
+    assert_eq!(rows[0].active_connections.len(), 3);
+    snapshot.started = true;
+    assert!(starts(&snapshot).is_empty());
+}
+
+#[cfg(test)]
+#[test]
 fn only_the_original_active_conversation_epoch_receives_its_own_departure() {
     let (mut snapshot, view) = example_appearance();
     snapshot.previous.insert("pid1".into(), 7);
@@ -913,7 +977,10 @@ async fn loss_waits_for_validated_grace_expiry_and_a_reconnect_keeps_the_appeara
     .unwrap();
     let slot = slot(&w);
     w.runtime
-        .turn(slot, tick(w.clock), |s| s.recover_public_loss(None))
+        .turn(slot, tick(w.clock), |s| {
+            s.confirm_member_start("room", "call", 1)?;
+            s.recover_public_loss(None)
+        })
         .unwrap()
         .unwrap();
     let (mut snapshot, view) = example_appearance();

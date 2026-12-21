@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect orchestration transitions</title><style>body{font:1rem/1.5 system-ui,sans-serif;max-width:70rem;margin:auto;padding:1rem;color:#17222c}code{overflow-wrap:anywhere}details{margin:1rem 0;border:1px solid #bccbd5;padding:.65rem}summary{cursor:pointer;font-weight:650}dt{font-weight:650}dd{margin-inline-start:1rem}article{border-top:1px solid #ccd4d8}a{color:#164c86}</style>
-<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>ac5a346ef02fd7a43af0ed884055e276c3c4fea2ca4b9e5cd4c28be82fcb3fc5</code></p>
-<p>20 regions, 219 input events, 253 transitions and 88 effects.</p>
+<main><h1>Connect orchestration transitions</h1><p>Model SHA-256 <code>185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b</code></p>
+<p>20 regions, 221 input events, 256 transitions and 88 effects.</p>
 <nav><a href="registry.json">Registry manifest</a> · <a href="transitions.md">Transition table</a> · <a href="regions.mmd">Mermaid diagram</a></nav><h2>Semantic families</h2><details><summary>ORCH-CLOSE</summary>
 <article><h3>ORCH-CLOSE/conversation.close</h3><dl>
 <dt>Input</dt><dd>conversation.close</dd>
@@ -586,6 +586,33 @@
 <dt>Atomic assignments</dt><dd>Connection.transport = ending</dd>
 <dt>Effects in declaration order</dt><dd>None</dd>
 <dt>Contracts</dt><dd>contracts/native-activation-profile.md, contracts/native-media-profile.md, contracts/connect-operations.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/resume-public-flow</h3><dl>
+<dt>Input</dt><dd>session.public-flow-restored</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {grace}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, targetAuthorized, graceInTime</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = active</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/grace-negotiating</h3><dl>
+<dt>Input</dt><dd>session.last-loss</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {negotiating}</dd>
+<dt>Guards in evaluation order</dt><dd>remainingSessionEmpty, correlated</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = grace</dd>
+<dt>Effects in declaration order</dt><dd>executor.armGraceTimer</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
+<dt>Proof</dt><dd>COS-T08</dd>
+</dl></article>
+<article><h3>ORCH-END/resume-negotiating</h3><dl>
+<dt>Input</dt><dd>session.negotiating-flow-restored</dd>
+<dt>Required states</dt><dd>Session.engagement ∈ {grace}</dd>
+<dt>Guards in evaluation order</dt><dd>correlated, currentBinding, targetAuthorized, graceInTime</dd>
+<dt>Atomic assignments</dt><dd>Session.engagement = negotiating</dd>
+<dt>Effects in declaration order</dt><dd>None</dd>
+<dt>Contracts</dt><dd>contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md</dd>
 <dt>Proof</dt><dd>COS-T08</dd>
 </dl></article>
 </details>

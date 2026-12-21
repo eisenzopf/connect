@@ -10,11 +10,14 @@ struct Roles {
     room: String,
     presence: String,
     grant: Generation,
+    #[cfg(feature = "test-support")]
+    narrowed: Option<Arc<serde_json::Value>>,
 }
 
 pub(crate) struct Presence {
     pub(crate) life: Generation,
     suspended: AtomicBool,
+    media_changed: OnceLock<event_listener::Event>,
     settling: std::sync::Mutex<Option<Generation>>,
     roles: ArcSwap<Roles>,
     /// The role a movement is about to give, and the grant it will carry.
@@ -30,6 +33,16 @@ pub(crate) struct RoleGrant {
 }
 
 impl RoleGrant {
+    pub(crate) fn watch_media(&self, watch: &mut crate::media_authorization::Watch) {
+        watch.generation(&self.role);
+        watch.generation(&self.presence.life);
+        watch.listen(
+            self.presence
+                .media_changed
+                .get_or_init(Default::default)
+                .listen(),
+        );
+    }
     pub(crate) fn current(&self) -> bool {
         self.role.current() && self.presence.active()
     }
@@ -83,12 +96,15 @@ impl Member {
                 Arc::new(Presence {
                     life: Generation::default(),
                     suspended: AtomicBool::new(false),
+                    media_changed: OnceLock::new(),
                     settling: std::sync::Mutex::default(),
                     roles: ArcSwap::from_pointee(Roles {
                         session: session.view.clone(),
                         room: self.role.clone(),
                         presence: role.into(),
                         grant: Generation::default(),
+                        #[cfg(feature = "test-support")]
+                        narrowed: None,
                     }),
                     next: std::sync::Mutex::default(),
                 })
@@ -128,6 +144,9 @@ impl Presence {
 
     fn settle(&self, withdrawals: &mut Withdrawals) {
         self.suspended.store(false, Ordering::Release);
+        if let Some(event) = self.media_changed.get() {
+            event.notify(usize::MAX);
+        }
         if let Some(waiter) = self
             .settling
             .lock()
@@ -149,12 +168,38 @@ impl Presence {
         Ok(())
     }
 
+    /// The controlled subscription race narrows a live appearance. Preserve
+    /// its physical grant and invalidate all work under the old acceptance.
+    #[cfg(feature = "test-support")]
+    pub(super) fn narrow_for_test(
+        &self,
+        accepted: Arc<serde_json::Value>,
+        retire: &mut Withdrawals,
+    ) {
+        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, pending)) = next.take() {
+            retire.invalidate(&pending);
+        }
+        let prior = self.roles.load();
+        retire.invalidate(&prior.grant);
+        self.roles.store(Arc::new(Roles {
+            session: prior.session.clone(),
+            room: prior.room.clone(),
+            presence: prior.presence.clone(),
+            grant: Generation::default(),
+            narrowed: Some(accepted),
+        }));
+    }
     pub(crate) fn project(
         self: &Arc<Self>,
         view: &mut crate::PeerConnectionProjection,
     ) -> Result<RoleGrant> {
         self.require_active()?;
         let roles = self.roles.load();
+        #[cfg(feature = "test-support")]
+        if let Some(accepted) = &roles.narrowed {
+            view.accepted_capabilities.clone_from(accepted.as_ref());
+        }
         view.presence_role.clone_from(&roles.presence);
         view.session.actor.role.clone_from(&roles.room);
         view.session.session.clone_from(&roles.session.session);
@@ -187,6 +232,9 @@ impl Session {
     pub(super) fn suspend_presence(&self) {
         for old in self.original.values().filter_map(|m| m.presence.get()) {
             old.suspended.store(true, Ordering::Release);
+            if let Some(event) = old.media_changed.get() {
+                event.notify(usize::MAX);
+            }
         }
     }
 
@@ -286,6 +334,8 @@ impl Session {
                 room: member.role.clone(),
                 presence: role.clone(),
                 grant,
+                #[cfg(feature = "test-support")]
+                narrowed: old.narrowed.clone(),
             }));
             drop(next);
             shared.settle(withdrawals);

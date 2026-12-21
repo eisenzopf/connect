@@ -561,7 +561,7 @@ pub(super) fn visit_sources(
     mut visit: impl FnMut(SnapshotItem) -> Result<()>,
 ) -> Result<Vec<AuthorityScope>> {
     let mut bytes = 0;
-    let mut scopes = roster(c, actor, cid, |item| {
+    let (mut scopes, members) = roster(c, actor, cid, |item| {
         charge(&mut bytes, &item)?;
         visit(item)
     })?;
@@ -591,7 +591,7 @@ pub(super) fn visit_sources(
         }
         for (_, id) in rows {
             if let Some((record, dependencies)) =
-                crate::transitions::snapshot_source(c, actor, cid, &id)?
+                crate::transitions::snapshot_source(c, actor, cid, &id, members.as_deref())?
             {
                 let item = SnapshotItem::Operation(record);
                 charge(&mut bytes, &item)?;
@@ -605,19 +605,26 @@ pub(super) fn visit_sources(
 
 // The scope set includes every active identity, even a revoked or hidden
 // identity. Only an exact, visible tenant/identity join becomes a MemberView.
+// Keep the bounded member vector only until this visit finishes. A later
+// validation phase obtains its own authoritative roster and current grants.
+type SourceRoster = (
+    Vec<AuthorityScope>,
+    Option<Vec<connect_protocol::membership::MemberView>>,
+);
 fn roster(
     c: &Connection,
     actor: &Actor,
     cid: &str,
     mut visit: impl FnMut(SnapshotItem) -> Result<()>,
-) -> Result<Vec<AuthorityScope>> {
+) -> Result<SourceRoster> {
     let mut scopes = vec![
         AuthorityScope::conversation(cid, AuthorityMode::Read)?,
         AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?,
     ];
     if crate::membership::journal::index(c).is_some() {
         let tenant = crate::membership::journal::room(c, cid)?.tenant;
-        for m in crate::membership::journal::roster(c, cid, 1022)? {
+        let members = crate::membership::journal::roster(c, cid, 1022)?;
+        for m in &members {
             scopes.push(AuthorityScope::identity(
                 &m.identity_id,
                 AuthorityMode::Read,
@@ -625,11 +632,11 @@ fn roster(
             if actor.permits_recipient(&m.identity_id) {
                 let subject = crate::identity::directory::lookup(c, &m.identity_id)?;
                 if !subject.revoked && subject.tenant_id == tenant {
-                    visit(SnapshotItem::Participant(m))?
+                    visit(SnapshotItem::Participant(m.clone()))?
                 }
             }
         }
-        return Ok(scopes);
+        return Ok((scopes, Some(members)));
     }
     let mut q = c
         .prepare_cached(
@@ -670,7 +677,7 @@ fn roster(
             },
         ))?;
     }
-    Ok(scopes)
+    Ok((scopes, None))
 }
 
 fn read_topology(

@@ -205,7 +205,7 @@ impl SessionMembership {
         let effects = self.fence(session, target);
         let releases = self.release_of(target).into_iter().collect();
         if self.live == 0 || (had_public_flow && session.public_participants() == 0) {
-            self.lost_last(session);
+            self.lost_last(session, had_public_flow || self.started);
         }
         Ok(self.commit(session, command, Some(target), fact, effects, releases))
     }
@@ -293,7 +293,7 @@ impl SessionMembership {
         let had_public_flow = session.public_participants() > 0;
         let mut effects = self.fence(session, participant);
         if self.live == 0 || (had_public_flow && session.public_participants() == 0) {
-            self.lost_last(session);
+            self.lost_last(session, had_public_flow || self.started);
         }
         let ending = None;
         let releases = Vec::new();

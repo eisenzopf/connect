@@ -190,6 +190,37 @@ fn confirmed_create_lost_end_and_replayed_reconciliation_preserve_one_resource()
 }
 
 #[test]
+fn provider_collision_uses_exact_historical_and_committed_owners_after_activation() {
+    let mut rows = Calls::default();
+    let key: Resource = (
+        "local".into(),
+        "trunk".into(),
+        "operator".into(),
+        "resource".into(),
+    );
+    assert!(!rows.collides(&key, "one"));
+    rows.historical
+        .entry(key.clone())
+        .or_default()
+        .insert("one".into());
+    assert!(!rows.collides(&key, "one"));
+    assert!(rows.collides(&key, "two"));
+    let mut unrelated = key.clone();
+    unrelated.2 = "different-owner".into();
+    assert!(!rows.collides(&unrelated, "two"));
+    rows.resources.insert(unrelated.clone(), "two".into());
+    assert!(!rows.collides(&unrelated, "two"));
+    assert!(rows.collides(&unrelated, "one"));
+    rows.historical
+        .entry(key.clone())
+        .or_default()
+        .insert("two".into());
+    for owner in ["one", "two", "third"] {
+        assert!(rows.collides(&key, owner));
+    }
+}
+
+#[test]
 fn imported_provider_call_never_permits_an_outbound_start_or_a_second_binding() {
     let mut rows = Calls::default();
     let incoming = |verification| Change::Import {

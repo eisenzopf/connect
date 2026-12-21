@@ -77,6 +77,8 @@ struct Flow {
 #[derive(Default)]
 pub(super) struct Live {
     published_through: i64,
+    #[cfg(feature = "test-support")]
+    receipt_changed: Arc<Notify>,
     flows: BTreeMap<String, Arc<Flow>>,
     joined: BTreeMap<String, u64>,
     departures: BTreeMap<String, (u64, Departure)>,
@@ -98,6 +100,10 @@ pub(super) struct Live {
 
 impl Live {
     pub(super) fn remember(&mut self, event: &Published) {
+        // Also wake for internal lineage receipts that have no wire audience.
+        // The reader takes the receipt fence before inspecting the publication.
+        #[cfg(feature = "test-support")]
+        self.receipt_changed.notify_waiters();
         let value = Arc::new(event.clone());
         match &event.data {
             JournalData::SessionStarted(_) => self.started_event = Some(value),
@@ -695,5 +701,70 @@ impl DeliveryIndex {
         (event.terminal == live.terminal
             || matches!(&event.data, JournalData::SessionParticipantLeft(_)))
             && live.get(id).is_some_and(|stored| stored.data == event.data)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// Inspect one installed owner after the confirmed lineage covers every
+    /// physical observation. Never consume the lifecycle worker's wake.
+    pub async fn session_activation_for_test(
+        &self,
+        conversation: &str,
+        sid: &str,
+        minimum_flows: usize,
+    ) -> Option<(
+        SessionSnapshot,
+        Vec<SessionActiveConnection>,
+        Option<SessionStarted>,
+    )> {
+        let runtime = self.canonical_runtime.get()?;
+        let writer = runtime.session_owner.get()?.membership.get()?;
+        let events = writer.delivery.events.get()?;
+        loop {
+            let changed = {
+                let directory = writer.delivery.directory(sid)?;
+                let _published = directory.receipts.read().await;
+                let view = writer.views.session(sid)?;
+                if view.conversation_id != conversation
+                    || directory.conversation.as_str() != conversation
+                    || directory.propagation_failed.load(MemoryOrder::Acquire)
+                {
+                    return None;
+                }
+                let queue = events.lock();
+                let live = queue.sessions.get(sid)?;
+                let covered = live.flows.values().all(|flow| {
+                    live.lineage
+                        .get(&flow.connection.connid)
+                        .is_some_and(|row| {
+                            row.state == "ready"
+                                && row.participant_id == flow.connection.participant_id
+                                && row.membership_epoch == flow.epoch
+                                && row.generation == flow.physical
+                        })
+                });
+                if live.terminal || (covered && live.flows.len() >= minimum_flows) {
+                    let mut flows = live
+                        .flows
+                        .values()
+                        .map(|f| f.connection.clone())
+                        .collect::<Vec<_>>();
+                    flows.sort_by(|a, b| a.connid.cmp(&b.connid));
+                    let started = match live.started_event.as_deref().map(|hint| &hint.data) {
+                        Some(JournalData::SessionStarted(value)) if live.started => {
+                            Some(value.clone())
+                        }
+                        None if !live.started => None,
+                        _ => return None,
+                    };
+                    return Some((view, flows, started));
+                }
+                // Register while the predicate and publication share the same
+                // lock. Release all owner guards before sleeping.
+                live.receipt_changed.clone().notified_owned()
+            };
+            changed.await;
+        }
     }
 }

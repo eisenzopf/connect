@@ -2032,6 +2032,15 @@
       "origin": "normalized-control-input",
       "source": "session.last-loss"
     },
+    "session.negotiating-flow-restored": {
+      "fields": {
+        "binding": "token",
+        "custody": "token",
+        "now": "u64"
+      },
+      "origin": "normalized-control-input",
+      "source": "session.negotiating-flow-restored"
+    },
     "session.open:solo": {
       "fields": {
         "revision": "u64"
@@ -2061,6 +2070,15 @@
       },
       "origin": "normalized",
       "source": "session.permit-withdrawn"
+    },
+    "session.public-flow-restored": {
+      "fields": {
+        "binding": "token",
+        "custody": "token",
+        "now": "u64"
+      },
+      "origin": "normalized-control-input",
+      "source": "session.public-flow-restored"
     },
     "session.reconnected": {
       "fields": {
@@ -2684,7 +2702,7 @@
       "right": null
     }
   },
-  "model_sha256": "ac5a346ef02fd7a43af0ed884055e276c3c4fea2ca4b9e5cd4c28be82fcb3fc5",
+  "model_sha256": "185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b",
   "model_version": 3,
   "regions": {
     "Artifact.content": {
@@ -9844,6 +9862,87 @@
       "id": "ORCH-SESSION-UPDATE/renegotiate-negotiating",
       "on": "session.update:renegotiate",
       "proof": "COS-T02"
+    },
+    {
+      "assign": {
+        "Session.engagement": "active"
+      },
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "emit": [],
+      "family": "ORCH-END",
+      "from": {
+        "Session.engagement": [
+          "grace"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentBinding",
+        "targetAuthorized",
+        "graceInTime"
+      ],
+      "id": "ORCH-END/resume-public-flow",
+      "on": "session.public-flow-restored",
+      "proof": "COS-T08"
+    },
+    {
+      "assign": {
+        "Session.engagement": "grace"
+      },
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "emit": [
+        "executor.armGraceTimer"
+      ],
+      "family": "ORCH-END",
+      "from": {
+        "Session.engagement": [
+          "negotiating"
+        ]
+      },
+      "guards": [
+        "remainingSessionEmpty",
+        "correlated"
+      ],
+      "id": "ORCH-END/grace-negotiating",
+      "on": "session.last-loss",
+      "proof": "COS-T08"
+    },
+    {
+      "assign": {
+        "Session.engagement": "negotiating"
+      },
+      "contract_paths": [
+        "contracts/connect-transitions.md",
+        "contracts/connect-events.md",
+        "contracts/private-consultation.md",
+        "contracts/connection-handoff.md"
+      ],
+      "emit": [],
+      "family": "ORCH-END",
+      "from": {
+        "Session.engagement": [
+          "grace"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "currentBinding",
+        "targetAuthorized",
+        "graceInTime"
+      ],
+      "id": "ORCH-END/resume-negotiating",
+      "on": "session.negotiating-flow-restored",
+      "proof": "COS-T08"
     }
   ],
   "wire_bindings": {

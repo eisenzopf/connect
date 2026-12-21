@@ -239,14 +239,27 @@ def reverse_links(index, owners, relation, kinds):
                     f'{owner} inconsistent {kind} reverse links')
 
 
-PRODUCT_ROOTS = ('contracts', 'orchestration', 'crates', 'sdk')
+PRODUCT_ROOTS = ('contracts', 'orchestration', 'crates', 'sdk', 'Cargo.toml', 'Cargo.lock', 'dependencies', 'patches')
+
+
+REVIEW_SPEC_PATHS = ('docs/developer/connect-session-fixture-ports.json',
+                     'docs/developer/connect-preparation-bindings.json')
 
 
 def product_diff(base):
     def names(*args):
-        return set(subprocess.check_output(['git', *args, '-z', '--', *PRODUCT_ROOTS],
+        return set(subprocess.check_output(['git', *args, '-z', '--', *PRODUCT_ROOTS, *REVIEW_SPEC_PATHS],
                                           cwd=ROOT, text=True).rstrip('\0').split('\0')) - {''}
     return names('diff', '--name-only', '--no-renames', base) | names('ls-files', '--others', '--exclude-standard')
+
+
+def check_locked_patches(hashes, patches):
+    for path, digest in hashes.items():
+        if not path.startswith('patches/rvoip/'):
+            continue
+        matches = [entry.get('sha256') for entry in patches
+                   if entry.get('path') == path and entry.get('target', 'rvoip') == 'rvoip']
+        require(matches == [digest], 'Missing, duplicate or stale dependency patch ' + path)
 
 
 def check_changes(index, changes, changed=None):
@@ -258,6 +271,7 @@ def check_changes(index, changes, changed=None):
     unchanged = changes.get('unchanged_inputs', {})
     require(not unchanged.keys() & changes['sha256'].keys(), 'A changed input cannot be historical')
     hashes = changes['sha256'] | unchanged
+    check_locked_patches(hashes, json.loads((ROOT / 'dependencies/source-lock.json').read_text())['patches'])
     outcomes = validate_receipts(changes, read('validation-ids'))
     for case, (status, scope) in outcomes.items():
         require(index.get(case, {}).get('status') == status and index[case]['note'].startswith(scope + '.'),
@@ -266,6 +280,14 @@ def check_changes(index, changes, changed=None):
     expected_reverse = defaultdict(set)
     # All transactions inherit the ten obligations. Review the specific
     # decision here so a broad transaction union cannot authorize drift.
+    if 'CHANGE-45' in changes['reviews']:
+        require({'Cargo.lock', 'dependencies/source-lock.json',
+                 'patches/rvoip/connect-webrtc-transport-wakes.patch',
+                 'patches/rvoip/connect-ice-transport-progress.patch'}
+                <= set(changes['reviews']['CHANGE-45']['files']),
+                'Media checks must bind their upstream transport and locks')
+        require(set(REVIEW_SPEC_PATHS) <= set(changes['reviews']['CHANGE-51']['files']),
+                'SDK checks must bind fixture and preparation manifests')
     if 'CHANGE-03' in changes['reviews']:
         receipts = changes['reviews']['CHANGE-03']
         require(set(receipts['methods']) == {'SDK-026', 'SDK-027', 'SDK-028'} and
@@ -512,7 +534,7 @@ def check_changes(index, changes, changed=None):
             require(hashlib.sha256(('removed\0' + prior['original'] + '\0' + prior['owner']).encode()).hexdigest() == digest,
                     'Stale fixture migration ' + path)
             continue
-        require(path.split('/')[0] in PRODUCT_ROOTS and length(path) > 0 and
+        require((path.split('/')[0] in PRODUCT_ROOTS or path in REVIEW_SPEC_PATHS) and length(path) > 0 and
                 hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest,
                 f'Review modified source, tests or generated output before recording its digest {path}')
 
@@ -985,6 +1007,16 @@ def render(index, edits, review, audit, gaps, journal, ids, changes):
 
 
 def self_test(data):
+    name = 'patches/rvoip/connect-webrtc-transport-wakes.patch'
+    patch = {'path': name, 'sha256': 'a' * 64}
+    check_locked_patches({name: patch['sha256']}, [patch])
+    for bad in ([], [patch, patch], [dict(patch, sha256='b' * 64)], [dict(patch, target='other')]):
+        try:
+            check_locked_patches({name: patch['sha256']}, bad)
+        except ValueError:
+            pass
+        else:
+            raise ValueError('Accepted an unapplied or misbound media patch')
     ledger = read('session-fixture-ports')
     selected = read('runtime-active-batch')
     register = read('validation-ids')
@@ -1090,7 +1122,15 @@ def self_test(data):
     name = tests[key][1]
     split = (f'Running tests/decision_journal.rs (decision_journal-abcdef)\ntest {name} ... \n'
              f'running 1 test\nInitialized local installation: /tmp/test\nok\n\nsuccesses:\n    {name}\n')
+    signed_child = split.replace("Initialized", f"test {name} ... Initialized").replace(
+        "\nok\n", "\n2026-12-20 DEBUG consultation\ninterruption-before-kill {}\nok\n")
     for log, expected in (
+        (signed_child, 'Passed'),
+        (signed_child.replace(f'test {name} ... Initialized', 'test other ... Initialized'), 'Unrun'),
+        (signed_child.replace('\nok\n', '\n'), 'Unrun'),
+        (signed_child.replace('\nok\n', '\nok\nok\n'), 'Unrun'),
+        (signed_child.replace('\nok\n', '\nFAILED\nok\n'), 'Unrun'),
+        (signed_child.replace('\nok\n', '\ntest other ... ok\nok\n'), 'Unrun'),
         (split, 'Passed'),
         (split.replace('ok\n', 'FAILED\n').replace('successes:', 'failures:'), 'Failed'),
         (split.replace('successes:', 'failures:'), 'Unrun'),

@@ -1088,3 +1088,56 @@ fn idle_admission_resumes_from_exact_metadata_and_kernel_unlocks_without_other_c
         assert!(pending.is_none());
     }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn killed_remote_writer_loses_intent_without_reviving_original_media_stamp() {
+    use crate::media_authorization::{Prepared, SnapshotFacts};
+    use event_listener::Listener;
+    struct Current;
+    impl SnapshotFacts for Current {
+        fn current(&self) -> bool {
+            true
+        }
+    }
+    let f = Fixture::new();
+    let registry = f.store.media_authorization_registry().clone();
+    let scope = f.scope(AuthorityMode::Read);
+    let manager = f.store.authority.clone();
+    let handle = registry
+        .register(move || {
+            Prepared::new(
+                Arc::new(Current),
+                manager.try_acquire(std::slice::from_ref(&scope))?,
+                Instant::now() + Duration::from_secs(10),
+            )
+        })
+        .unwrap();
+    let published = handle.changes();
+    let mut watcher = registry.start_watcher(Duration::from_millis(1)).unwrap();
+    registry.enable_after_writer_boundary().unwrap();
+    assert!(published.wait_timeout(Duration::from_secs(1)).is_some());
+    let io = handle.admit().unwrap();
+    let stamp = io.stamp();
+    let mut child = Process::start(&f, "writer-fence");
+    child.line("FENCE READY");
+    let withdrawn = handle.changes();
+    child.go();
+    assert!(withdrawn.wait_timeout(Duration::from_secs(1)).is_some());
+    assert!(!io.current());
+    assert!(child.child.try_wait().unwrap().is_none());
+    // Keep the physical Reader alive so no writer completion or elapsed
+    // deadline can explain a fresh observation. A 100 ms probe fails here.
+    registry.assert_media_worker_parked_for_test();
+    let renewed = handle.changes();
+    child.child.kill().unwrap();
+    child.child.wait().unwrap();
+    // SIGKILL bypasses the writer's Drop. The retained IO is still a Reader,
+    // and only a fresh generation may be republished after kernel unlock.
+    assert!(renewed.wait_timeout(Duration::from_secs(1)).is_some());
+    assert!(handle.admit().unwrap().current());
+    assert!(handle.admit_original(stamp).is_err());
+    assert!(!io.current());
+    drop(io);
+    watcher.shutdown().unwrap();
+}

@@ -92,6 +92,31 @@ fn refused(f: &Fixture, credential: &str, connection: &str, source: &SessionObse
 }
 
 #[test]
+fn owner_observations_use_the_installed_generation_and_audience_without_projection_joins() {
+    thread_local! {static PROJECTIONS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
+    fn record(sql: &str) {
+        if sql.contains("SELECT v.endpoint_id,p.identity_id FROM current_native_connections")
+            || sql.contains("SELECT s.conversation_id,v.session_id,v.participant_id,v.membership_epoch,v.generation,v.identity_id")
+            || sql.contains("SELECT identity_id FROM participants WHERE participant_id=")
+            || sql.contains("SELECT p.identity_id FROM participants p JOIN identities i ON i.id=p.identity_id AND i.revoked=0 WHERE p.participant_id=")
+        {
+            PROJECTIONS.set(PROJECTIONS.get()+1);
+        }
+    }
+    let f = Fixture::new();
+    let connection = f.observed_route(0, "observed");
+    f.observed_route(1, "listener");
+    let credential = publisher(&f, 0);
+    f.store.connection().unwrap().trace(Some(record));
+    let source = bind(&f, &credential, &connection).unwrap();
+    publish(&f, &source, "before").unwrap();
+    f.store.connection().unwrap().trace(None);
+    assert_eq!(PROJECTIONS.get(), 0);
+    f.retire_connection(&connection);
+    refused(&f, &credential, &connection, &source);
+}
+
+#[test]
 fn owner_issued_observation_route_refuses_a_revoked_credential() {
     let (f, credential, connection, source) = live();
     f.revoke_key(&credential);

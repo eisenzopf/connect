@@ -134,7 +134,7 @@ struct Calls {
     routes: routes::Routes,
     by_id: BTreeMap<String, Arc<Call>>,
     resources: BTreeMap<Resource, String>,
-    historical: BTreeSet<Resource>,
+    historical: BTreeMap<Resource, BTreeSet<String>>,
     historical_ids: BTreeMap<String, Vec<String>>,
     retained: u64,
     active: u64,
@@ -221,6 +221,15 @@ impl Call {
     }
 }
 impl Calls {
+    // Imported owners reserve names even after termination. An exact replay
+    // of the same owner is allowed, even if it was present at activation.
+    fn collides(&self, key: &Resource, owner: &str) -> bool {
+        self.historical
+            .get(key)
+            .is_some_and(|ids| ids.len() > 1 || !ids.contains(owner))
+            || self.resources.get(key).is_some_and(|id| id != owner)
+    }
+
     fn publish(&mut self, next: Call, seq: i64, at: i64, event: bool) {
         let id = &next.id;
         let source = &next.admission.source;
@@ -337,12 +346,15 @@ pub(crate) fn recover(c: &Connection, vault: &Vault) -> Result<Arc<Index>> {
         rows.retained += 1;
         rows.active += u64::from(row.get::<_, bool>(4).map_err(err)?);
         if let Some(id) = row.get::<_, Option<String>>(3).map_err(err)? {
-            rows.historical.insert((
-                row.get(0).map_err(err)?,
-                row.get(1).map_err(err)?,
-                row.get(2).map_err(err)?,
-                id,
-            ));
+            rows.historical
+                .entry((
+                    row.get(0).map_err(err)?,
+                    row.get(1).map_err(err)?,
+                    row.get(2).map_err(err)?,
+                    id,
+                ))
+                .or_default()
+                .insert(row.get(5).map_err(err)?);
         }
     }
     let mut pending = contacts::Replay::default();
@@ -691,19 +703,13 @@ pub(super) fn observe(
     call: &Call,
 ) -> Result<()> {
     let origin = &captured.origin;
-    let mut collision = false;
-    if let Some(provider) = &captured.provider_id {
-        collision=tx.query_row("SELECT EXISTS(SELECT 1 FROM provider_session_voice WHERE id!=?1 AND provider_id=?2
-            AND json_extract(policy_json,'$.provider')=?3 AND json_extract(policy_json,'$.route_reference')=?4
-            AND json_extract(source_json,'$.route_owner_id')=?5)",
-            params![origin.id,provider,origin.policy.provider,origin.policy.route_reference,origin.source.route_owner_id], |r|r.get(0)).map_err(err)?;
+    let collision = if let Some(provider) = &captured.provider_id {
         let index = installed(&tx).ok_or_else(Error::storage)?;
         let rows = index.0.read().map_err(err)?;
-        collision |= rows
-            .resources
-            .get(&call.resource(provider))
-            .is_some_and(|id| id != &origin.id);
-    }
+        rows.collides(&call.resource(provider), &origin.id)
+    } else {
+        false
+    };
     let answer = Answer {
         action: captured.action,
         provider: captured.provider_id.clone(),

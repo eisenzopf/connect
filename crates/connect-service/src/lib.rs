@@ -573,6 +573,20 @@ impl Service {
             .pause_replacement_projection_for_test(record, false)
     }
 
+    /// Keep the real packet epochs through a paused physical cut and
+    /// deliberately lose the first acknowledgement of that record's finish.
+    #[cfg(feature = "test-support")]
+    pub fn pause_canonical_sip_cut_for_test(
+        &self,
+        operation: &str,
+    ) -> Result<canonical_media_projection_fixture::ReplacementProjectionPause> {
+        self.canonical_runtime
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .media
+            .pause_replacement_projection_for_test(&format!("sip-cut:{operation}"), false)
+    }
+
     /// Pause one physically selected SIP programme before ordinary packet
     /// enrollment, after the retained controllers' stream revisions settle.
     #[cfg(feature = "test-support")]

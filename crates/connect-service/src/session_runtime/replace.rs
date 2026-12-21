@@ -435,6 +435,16 @@ pub(crate) struct Replacer<S: DurableSink, M: ReplaceMedia> {
     carriers: Arc<ReplaceCarriers<S, M>>,
 }
 
+#[cfg(feature = "test-support")]
+impl Replacer<super::durable_binding::DurableBinding, super::replace_wiring::ServiceMedia> {
+    pub(crate) fn lose_sip_finish_reply(
+        &self,
+        readers: Arc<crate::canonical_media::continuation_fixture::SipReaders>,
+    ) {
+        *self.carriers.sink.sip_readers.lock().unwrap() = Some(readers);
+    }
+}
+
 impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     pub(crate) fn new(owner: Arc<SessionRuntime>, carriers: Arc<ReplaceCarriers<S, M>>) -> Self {
         let _ = carriers.owner.set(Arc::downgrade(&owner).into());

@@ -125,7 +125,7 @@ impl Journal {
                 ]);
                 assert_eq!(
                     digest,
-                    Sha256::digest(serde_json::to_vec(&input).unwrap()).to_vec()
+                    Sha256::digest(serde_jcs::to_vec(&input).unwrap()).to_vec()
                 );
             } else {
                 assert_eq!(digest, Sha256::digest(&bytes).to_vec(), "digest at {seq}");

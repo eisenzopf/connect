@@ -444,6 +444,12 @@ impl NativeMediaSnapshot {
     }
 }
 impl crate::media_authorization::SnapshotFacts for NativeMediaRead {
+    fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        self.target.session_lifetime.watch(watch);
+        if let Some(source) = &self.source {
+            source.session_lifetime.watch(watch);
+        }
+    }
     fn current(&self) -> bool {
         // Refresh factories may not recursively retain an older live publication.
         self._live.is_none() && self._source_live.is_none() && NativeMediaRead::current(self)

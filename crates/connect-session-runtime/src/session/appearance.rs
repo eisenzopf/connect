@@ -13,16 +13,15 @@ pub(super) struct Appearances {
 }
 
 impl Session {
-    /// A verified public flow of the exact attachment. Returns whether this
-    /// observation opened an appearance. Another device or a duplicate does
-    /// not cause a second journal entry.
-    pub fn public_flow(
-        &mut self,
+    /// Both the appearance and a post-start return during grace require
+    /// this exact public attachment. Sampling it cannot publish a flow.
+    pub(crate) fn public_flow_inputs(
+        &self,
         connection: &ConnectionId,
         participant: &ParticipantId,
         epoch: u64,
         generation: u64,
-    ) -> Result<bool, MoveError> {
+    ) -> Result<GuardValues, MoveError> {
         let attachment = self
             .attachment(connection)
             .ok_or(MoveError::UnknownAttachment)?;
@@ -42,6 +41,20 @@ impl Session {
                 && (self.may_send(connection) || self.may_receive(connection)),
             ..Default::default()
         };
+        Ok(guards)
+    }
+
+    /// A verified public flow of the exact attachment. Returns whether this
+    /// observation opened an appearance. Another device or a duplicate does
+    /// not cause a second journal entry.
+    pub fn public_flow(
+        &mut self,
+        connection: &ConnectionId,
+        participant: &ParticipantId,
+        epoch: u64,
+        generation: u64,
+    ) -> Result<bool, MoveError> {
+        let guards = self.public_flow_inputs(connection, participant, epoch, generation)?;
         let held = self.pending_appearance(participant);
         let state = match self.appearances.connections.get(participant) {
             None => Appearance::Accepted,

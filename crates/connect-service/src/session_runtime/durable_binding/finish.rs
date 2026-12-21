@@ -84,12 +84,32 @@ impl DurableBinding {
             Ok(view)
         });
         drop(unit);
+        // Lose only the reply, after the real atomic commit. The original
+        // handle and its confirmation remain available to the ordered retry.
+        #[cfg(feature = "test-support")]
+        if written.is_ok()
+            && self
+                .sip_readers
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|readers| readers.finish_reply(&accepted.record_id))
+        {
+            return Err(DurableError::Unknown);
+        }
         let view = match written {
             Ok(view) => view,
             Err(durable::Error::Conflict(_)) => self.finished_answer(accepted, outcome)?,
             // Keep the handle for a retry after a failed write.
             Err(other) => return Err(error(other)),
         };
+        #[cfg(feature = "test-support")]
+        if view.state == DurableState::Completed {
+            let readers = self.sip_readers.lock().unwrap();
+            if let Some(reader) = readers.as_ref() {
+                assert!(!reader.finish_reply(&accepted.record_id));
+            }
+        }
         let mut handles = self.lock();
         if handles
             .get(&accepted.key)

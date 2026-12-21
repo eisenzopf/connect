@@ -11,6 +11,7 @@ pub(crate) struct VapiMedia {
     transcript_tasks: HashMap<ConnectionId, crate::vapi_observer::Observer>,
     task_setups: HashMap<String, Box<crate::vapi_bootstrap::CallSetup>>,
     call_sessions: HashMap<ConnectionId, String>,
+    expiries: std::collections::BTreeSet<(i64, String)>,
 }
 
 pub(crate) struct VapiBinding<'a> {
@@ -36,6 +37,9 @@ impl VapiMedia {
             || self.call_sessions.values().any(|id| id == &session)
         {
             return Err(setup);
+        }
+        if let Some(at) = setup.expiry() {
+            self.expiries.insert((at, session.clone()));
         }
         self.task_setups.insert(session, setup);
         Ok(())
@@ -196,16 +200,20 @@ impl VapiMedia {
         }
     }
 
+    pub(crate) fn next_expiry(&self) -> Option<i64> {
+        self.expiries.first().map(|(at, _)| *at)
+    }
+
     /// Retire expired callback authority, including setups that never opened media.
     /// Keep private recovery intent and durable task/conversation state intact.
     pub(crate) async fn expire_setups(&mut self) {
         let now = chrono::Utc::now().timestamp();
-        let expired: Vec<_> = self
-            .task_setups
-            .iter()
-            .filter(|(_, setup)| setup.expired(now))
-            .map(|(session, _)| session.clone())
-            .collect();
+        let mut expired = Vec::new();
+        while self.expiries.first().is_some_and(|(at, _)| *at <= now) {
+            if let Some((_, session)) = self.expiries.pop_first() {
+                expired.push(session);
+            }
+        }
         let closing = expired
             .into_iter()
             .filter_map(|session| self.task_setups.remove(&session))
@@ -223,6 +231,9 @@ impl VapiMedia {
         // The Store retains the original binding across restart; process-local
         // listener state can now be released completely when this leg ends.
         if let Some(setup) = self.task_setups.remove(session) {
+            if let Some(at) = setup.expiry() {
+                self.expiries.remove(&(at, session.to_owned()));
+            }
             if setup.shutdown().await.is_err() {
                 tracing::warn!("Vapi task MCP cleanup failed; runtime supervision notified");
             }

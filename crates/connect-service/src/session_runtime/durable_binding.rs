@@ -162,6 +162,9 @@ pub(crate) struct DurableBinding {
     journal: Arc<dyn JournalWriter>,
     runtime: tokio::runtime::Handle,
     open: Mutex<HashMap<OperationKey, Open>>,
+    #[cfg(feature = "test-support")]
+    pub(crate) sip_readers:
+        Mutex<Option<Arc<crate::canonical_media::continuation_fixture::SipReaders>>>,
     spent: Mutex<durable::Cost>,
 }
 
@@ -177,6 +180,8 @@ impl DurableBinding {
             journal,
             runtime,
             open: Mutex::new(HashMap::new()),
+            #[cfg(feature = "test-support")]
+            sip_readers: Default::default(),
             spent: Mutex::new(durable::Cost::default()),
         }
     }

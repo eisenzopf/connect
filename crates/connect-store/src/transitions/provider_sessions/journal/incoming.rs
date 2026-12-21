@@ -193,7 +193,7 @@ impl Batch {
             id.into(),
         );
         let state = index.0.read().map_err(err)?;
-        if state.historical.contains(&resource) {
+        if state.historical.contains_key(&resource) {
             return Err(Error::new(
                 "provider-binding-conflict",
                 "Incoming resource already has a provider binding",

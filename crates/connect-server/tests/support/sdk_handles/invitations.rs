@@ -35,22 +35,45 @@ async fn invite(
     index: usize,
     medium: sdk::SessionMedium,
     caps: Value,
-) -> sdk::Session {
-    room.invite(
-        format!("sdk-incoming-session-{index}").parse().unwrap(),
-        vec![to],
-        medium,
-        "synchronous-engagement".into(),
-        caps,
-        mutation(&format!("sdk-incoming-original-{index}")),
+) -> (sdk::Session, String) {
+    use sha2::Digest;
+    let completion = room
+        .invite(
+            format!("sdk-incoming-session-{index}").parse().unwrap(),
+            vec![to],
+            medium,
+            "synchronous-engagement".into(),
+            caps,
+            mutation(&format!("sdk-incoming-original-{index}")),
+        )
+        .await
+        .unwrap()
+        .wait(options())
+        .await
+        .unwrap();
+    // The stream must expose exactly the public correlation derived from the
+    // caller's original host receipt. Never pass that receipt to the callee.
+    let record = completion
+        .snapshot
+        .record_id
+        .as_ref()
+        .expect("host invitation record");
+    let digest = sha2::Sha256::digest(record.as_str().as_bytes());
+    (
+        completion.value,
+        format!("sinv_{}", hex::encode(&digest[..16])),
     )
-    .await
-    .unwrap()
-    .wait(options())
-    .await
-    .unwrap()
-    .value
 }
+
+fn assert_no_native_ownership(f: &Fixture) {
+    let snapshot = f.server.service.canonical_runtime_snapshot().unwrap();
+    assert_eq!(
+        (snapshot.connections, snapshot.media_readers),
+        (0, 0),
+        "invitation metadata and decisions cannot claim native connections"
+    );
+}
+
 #[tokio::test]
 async fn public_sdk_incoming_invitations_keep_original_metadata_and_decide_without_copied_callee_ids(
 ) {
@@ -77,26 +100,20 @@ async fn public_sdk_incoming_invitations_keep_original_metadata_and_decide_witho
             sdk::SessionMedium::TextChat,
             sdk::SessionMedium::Mixed,
         ];
+        let mut sessions = Vec::new();
         for (index, medium) in kinds.into_iter().enumerate() {
-            let original = invite(&room, to.clone(), index, medium, caps.clone()).await;
+            let (original, source) = invite(&room, to.clone(), index, medium, caps.clone()).await;
             // Attach after committed invitation; reception stays owned by the SDK worker.
             let mut incoming = callee.incoming_invitations(options());
             let hint = incoming.next().await.unwrap().unwrap();
             assert_eq!(hint.from_participant, from);
             assert_eq!(hint.to_participant, to);
-            let database = rusqlite::Connection::open_with_flags(
-                &f.config.database,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap();
-            let source:String=database.query_row("SELECT id FROM session_invitation_sources WHERE conversation_id=?1 AND session_id=?2 AND operation_id=?3",rusqlite::params![room.id().as_str(),original.id().as_str(),format!("sdk-incoming-original-{index}")],|r|r.get(0)).unwrap();
             assert_eq!(hint.operation_id.as_str(), source);
             assert_ne!(
                 hint.operation_id.as_str(),
                 format!("sdk-incoming-original-{index}"),
                 "callee correlation must not be relabeled as the caller's private mutation ID"
             );
-            drop(database);
             assert_eq!(hint.source.kind, "session.invite");
             assert_eq!(hint.source.correlation_id, hint.operation_id.as_str());
             assert_eq!(hint.capabilities_offer, caps);
@@ -111,6 +128,7 @@ async fn public_sdk_incoming_invitations_keep_original_metadata_and_decide_witho
             assert!(!format!("{hint:?}").contains("claimed_actor"));
             let current = hint.session.refresh(options()).await.unwrap();
             assert_eq!(current.state, "invited");
+            assert_no_native_ownership(&f);
             if index % 2 == 0 {
                 let accepted = hint
                     .session
@@ -128,6 +146,7 @@ async fn public_sdk_incoming_invitations_keep_original_metadata_and_decide_witho
                     accepted.value.refresh(options()).await.unwrap().state,
                     "accepted"
                 );
+                assert_no_native_ownership(&f);
                 let current = original.refresh(options()).await.unwrap();
                 original
                     .end(
@@ -157,16 +176,17 @@ async fn public_sdk_incoming_invitations_keep_original_metadata_and_decide_witho
                     .unwrap();
                 assert_eq!(rejected.value.state, "rejected");
             }
+            sessions.push((original, if index % 2 == 0 { "ended" } else { "rejected" }));
+            assert_no_native_ownership(&f);
             incoming.close().await.unwrap();
             assert!(incoming.next().await.unwrap().is_none());
         }
-        let database = rusqlite::Connection::open_with_flags(
-            &f.config.database,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        let counts=database.query_row("SELECT (SELECT COUNT(*) FROM native_connection_lifetimes),(SELECT COUNT(*) FROM sessions WHERE state IN ('invited','accepted','active'))",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap();
-        assert_eq!(counts,(0,0),"metadata/decisions cannot allocate native ownership and all logical Sessions are terminal");
+        // Re-observe every original after the last decision so later invites
+        // cannot leave an earlier Session active or restore native custody.
+        for (session, expected) in sessions {
+            assert_eq!(session.refresh(options()).await.unwrap().state, expected);
+        }
+        assert_no_native_ownership(&f);
         callee.close(options()).await.unwrap();
         caller.close(options()).await.unwrap();
         tokio::time::timeout(Duration::from_secs(10), f.server.shutdown())
@@ -193,7 +213,7 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
         let room = room(&caller, &f.peer.identity_id, "sdk-incoming-stale-room").await;
         let to = target(&room, &f.peer.identity_id).await;
         let caps = json!({"audio":["g.711-mu"]});
-        let original = invite(
+        let (original, source) = invite(
             &room,
             to.clone(),
             0,
@@ -205,6 +225,7 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
         let cancellation = request.signal.clone();
         let mut incoming = callee.incoming_invitations(request);
         let stale = incoming.next().await.unwrap().unwrap();
+        assert_eq!(stale.operation_id.as_str(), source);
         let before = original.refresh(options()).await.unwrap();
         original
             .cancel_invitation(
@@ -237,7 +258,7 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
         assert!(matches!(incoming.next().await,Err(e) if e.kind==sdk::ErrorKind::Cancelled));
         incoming.close().await.unwrap();
         room.refresh(options()).await.unwrap();
-        let second = invite(
+        let (second, second_source) = invite(
             &room,
             to.clone(),
             1,
@@ -247,6 +268,7 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
         .await;
         let mut replacement = callee.incoming_invitations(options());
         let stale = replacement.next().await.unwrap().unwrap();
+        assert_eq!(stale.operation_id.as_str(), second_source);
         assert_eq!(stale.session.id(), second.id());
         let before = room.refresh(options()).await.unwrap();
         room.participant_by_id(to)

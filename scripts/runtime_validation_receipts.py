@@ -30,6 +30,8 @@ def require(ok, message):
 # Registry keys are permanent. The recovered index removed even the first
 # SQL read from RTEST-255, so only the new zero-read test may prove it.
 TEST_RENAMES = {
+    'Regression/sdk/tests/browser_webrtc_replacement.test.mjs#RTC replacement cannot change SDP or logical ports after allocation':
+        'RTC replacement cannot change ${field} after allocation',
     # A bound writer now excludes standalone replacement before the host mounts.
     'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/custody.rs'
     '#mounting_the_session_owner_invalidates_an_existing_standalone_read':
@@ -43,7 +45,18 @@ TEST_RENAMES = {
 }
 
 
+# Keep the original RTEST when an installed adapter takes ownership of a
+# Store fixture. Both the source resolver and the reverse graph use this map.
+TEST_MOVES = {
+    'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/telephone/runtime/media/continuation/commit/snapshots.rs#staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut':
+        'crates/connect-server/tests/behaviour/telephone.rs',
+}
+
+
 def regression_key(path, case):
+    for key, current in TEST_MOVES.items():
+        if current == path and key.split('#', 1)[1] == case:
+            return key
     for key, current in TEST_RENAMES.items():
         if current == case and key.split('#')[0] == 'Regression/' + path:
             return key
@@ -51,7 +64,7 @@ def regression_key(path, case):
 
 
 def references(register):
-    return {f'RTEST-{i:03}': (key.removeprefix('Regression/').split('#', 1)[0],
+    return {f'RTEST-{i:03}': (TEST_MOVES.get(key, key.removeprefix('Regression/').split('#', 1)[0]),
                                 TEST_RENAMES.get(key, key.split('#', 1)[1]))
             for i, key in enumerate(register['RTEST'], 1)}
 
@@ -135,6 +148,8 @@ def node_names(name):
     """The browser fixtures expand one declaration into two or four tests."""
     if name == 'typed replacement ${mode} cannot allocate target media':
         return [name.replace('${mode}', mode) for mode in ('bad-flag', 'foreign-scope')]
+    if name == 'RTC replacement cannot change ${field} after allocation':
+        return [name.replace('${field}', field) for field in ('SDP', 'stream ID')]
     matrix = ' ${path}/${algorithm}'
     if name.endswith(matrix):
         return [name.removesuffix(matrix) + f' {transport}/{algorithm}'
@@ -218,11 +233,23 @@ def log_result(run, key, ref, log):
             # child verdict or the target total cannot stand in for the parent.
             if len(split) != 1 or pattern.search(block):
                 return 'Unrun'
-            end = re.match(r'running 1 test\nInitialized local installation: [^\n]+\n'
-                           r'(ok|FAILED)\n', block[split[0].end():])
-            if not end:
+            # A child launched with --nocapture prints its qualified name
+            # before initialization. Only that same child may interleave
+            # telemetry before it is killed at the interruption point.
+            child = re.match(r'running 1 test\n(?:test ' + re.escape(name) +
+                             r' \.\.\. )?Initialized local installation: [^\n]+\n',
+                             block[split[0].end():])
+            if not child:
                 return 'Unrun'
-            status = end[1]
+            rest = block[split[0].end() + child.end():]
+            lines = re.split(r'^(?:test |running \d+ tests?$|successes:|failures:|---- )',
+                             rest, maxsplit=1, flags=re.M)[0].rstrip().splitlines()
+            if not lines or lines[-1] not in ('ok', 'FAILED'):
+                return 'Unrun'
+            if any(line in ('ok', 'FAILED', 'ignored') or
+                   line.startswith('Initialized local installation:') for line in lines[:-1]):
+                return 'Unrun'
+            status = lines[-1]
             # Require libtest --show-output to corroborate the *same* named
             # case in exactly one matching parent list. Reject ambiguity.
             lists = re.findall(r'^(successes|failures):\n((?:    [^\n]+\n)+)', block, re.M)

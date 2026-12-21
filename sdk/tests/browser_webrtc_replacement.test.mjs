@@ -43,7 +43,10 @@ test('RTC replacement sends allocation, media and decoded readiness under one im
  const saved=f.owner.savedReadiness;saved.replacement_preparation.readiness.nonce='forged';assert.equal(f.owner.savedReadiness.replacement_preparation.readiness.nonce,'nonce');
  await assert.rejects(f.owner.complete(evidence(),{timeoutMs:200}),{code:'conflict'});
 });
-for(const alter of [p=>p.substrate_setup.sdp='v=0\r\nchanged',p=>p.streams_offered[0].id='other'])test('RTC replacement cannot change SDP or logical ports after allocation',async()=>{
+for (const [field, alter] of [
+  ['SDP', p => { p.substrate_setup.sdp = 'v=0\r\nchanged'; }],
+  ['stream ID', p => { p.streams_offered[0].id = 'other'; }],
+]) test(`RTC replacement cannot change ${field} after allocation`,async()=>{
  const f=fixture();await f.owner.allocate(payload(),scope,{timeoutMs:200});const changed=payload();alter(changed);assert.throws(()=>f.owner.mediaOffer(changed),{code:'protocol'});assert.equal(f.requests.filter(v=>v.type==='connection.offer').length,1);
 });
 for(const alter of [a=>a.replacement_preparation.operation_record_id='foreign',a=>a.replacement_preparation.readiness.target_generation=3,a=>a.replacement_preparation.readiness.nonce='',a=>a.replacement_preparation.readiness.stream_revision=0])test('RTC replacement refuses a foreign or malformed decoder challenge before readiness submission',async()=>{

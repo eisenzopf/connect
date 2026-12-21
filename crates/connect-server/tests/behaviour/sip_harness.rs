@@ -49,6 +49,7 @@ pub struct Phone {
     pub invites: Arc<Mutex<Vec<String>>>,
     /// Final responses the server sent to our own requests: (CSeq method, status).
     pub responses: Arc<Mutex<Vec<(String, u16)>>>,
+    pub answered: Arc<tokio::sync::Notify>,
     answer: Arc<AtomicBool>,
     cseq: AtomicU32,
     rtp_sequence: AtomicU16,
@@ -76,7 +77,9 @@ impl Phone {
         let invites = Arc::new(Mutex::new(Vec::new()));
         let responses = Arc::new(Mutex::new(Vec::new()));
         let answer = Arc::new(AtomicBool::new(answer));
+        let answered = Arc::new(tokio::sync::Notify::new());
         let task = {
+            let answered = answered.clone();
             let wire = socket.clone();
             let dialog = dialog.clone();
             let methods = methods.clone();
@@ -185,6 +188,9 @@ impl Phone {
                     let _ = wire
                         .send_to(&Message::Response(response).to_bytes(), from)
                         .await;
+                    if request.method() == Method::Invite && answering {
+                        answered.notify_one();
+                    }
                     if request.method() == Method::Cancel {
                         if let Some(original) = original.as_ref() {
                             let terminated = rvoip_sip_dialog::transaction::utils::response_builders::create_response(
@@ -207,6 +213,7 @@ impl Phone {
             invites,
             responses,
             answer,
+            answered,
             cseq: AtomicU32::new(2),
             rtp_sequence: AtomicU16::new(1),
             clock: Instant::now(),

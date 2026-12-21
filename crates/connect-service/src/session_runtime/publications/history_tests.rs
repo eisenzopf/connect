@@ -77,7 +77,7 @@ fn outcome(
         "connection_id":"conn-target","replaces":"old","generation":2,
         "admitted_connection_ids":["conn-target"],"retired_connection_ids":["old"],
         "retained_connection_ids":["conn-retained"],"participant_id":scope.actor_participant_id,
-        "membership_epoch":scope.actor_epoch,"endpoint_id":"endpoint","device_id":"device",
+        "membership_epoch":scope.actor_epoch,"endpoint_id":"old-endpoint","device_id":"new-device",
         "native_activation":{
             "profile":connect_protocol::replacement_activation::PROFILE,
             "operation_record_id":record,"operation_id":"move","source_connection_id":"old",
@@ -128,6 +128,7 @@ fn only_a_committed_scoped_outcome_restores_the_revision_and_never_a_live_endpoi
     let Accept::New(a) = sink.accept(&record).unwrap() else {
         panic!("accept")
     };
+    sink.confirm_native_setup_for_test(runtime.handle(), &a, "conn-target", &record.digest);
     sink.begin_external(
         &a,
         &ExternalAttempt {

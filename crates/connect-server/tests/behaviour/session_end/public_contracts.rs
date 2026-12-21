@@ -170,7 +170,37 @@ async fn settled_session_decisions_disclose_conflict_only_after_current_authorit
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_accept_or_cancel_survives_a_restart_before_the_next_observation() {
+    decision_race(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_additional_invitation_cannot_steal_the_accept_or_cancel_revision() {
+    decision_race(true).await;
+}
+
+async fn decision_race(include_third: bool) {
     let (mut f, owner, room, mut guest, target) = setup().await;
+    let third = if include_third {
+        let id = create_identity(&f, "race-third").await;
+        let revision = room.refresh(options()).await.unwrap().revision;
+        let added = room
+            .add_participant(
+                id.parse().unwrap(),
+                sdk::IdentityKind::External,
+                "participant".into(),
+                revision,
+                mutation("race-member"),
+            )
+            .await
+            .unwrap()
+            .wait(options())
+            .await
+            .unwrap()
+            .value;
+        Some(added.id().clone())
+    } else {
+        None
+    };
     let cid = room.id().as_str();
     let call = room
         .invite(
@@ -199,10 +229,11 @@ async fn one_accept_or_cancel_survives_a_restart_before_the_next_observation() {
         },
     };
     let mut bearer = http(&f, &guest.credential).await;
-    // Both issuers must reach the same starting line before either request is sent.
-    // The server may serialize them in either order.
-    let ready = tokio::sync::Barrier::new(2);
-    let (accepted, cancelled) = tokio::join!(
+    // A concurrent extension cannot apply before acceptance, nor can it
+    // reuse revision zero if acceptance or cancellation wins first.
+    let mut manager = http(&f, &f.client.credential).await;
+    let ready = tokio::sync::Barrier::new(if include_third { 3 } else { 2 });
+    let (accepted, cancelled, additional) = tokio::join!(
         async {
             ready.wait().await;
             bearer.session_command(accept.clone()).await
@@ -216,8 +247,25 @@ async fn one_accept_or_cancel_survives_a_restart_before_the_next_observation() {
                 mutation("race-cancel"),
             )
             .await
+        },
+        async {
+            let target = third?;
+            let mut invitation = solo(cid, "racing", "race-extend", Some(0));
+            let Action::Invite { participants, .. } = &mut invitation.action else {
+                unreachable!()
+            };
+            participants.push(target.as_str().into());
+            ready.wait().await;
+            Some(manager.session_command(invitation).await)
         }
     );
+    drop(manager);
+    if let Some(result) = additional {
+        let Err(ClientError::Application(problem)) = result else {
+            panic!("a competing extension must receive an explicit refusal")
+        };
+        assert_eq!(problem.code, "conflict");
+    }
     assert_ne!(
         accepted.is_ok(),
         cancelled.is_ok(),
@@ -269,6 +317,9 @@ async fn one_accept_or_cancel_survives_a_restart_before_the_next_observation() {
     // listener from an authentication or transport failure after restart.
     let _ = position(&f, &other.credential, cid).await;
     require_hidden(&f, &other.credential, cid, loser).await;
+    if include_third {
+        require_hidden(&f, &f.client.credential, cid, "race-extend").await;
+    }
     let fresh = sdk::Client::connect(issuer.clone(), "tnt_default".parse().unwrap())
         .await
         .unwrap();

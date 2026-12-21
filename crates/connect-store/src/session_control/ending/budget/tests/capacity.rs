@@ -570,3 +570,5 @@ fn a_private_voice_transcript_charges_its_body_once_and_only_when_it_commits() {
     }
     assert_eq!(room.store.audit_message_bytes(), (5, body));
 }
+
+mod task_offer;

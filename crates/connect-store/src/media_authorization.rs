@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod assistant_reads;
 pub(crate) mod established;
+mod watch;
+pub(crate) use watch::Watch;
 
 #[cfg(feature = "test-support")]
 mod watcher_pause;
@@ -43,6 +45,10 @@ type Refresh<T> = dyn Fn() -> Result<Prepared<T>> + Send + Sync;
 /// registry lookup, contended mutex acquisition, or mutable authorization work.
 pub(crate) trait SnapshotFacts: Send + Sync + 'static {
     fn current(&self) -> bool;
+
+    /// Worker-only negative lifetime dependencies beyond the writer scopes,
+    /// owner retirement and absolute publication deadline.
+    fn watch(&self, _watch: &mut Watch) {}
 
     /// Called only during opt-in control-plane publication tracing.
     fn diagnostic_route(&self) -> Option<(&str, Option<&str>)> {
@@ -351,16 +357,26 @@ struct RefreshAttempt {
     transient: bool,
     definitive: bool,
     retry_at: Instant,
+    release: Option<Watch>,
     backoff: Duration,
 }
+impl RefreshAttempt {
+    fn next_retry(&self) -> Option<Instant> {
+        (self.transient && self.release.as_ref().is_none_or(Watch::fired)).then_some(self.retry_at)
+    }
+}
+
 struct Slot<T: SnapshotFacts> {
     id: u64,
+    // Only a successfully registered slot can return registry capacity.
+    vacancy: std::sync::OnceLock<crate::wake::Released>,
     // Allocated only when a control-plane custodian subscribes.
     changed: std::sync::OnceLock<event_listener::Event>,
     handles: AtomicUsize,
     generation: AtomicU64,
     refresh_enabled: AtomicBool,
     publication: ArcSwapOption<Generation<T>>,
+    events: Mutex<Option<Watch>>,
     refusal: ArcSwapOption<Refusal>,
     scope_hint: ArcSwapOption<Vec<AuthorityScope>>,
     attempt: Mutex<RefreshAttempt>,
@@ -464,6 +480,7 @@ trait ErasedSlot: Send + Sync {
     fn revoke_refusal(&self);
     fn revoke_for(&self, scopes: &[AuthorityScope], reason: &'static str);
     fn published_scopes(&self) -> Option<Arc<Vec<AuthorityScope>>>;
+    fn arm_lifetimes(&self, changed: &Arc<Event>) -> Option<Instant>;
     fn still_registered(&self) -> bool;
     fn refresh_if_missing(&self, registry: &Registry);
     // Off-media scheduling metadata only. The caller owns registry.control;
@@ -477,11 +494,21 @@ trait ErasedSlot: Send + Sync {
     }
 }
 impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
+    fn arm_lifetimes(&self, changed: &Arc<Event>) -> Option<Instant> {
+        self.arm(changed)
+    }
     fn still_registered(&self) -> bool {
         self.refresh_enabled.load(Ordering::Acquire) || self.publication.load().is_some()
     }
 
     fn revoke(&self, reason: &'static str, scope: Option<&'static str>) {
+        if self.availability.stopped() {
+            // The Handle may outlive its Registry. Never leave an old
+            // unhinted attempt subscribed across watcher replacement.
+            if let Ok(mut attempt) = self.attempt.lock() {
+                attempt.release = None;
+            }
+        }
         let refused = self.refusal.swap(None);
         if let Some(refused) = &refused {
             refused.active.store(false, Ordering::Release);
@@ -593,7 +620,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
         if attempt.sequence != Some(state.sequence) {
             Some(now)
         } else {
-            attempt.transient.then_some(attempt.retry_at)
+            attempt.next_retry()
         }
     }
     fn refresh_if_missing(&self, registry: &Registry) {
@@ -636,7 +663,7 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             }
             let sequence = state.sequence;
             if attempt.sequence == Some(sequence)
-                && (!attempt.transient || Instant::now() < attempt.retry_at)
+                && attempt.next_retry().is_none_or(|at| Instant::now() < at)
             {
                 return;
             }
@@ -645,23 +672,57 @@ impl<T: SnapshotFacts> ErasedSlot for Slot<T> {
             }
             attempt.sequence = Some(sequence);
             attempt.transient = false;
+            attempt.release = None;
             sequence
         };
         // This closure must capture Weak<Store>, use the existing slow guarded
         // projection, and be bounded. Never capture its OwnedWatcher/runtime.
-        let prepared = match (self.refresh)() {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let (result, reason) = crate::authority_fences::media_unlock::observe(|| (self.refresh)());
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let result = (self.refresh)();
+        let prepared = match result {
             Ok(prepared) => prepared,
             Err(error) => {
                 let transient = matches!(
                     error.code.as_str(),
                     "authority-busy" | "storage-unavailable"
                 );
+                // Capture refused admission even when no successful
+                // projection has published a scope hint yet.
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                let release = if let Some(reason) =
+                    reason.filter(|_| transient && registry.manager.is_some())
+                {
+                    let mut watch = Watch::new(&registry.changed);
+                    if let Err(error) = watch.arm_refusal(registry, reason) {
+                        tracing::warn!(code = %error.code, "Media authority release observer unavailable");
+                        registry.availability.stop();
+                        registry.invalidate_all();
+                        return;
+                    }
+                    Some(watch)
+                } else {
+                    None
+                };
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                let release: Option<Watch> = None;
                 if let Ok(mut attempt) = self.attempt.lock() {
+                    if registry.stopped() {
+                        return;
+                    }
                     attempt.definitive = !transient;
                     if transient {
                         attempt.transient = true;
-                        attempt.retry_at = Instant::now() + attempt.backoff;
-                        attempt.backoff = (attempt.backoff * 2).min(Duration::from_millis(250));
+                        attempt.release = release;
+                        if attempt.release.is_some() {
+                            attempt.retry_at = Instant::now();
+                        } else {
+                            // Unattributed factory failures have no release
+                            // source. Keep only their bounded retry deadline.
+                            attempt.retry_at = Instant::now() + attempt.backoff;
+                            attempt.backoff = (attempt.backoff * 2).min(Duration::from_millis(250));
+                        }
                     }
                 }
                 if !transient {
@@ -822,15 +883,20 @@ impl Control {
                 .any(|writer| intersects(&writer.scopes, scopes))
     }
 }
+mod registration;
 mod session_owners;
 
 pub(crate) struct Registry {
     pub(crate) endpoints: crate::endpoint_directory::Index,
     pub(crate) session_owners: session_owners::Index,
     pub(crate) established: established::Index,
-    control: Mutex<Control>,
+    control: registration::Lock,
     changed: Arc<Event>,
     probe: Box<Probe>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    manager: Option<Weak<crate::authority_fences::Manager>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    unlocks: Arc<crate::authority_fences::media_unlock::Unlocks>,
     availability: Arc<Availability>,
     watcher_started: AtomicBool,
     #[cfg(feature = "test-support")]
@@ -847,22 +913,33 @@ impl Registry {
     pub(crate) fn new(
         probe: impl Fn(&[AuthorityScope]) -> Result<()> + Send + Sync + 'static,
     ) -> Arc<Self> {
-        Self::new_with_probe(move |scopes| match probe(scopes) {
+        Self::new_with_probe(None, Arc::default(), move |scopes| match probe(scopes) {
             Ok(()) => Ok(ProbeObservation::Clear),
             Err(error) if error.code == "authority-busy" => Ok(ProbeObservation::Blocked),
             Err(error) => Err(error),
         })
     }
     pub(crate) fn new_with_probe(
+        manager: Option<Weak<crate::authority_fences::Manager>>,
+        changed: Arc<Event>,
         probe: impl Fn(&[AuthorityScope]) -> Result<ProbeObservation> + Send + Sync + 'static,
     ) -> Arc<Self> {
-        let session_owners = session_owners::Index::default();
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let _ = manager;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let unlocks = manager
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .map(|owner| owner.media_unlocks.clone())
+            .unwrap_or_default();
+        let mut session_owners = session_owners::Index::default();
+        session_owners.changed = changed;
         Arc::new(Self {
             endpoints: Default::default(),
             changed: session_owners.changed.clone(),
             session_owners,
             established: Default::default(),
-            control: Mutex::new(Control {
+            control: registration::Lock::new(Control {
                 assistants: Default::default(),
                 slots: Vec::new(),
                 writers: Vec::new(),
@@ -873,6 +950,10 @@ impl Registry {
                 external_failed: false,
             }),
             probe: Box::new(probe),
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            manager,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            unlocks,
             availability: Arc::new(Availability(AtomicU8::new(DISABLED))),
             watcher_started: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
@@ -911,6 +992,10 @@ impl Registry {
         self.availability.enable()?;
         self.changed.notify(usize::MAX);
         Ok(())
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn watching(&self) -> bool {
+        self.watcher_started.load(Ordering::Acquire) && !self.stopped()
     }
     pub(crate) fn stopped(&self) -> bool {
         self.availability.stopped()
@@ -1006,11 +1091,13 @@ impl Registry {
             .map_err(|_| Error::storage())?;
         let slot = Arc::new(Slot {
             id,
+            vacancy: Default::default(),
             changed: std::sync::OnceLock::new(),
             handles: AtomicUsize::new(1),
             generation: AtomicU64::new(0),
             refresh_enabled: AtomicBool::new(true),
             publication: ArcSwapOption::empty(),
+            events: Mutex::new(None),
             refusal: ArcSwapOption::empty(),
             scope_hint: ArcSwapOption::new((!hints.is_empty()).then(|| Arc::new(hints))),
             attempt: Mutex::new(RefreshAttempt {
@@ -1018,6 +1105,7 @@ impl Registry {
                 transient: false,
                 definitive: false,
                 retry_at: Instant::now(),
+                release: None,
                 backoff: Duration::from_millis(1),
             }),
             availability: self.availability.clone(),
@@ -1033,14 +1121,18 @@ impl Registry {
         } else {
             self.control.lock().map_err(|_| Error::storage())?
         };
+        let seen = self.control.vacated.seen();
         state.slots.retain(|s| s.strong_count() > 0);
         if state.slots.len() >= MAX_PUBLICATIONS {
+            crate::release_wait::note_expired(&self.control.vacated, seen);
             return Err(Error::new(
                 "capacity-exceeded",
                 "Media snapshot publication capacity exceeded",
             ));
         }
         state.slots.push(Arc::downgrade(&erased));
+        slot.vacancy
+            .get_or_init(|| crate::wake::Released(self.control.vacated.clone()));
         drop(state);
         self.changed.notify(usize::MAX);
         Ok(Handle { slot })
@@ -1131,6 +1223,11 @@ impl Registry {
             id,
         })
     }
+    /// Promotion from a standalone owner changes the eligibility predicate
+    /// for already published standalone replacement preparations.
+    pub(crate) fn owner_changed(&self) {
+        self.changed.notify(usize::MAX);
+    }
     pub(crate) fn invalidate_all(&self) {
         self.availability.disable();
         let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
@@ -1143,24 +1240,59 @@ impl Registry {
         }
         self.changed.notify(usize::MAX);
     }
+    // Observe the original lock, even when the aggregate probe failed
+    // half-way through admission. Failed metadata lookups already carry
+    // the release event. Reader publication collisions have already seen a
+    // newer shard and need one fresh turn without waiting for a future event.
+    fn probe_scopes(
+        &self,
+        scopes: &[AuthorityScope],
+        _pending: &mut Watch,
+    ) -> Result<ProbeObservation> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.manager.is_some() {
+            let (result, reason) =
+                crate::authority_fences::media_unlock::observe(|| (self.probe)(scopes));
+            let observation = result?;
+            match observation {
+                ProbeObservation::Clear => {}
+                ProbeObservation::Deferred => {
+                    if let Some(reason) = reason {
+                        _pending.arm_refusal(self, reason)?;
+                    } else {
+                        self.owner_changed();
+                    }
+                }
+                ProbeObservation::Blocked if scopes.len() == 1 => {
+                    _pending.arm_refusal(self, reason.ok_or_else(Error::storage)?)?;
+                }
+                ProbeObservation::Blocked => {} // identify each blocked file below
+            }
+            return Ok(observation);
+        }
+        (self.probe)(scopes)
+    }
+
     // None means this whole observation is inconclusive. Preserve previous
     // blocked scopes/failure knowledge; never clear them from partial evidence.
     fn blocked_external_scopes(
         &self,
         scopes: &[AuthorityScope],
+        pending: &mut Watch,
     ) -> Result<Option<Vec<AuthorityScope>>> {
         let scopes = AuthorityScope::merged(scopes)?;
         if scopes.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        match (self.probe)(&scopes)? {
+        match self.probe_scopes(&scopes, pending)? {
             ProbeObservation::Clear => return Ok(Some(Vec::new())),
             ProbeObservation::Deferred => return Ok(None),
+            ProbeObservation::Blocked if scopes.len() == 1 => return Ok(Some(scopes)),
             ProbeObservation::Blocked => {}
         }
         let mut blocked = Vec::new();
         for scope in scopes {
-            match (self.probe)(std::slice::from_ref(&scope))? {
+            match self.probe_scopes(std::slice::from_ref(&scope), pending)? {
                 ProbeObservation::Clear => {}
                 ProbeObservation::Blocked => blocked.push(scope),
                 ProbeObservation::Deferred => return Ok(None),
@@ -1177,6 +1309,36 @@ impl Registry {
         {
             return Err(Error::forbidden());
         }
+        // Arm before the first live publication. A missing or unusable
+        // transport on a qualified platform cannot safely be bypassed.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let waiter = match &self.manager {
+            Some(manager) => {
+                let armed = manager
+                    .upgrade()
+                    .ok_or_else(Error::storage)
+                    .and_then(|manager| {
+                        crate::authority_fences::media_wake::Waiter::new(&manager).map_err(
+                            |error| {
+                                tracing::warn!(?error, "Media wake transport unavailable");
+                                Error::storage()
+                            },
+                        )
+                    });
+                match armed {
+                    Ok(waiter) => Some(waiter),
+                    Err(error) => {
+                        self.availability.stop();
+                        self.invalidate_all();
+                        return Err(error);
+                    }
+                }
+            }
+            None => None, // synthetic probes only
+        };
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let _ = interval;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let interval = interval.clamp(Duration::from_millis(1), Duration::from_millis(20));
         let registry = self.clone();
         let thread = match std::thread::Builder::new()
@@ -1188,6 +1350,10 @@ impl Registry {
                     // release, shutdown and an earlier expiry all survive a race
                     // with the probe or any of the bounded refresh factories.
                     let changed = registry.changed.listen();
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    if registry.unlocks.failed() {
+                        return;
+                    }
                     let Ok(owner_due) = registry.session_owners.reclaim_and_next() else {
                         return; // WatcherExit invalidates every existing epoch.
                     };
@@ -1221,7 +1387,8 @@ impl Registry {
                         .filter_map(|slot| slot.published_scopes())
                         .flat_map(|scopes| scopes.to_vec())
                         .collect::<Vec<_>>();
-                    let blocked = registry.blocked_external_scopes(&scopes);
+                    let mut pending = Watch::new(&registry.changed);
+                    let blocked = registry.blocked_external_scopes(&scopes, &mut pending);
                     let deferred = matches!(&blocked, Ok(None));
                     if !deferred {
                         let mut assistant_wake = crate::runtime_membership::Withdrawals::default();
@@ -1278,6 +1445,11 @@ impl Registry {
                             && matches!(&blocked, Ok(Some(scopes)) if scopes.is_empty()),
                         blocked.is_err(),
                     );
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    if let (Err(error), Some(_)) = (&blocked, &waiter) {
+                        tracing::warn!(code = %error.code, "Media authority probe failed");
+                        return; // a lost installed observer cannot authorize recovery
+                    }
                     let cursor = match registry.control.lock() {
                         Ok(mut state) => {
                             let cursor = state.refresh_cursor;
@@ -1298,6 +1470,10 @@ impl Registry {
                                 .refresh_if_missing(&registry);
                         }
                     }
+                    let lifetime_due = slots
+                        .iter()
+                        .filter_map(|slot| slot.arm_lifetimes(&registry.changed))
+                        .min();
                     let Ok(state) = registry.control.lock() else {
                         registry.availability.stop();
                         registry.invalidate_all();
@@ -1306,19 +1482,22 @@ impl Registry {
                     if registry.stopped() {
                         break;
                     }
-                    // Kernel lock intent from another process has no local
-                    // notification. Only scoped readers or their retained
-                    // dependency names require that safety probe. A successful
-                    // unhinted refresh can introduce the first such scope.
+                    // In installed macOS and Linux profiles, both a deferred
+                    // observation and a blocked writer have release events.
+                    // No independent deadline can renew their authority.
                     let now = Instant::now();
-                    let probe = now + interval;
-                    let mut due = owner_due;
+                    let mut due = owner_due.into_iter().chain(lifetime_due).min();
+                    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                     if !scopes.is_empty() {
-                        due = Some(due.map_or(probe, |at| at.min(probe)));
+                        let retry = now + interval;
+                        due = Some(due.map_or(retry, |at| at.min(retry)));
                     }
                     for slot in state.slots.iter().filter_map(Weak::upgrade) {
                         let wake = match slot.publication_until() {
-                            Some(expiry) => Some(expiry.min(probe)),
+                            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+                            Some(expiry) => Some(expiry.min(now + interval)),
+                            #[cfg(any(target_os = "macos", target_os = "linux"))]
+                            Some(expiry) => Some(expiry),
                             None if deferred => None,
                             None => slot.refresh_at(&state, now),
                         };
@@ -1339,6 +1518,13 @@ impl Registry {
                     {
                         registry.original_idle_waits.fetch_add(1, Ordering::Relaxed);
                         registry.wait_started.notify(usize::MAX);
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "linux"))]
+                    if let Some(waiter) = &waiter {
+                        if waiter.wait(changed, due).is_err() {
+                            return; // invalidate all epochs on observer loss
+                        }
+                        continue;
                     }
                     match due {
                         Some(at) => {

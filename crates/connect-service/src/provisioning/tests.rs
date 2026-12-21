@@ -12,6 +12,74 @@ fn identity(id: &str, alias: &str) -> ProvisioningCommand {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identity_replay_reports_revocation_without_reissuing_or_bypassing_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        Arc::new(Store::initialize(&dir.path().join("replay.sqlite"), Default::default()).unwrap());
+    let admin = store.create_identity("admin").unwrap().id;
+    let until = chrono::Utc::now().timestamp() + 3600;
+    let key = store.issue(&admin, Scope::operator(), until).unwrap().id;
+    let service = Service::new(store.clone());
+    service.install_canonical_runtime().unwrap();
+    let original = identity("issue-guest", "guest");
+    let ProvisioningOutcome::Identity {
+        identity_id,
+        revision,
+        revoked: false,
+        ..
+    } = service
+        .execute_provisioning(key.clone(), original.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("expected an active identity")
+    };
+    let guest = store.issue(&identity_id, Scope::operator(), until).unwrap();
+    let restricted = store
+        .issue(
+            &admin,
+            Scope {
+                operations: vec!["admin".into()],
+                recipients: vec![admin.clone()],
+            },
+            until,
+        )
+        .unwrap();
+    let revoked = service
+        .execute_provisioning(
+            key.clone(),
+            ProvisioningCommand::RevokeIdentity {
+                operation_id: "withdraw-guest".into(),
+                identity_id: identity_id.clone(),
+                expected_revision: revision,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        &revoked,
+        ProvisioningOutcome::Identity { revoked: true, .. }
+    ));
+    let writer = &service.canonical_runtime.get().unwrap().durable;
+    let before = writer.counters();
+    assert_eq!(
+        service
+            .execute_provisioning(key, original.clone())
+            .await
+            .unwrap(),
+        revoked
+    );
+    assert!(service
+        .execute_provisioning(restricted.id, original)
+        .await
+        .is_err());
+    assert!(store.authenticate(&guest.token).is_err());
+    assert!(store.issue(&identity_id, Scope::operator(), until).is_err());
+    assert_eq!(before, writer.counters());
+    service.drain_canonical_runtime().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn service_creation_and_replay_supply_keys_to_the_original_guest() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite");

@@ -294,8 +294,9 @@ impl Index {
         accepted.remove("video");
         retire.invalidate(&session.generation);
         session.generation = Generation::default();
-        if let Some(presence) = m.presence.take() {
-            retire.invalidate(&presence.life)
+        if let Some(presence) = m.presence.get() {
+            let narrowed = m.accepted.clone().ok_or_else(Error::storage)?;
+            presence.narrow_for_test(narrowed, &mut retire);
         }
         Ok(())
     }

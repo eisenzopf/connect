@@ -213,6 +213,38 @@ async fn open_scene(
         .await
         .unwrap();
     }
+    // Establish the public pair before changing the conversation or moving
+    // either endpoint into a private consultation. Subscriptions alone are
+    // not proof of a started Session.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let started = async {
+            loop {
+                let event = owner.receive().await.unwrap();
+                if event.kind() == "session.started" && event.original()["sid"] == scene.session {
+                    let body = &event.original()["payload"];
+                    assert_eq!(body["active_connections"].as_array().unwrap().len(), 2);
+                    let present = body["participants_present"].as_array().unwrap();
+                    assert_eq!(present.len(), 2);
+                    for id in [&outgoing_pid, &retained_pid] {
+                        assert!(present.iter().any(|v| v == id));
+                    }
+                    break;
+                }
+            }
+        };
+        let audio = async {
+            let mut cadence = tokio::time::interval(Duration::from_millis(20));
+            cadence.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                cadence.tick().await;
+                outgoing_audio.send_pcmu(&[0xff; 160]).unwrap();
+                retained_audio.send_pcmu(&[0xff; 160]).unwrap();
+            }
+        };
+        tokio::select! { () = started => (), _ = audio => unreachable!() }
+    })
+    .await
+    .expect("signed public pair must start before consultation");
     let admin = f.server.store.authenticate(&f.admin).unwrap();
     let (candidate, endpoint, incoming_pid) = if let Some(first) = existing {
         (

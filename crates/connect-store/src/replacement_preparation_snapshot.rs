@@ -12,6 +12,12 @@ enum Facts {
     Telephone(TelephoneReplacementMediaRead),
 }
 impl SnapshotFacts for Facts {
+    fn watch(&self, watch: &mut crate::media_authorization::Watch) {
+        match self {
+            Self::Native(read) => read.source().watch_media(watch),
+            Self::Telephone(read) => read.source().watch_media(watch),
+        }
+    }
     fn current(&self) -> bool {
         match self {
             Self::Native(read) => read.current(),

@@ -130,6 +130,16 @@ impl EndTurn {
 }
 
 impl SessionMembership {
+    pub(super) fn end_from(&self) -> Result<EndFrom, Refusal> {
+        match self.chart_engagement() {
+            Engagement::Inviting => Ok(EndFrom::Inviting),
+            Engagement::Negotiating => Ok(EndFrom::Negotiating),
+            Engagement::Active => Ok(EndFrom::Active),
+            Engagement::Grace => Ok(EndFrom::Grace),
+            _ => Err(Refusal::WrongState),
+        }
+    }
+
     fn end_member(&self, participant: &ParticipantId) -> Option<SessionMember> {
         let member = self.presence.get(participant)?;
         if member.state == PresenceState::Removed || member.epoch <= self.closed_epoch(participant)
@@ -189,13 +199,7 @@ impl SessionMembership {
             .as_ref()
             .is_some_and(|by| self.state_of(&by.participant) != Some(PresenceState::Accepted));
         let authorized = member.is_some() && (!requires_manager || self.is_manager(actor));
-        let from = match self.phase {
-            Phase::Invited => EndFrom::Inviting,
-            Phase::Accepted if self.grace.is_some() => EndFrom::Grace,
-            Phase::Accepted if session.public_participants() == 0 => EndFrom::Negotiating,
-            Phase::Accepted => EndFrom::Active,
-            _ => return Err(Refusal::WrongState),
-        };
+        let from = self.end_from()?;
         let turn = session
             .model()
             .session_end(from, authorized, expected, self.revision())?;

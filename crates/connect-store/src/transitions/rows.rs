@@ -536,6 +536,7 @@ pub(crate) fn snapshot_source(
     actor: &Actor,
     cid: &str,
     record: &str,
+    members: Option<&[connect_protocol::membership::MemberView]>,
 ) -> Result<Option<(OperationRecord, Vec<crate::AuthorityScope>)>> {
     actor.require("operation.get")?;
     let render = || {
@@ -554,7 +555,21 @@ pub(crate) fn snapshot_source(
         {
             authority::require_owner(c, actor, &row)?;
             let receipt = crate::operations::receipts::by_record(c, record)?;
-            let result = authority::control_result(c, actor, &receipt)?;
+            let result = match (&receipt.result, members) {
+                (Ok(connect_protocol::Outcome::Conversation(room)), Some(members))
+                    if room.id == cid =>
+                {
+                    crate::operations::receipts::check_receipt_authority(c, actor, &receipt, None)?;
+                    let mut current =
+                        crate::conversation_control::view_in_phase(c, actor, cid, Some(members))?;
+                    current.receipt = room.receipt.clone();
+                    Some(
+                        serde_json::to_value(connect_protocol::Outcome::Conversation(current))
+                            .map_err(|_| Error::storage())?,
+                    )
+                }
+                _ => authority::control_result(c, actor, &receipt)?,
+            };
             return Ok((row, Some(receipt), result));
         }
         authority::read(c, actor, &row)?;

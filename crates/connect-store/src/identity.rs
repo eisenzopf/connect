@@ -310,10 +310,9 @@ impl Store {
         let digest = bearer_digest(token)?;
         let owner = self.runtime_ownership.permit(&self.path)?;
         if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
-            if let Some(grant) = binding.direct.admit(self, &digest)? {
-                grant.current_metadata(self)?;
-                return Arc::try_unwrap(grant.metadata).map_err(|_| Error::storage());
-            }
+            let grant = binding.direct.admit(self, &digest)?;
+            grant.current_metadata(self)?;
+            return Arc::try_unwrap(grant.metadata).map_err(|_| Error::storage());
         }
         let connection = self.connection()?;
         crate::peer_credentials::metadata_for_verifier(&connection, &digest)
@@ -332,15 +331,14 @@ impl Store {
         let owner = self.runtime_ownership.permit(&self.path)?;
         let digest = bearer_digest(token)?;
         if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
-            if let Some(grant) = binding.direct.admit(self, &digest)? {
-                grant.current_metadata(self)?;
-                // Enrolled clients still pass through the transport
-                // and browser-origin guards on every invocation.
-                if grant.metadata.enrollment.is_some() {
-                    return Ok((grant.metadata, None));
-                }
-                return Ok((grant.metadata.clone(), Some(grant)));
+            let grant = binding.direct.admit(self, &digest)?;
+            grant.current_metadata(self)?;
+            // Enrolled clients still pass through the transport
+            // and browser-origin guards on every invocation.
+            if grant.metadata.enrollment.is_some() {
+                return Ok((grant.metadata, None));
             }
+            return Ok((grant.metadata.clone(), Some(grant)));
         }
         let seen = crate::authority_facts::Seen::begin(owner.clone());
         let mut metadata = {
@@ -387,9 +385,8 @@ impl Store {
         let digest = bearer_digest(token)?;
         let owner = self.runtime_ownership.permit(&self.path)?;
         if let Some(binding) = owner.as_ref().and_then(|o| o.session_writer.get()) {
-            if let Some(grant) = binding.direct.admit(self, &digest)? {
-                return Ok(grant.current_metadata(self)?.actor.clone());
-            }
+            let grant = binding.direct.admit(self, &digest)?;
+            return Ok(grant.current_metadata(self)?.actor.clone());
         }
         let connection = self.connection()?;
         lookup::for_verifier(&connection, &digest, now())

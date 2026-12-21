@@ -553,6 +553,94 @@ async fn session_activation_can_publish_observed_join_before_start_without_reviv
     assert_eq!(page(&w, 0, 8).await.len(), 2);
 }
 
+// Both allocation-only stops and candidates refused before the cut release
+// their own resources in the replacement owner. Only the lifecycle owner
+// may withdraw a *real* last-route appearance. Fail its actual commit after
+// the physical observation and retry the very same departure.
+#[tokio::test]
+async fn last_route_cleanup_keeps_both_appearances_and_the_receipt_until_departure_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("cleanup-loss.sqlite");
+    let w = writer(&path);
+    let d = room();
+    accepted(&w, &d, 2).await;
+    let sibling = join(&w, &d, 1, "spf_sibling");
+    let incumbent = join(&w, &d, 2, "spf_incumbent");
+    append(&w, &d, sibling.clone(), AT).await.unwrap();
+    append(&w, &d, incumbent.clone(), AT).await.unwrap();
+    let before = page(&w, 0, 8).await;
+    assert_eq!(before.len(), 2);
+    let cursor = before.last().unwrap().seq;
+    let events = w.delivery.events.get().unwrap();
+    events.lock().sessions.get_mut("call").unwrap().record_flow(
+        "incumbent".into(),
+        Arc::new(Flow {
+            physical: 2,
+            generation: 2,
+            connection: SessionActiveConnection {
+                connid: "device-2".into(),
+                participant_id: "pid2".into(),
+                transport: "quic".into(),
+            },
+            epoch: 1,
+            at: AT,
+            expires: i64::MAX,
+            replaces: None,
+            capabilities: serde_json::json!({"audio":["opus"]}),
+        }),
+    );
+    let mut receipt = w
+        .delivery
+        .track_end("call", "incumbent", "device-2", "pid2", 1, 2)
+        .unwrap()
+        .confirmed()
+        .unwrap();
+    let mut departed = loss(&w, &incumbent, "spf_last_route");
+    let JournalData::SessionParticipantLeft(left) = &mut departed.data else {
+        unreachable!()
+    };
+    left.reason = "all-connections-ended".into();
+    w.journal.fault_fail_next_commit(|facts| {
+        facts
+            .iter()
+            .any(|fact| fact.subject_kind == SUBJECT_LIFECYCLE)
+    });
+    assert_eq!(
+        append(&w, &d, departed.clone(), AT + 1000).await,
+        Err(Refusal::Unavailable)
+    );
+    assert!(page(&w, cursor, 8).await.is_empty());
+    assert!(w.delivery.current_event(&sibling));
+    assert!(w.delivery.current_event(&incumbent));
+    assert!(!w.delivery.current_event(&departed));
+    assert!(matches!(
+        receipt.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    append(&w, &d, departed.clone(), AT + 1000).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(1), receipt)
+        .await
+        .unwrap()
+        .unwrap();
+    let after = page(&w, cursor, 8).await;
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].fact.body, serde_json::to_vec(&departed).unwrap());
+    assert!(w.delivery.current_event(&sibling));
+    assert!(!w.delivery.current_event(&incumbent));
+    assert!(w.delivery.current_event(&departed));
+    drop(w);
+    let restored = writer(&path);
+    restored.delivery.prepare();
+    restored
+        .recover(room(), SessionId::new("call").unwrap(), 101, || true)
+        .await
+        .unwrap();
+    assert!(restored.delivery.current_event(&sibling));
+    assert!(!restored.delivery.current_event(&incumbent));
+    assert!(restored.delivery.current_event(&departed));
+    assert_eq!(page(&restored, cursor, 8).await.len(), 1);
+}
+
 #[tokio::test]
 async fn a_candidate_switch_during_departure_rolls_back_the_stale_appearance_and_preserves_the_successor(
 ) {
@@ -629,7 +717,10 @@ async fn reconnect_failed_pending_offer_ends_once_and_blocks_new_offers_after_de
     let slot = slot(&w);
     let now = tick(w.clock);
     w.runtime
-        .turn(slot, now, |s| s.recover_public_loss(Some(0)))
+        .turn(slot, now, |s| {
+            s.confirm_member_start("room", "call", 1)?;
+            s.recover_public_loss(Some(0))
+        })
         .unwrap()
         .unwrap();
     let timer = w

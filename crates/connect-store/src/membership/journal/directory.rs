@@ -191,6 +191,8 @@ pub(crate) fn current_epoch(c: &Connection, id: &str, who: &str, epoch: u64) -> 
 // Scope construction must include even an active appearance whose identity
 // was revoked immediately before admission. Visibility is checked separately.
 pub(crate) fn roster(c: &Connection, cid: &str, limit: usize) -> Result<Vec<MemberView>> {
+    #[cfg(test)]
+    crate::events::snapshot_test_probe::source_read(|reads| reads.rosters += 1);
     let index = index(c).ok_or_else(Error::storage)?;
     let state = index.0.read().map_err(storage)?;
     let room = state.rooms.get(cid).ok_or_else(Error::forbidden)?;

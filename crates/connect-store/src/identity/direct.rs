@@ -203,12 +203,18 @@ impl Directory {
         subject: Option<&str>,
         originals: &crate::operations::application::Originals,
     ) -> Result<()> {
-        let filter = if subject.is_some() {
-            "AND c.identity_id=?2"
-        } else {
-            ""
-        };
-        let query=format!("SELECT c.id,c.identity_id,c.operations,c.recipients,c.expires_at,
+        let at = now();
+        let mut entries = Vec::new();
+        if match subject {
+            None => true,
+            Some(id) => originals.identities.has_bootstrap_identity(id)?,
+        } {
+            let filter = if subject.is_some() {
+                "AND c.identity_id=?2"
+            } else {
+                ""
+            };
+            let query=format!("SELECT c.id,c.identity_id,c.operations,c.recipients,c.expires_at,
           c.issued_at,i.tenant_id,n.id,i.durable_tenant_k,i.durable_principal_k,c.verifier,e.id,d.issuer_credential_id
           FROM credentials c JOIN identities i ON i.id=c.identity_id
           LEFT JOIN client_enrollments e ON e.credential_id=c.id
@@ -216,90 +222,90 @@ impl Directory {
           WHERE n.singleton=1 AND c.revoked=0 AND i.revoked=0 AND c.expires_at>?1
           AND i.durable_tenant_k>0 AND i.durable_principal_k>0
           AND NOT EXISTS(SELECT 1 FROM client_enrollments parent WHERE parent.credential_id=d.issuer_credential_id) {filter}");
-        let mut statement = c.prepare_cached(&query).map_err(err)?;
-        let at = now();
-        let mut rows = match subject {
-            None => statement.query([at]),
-            Some(id) => statement.query(params![at, id]),
-        }
-        .map_err(err)?;
-        let mut entries = Vec::new();
-        while let Some(row) = rows.next().map_err(err)? {
-            let actor = super::lookup::actor(row, at)?;
-            let issued_at: i64 = row.get(5).map_err(err)?;
-            if issued_at <= 0 || issued_at > at || issued_at >= actor.expires_at {
-                continue;
+            let mut statement = c.prepare_cached(&query).map_err(err)?;
+            let mut rows = match subject {
+                None => statement.query([at]),
+                Some(id) => statement.query(params![at, id]),
             }
-            let principal = (row.get(8).map_err(err)?, row.get(9).map_err(err)?);
-            // A credential linked to an expired, revoked or tombstoned
-            // enrollment must never be installed as an ordinary bearer.
-            let enrollment = match row.get::<_, Option<String>>(11).map_err(err)? {
-                Some(id) => match crate::enrollment::binding_by_id(c, id) {
-                    Ok(binding) => Some(Box::new(binding)),
-                    Err(e)
-                        if matches!(
-                            e.code.as_str(),
-                            "forbidden" | "unauthorized" | "gone" | "conflict"
-                        ) =>
-                    {
-                        continue
-                    }
-                    Err(e) => return Err(e),
-                },
-                None => None,
-            };
-            // Bind the child and the consenting issuer together. Changes to
-            // either identity or credential invalidate the invocation witness.
-            // Enrollment does not carry consent to issue a delegation.
-            let user_authorization = if row.get::<_, Option<String>>(12).map_err(err)?.is_some() {
-                if enrollment.is_some() {
-                    return Err(Error::storage());
-                }
-                match crate::user_delegation::revalidate(c, &actor, at) {
-                    Ok(Some(grant)) => Some(grant),
-                    Ok(None) => return Err(Error::storage()),
-                    Err(e)
-                        if matches!(
-                            e.code.as_str(),
-                            "forbidden" | "unauthorized" | "gone" | "conflict"
-                        ) =>
-                    {
-                        continue
-                    }
-                    Err(e) => return Err(e),
-                }
-            } else {
-                None
-            };
-            let metadata = CredentialMetadata {
-                actor,
-                issued_at,
-                durable_keys: Some(principal),
-                tenant_id: row.get(6).map_err(err)?,
-                installation_id: row.get(7).map_err(err)?,
-                user_authorization,
-                enrollment,
-            };
-            let address = key(&row.get::<_, String>(10).map_err(err)?);
-            let mut grant = Grant::bind(owner, metadata)?;
-            let meta = grant.metadata();
-            crate::peer_credentials::signing::attach_issued(
-                &mut grant.keys,
-                owner,
-                &meta,
-                &originals.resources,
-            )?;
-            if let Some(binding) = &meta.enrollment {
-                if originals
-                    .resources
-                    .endpoint(&binding.endpoint_id)?
-                    .is_some_and(|ep| ep.revoked || ep.device.revoked)
-                    || !grant.keys.contains_key(&binding.key_id)
-                {
+            .map_err(err)?;
+            while let Some(row) = rows.next().map_err(err)? {
+                let actor = super::lookup::actor(row, at)?;
+                let issued_at: i64 = row.get(5).map_err(err)?;
+                if issued_at <= 0 || issued_at > at || issued_at >= actor.expires_at {
                     continue;
                 }
+                let principal = (row.get(8).map_err(err)?, row.get(9).map_err(err)?);
+                // A credential linked to an expired, revoked or tombstoned
+                // enrollment must never be installed as an ordinary bearer.
+                let enrollment = match row.get::<_, Option<String>>(11).map_err(err)? {
+                    Some(id) => match crate::enrollment::binding_by_id(c, id) {
+                        Ok(binding) => Some(Box::new(binding)),
+                        Err(e)
+                            if matches!(
+                                e.code.as_str(),
+                                "forbidden" | "unauthorized" | "gone" | "conflict"
+                            ) =>
+                        {
+                            continue
+                        }
+                        Err(e) => return Err(e),
+                    },
+                    None => None,
+                };
+                // Bind the child and the consenting issuer together. Changes to
+                // either identity or credential invalidate the invocation witness.
+                // Enrollment does not carry consent to issue a delegation.
+                let user_authorization = if row.get::<_, Option<String>>(12).map_err(err)?.is_some()
+                {
+                    if enrollment.is_some() {
+                        return Err(Error::storage());
+                    }
+                    match crate::user_delegation::revalidate(c, &actor, at) {
+                        Ok(Some(grant)) => Some(grant),
+                        Ok(None) => return Err(Error::storage()),
+                        Err(e)
+                            if matches!(
+                                e.code.as_str(),
+                                "forbidden" | "unauthorized" | "gone" | "conflict"
+                            ) =>
+                        {
+                            continue
+                        }
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    None
+                };
+                let metadata = CredentialMetadata {
+                    actor,
+                    issued_at,
+                    durable_keys: Some(principal),
+                    tenant_id: row.get(6).map_err(err)?,
+                    installation_id: row.get(7).map_err(err)?,
+                    user_authorization,
+                    enrollment,
+                };
+                let address = key(&row.get::<_, String>(10).map_err(err)?);
+                let mut grant = Grant::bind(owner, metadata)?;
+                let meta = grant.metadata();
+                crate::peer_credentials::signing::attach_issued(
+                    &mut grant.keys,
+                    owner,
+                    &meta,
+                    &originals.resources,
+                )?;
+                if let Some(binding) = &meta.enrollment {
+                    if originals
+                        .resources
+                        .endpoint(&binding.endpoint_id)?
+                        .is_some_and(|ep| ep.revoked || ep.device.revoked)
+                        || !grant.keys.contains_key(&binding.key_id)
+                    {
+                        continue;
+                    }
+                }
+                entries.push((address, grant));
             }
-            entries.push((address, grant));
         }
         for issued in originals.credentials.active(subject, at)? {
             // Only the original tenant, installation and non-revoked parent
@@ -643,16 +649,12 @@ impl Directory {
         Ok((grant.metadata(), grant.generation.clone()))
     }
 
-    pub(super) fn admit(
-        &self,
-        store: &Store,
-        digest: &str,
-    ) -> Result<Option<RuntimeHttpCredential>> {
+    pub(super) fn admit(&self, store: &Store, digest: &str) -> Result<RuntimeHttpCredential> {
+        // Activation imports bootstrap, enrolled and delegated grants. A
+        // retired or unknown address cannot be revived by its bootstrap row.
         let address = key(digest);
         let map = self.0.read().map_err(err)?;
-        let Some(grant) = map.grants.get(&address) else {
-            return Ok(None);
-        };
+        let grant = map.grants.get(&address).ok_or_else(Error::unauthorized)?;
         let issued = grant.admit(store, now());
         drop(map);
         if issued.is_none() {
@@ -665,6 +667,6 @@ impl Directory {
                 map.remove(&address);
             }
         }
-        Ok(issued)
+        issued.ok_or_else(Error::unauthorized)
     }
 }

@@ -12,6 +12,11 @@ pub(super) async fn finish_connection(
     connection_id: &ConnectionId,
     end: SipConnectionEnd,
 ) {
+    state.released(&super::Target::Binding(connection_id.clone()));
+    if let Some(session) = state.sessions.get(connection_id) {
+        state.retry_after_release(super::Target::Projection(session.clone()));
+    }
+    state.visible_bindings.remove(connection_id);
     state.credentials.remove(connection_id);
     let durable_session = state.sessions.remove(connection_id);
     let routed = state.routed_connections.remove(connection_id);
@@ -58,8 +63,8 @@ pub(super) async fn finish_connection(
         }
     }
     if let Some(peer) = paired {
-        let _ = orchestrator
-            .end_connection(peer, EndReason::BridgeTorn)
+        state
+            .end_bound(orchestrator, &peer, EndReason::BridgeTorn)
             .await;
     }
 }
@@ -87,9 +92,10 @@ pub(super) async fn bind_or_end_routed_connection(
                 }
             }
         }
-        let _ = orchestrator
-            .end_connection(
-                connection_id.clone(),
+        state
+            .end_bound(
+                orchestrator,
+                connection_id,
                 EndReason::Failed {
                     detail: reason.into(),
                 },
@@ -106,6 +112,12 @@ pub(super) async fn bind_and_pair_connection(
     connection_id: &ConnectionId,
     routed: bool,
 ) -> std::result::Result<(), &'static str> {
+    if state
+        .cleanup
+        .contains(&super::Target::Binding(connection_id.clone()))
+    {
+        return Err("media-retirement-pending");
+    }
     let (Some(credential), Some(durable_session)) = (
         state.credentials.get(connection_id),
         state.sessions.get(connection_id),
@@ -167,6 +179,9 @@ async fn pair_connection(
         .or_default();
     let peer_index = waiting.iter().position(|candidate| {
         candidate != connection_id
+            && !state
+                .cleanup
+                .contains(&super::Target::Binding(candidate.clone()))
             && (if video {
                 // The durable authority boundary admits only Session participants;
                 // require distinct authenticated identities for a video pairing.
@@ -238,8 +253,8 @@ async fn pair_connection(
                         state.video_bridges.insert(connection_id.clone(), bridge);
                     }
                     _ => {
-                        let _ = orchestrator
-                            .end_connection(peer, EndReason::BridgeTorn)
+                        state
+                            .end_bound(orchestrator, &peer, EndReason::BridgeTorn)
                             .await;
                         return Err("video-stream-bridge-failed");
                     }

@@ -310,6 +310,8 @@ pub(crate) fn installed(c: &Connection) -> Option<Arc<Originals>> {
 /// Copy only the requested issuer's conversation keys. Release the index
 /// before the renderer can re-enter this registry or a domain owner.
 pub(crate) fn snapshot_ids(c: &Connection, actor: &Actor, cid: &str) -> Result<Vec<(i64, String)>> {
+    #[cfg(test)]
+    crate::events::snapshot_test_probe::source_read(|reads| reads.owners += 1);
     actor.require("operation.get")?;
     let Some(owner) = crate::authority_facts::active_owner(c) else {
         return Ok(Vec::new());
@@ -355,6 +357,8 @@ pub(crate) fn get(c: &Connection, id: &str) -> Result<Option<Arc<Original>>> {
     Ok(state.records.get(id).cloned())
 }
 pub(crate) fn row(c: &Connection, id: &str) -> Result<Option<Saved>> {
+    #[cfg(test)]
+    crate::events::snapshot_test_probe::source_read(|reads| reads.operations += 1);
     let Some(index) = installed(c) else {
         return Ok(None);
     };

@@ -237,7 +237,9 @@ impl Store {
         owner
             .replacement_admission
             .set(route)
-            .map_err(|_| Error::forbidden())
+            .map_err(|_| Error::forbidden())?;
+        self.media_authorization_registry().owner_changed();
+        Ok(())
     }
     pub(crate) fn replacement_route(&self) -> Result<Option<Arc<dyn RuntimeReplacementAdmission>>> {
         let Some(owner) = self.runtime_ownership.permit(&self.path)? else {

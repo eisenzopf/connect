@@ -1,7 +1,9 @@
 use crate::{Actor, Store};
 pub(crate) mod commands;
+mod media_lifetime;
 use connect_protocol::session_control::{Action, Request};
 use connect_protocol::{Error, Result, Session};
+pub use media_lifetime::{MediaBindingLifetime, MediaProjectionLifetime};
 use rusqlite::Connection;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

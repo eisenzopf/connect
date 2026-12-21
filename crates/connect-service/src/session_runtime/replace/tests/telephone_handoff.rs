@@ -221,3 +221,101 @@ async fn a_physical_cut_without_a_receipt_detaches_only_the_issued_successor_and
     assert_eq!(r.sink.writes().finishes, 1);
     r.stop.cancel();
 }
+
+/// The physical callback races an independent revocation of the retained
+/// participant's receive grant. An issued plan cannot restore that edge.
+#[tokio::test]
+async fn staged_sip_programme_stays_dormant_and_only_switches_current_retained_directions() {
+    use connect_session_runtime::{AttachmentState, Withdrawal};
+    for retained_receives in [true, false] {
+        let (r, stamp, plan, mut receiver) = offered().await;
+        let owner = r.replacer.owner();
+        let edge = |source: &str, receiver: &str| Edge {
+            source: c(source),
+            receiver: c(receiver),
+            track: TrackId::new("audio").unwrap(),
+        };
+        let routes = || {
+            owner
+                .read(r.slot, |s| s.edges().cloned().collect::<Vec<_>>())
+                .unwrap()
+        };
+        let dormant = || {
+            owner
+                .read(r.slot, |s| {
+                    assert_eq!(
+                        s.attachment(&c("laptop")).unwrap().state,
+                        AttachmentState::Active
+                    );
+                    assert_eq!(
+                        s.attachment(&stamp.candidate).unwrap().state,
+                        AttachmentState::Candidate(stamp.original.clone())
+                    );
+                })
+                .unwrap();
+            let current = routes();
+            assert_eq!(current.len(), 2);
+            assert!(current.contains(&edge("laptop", "bob")));
+            assert!(current.contains(&edge("bob", "laptop")));
+        };
+        dormant();
+        let mut redirected = plan.clone();
+        assert_eq!(redirected.switch_sources, vec![edge("laptop", "bob")]);
+        redirected.switch_sources[0].receiver = c("other");
+        assert!(r.replacer.deliver_telephone(r.slot, &redirected));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(r.replacer.deliver_telephone(r.slot, &plan));
+        let delivery = receiver.await.unwrap();
+        let begin = Durable::BeginCut {
+            attempt: plan.attempt.clone(),
+            revision: r.carriers.snapshot(Some(&stamp.original)).revision,
+        };
+        assert!(r.replacer.telephone_begin(&stamp, &begin).await.unwrap().1);
+        assert!(!r.carriers.telephone_published(&stamp, &plan.attempt));
+        dormant();
+        if !retained_receives {
+            owner
+                .turn(r.slot, |s| {
+                    let peer = p("bob");
+                    let epoch = s.epoch(&peer) + 1;
+                    ((), s.withdraw(&peer, Withdrawal::Receive, epoch))
+                })
+                .unwrap();
+            assert_eq!(routes(), vec![edge("bob", "laptop")]);
+        }
+        publish_observation(&r, &plan.attempt);
+        let active = routes();
+        assert_eq!(active.len(), 1 + usize::from(retained_receives));
+        assert!(active.contains(&edge("bob", "phone")));
+        assert_eq!(active.contains(&edge("phone", "bob")), retained_receives);
+        assert!(r.carriers.telephone_published(&stamp, &plan.attempt));
+        assert!(!r.carriers.telephone_published(&stamp, &plan.attempt));
+        drop(delivery);
+        eventually("settled", || finished(&r, "phone-1").is_some()).await;
+        assert_eq!(
+            finished(&r, "phone-1").unwrap().state,
+            DurableState::Completed
+        );
+        assert_eq!(r.sink.writes().finishes, 1);
+        assert_eq!(r.sink.writes().externals, 2);
+        // A late end of the old channel cannot retire its successor.
+        owner
+            .turn(r.slot, |s| ((), s.detach(&c("laptop"))))
+            .unwrap();
+        assert_eq!(routes(), active);
+        owner
+            .turn(r.slot, |s| {
+                let peer = p("alice");
+                let epoch = s.epoch(&peer) + 1;
+                ((), s.withdraw(&peer, Withdrawal::All, epoch))
+            })
+            .unwrap();
+        assert!(routes().is_empty());
+        assert!(!r.carriers.telephone_published(&stamp, &plan.attempt));
+        assert!(routes().is_empty());
+        r.stop.cancel();
+    }
+}

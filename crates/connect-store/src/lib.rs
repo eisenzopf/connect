@@ -273,7 +273,9 @@ pub use identity::{Actor, IssuedCredential, RuntimeHttpCredential, Scope};
 #[cfg(feature = "test-support")]
 pub use recovery::schema_fixture::SchemaStep;
 pub use recovery::{Snapshot, SnapshotBlob};
-pub use sessions::{RoutedInboundSession, VapiSessionRoute};
+pub use sessions::{
+    MediaBindingLifetime, MediaProjectionLifetime, RoutedInboundSession, VapiSessionRoute,
+};
 pub use sip_legs::{SipConnectionEnd, SipLegAction, SipLegJob};
 pub use tasks::{
     IssuedTaskGrant, NativeTaskAuthority, RuntimeTaskSession, TaskCreateDefaults, TaskInvocation,

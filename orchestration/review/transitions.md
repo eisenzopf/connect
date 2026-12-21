@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `ac5a346ef02fd7a43af0ed884055e276c3c4fea2ca4b9e5cd4c28be82fcb3fc5`
+Model SHA-256 `185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -257,3 +257,6 @@ Model SHA-256 `ac5a346ef02fd7a43af0ed884055e276c3c4fea2ca4b9e5cd4c28be82fcb3fc5`
 | ORCH-SESSION-UPDATE/role-negotiating | session.update:role | Session.engagement ∈ {negotiating}; Session.update ∈ {idle} | currentAuthority, currentRevision, compatible | Session.update = preparing | authority.installRoleDelta | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T02 |
 | ORCH-SESSION-UPDATE/upgrade-negotiating | session.update:upgrade | Session.engagement ∈ {negotiating}; Session.update ∈ {idle} | currentAuthority, currentRevision, compatible | Session.update = preparing | adapter.prepareSessionParameters | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T02 |
 | ORCH-SESSION-UPDATE/renegotiate-negotiating | session.update:renegotiate | Session.engagement ∈ {negotiating}; Session.update ∈ {idle} | currentAuthority, currentRevision, compatible | Session.update = preparing | adapter.prepareSessionParameters | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T02 |
+| ORCH-END/resume-public-flow | session.public-flow-restored | Session.engagement ∈ {grace} | correlated, currentBinding, targetAuthorized, graceInTime | Session.engagement = active |  | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T08 |
+| ORCH-END/grace-negotiating | session.last-loss | Session.engagement ∈ {negotiating} | remainingSessionEmpty, correlated | Session.engagement = grace | executor.armGraceTimer | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T08 |
+| ORCH-END/resume-negotiating | session.negotiating-flow-restored | Session.engagement ∈ {grace} | correlated, currentBinding, targetAuthorized, graceInTime | Session.engagement = negotiating |  | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T08 |

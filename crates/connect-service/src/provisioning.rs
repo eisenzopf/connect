@@ -14,17 +14,10 @@ impl Service {
             // A standalone administrative host uses the same append path
             // as the canonical server. Identity and keys commit together.
             Service::mount_connector_store(&store)?;
-            let creating = matches!(&command, ProvisioningCommand::Identity { .. });
-            let outcome = store.execute_provisioning(&credential_id, command)?;
-            if creating
-                && !matches!(
-                    &outcome,
-                    ProvisioningOutcome::Identity { revoked: false, .. }
-                )
-            {
-                return Err(Error::forbidden());
-            }
-            Ok(outcome)
+            // Replay rechecks caller, tenant and recipient in Store. Its
+            // current projection may correctly show the original identity
+            // as revoked. This returns metadata and issues no credential.
+            store.execute_provisioning(&credential_id, command)
         })
         .await
         .map_err(|_| Error::storage())?;

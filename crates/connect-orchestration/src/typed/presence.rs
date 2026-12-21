@@ -56,7 +56,7 @@ pub fn grace(
     )?;
     match (next.session_engagement, step.effects) {
         (Engagement::Grace, [Effect::ExecutorArmGraceTimer]) => Ok(GraceChange::Arm),
-        (Engagement::Active, []) => Ok(GraceChange::Resume),
+        (Engagement::Active | Engagement::Negotiating, []) => Ok(GraceChange::Resume),
         (Engagement::Ending, [Effect::AuthorityFenceSession, Effect::ExecutorJoinSession]) => {
             Ok(GraceChange::FenceAndJoin)
         }

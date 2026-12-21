@@ -77,6 +77,9 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Person> {
 struct State {
     installation: String,
     people: HashMap<String, Arc<Person>>,
+    // Only these principals could have a credential before activation.
+    // Journal-created identities never acquire a legacy SQL parent.
+    bootstrap: std::collections::HashSet<String>,
     aliases: HashMap<String, String>,
     tenants: HashMap<String, i64>,
     tenant_names: HashMap<i64, String>,
@@ -163,6 +166,7 @@ impl Directory {
         let mut q=c.prepare("SELECT id,alias,capabilities,tenant_id,kind,display_name,revoked,revision,durable_tenant_k,durable_principal_k FROM main.identities").map_err(err)?;
         for p in q.query_map([], row).map_err(err)? {
             let person = p.map_err(err)?;
+            state.bootstrap.insert(person.id.clone());
             if let Some((t, k)) = person.keys {
                 if state.tenants.get(&person.tenant_id) != Some(&t)
                     || state.principals.get(&k) != Some(&(t, person.id.clone()))
@@ -183,6 +187,9 @@ impl Directory {
             }
         }
         Ok(())
+    }
+    pub(crate) fn has_bootstrap_identity(&self, id: &str) -> Result<bool> {
+        Ok(self.0.read().map_err(err)?.bootstrap.contains(id))
     }
     pub(crate) fn tenant_address(&self, name: &str) -> Result<i64> {
         self.0

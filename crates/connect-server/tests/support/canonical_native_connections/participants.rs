@@ -206,7 +206,7 @@ async fn quiet(peer: &mut CanonicalClient) {
 }
 // Observe committed lifecycle evidence only. The signed frames below are
 // checked separately against the original typed facts, including their epoch.
-fn observed_lifecycle(
+pub(super) fn observed_lifecycle(
     db: &rusqlite::Connection,
     conversation: &str,
 ) -> Vec<connect_protocol::events::JournalData> {

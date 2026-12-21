@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 mod gate3_support;
 #[path = "support/native_grants.rs"]

@@ -1581,3 +1581,137 @@ async fn a_member_revoked_between_mute_and_activation_refuses_the_transfer() {
     close(call).await;
     host.finish().await;
 }
+
+/// RTEST-1051. Keep the same two Core packet epochs across physical selection,
+/// delayed owner publication, a lost finish acknowledgement and replay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn staged_sip_programme_uses_exact_retained_scope_and_remains_dormant_before_cut() {
+    use connect_client::session_control::{Action, Request};
+    let mut host = Host::start("EdDSA").await;
+    let route = configure_phone(&mut host, Phone::new(true).await).await;
+    let mut call = establish_call(&host).await;
+    let id = "sip-lost-finish";
+    let pause = host
+        .server()
+        .service
+        .pause_canonical_sip_cut_for_test(id)
+        .unwrap();
+    let mut transfer = start_transfer(&host, &call, &route, id).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        route.phone.answered.notified().await;
+        // The media clock drives only real PCMU frames and DTMF. The phase
+        // transition is driven exclusively by the actual Core publication.
+        let mut media = tokio::time::interval(Duration::from_millis(20));
+        let mut frame = 0;
+        loop {
+            tokio::select! {
+                biased;
+                _ = pause.entered() => break,
+                _ = media.tick() => {
+                    route.phone.speak().await;
+                    frame += 1;
+                    let slot = frame % 50;
+                    if frame >= 50 && matches!(slot, 0 | 5 | 10) {
+                        route.phone.digit(CONFIRMATION[slot / 5]).await;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("real SIP cut never published");
+    let active = || {
+        assert_eq!(pause.sip_readers(OLD), None);
+        assert_eq!(pause.sip_readers(REMOTE), Some((true, true)));
+    };
+    active();
+    let before = transfer.controller.status(&transfer.command).await.unwrap();
+    assert_eq!(state_of(&before), "committing");
+    // Core has moved the pair. Losing the actual old device before the
+    // Session receipt cannot revoke either direction of the successor.
+    call.old.client.close();
+    let isolated = || {
+        let store = &host.server().store;
+        let watcher = store.pause_media_authorization_watcher_for_test().unwrap();
+        watcher.wait_entered().unwrap();
+        store
+            .with_projection_sql_held_for_test(|| {
+                assert!(watcher.is_paused());
+                for _ in 0..32 {
+                    active();
+                }
+            })
+            .unwrap();
+        watcher.release();
+        watcher.wait_left().unwrap();
+    };
+    tokio::task::block_in_place(isolated);
+    pause.release();
+    tokio::time::timeout(Duration::from_secs(10), pause.sip_recovered())
+        .await
+        .expect("original SIP finish never recovered its lost acknowledgement");
+    let done = wait_terminal(&mut transfer.controller, &transfer.command).await;
+    assert_eq!(state_of(&done), "completed");
+    assert_eq!(done.record_id, before.record_id);
+    assert_eq!(done.revision, before.revision + 1);
+    tokio::task::block_in_place(isolated);
+    let replay = transfer
+        .controller
+        .http
+        .transition(transfer.command.clone())
+        .await
+        .unwrap();
+    assert_eq!(replay.record_id, done.record_id);
+    assert_eq!(replay.revision, done.revision);
+    assert_eq!(replay.result, done.result);
+    assert_eq!(route.phone.calls(), 1);
+    active();
+    assert!(phone_hears(&mut call.remote, &route.phone).await > 30);
+    assert!(hears_phone(&route.phone, &mut call.remote).await > 30);
+
+    // A directional grant is independent of presence. Demoting the phone
+    // participant revokes only phone→native, including its old queued epoch.
+    let mut owner = CanonicalClient::open(transfer.reader.clone())
+        .await
+        .unwrap();
+    let page = owner
+        .conversation_snapshot(
+            &call.cid,
+            serde_json::from_value(json!({"limit":100})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let revision = page
+        .items
+        .into_iter()
+        .find_map(|item| {
+            match serde_json::from_value::<connect_protocol::events::SnapshotItem>(item).unwrap() {
+                connect_protocol::events::SnapshotItem::Session(s) if s.id == SESSION => {
+                    Some(s.revision)
+                }
+                _ => None,
+            }
+        })
+        .unwrap();
+    owner
+        .session_command(Request {
+            operation_id: "sip-observer".into(),
+            conversation_id: call.cid.clone(),
+            session_id: SESSION.into(),
+            by_participant: None,
+            expected_revision: Some(revision),
+            action: Action::Role {
+                participant_id: call.owner_participant.clone(),
+                role: "observer".into(),
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(pause.sip_readers(REMOTE), Some((true, false)));
+    host.revoke(&route.route_token).await;
+    assert_eq!(pause.sip_readers(REMOTE), Some((false, false)));
+    assert_eq!(route.phone.calls(), 1);
+    let _ = owner.shutdown().await;
+    close(call).await;
+    host.finish().await;
+}
