@@ -589,7 +589,17 @@ impl Runtime {
             let mut progress = attempt.rtc.as_ref().map(|rtc| rtc.ice_progress());
             // Withdrawn authority commits no ICE progress. Observe again after
             // a committed change so that the original is retired promptly.
-            let mut commits = store.movement_cursor().ok();
+            // Without it a withdrawal could go unseen, so fail closed: skip
+            // the observation and retire the original, but say why.
+            let mut commits = match store.movement_cursor() {
+                Ok(commits) => Some(commits),
+                Err(error) => {
+                    tracing::warn!(target: "connect_service::canonical_webrtc", code = %error.code,
+                        "ICE restart cannot observe Store commits; retiring the original peer");
+                    attempt.diagnostic("commit-cursor", Some(&error));
+                    None
+                }
+            };
             while let (Some(rx), Some(commits)) = (progress.as_mut(), commits.as_mut()) {
                 commits.begin_scan();
                 // A busy Store refuses this one observation. It says nothing
