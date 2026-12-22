@@ -1369,6 +1369,16 @@ impl Store {
         host
     }
 
+    /// Session history for a store no second reader can open, such as an
+    /// ephemeral one. It has no Sessions and serves no command. Hold it
+    /// while the fixture reads.
+    pub(crate) fn empty_session_history_for_test(&self) -> Arc<dyn crate::RuntimeSessionMedia> {
+        let media: Arc<dyn crate::RuntimeSessionMedia> =
+            Arc::new(HostedSessions(Mutex::new(Default::default())));
+        self.install_runtime_media(Arc::downgrade(&media)).unwrap();
+        media
+    }
+
     /// The same host as `task_media_host_for_test`, keeping its Session
     /// owners so a fixture can play the Conversation owner's republication.
     pub(crate) fn task_session_host_for_test(&self) -> TaskSessionHost {

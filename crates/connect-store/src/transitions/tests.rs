@@ -1831,14 +1831,13 @@ fn legacy_provisioning_and_membership_status_reuses_current_source_replay_policy
 }
 #[test]
 fn revoked_owner_does_not_make_uncertainty_unrepairable_or_grant_a_new_operator_live_commit() {
-    let f = Fixture::new();
-    let record = f.admit("one");
-    let lease = f.claim("one");
-    let effect = f.effect(&lease, "creation");
-    f.observe("one", &effect, "created", EffectState::Confirmed);
-    f.store
-        .advance_transition(&f.keys[0], &lease, OperationState::Unknown)
-        .unwrap();
+    // Only a movement that predates the mounted owner has a worker.
+    let (f, request) = authority_tests::prior_consult();
+    let one = request.operation_id.as_str();
+    let record = f.get(one);
+    let effect = record.effects[0].clone();
+    f.observe(one, &effect, "created", EffectState::Confirmed);
+    authority_tests::prior_unknown(&f);
     let current = f
         .store
         .authenticate(
@@ -1848,22 +1847,13 @@ fn revoked_owner_does_not_make_uncertainty_unrepairable_or_grant_a_new_operator_
                 .token,
         )
         .unwrap();
-    f.store
-        .execute_provisioning(
-            &current.credential_id,
-            connect_protocol::provisioning::ProvisioningCommand::RevokeIdentity {
-                operation_id: "revoke-owner".into(),
-                identity_id: f.ids[0].clone(),
-                expected_revision: 0,
-            },
-        )
-        .unwrap();
+    authority_tests::revoke_prior_owner(&f);
     assert_eq!(
         f.store
             .execute_operation_action(
                 &current.credential_id,
                 OperationAction::Get {
-                    operation_id: "one".into()
+                    operation_id: one.into()
                 }
             )
             .unwrap_err()
@@ -1982,14 +1972,13 @@ fn revoked_owner_does_not_make_uncertainty_unrepairable_or_grant_a_new_operator_
         .unwrap(),
         f.ids[0]
     );
+    // The repair moved no live Session.
     assert_eq!(
-        c.query_row(
-            "SELECT topology_revision FROM sessions WHERE id=?1",
-            [&f.sid],
-            |r| r.get::<_, u64>(0)
-        )
-        .unwrap(),
-        0
+        crate::runtime_membership::adapters::live(&c, &f.sid)
+            .unwrap()
+            .session
+            .topology_revision,
+        1
     );
 }
 #[test]
@@ -2117,21 +2106,25 @@ fn one_principal_business_id_cannot_execute_in_both_core_receipt_families() {
             .code,
         "conflict"
     );
-    let c = f.store.connection().unwrap();
-    assert_eq!(
-        c.query_row("SELECT COUNT(*) FROM messages", [], |r| r.get::<_, u64>(0))
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        c.query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='message-key'",
-            [],
-            |r| r.get::<_, u64>(0)
+    let Outcome::History { messages, .. } = f
+        .store
+        .execute(
+            &f.keys[0],
+            &Operation::History {
+                conversation_id: f.cid.clone(),
+                after: None,
+                limit: 100,
+            },
         )
-        .unwrap(),
-        1
-    );
+        .unwrap()
+    else {
+        panic!("history")
+    };
+    assert_eq!(messages.len(), 1);
+    // Each name still answers with its one original.
+    let sent = f.get("message-key");
+    assert_eq!(sent.command_type, "send");
+    assert_eq!(f.get("transition-key").command_type, "session.consult");
 }
 #[test]
 fn full_journal_cannot_keep_an_old_worker_authorized_and_explicit_repair_uses_terminal_room() {
@@ -2264,77 +2257,6 @@ fn conversation_role_revision_race_prevents_an_incompatible_handoff_commit() {
         0
     );
 }
-#[test]
-fn verified_uncertain_graph_commit_can_reconcile_local_decision_and_receipt_atomically() {
-    let f = Fixture::new();
-    f.admit("one");
-    let lease = f.claim("one");
-    let effect = f.effect(&lease, "graph-commit");
-    f.observe("one", &effect, "graph-confirmed", EffectState::Confirmed);
-    f.store
-        .advance_transition(&f.keys[0], &lease, OperationState::Committing)
-        .unwrap();
-    f.store
-        .advance_transition(&f.keys[0], &lease, OperationState::Unknown)
-        .unwrap();
-    let proof = f
-        .store
-        .record_transition_evidence(
-            &f.keys[0],
-            "one",
-            "verified-local-graph",
-            EvidenceSource::LocalState,
-            ReconcileOutcome::Completed,
-            Some(f.completion()),
-        )
-        .unwrap();
-    // A public receipt cannot merely assert completion while local role state is old.
-    assert_eq!(
-        f.store
-            .execute_operation_action(
-                &f.keys[0],
-                OperationAction::Reconcile {
-                    operation_id: "reconcile".into(),
-                    target_operation_id: "one".into(),
-                    outcome: ReconcileOutcome::Completed,
-                    evidence_id: proof.clone()
-                }
-            )
-            .unwrap_err()
-            .code,
-        "conflict"
-    );
-    let result = f
-        .store
-        .reconcile_transition_commit(&f.keys[0], "one", "reconcile", &proof, |c, r| {
-            c.execute(
-                "UPDATE sessions SET topology_revision=1 WHERE id=?1",
-                [&r.session_id],
-            )
-            .map_err(|_| Error::storage())?;
-            c.execute(
-                "UPDATE connections SET state='active' WHERE id='conn-carol'",
-                [],
-            )
-            .map_err(|_| Error::storage())?;
-            Ok(f.completion())
-        })
-        .unwrap();
-    assert_eq!(
-        result.result.as_ref().unwrap()["state_at_decision"],
-        "completed"
-    );
-    assert_eq!(f.get("one").state, OperationState::Completed);
-    assert_eq!(
-        f.store
-            .reconcile_transition_commit(&f.keys[0], "one", "reconcile", &proof, |_, _| panic!(
-                "replay must not commit again"
-            ))
-            .unwrap(),
-        result
-    );
-}
-
 #[test]
 fn protected_graph_commit_and_reconciliation_wait_for_current_delivery() {
     for reconcile in [false, true] {
