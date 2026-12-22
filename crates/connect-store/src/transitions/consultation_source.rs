@@ -296,6 +296,33 @@ impl Store {
             // Resolve only that transport. A public sibling cannot supply
             // the private answer or lend an unrelated native lifetime.
             let slot = if link.native {
+                // A signed Session offer never installs a Store preparation.
+                // Its live owner names the exact private parent.
+                match crate::peer_authority::held_connection(&c, &link.session, &link.connection) {
+                    Ok(Some(held)) => {
+                        let port = held.origin();
+                        let owner = self.require_runtime_owner()?;
+                        return Ok(held.private_parent()? == Some(record)
+                            && held.endpoint() == link.endpoint
+                            && port.participant_id() == link.participant
+                            && port.membership_epoch() == link.epoch
+                            && admission.members.get(&link.participant).is_some_and(
+                                |(identity, epoch)| {
+                                    held.identity().is_ok_and(|held| held == identity)
+                                        && *epoch == link.epoch
+                                },
+                            )
+                            && !crate::runtime_membership::topology::withdrawn(
+                                &owner,
+                                &link.connection,
+                                port.generation(),
+                            )?);
+                    }
+                    Ok(None) => {}
+                    // Held, but not published or no longer live.
+                    Err(error) if error.code == "forbidden" => return Ok(false),
+                    Err(error) => return Err(error),
+                }
                 let Some(prepared) =
                     crate::connection_control::preparation::get(&c, &link.connection)?
                 else {

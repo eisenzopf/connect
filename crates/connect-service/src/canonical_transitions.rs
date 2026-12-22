@@ -166,7 +166,12 @@ impl Service {
                             ))
                         || store
                             .native_consultation_has_ready_leg(&credential, &r.record_id)
-                            .unwrap_or(false)
+                            .unwrap_or_else(|error| {
+                                tracing::warn!(target: "connect_service::canonical_consultation",
+                                    code = %error.code, record_id = %r.record_id,
+                                    "Private leg readiness could not be read; consultation not queued");
+                                false
+                            })
                 })
                 .and_then(|_| store.revalidate(&credential).ok())
                 .map(|actor| actor.credential_id);
