@@ -931,7 +931,7 @@ fn administration_child_cannot_adopt_live_transition_worker() {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "transitions::tests::crash_worker",
+            "transitions::tests::administration_worker",
             "--ignored",
             "--nocapture",
         ])
@@ -941,7 +941,6 @@ fn administration_child_cannot_adopt_live_transition_worker() {
             "CONNECT_LEDGER_FIXTURE_REQUEST",
             serde_json::to_string(&request).unwrap(),
         )
-        .env("CONNECT_LEDGER_CRASH_STAGE", "administration")
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
@@ -969,19 +968,13 @@ fn administration_child_cannot_adopt_live_transition_worker() {
 }
 #[test]
 #[ignore = "subprocess fixture, explicitly invoked by crash and administration parent tests"]
-fn crash_worker() {
-    use std::io::Write;
+fn administration_worker() {
     let path = std::path::PathBuf::from(std::env::var_os("CONNECT_LEDGER_FIXTURE_DB").unwrap());
-    let stage = std::env::var("CONNECT_LEDGER_CRASH_STAGE").unwrap();
-    let store = if stage == "administration" {
-        Store::open_administration(&path, Limits::default()).unwrap()
-    } else {
-        Store::open_owned_for_test(&path, Limits::default()).unwrap()
-    };
+    let store = Store::open_administration(&path, Limits::default()).unwrap();
     let key = std::env::var("CONNECT_LEDGER_FIXTURE_KEY").unwrap();
     let request: TransitionRequest =
         serde_json::from_str(&std::env::var("CONNECT_LEDGER_FIXTURE_REQUEST").unwrap()).unwrap();
-    if stage == "administration" {
+    {
         // Get can perform lazy durable reconciliation; a foreign administration
         // handle must not borrow the active runtime's mutation ownership.
         let before = Store::inspect_snapshot(&path).unwrap();
@@ -1012,233 +1005,124 @@ fn crash_worker() {
             "installation-busy"
         );
         assert_eq!(Store::inspect_snapshot(&path).unwrap(), before);
-        return;
     }
-    // A fresh trusted fixture adapter re-observes its local rows. These are not
-    // copied network handles and are never a real provider/media qualification.
-    {
-        let c = fixture_write(&store, &request.conversation_id);
-        c.execute("UPDATE connections SET observed_runtime_id=?1,state=CASE WHEN id='conn-carol' THEN 'ready' ELSE 'active' END",[store.runtime_epoch()]).changed();
-    }
-    store.admit_transition(&key, request.clone()).unwrap();
-    let (lease, _) = store
-        .claim_transition(&key, &request.operation_id, 60)
-        .unwrap()
-        .unwrap();
-    if stage.starts_with("decision-cancel:") {
-        store
-            .execute_operation_action(
-                &key,
-                OperationAction::Cancel {
-                    operation_id: "cancel-crash".into(),
-                    target_operation_id: request.operation_id.clone(),
-                    reason: None,
-                },
-            )
-            .unwrap();
+}
+#[test]
+#[ignore = "subprocess fixture, run by the crash-boundary parent test"]
+fn decision_crash_worker() {
+    use crate::crash_boundary::{boundary, note, stage};
+    let f = Fixture::new();
+    let record = f.admit("crash-operation");
+    note(&serde_json::json!({
+        "path": f.store.path(), "key": f.keys[0],
+        "keys": f.keys, "participants": f.parts, "conversation": f.cid,
+        "request": f.request("crash-operation"), "record": record.record_id,
+    }));
+    if stage().starts_with("decision-cancel:") {
+        boundary(&f.store, "decision-cancel", || {
+            f.cancel("cancel-crash", "crash-operation")
+        });
         panic!("cancel crash boundary was not reached");
     }
-    store
-        .prepare_transition_effect(
-            &key,
-            &lease,
-            "effect-one",
-            "fixture",
-            "correlation-one",
-            IdempotencyMode::None,
-            None,
-        )
-        .unwrap();
-    let effect = store
-        .begin_transition_effect(&key, &lease, "effect-one")
-        .unwrap();
-    let mut counter = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(std::env::var_os("CONNECT_LEDGER_FIXTURE_COUNTER").unwrap())
-        .unwrap();
-    counter.write_all(b"submitted\n").unwrap();
-    counter.sync_all().unwrap();
-    fault("external:after-submit", &request.operation_id);
-    if stage.starts_with("cleanup-decision:") {
-        let record = store
-            .execute_operation_action(
-                &key,
-                OperationAction::Get {
-                    operation_id: request.operation_id.clone(),
-                },
-            )
-            .unwrap();
-        store
-            .settle_abandoned_transition(
-                &key,
-                &record.record_id,
-                "cleanup-crash",
-                "absence-probe",
-                EvidenceSource::ProviderStatus,
-                &[CleanupSettlement::Absent {
-                    effect_id: "effect-one".into(),
-                    provider: "fixture".into(),
-                    submission_generation: effect.submission_generation,
-                }],
-                ReconcileOutcome::Cancelled,
-            )
-            .unwrap();
-        panic!("cleanup crash boundary was not reached");
-    }
-    let decision = stage.starts_with("evidence:") || stage.starts_with("decision-reconcile:");
-    store
-        .observe_transition_effect(
-            &key,
-            &request.operation_id,
-            "effect-one",
-            "fixture",
-            "confirmed",
-            effect.submission_generation,
-            if decision {
-                EffectState::Failed
-            } else {
-                EffectState::Confirmed
-            },
-            Some("fixture-ref"),
-        )
-        .unwrap();
-    if decision {
-        store
-            .advance_transition(&key, &lease, OperationState::Unknown)
-            .unwrap();
-        let evidence = store
-            .record_transition_evidence(
-                &key,
-                &request.operation_id,
-                "absence-proof",
-                EvidenceSource::ProviderStatus,
-                ReconcileOutcome::Cancelled,
-                None,
-            )
-            .unwrap();
-        store
-            .execute_operation_action(
-                &key,
-                OperationAction::Reconcile {
-                    operation_id: "reconcile-crash".into(),
-                    target_operation_id: request.operation_id.clone(),
-                    outcome: ReconcileOutcome::Cancelled,
-                    evidence_id: evidence,
-                },
-            )
-            .unwrap();
-        panic!("evidence/reconciliation crash boundary was not reached");
-    }
-    store
-        .advance_transition(&key, &lease, OperationState::Ready)
-        .unwrap();
-    store
-        .advance_transition(&key, &lease, OperationState::Committing)
-        .unwrap();
-    let apply = |c: &Connection, r: &TransitionRequest| {
-        c.execute(
-            "UPDATE sessions SET topology_revision=topology_revision+1 WHERE id=?1",
-            [&r.session_id],
-        )
-        .map_err(|_| Error::storage())?;
-        c.execute(
-            "UPDATE connections SET state='active' WHERE id='conn-carol'",
-            [],
-        )
-        .map_err(|_| Error::storage())?;
-        c.execute("UPDATE session_participants SET role='speaker' WHERE session_id=?1 AND participant_id=(SELECT participant_id FROM connections WHERE id='conn-carol')",[&r.session_id]).map_err(|_|Error::storage())?;
-        Ok(TransitionCompletion {
-            retained_connection_ids: vec!["conn-bob".into()],
-            admitted_connection_ids: vec!["conn-carol".into()],
-            retired_connection_ids: vec![],
-            session_revision: 1,
-            conversation_revision: None,
-        })
-    };
-    if std::env::var("CONNECT_LEDGER_CRASH_STAGE")
-        .unwrap()
-        .starts_with("reconcile-local:")
-    {
-        store
-            .advance_transition(&key, &lease, OperationState::Unknown)
-            .unwrap();
-        let completion = TransitionCompletion {
-            retained_connection_ids: vec!["conn-bob".into()],
-            admitted_connection_ids: vec!["conn-carol".into()],
-            retired_connection_ids: vec![],
-            session_revision: 1,
-            conversation_revision: None,
-        };
-        let evidence = store
-            .record_transition_evidence(
-                &key,
-                &request.operation_id,
-                "verified-graph",
-                EvidenceSource::LocalState,
-                ReconcileOutcome::Completed,
-                Some(completion),
-            )
-            .unwrap();
-        store
-            .reconcile_transition_commit(
-                &key,
-                &request.operation_id,
-                "reconcile-crash",
-                &evidence,
-                apply,
-            )
-            .unwrap();
-    } else {
-        store.commit_transition(&key, &lease, apply).unwrap();
-    }
-    panic!("selected crash boundary was not reached")
+    // The owner alone settles a lost worker, when it next opens.
+    let f = decision_journal::restart(f);
+    let evidence = boundary(&f.store, "evidence", || {
+        failure_evidence(&f.store, &f.keys[0]).unwrap()
+    });
+    boundary(&f.store, "decision-reconcile", || {
+        f.store
+            .execute_operation_action(&f.keys[0], failure_reconcile(evidence))
+            .unwrap()
+    });
+    panic!("evidence/reconciliation crash boundary was not reached");
 }
-fn crashed_fixture(stage: &str) -> (Fixture, TransitionRequest, std::path::PathBuf) {
-    let mut f = Fixture::new();
-    let request = f.request("crash-operation");
-    // The controller is administrative; only the child owns the simulated runtime.
-    // Retaining a real parent runtime would correctly refuse the child's adoption.
-    let admin = Store::open_administration(f.store.path(), Limits::default()).unwrap();
-    f.store = Arc::new(admin);
-    let counter = f.dir.path().join("external-calls.txt");
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--ignored",
-            "--exact",
-            "transitions::tests::crash_worker",
-            "--nocapture",
-        ])
-        .env(
-            "CONNECT_LEDGER_FIXTURE_DB",
-            f.dir.path().join("state.sqlite3"),
+/// Seat the original members again, as the Session owner's restore does. The
+/// test host keeps its roster in memory, so it died with the child.
+fn reseat(
+    store: &Store,
+    crashed: &crate::crash_boundary::Crashed,
+) -> crate::connection_control::TaskSessionHost {
+    use connect_protocol::session_control::{Action, Request};
+    store.load_runtime_memberships().unwrap();
+    let host = store.task_media_host_observed_for_test();
+    let list = |name: &str| -> Vec<String> {
+        serde_json::from_value(crashed.state[name].clone()).unwrap()
+    };
+    let members = list("participants");
+    let capabilities = serde_json::json!({"audio":["opus"]});
+    for (n, key) in list("keys").iter().enumerate() {
+        let action = if n == 0 {
+            Action::Invite {
+                participants: members[1..].to_vec(),
+                medium: "voice".into(),
+                intent: "conference".into(),
+                capabilities: capabilities.clone(),
+            }
+        } else {
+            Action::Accept {
+                capabilities: capabilities.clone(),
+            }
+        };
+        let request = Request {
+            operation_id: format!("seat-{n}"),
+            conversation_id: crashed.text("conversation").into(),
+            session_id: "session".into(),
+            by_participant: None,
+            expected_revision: (n > 0).then(|| n as u64 - 1),
+            action,
+        };
+        store
+            .execute(key, &Operation::SessionControl { request })
+            .unwrap();
+    }
+    host
+}
+fn failure_evidence(store: &Store, key: &str) -> connect_protocol::Result<String> {
+    store.record_transition_evidence(
+        key,
+        "crash-operation",
+        "absence-proof",
+        EvidenceSource::ProviderStatus,
+        ReconcileOutcome::Failed,
+        None,
+    )
+}
+fn failure_reconcile(evidence_id: String) -> OperationAction {
+    OperationAction::Reconcile {
+        operation_id: "reconcile-crash".into(),
+        target_operation_id: "crash-operation".into(),
+        outcome: ReconcileOutcome::Failed,
+        evidence_id,
+    }
+}
+fn facts(store: &Store, filter: &str, value: &str) -> u64 {
+    store
+        .connection()
+        .unwrap()
+        .query_row(
+            &format!("SELECT COUNT(*) FROM durable_journal_facts WHERE {filter}"),
+            [value],
+            |r| r.get(0),
         )
-        .env("CONNECT_LEDGER_FIXTURE_KEY", &f.keys[0])
-        .env(
-            "CONNECT_LEDGER_FIXTURE_REQUEST",
-            serde_json::to_string(&request).unwrap(),
-        )
-        .env("CONNECT_LEDGER_FIXTURE_COUNTER", &counter)
-        .env("CONNECT_LEDGER_CRASH_OPERATION", &request.operation_id)
-        .env("CONNECT_LEDGER_CRASH_STAGE", stage)
-        .output()
-        .unwrap();
-    assert_eq!(
-        status.status.code(),
-        Some(86),
-        "{stage}: {}\n{}",
-        String::from_utf8_lossy(&status.stdout),
-        String::from_utf8_lossy(&status.stderr)
+        .unwrap()
+}
+/// Signed movements that this operation committed to the Session topology.
+fn committed(store: &Store, record: &str) -> u64 {
+    let filter = format!(
+        "subject_kind={} AND json_extract(CAST(body AS TEXT),'$.record')=?1
+         AND json_extract(CAST(body AS TEXT),'$.state')='completed'",
+        connect_durable::session_journal::SUBJECT_TOPOLOGY_PROGRESS
     );
-    (f, request, counter)
+    facts(store, &filter, record)
+}
+fn named(store: &Store, operation: &str) -> u64 {
+    facts(store, "mutation_id=?1 AND original_seq=seq", operation)
 }
 #[test]
 fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_partial_local_commit() {
     let stages = [
         "admit:before-commit",
         "admit:after-commit",
-        "claim:before-commit",
-        "claim:after-commit",
         "effect-prepare:before-commit",
         "effect-prepare:after-commit",
         "effect-submit:before-commit",
@@ -1248,313 +1132,208 @@ fn process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_parti
         "effect-observe:after-commit",
         "advance-ready:before-commit",
         "advance-ready:after-commit",
-        "advance-committing:before-commit",
-        "advance-committing:after-commit",
         "local-commit:before-commit",
         "local-commit:after-commit",
         "reconcile-local:before-commit",
         "reconcile-local:after-commit",
     ];
+    let position = |stage: &str| stages.iter().position(|v| *v == stage).unwrap();
+    let worker = "connection_control::tests::consultation_attempts::crashes::crash_worker";
     for stage in stages {
-        let (f, request, counter) = crashed_fixture(stage);
-        let restored =
-            Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default())
-                .unwrap();
-        let c = restored.connection().unwrap();
-        let count: u64 = c
-            .query_row(
-                "SELECT COUNT(*) FROM operations WHERE operation_id='crash-operation'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let revision: u64 = c
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id=?1",
-                [&f.sid],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let role: String = c
-            .query_row(
-                "SELECT role FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-                params![f.sid, f.parts[2]],
-                |r| r.get(0),
-            )
-            .unwrap();
-        drop(c);
-        if stage == "admit:before-commit" {
-            assert_eq!(count, 0);
-            assert_eq!(revision, 0);
-            continue;
-        }
-        assert_eq!(count, 1, "{stage}");
-        let calls = std::fs::read_to_string(&counter)
-            .unwrap_or_default()
-            .lines()
-            .count();
-        let should_call = stages_position(stage) >= stages_position("external:after-submit");
-        assert_eq!(calls, usize::from(should_call), "{stage}");
-        let record = restored
-            .execute_operation_action(
-                &f.keys[0],
+        let crashed = crate::crash_boundary::Crashed::run(worker, stage);
+        let restored = crashed.open();
+        let _host = reseat(&restored, &crashed);
+        let key = crashed.text("key");
+        let get = || {
+            restored.execute_operation_action(
+                key,
                 OperationAction::Get {
-                    operation_id: request.operation_id.clone(),
+                    operation_id: "native-consultation".into(),
                 },
             )
-            .unwrap();
+        };
+        if stage == "admit:before-commit" {
+            assert_eq!(named(&restored, "native-consultation"), 0);
+            assert!(get().is_err());
+            continue;
+        }
+        assert_eq!(named(&restored, "native-consultation"), 1, "{stage}");
+        let should_call = position(stage) >= position("external:after-submit");
+        assert_eq!(crashed.calls(), usize::from(should_call), "{stage}");
+        let record = get().unwrap_or_else(|e| panic!("{stage}: {e:?}"));
+        assert_eq!(record.record_id, crashed.text("record"));
+        let command: connect_protocol::transitions::TransitionCommand =
+            serde_json::from_value(crashed.state["command"].clone()).unwrap();
         assert_eq!(
             restored
-                .admit_transition(&f.keys[0], request.clone())
-                .unwrap()
+                .admit_transition_command(key, command.clone())
+                .unwrap_or_else(|e| panic!("{stage}: {e:?}"))
                 .record_id,
             record.record_id,
             "same business ID must replay {stage}"
         );
         if ["local-commit:after-commit", "reconcile-local:after-commit"].contains(&stage) {
             assert_eq!(record.state, OperationState::Completed);
-            assert_eq!(revision, 1);
-            assert_eq!(role, "speaker");
-        } else {
-            assert_eq!(revision, 0, "{stage}");
-            assert_eq!(role, "participant");
-            assert_ne!(record.state, OperationState::Completed);
+            assert_eq!(committed(&restored, &record.record_id), 1, "{stage}");
+            continue;
         }
-        if stages_position(stage) >= stages_position("effect-submit:after-commit")
-            && !["local-commit:after-commit", "reconcile-local:after-commit"].contains(&stage)
-        {
-            assert!(
-                matches!(
-                    record.state,
-                    OperationState::Unknown | OperationState::Interrupted
-                ),
-                "{stage}: {:?}",
-                record.state
-            );
+        assert_eq!(committed(&restored, &record.record_id), 0, "{stage}");
+        assert_ne!(record.state, OperationState::Completed);
+        assert!(record.result.is_none(), "{stage}");
+        // Exactly the effect facts that committed before the death survive.
+        let prepared = position(stage) >= position("effect-prepare:after-commit");
+        assert_eq!(record.effects.len(), usize::from(prepared), "{stage}");
+        let applied = position(stage) >= position("effect-observe:after-commit");
+        assert_eq!(
+            record
+                .effects
+                .iter()
+                .any(|e| e.state == EffectState::Confirmed),
+            applied,
+            "{stage}"
+        );
+        if position(stage) >= position("effect-submit:after-commit") {
+            assert_eq!(record.state, OperationState::Unknown, "{stage}");
+            assert_eq!(record.effects.len(), 1);
+            assert_eq!(record.effects[0].attempt, 1, "{stage}");
             assert!(restored
-                .claim_transition(&f.keys[0], &request.operation_id, 60)
+                .claim_transition(crashed.text("admin"), "native-consultation", 60)
                 .unwrap()
                 .is_none());
+            let mut competing = command;
+            competing.operation_id = "competing".into();
             assert_eq!(
                 restored
-                    .admit_transition(&f.keys[0], f.request("competing"))
+                    .admit_transition_command(key, competing)
                     .unwrap_err()
                     .code,
-                "forbidden"
+                "forbidden",
+                "{stage}"
             );
+        } else {
+            assert_eq!(record.state, OperationState::Failed, "{stage}");
+            assert!(record.effects.iter().all(|e| e.attempt == 0), "{stage}");
         }
-    }
-    fn stages_position(stage: &str) -> usize {
-        [
-            "admit:before-commit",
-            "admit:after-commit",
-            "claim:before-commit",
-            "claim:after-commit",
-            "effect-prepare:before-commit",
-            "effect-prepare:after-commit",
-            "effect-submit:before-commit",
-            "effect-submit:after-commit",
-            "external:after-submit",
-            "effect-observe:before-commit",
-            "effect-observe:after-commit",
-            "advance-ready:before-commit",
-            "advance-ready:after-commit",
-            "advance-committing:before-commit",
-            "advance-committing:after-commit",
-            "local-commit:before-commit",
-            "local-commit:after-commit",
-            "reconcile-local:before-commit",
-            "reconcile-local:after-commit",
-        ]
-        .iter()
-        .position(|v| *v == stage)
-        .unwrap()
     }
 }
 #[test]
 fn process_crashes_keep_cancellation_evidence_reconciliation_and_cleanup_atomic() {
-    let decision_stages = [
+    use crate::crash_boundary::Crashed;
+    for stage in [
         "decision-cancel:before-commit",
         "decision-cancel:after-commit",
         "evidence:before-commit",
         "evidence:after-commit",
         "decision-reconcile:before-commit",
         "decision-reconcile:after-commit",
-        "cleanup-decision:before-commit",
-        "cleanup-decision:after-commit",
-    ];
-    for stage in decision_stages {
-        let (f, request, counter) = crashed_fixture(stage);
-        let store =
-            Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Limits::default())
-                .unwrap();
-        let record = store
-            .execute_operation_action(
-                &f.keys[0],
-                OperationAction::Get {
-                    operation_id: request.operation_id.clone(),
-                },
-            )
-            .unwrap();
-        let terminal = stage.ends_with(":after-commit") && !stage.starts_with("evidence:");
+    ] {
+        let crashed = Crashed::run("transitions::tests::decision_crash_worker", stage);
+        let store = crashed.open();
+        let _host = reseat(&store, &crashed);
+        let key = crashed.text("key");
+        let get = |operation: &str| {
+            store
+                .execute_operation_action(
+                    key,
+                    OperationAction::Get {
+                        operation_id: operation.into(),
+                    },
+                )
+                .unwrap()
+        };
+        let committed_here = stage.ends_with(":after-commit");
+        let cancel = stage.starts_with("decision-cancel:");
+        let record = get("crash-operation");
+        assert_eq!(record.record_id, crashed.text("record"));
         assert_eq!(
             record.state,
-            if terminal {
+            if cancel && committed_here {
                 OperationState::Cancelled
-            } else if stage.starts_with("decision-cancel:") {
-                OperationState::Interrupted
             } else {
-                OperationState::Unknown
+                OperationState::Failed
             },
             "{stage}"
         );
-        let c = store.connection().unwrap();
-        let revision: u64 = c
-            .query_row(
-                "SELECT topology_revision FROM sessions WHERE id=?1",
-                [&f.sid],
-                |r| r.get(0),
-            )
-            .unwrap();
-        let role: String = c
-            .query_row(
-                "SELECT role FROM session_participants WHERE session_id=?1 AND participant_id=?2",
-                params![f.sid, f.parts[2]],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!((revision, role.as_str()), (0, "participant"), "{stage}");
-        let decisions: u32 = c
-            .query_row(
-                "SELECT COUNT(*) FROM operation_decisions WHERE target_record_id=?1",
-                [&record.record_id],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(decisions, u32::from(terminal), "{stage}");
-        if stage.starts_with("evidence:") {
-            let proofs: u32 = c
-                .query_row(
-                    "SELECT COUNT(*) FROM operation_evidence WHERE operation_record_id=?1",
-                    [&record.record_id],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            assert_eq!(
-                proofs,
-                u32::from(stage.ends_with(":after-commit")),
-                "{stage}"
-            );
-        }
-        drop(c);
-        let calls = || {
-            std::fs::read_to_string(&counter)
-                .unwrap_or_default()
-                .lines()
-                .count()
+        assert_eq!(committed(&store, &record.record_id), 0, "{stage}");
+        let name = if cancel {
+            "cancel-crash"
+        } else {
+            "reconcile-crash"
         };
-        let expected_calls = usize::from(!stage.starts_with("decision-cancel:"));
-        assert_eq!(calls(), expected_calls, "{stage}");
-        let decision = if stage.starts_with("decision-cancel:") {
+        let terminal = committed_here && !stage.starts_with("evidence:");
+        assert_eq!(named(&store, name), u64::from(terminal), "{stage}");
+        let total = || facts(&store, "seq>?1", "0");
+        let decision = if cancel {
             store
                 .execute_operation_action(
-                    &f.keys[0],
+                    key,
                     OperationAction::Cancel {
-                        operation_id: "cancel-crash".into(),
-                        target_operation_id: request.operation_id.clone(),
+                        operation_id: name.into(),
+                        target_operation_id: "crash-operation".into(),
                         reason: None,
                     },
                 )
                 .unwrap()
-        } else if stage.starts_with("cleanup-decision:") {
-            store
-                .settle_abandoned_transition(
-                    &f.keys[0],
-                    &record.record_id,
-                    "cleanup-crash",
-                    "absence-probe",
-                    EvidenceSource::ProviderStatus,
-                    &[CleanupSettlement::Absent {
-                        effect_id: "effect-one".into(),
-                        provider: "fixture".into(),
-                        submission_generation: record.effects[0].submission_generation,
-                    }],
-                    ReconcileOutcome::Cancelled,
-                )
-                .unwrap()
         } else {
-            let proof = store
-                .record_transition_evidence(
-                    &f.keys[0],
-                    &request.operation_id,
-                    "absence-proof",
-                    EvidenceSource::ProviderStatus,
-                    ReconcileOutcome::Cancelled,
-                    None,
-                )
-                .unwrap();
-            let same = store
-                .record_transition_evidence(
-                    &f.keys[0],
-                    &request.operation_id,
-                    "absence-proof",
-                    EvidenceSource::ProviderStatus,
-                    ReconcileOutcome::Cancelled,
-                    None,
-                )
-                .unwrap();
-            assert_eq!(proof, same, "same evidence ID after crash: {stage}");
+            let before = total();
+            let proof = failure_evidence(&store, key).unwrap();
+            // Only evidence that never reached the disk is written now.
+            let lost = stage == "evidence:before-commit";
+            assert_eq!(total() - before, u64::from(lost), "{stage}");
+            assert_eq!(failure_evidence(&store, key).unwrap(), proof, "{stage}");
+            assert_eq!(total() - before, u64::from(lost), "{stage}");
             if stage.starts_with("evidence:") {
                 assert!(store
-                    .claim_transition(&f.keys[0], &request.operation_id, 60)
+                    .claim_transition(key, "crash-operation", 60)
                     .unwrap()
                     .is_none());
-                assert_eq!(calls(), expected_calls);
                 continue;
             }
             store
-                .execute_operation_action(
-                    &f.keys[0],
-                    OperationAction::Reconcile {
-                        operation_id: "reconcile-crash".into(),
-                        target_operation_id: request.operation_id.clone(),
-                        outcome: ReconcileOutcome::Cancelled,
-                        evidence_id: proof,
-                    },
-                )
+                .execute_operation_action(key, failure_reconcile(proof))
                 .unwrap()
         };
         assert_eq!(decision.state, OperationState::Completed);
+        assert_eq!(get(name).record_id, decision.record_id);
+        let request = serde_json::from_value(crashed.state["request"].clone()).unwrap();
         assert_eq!(
-            store
-                .execute_operation_action(
-                    &f.keys[0],
-                    OperationAction::Get {
-                        operation_id: decision.operation_id.clone(),
-                    }
-                )
-                .unwrap()
-                .record_id,
-            decision.record_id
+            store.admit_transition(key, request).unwrap(),
+            get("crash-operation")
         );
-        assert_eq!(
-            store.admit_transition(&f.keys[0], request).unwrap().state,
-            OperationState::Cancelled
-        );
-        assert_eq!(
-            calls(),
-            expected_calls,
-            "recovery cannot submit another callback: {stage}"
-        );
-        let c = store.connection().unwrap();
-        let count: u32 = c
-            .query_row(
-                "SELECT COUNT(*) FROM operation_decisions WHERE target_record_id=?1",
-                [&record.record_id],
-                |r| r.get(0),
+        assert_eq!(get("crash-operation").state, record.state);
+        assert_eq!(named(&store, name), 1, "{stage}");
+        assert_eq!(crashed.calls(), 0);
+    }
+    // Cleanup of a prepared effect that was never submitted.
+    let worker = "connection_control::tests::consultation_attempts::crashes::crash_worker";
+    for stage in [
+        "cleanup-decision:before-commit",
+        "cleanup-decision:after-commit",
+    ] {
+        let crashed = Crashed::run(worker, stage);
+        let store = crashed.open();
+        let _host = reseat(&store, &crashed);
+        let record = store
+            .execute_operation_action(
+                crashed.text("key"),
+                OperationAction::Get {
+                    operation_id: "native-consultation".into(),
+                },
             )
             .unwrap();
-        assert_eq!(count, 1, "{stage}");
+        assert_eq!(record.state, OperationState::Failed, "{stage}");
+        assert_eq!(record.effects.len(), 1);
+        assert_eq!(record.effects[0].state, EffectState::Cancelled, "{stage}");
+        assert_eq!(record.effects[0].attempt, 0);
+        assert_eq!(committed(&store, &record.record_id), 0);
+        // Settled once, by the runtime or by the recovery that replaced it.
+        let filter = format!(
+            "subject_kind={} AND json_extract(CAST(body AS TEXT),'$.data.progress.record')=?1
+             AND json_extract(CAST(body AS TEXT),'$.data.progress.state')='failed'",
+            connect_durable::session_journal::SUBJECT_NATIVE_CONTROL
+        );
+        assert_eq!(facts(&store, &filter, &record.record_id), 1, "{stage}");
+        assert_eq!(crashed.calls(), 0, "{stage}");
     }
 }
 #[test]
