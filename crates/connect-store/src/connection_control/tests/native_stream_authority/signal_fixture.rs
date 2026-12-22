@@ -596,9 +596,19 @@ impl Owner {
         let capabilities = match &resolved.action {
             Action::Invite {
                 participants,
+                medium,
                 capabilities,
                 ..
             } if self.invitation.is_none() && request.expected_revision.is_none() => {
+                // As the service host does: at least one kind of the medium
+                // must name a codec this installation carries.
+                let kinds = connect_protocol::session_control::media(medium)?;
+                if !crate::session_control::supports(capabilities, capabilities, &kinds) {
+                    return Err(Error::new(
+                        "unsupported-feature",
+                        "Session media profile is unavailable",
+                    ));
+                }
                 self.created = now;
                 let invited = participants
                     .iter()
@@ -673,6 +683,12 @@ impl Owner {
                 reason_code,
                 reason,
             } if self.phone.is_none() => {
+                // The Store's own End admission: the caller must reach
+                // everyone that this ending affects.
+                store
+                    .require_runtime_owner()?
+                    .memberships
+                    .session_end(&proof.actor, request)?;
                 let membership::EndDispatch::Join { ticket, effects } = self
                     .roster
                     .begin_end(

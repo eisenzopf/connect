@@ -540,6 +540,7 @@ fn camera_mismatch_stale_revision_spoof_and_changed_intent_preserve_existing_ses
 #[test]
 fn current_recipient_ceiling_cannot_end_other_participants_and_unknown_codecs_do_not_admit() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let mut unknown = f.invite();
     unknown.operation_id = "unknown-codec".into();
     if let Action::Invite { capabilities, .. } = &mut unknown.action {
@@ -1187,6 +1188,7 @@ fn identity_invitation_resolves_current_participants_without_rewriting_original_
 #[test]
 fn identity_invitation_cannot_join_unadmitted_members_or_bypass_recipient_ceilings() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let outside = f.store.create_identity("not-admitted").unwrap().id;
     let limited = f
         .store
@@ -1215,6 +1217,7 @@ fn identity_invitation_cannot_join_unadmitted_members_or_bypass_recipient_ceilin
 #[test]
 fn invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller() {
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     for (targets, code) in [
         (vec![f.ids[1].clone(), f.pids[1].clone()], "invalid-request"),
         (vec![f.ids[0].clone()], "forbidden"),
@@ -1239,6 +1242,7 @@ fn invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller() {
 fn identity_invitation_uses_only_current_membership_epoch_after_readmission() {
     use connect_protocol::membership::{MembershipAction, MembershipRequest};
     let f = Fixture::new();
+    let _host = f.store.session_host_for_test();
     let snapshot = f.store.membership_snapshot(&f.keys[0], &f.cid).unwrap();
     let original = snapshot
         .participants
