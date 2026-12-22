@@ -89,6 +89,20 @@ pub(crate) fn hidden_preparation(
 }
 
 impl NativeMediaOrigin {
+    pub(in crate::peer_authority::connection_media) fn withdraw_private(
+        &self,
+        parent: &str,
+    ) -> Result<()> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        if active.view.private_consultation.as_deref() != Some(parent) {
+            return Err(Error::forbidden());
+        }
+        if active.phase.swap(RETIRED, Ordering::AcqRel) != RETIRED {
+            active.phase_changed.notify(usize::MAX);
+        }
+        Ok(())
+    }
+
     /// Whether the target signed this connection as hidden until a handoff.
     fn prepared_for_handoff(&self) -> Result<bool> {
         Ok(self

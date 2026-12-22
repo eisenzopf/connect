@@ -281,6 +281,24 @@ impl Registry {
         }
     }
 
+    /// Close the authority of one exact private leg. It stays registered
+    /// until its adapter has observed the physical end.
+    pub(crate) fn withdraw_private(
+        &self,
+        sid: &str,
+        id: &str,
+        port: &str,
+        parent: &str,
+    ) -> Result<()> {
+        let Some(origin) = self.lookup(sid, id)? else {
+            return Ok(());
+        };
+        if origin.runtime_connection_id() != port {
+            return Ok(());
+        }
+        origin.withdraw_private(parent)
+    }
+
     pub(super) fn publish(
         &self,
         origin: &Arc<NativeMediaOrigin>,
