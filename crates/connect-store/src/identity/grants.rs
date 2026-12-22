@@ -266,6 +266,16 @@ pub(crate) fn recover(
     envelope.change.install(index)
 }
 
+/// Unexpired, unrevoked grants the installed owner holds for one identity.
+#[cfg(test)]
+pub(crate) fn active_for_test(c: &Connection, identity: &str) -> usize {
+    crate::operations::application::installed(c)
+        .unwrap()
+        .credentials
+        .active(Some(identity), crate::now())
+        .unwrap()
+        .len()
+}
 pub(crate) fn find(c: &Connection, id: &str) -> Result<Option<Arc<Issued>>> {
     let Some(index) = application::installed(c) else {
         return Ok(None);

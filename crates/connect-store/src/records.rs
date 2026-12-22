@@ -2,7 +2,7 @@
 //! grants no Identity, Session, source audience or delivery authority.
 pub(crate) mod context;
 #[cfg(test)]
-mod fixture;
+pub(crate) mod fixture;
 pub(crate) mod objects;
 pub use context::{RecordContextData, RecordContextInput, RecordContextProjector};
 

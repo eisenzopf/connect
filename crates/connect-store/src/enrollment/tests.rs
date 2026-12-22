@@ -590,9 +590,16 @@ fn rotation_reuses_exact_endpoint_and_old_retirement_preserves_the_new_binding()
 #[test]
 fn original_recovery_refuses_revoked_issuer_child_key_endpoint_and_tombstone() {
     for resource in ["issuer", "credential", "key", "endpoint", "tombstone"] {
-        let f = Fixture::new(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic);
+        // Receipts expire only in history recorded before the owner was
+        // installed; the other cases withdraw live, owner-issued state.
+        let f = Fixture::setup(
+            SigningAlgorithm::EdDSA,
+            EnrollmentTransport::Quic,
+            resource != "tombstone",
+        );
         let offer = f.offer();
         let value = f.complete(&offer);
+        let mut _mounted = None;
         match resource {
             "issuer" => {
                 f.store.revoke(&f.admin, &f.admin.credential_id).unwrap();
@@ -645,6 +652,18 @@ fn original_recovery_refuses_revoked_issuer_child_key_endpoint_and_tombstone() {
                 c.execute("UPDATE operations SET tombstoned=1,intent_json=NULL,result_json=NULL WHERE owner_id=?1 AND operation_id=?2",params![f.admin.identity_id,f.request.completion_operation_id]).unwrap();
                 drop(c);
                 drop(writer);
+                _mounted = Some(crate::artifacts::bind_test_writer(
+                    &f.store,
+                    &[&f.admin.identity_id, &f.request.identity_id],
+                ));
+                assert!(f.store.has_session_journal());
+                assert_eq!(
+                    f.store
+                        .claim_enrollment(f.claim(&offer), None)
+                        .unwrap_err()
+                        .code,
+                    "gone"
+                );
             }
         }
         let before = f.counts();
