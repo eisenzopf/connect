@@ -1484,9 +1484,8 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
         sources[2].clone(),
         candidate.clone(),
     ];
-    let read = f
-        .store
-        .try_native_consultation_scene_read(
+    let scene = || {
+        f.store.try_native_consultation_scene_read(
             &next,
             &crate::ConsultationMediaOrigin::Native(remote.clone()),
             &[primary.clone(), next_candidate.clone()]
@@ -1496,7 +1495,8 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
             &outside,
             &[],
         )
-        .unwrap();
+    };
+    let read = unbusy(scene);
     assert!(read
         .media(candidate.connection_id(), Some(sources[0].connection_id()))
         .is_some());
@@ -1509,12 +1509,13 @@ fn a_fresh_private_context_recalls_authorized_private_history_without_exporting_
     assert!(read
         .media(sources[2].connection_id(), Some(sources[0].connection_id()))
         .is_none());
-    let next_context = f
-        .store
-        .prepare_private_provider_context(read, &f.keys[0], &endpoint)
-        .unwrap();
+    drop(read);
+    let next_context = unbusy(|| {
+        f.store
+            .prepare_private_provider_context(scene()?, &f.keys[0], &endpoint)
+    });
     let _creation = created(&f, &next_context, "another-actual-fresh-private-call");
-    let read = f.store.try_private_provider_read(&next_context).unwrap();
+    let read = unbusy(|| f.store.try_private_provider_read(&next_context));
     assert!(read
         .json()
         .unwrap()
