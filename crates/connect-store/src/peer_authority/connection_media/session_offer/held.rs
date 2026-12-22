@@ -64,6 +64,27 @@ pub(crate) fn held_connection(
     held_by(&owner, session, id)
 }
 
+/// The live owner of a public connection name, before or after readiness.
+/// Disclosure needs the signed profile even while media is not yet ready.
+pub(crate) fn held_origin(c: &Connection, id: &str) -> Result<Option<Arc<NativeMediaOrigin>>> {
+    let Some(owner) = crate::authority_facts::active_owner(c) else {
+        return Ok(None);
+    };
+    crate::authority_facts::used_process_state();
+    owner.session_offers.observation_origin(id)
+}
+
+impl NativeMediaOrigin {
+    /// Whether the target signed this connection as hidden until a handoff.
+    pub(crate) fn prepared_for_handoff(&self) -> Result<bool> {
+        Ok(self
+            .session_active()
+            .ok_or_else(Error::forbidden)?
+            .view
+            .handoff_preparation)
+    }
+}
+
 pub(crate) fn held_by(
     owner: &Arc<InstallationOwnership>,
     session: &str,

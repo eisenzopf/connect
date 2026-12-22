@@ -17,7 +17,7 @@ mod credential;
 mod flow;
 mod held;
 pub(crate) use held::{
-    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    connection_participant, held_by, held_connection, held_origin, held_port_ended, held_port_live,
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
