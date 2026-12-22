@@ -316,9 +316,14 @@ mod tests {
                         // every release wakes its waiters.
                         let until = Instant::now() + Duration::from_secs(5);
                         match acquire(&lock, &signal, until) {
-                            Some((mut guard, _released)) => {
+                            Some((mut guard, released)) => {
                                 *guard += 1;
                                 std::hint::spin_loop();
+                                // Unlock, then notify, as every production
+                                // guard does. Pattern bindings would drop the
+                                // notice first and wake waiters too early.
+                                drop(guard);
+                                drop(released);
                             }
                             None => {
                                 timeouts.fetch_add(1, Ordering::Relaxed);
