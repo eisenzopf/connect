@@ -71,6 +71,11 @@ impl Prepared {
             established_native::NativeQuicBindings::for_view(&view, false)
         } else if root.video.is_none()
             && root.sip.is_none()
+            && matches!(
+                root.retained.original_view.endpoint_transport,
+                connect_protocol::provisioning::EndpointTransport::Quic
+                    | connect_protocol::provisioning::EndpointTransport::Webtransport
+            )
             && start
                 .plan
                 .selected()

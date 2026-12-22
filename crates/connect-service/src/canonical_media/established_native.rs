@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct NativeQuicBindings {
     ordinary: AtomicBool,
-    post_cut_video: bool,
+    pub(super) post_cut_video: bool,
     alive: Arc<AtomicBool>,
     routes: Published<Routes>,
     replacement_cut: ArcSwapOption<CutVisibility>,

@@ -93,6 +93,7 @@ enum Successor {
         physical: crate::back_reference::BackRef<crate::canonical_runtime::Physical>,
         origin: Arc<NativeMediaOrigin>,
         private_membership: Option<Arc<connect_store::RuntimeControllerMembership>>,
+        post_cut_video: bool,
     },
     Telephone(crate::back_reference::BackRef<owner_telephone::line::Line>),
 }
@@ -217,6 +218,7 @@ impl Program {
                 &self.epoch.audio.successor,
                 Successor::Native {
                     private_membership: None,
+                    post_cut_video: true,
                     ..
                 }
             )

@@ -376,6 +376,13 @@ pub(super) async fn after_commit(
     )
     .await;
     assert_eq!(replay, opened);
+    #[cfg(feature = "test-support")]
+    f.server.service.check_post_cut_camera_for_test(
+        candidate,
+        "codec-source",
+        target_video_handle,
+        receive_camera,
+    );
     let (retained, rest) = peers.split_at_mut(1);
     assert_vp8_routes_from(
         &rest[1].client,
@@ -396,6 +403,13 @@ pub(super) async fn after_commit(
     )
     .await;
     let receive_remote = stream_handle(&callback.unwrap(), "codec-camera-source");
+    #[cfg(feature = "test-support")]
+    f.server.service.check_post_cut_camera_for_test(
+        "codec-source",
+        candidate,
+        source_video_handle,
+        receive_remote,
+    );
     let (retained, rest) = peers.split_at_mut(1);
     assert_vp8_routes_from(
         &retained[0].client,

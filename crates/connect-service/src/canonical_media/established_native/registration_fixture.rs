@@ -6,6 +6,103 @@ use rvoip_core::{
 };
 use std::sync::TryLockError;
 
+impl crate::Service {
+    /// Exercise the exact post-cut control selections through the same
+    /// installed policy as Core, without bypassing a retired lease.
+    pub fn check_post_cut_camera_for_test(&self, from: &str, to: &str, send: u16, receive: u16) {
+        let runtime = self.canonical_runtime.get().unwrap();
+        let policy = &runtime.media;
+        let entries = policy.entries.snapshot().unwrap();
+        let member = |id: &str| {
+            let mut selected = entries
+                .public(id)
+                .filter(|e| e.origin.connection_id() == id);
+            let one = selected.next().unwrap().clone();
+            assert!(selected.next().is_none());
+            one
+        };
+        let source = member(from);
+        let target = member(to);
+        let publisher = ConnectionId::from_string(source.origin.runtime_connection_id());
+        let recipient = ConnectionId::from_string(target.origin.runtime_connection_id());
+        let conversation = ConversationId::from_string(source.origin.conversation_id());
+        let session = SessionId::from_string(source.origin.session_id());
+        let pair = runtime
+            .core
+            .try_selected_rtp_pair(&session, &recipient, &publisher)
+            .unwrap();
+        let edge = pair
+            .iter()
+            .find(|edge| {
+                edge.source.binding.stream_local_id == send
+                    && edge.target.binding.stream_local_id == receive
+                    && edge.source.binding.negotiated.requested.medium == Medium::Video
+                    && edge.target.binding.negotiated.requested.medium == Medium::Video
+            })
+            .expect("selected camera pair");
+        let incoming = MediaSource {
+            conversation: conversation.clone(),
+            session: session.clone(),
+            connection: publisher.clone(),
+            participant: ParticipantId::from_string(source.origin.participant_id()),
+            membership_epoch: source.origin.membership_epoch(),
+            connection_generation: edge.source.binding.connection_generation,
+            logical_id: edge.source.binding.negotiated.requested.logical_id.clone(),
+            transport_id: edge.source.binding.transport_id.clone(),
+            stream_generation: edge.source.binding.generation,
+        };
+        let publish = MediaScope {
+            conversation: &conversation,
+            session: &session,
+            connection: &publisher,
+            principal: &source.principal,
+            purpose: MediaPurpose::Publish,
+        };
+        let receive = MediaScope {
+            conversation: &conversation,
+            session: &session,
+            connection: &recipient,
+            principal: &target.principal,
+            purpose: MediaPurpose::Receive { source: &incoming },
+        };
+        let check =
+            |request: &MediaScope<'_>, port: &SelectedRtpPort, binding: &ReadyMediaBinding| {
+                policy
+                    .current_established_rtp_packet(request, port.transport, binding)
+                    .expect("an owned camera cannot fall through to a generic packet grant")
+            };
+        for (request, port) in [(&publish, &edge.source), (&receive, &edge.target)] {
+            let admitted = check(request, port, &port.binding).expect("exact camera selection");
+            assert!(admitted.packet_epoch().unwrap().current());
+            let mut changed = port.binding.clone();
+            changed.stream_local_id ^= 1;
+            assert!(check(request, port, &changed).is_err());
+            changed = port.binding.clone();
+            changed.generation ^= 1;
+            assert!(check(request, port, &changed).is_err());
+        }
+        let mut wrong = incoming.clone();
+        wrong.stream_generation ^= 1;
+        let mismatched = MediaScope {
+            purpose: MediaPurpose::Receive { source: &wrong },
+            ..receive
+        };
+        assert!(check(&mismatched, &edge.target, &edge.target.binding).is_err());
+        let mut outside = incoming.clone();
+        outside.connection = ConnectionId::from_string("unselected-camera");
+        let foreign = MediaScope {
+            purpose: MediaPurpose::Receive { source: &outside },
+            ..mismatched
+        };
+        assert!(check(&foreign, &edge.target, &edge.target.binding).is_err());
+        let wrong_signer = MediaScope {
+            principal: &target.principal,
+            ..publish
+        };
+        assert!(check(&wrong_signer, &edge.source, &edge.source.binding).is_err());
+    }
+}
+
 impl Policy {
     pub(crate) fn with_native_registration_writers_for_test<T>(
         &self,

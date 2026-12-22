@@ -80,6 +80,10 @@ impl Pair {
             physical: allocation.physical.clone().into(),
             origin: target.origin.clone(),
             private_membership: root.private.as_ref().map(|_| root.membership.clone()),
+            post_cut_video: target
+                .established_quic
+                .as_ref()
+                .is_some_and(|s| s.post_cut_video),
         };
         Self::stage_pair(
             root,
