@@ -22,6 +22,17 @@ pub(crate) fn selection(
     )
 }
 
+/// Which private transcripts one context may read beside the public messages.
+#[derive(Clone, Copy)]
+pub(crate) enum PrivateSource<'a> {
+    /// A provider or task view, or a reader that is not a person.
+    Excluded,
+    /// The provider context of this one consultation.
+    Consultation(&'a str),
+    /// A person reads what was addressed to their own current appearance.
+    Own,
+}
+
 // Return only source IDs while holding the message index. Projecting
 // attachments or checking a grant may itself need the same index.
 pub(crate) fn context_messages(
@@ -30,7 +41,7 @@ pub(crate) fn context_messages(
     delegate: Option<&Actor>,
     owner: &MemberView,
     listeners: &[MemberView],
-    private: Option<&str>,
+    private: PrivateSource<'_>,
     first: i64,
     last: i64,
     limit: usize,
@@ -43,7 +54,13 @@ pub(crate) fn context_messages(
     let (mut total, mut seqs) = s
         .positions
         .context(actor, delegate, owner, listeners, first, last, limit)?;
-    if let Some(index) = private.and_then(|id| s.private_positions.get(id)) {
+    let voice = match private {
+        PrivateSource::Excluded => None,
+        PrivateSource::Consultation(id) => s.private_positions.get(id),
+        PrivateSource::Own if delegate.is_none() && listeners.is_empty() => Some(&s.own_private),
+        PrivateSource::Own => return Err(Error::forbidden()),
+    };
+    if let Some(index) = voice {
         let (count, voice) =
             index.context(actor, delegate, owner, listeners, first, last, limit)?;
         total = total.checked_add(count).ok_or_else(Error::storage)?;

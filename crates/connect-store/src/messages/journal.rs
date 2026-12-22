@@ -175,6 +175,9 @@ struct State {
     routes: providers::Routes,
     positions: recall::Positions,
     private_positions: HashMap<String, recall::Positions>,
+    // The same private transcripts by each original recipient's appearance,
+    // for a person's own view. A provider or task view never reads these.
+    own_private: recall::Positions,
     deliveries: u64,
     originals: HashMap<(String, String), Arc<Change>>,
     public: BTreeMap<i64, Arc<Change>>,
@@ -800,6 +803,7 @@ impl State {
                 self.routes.install(seq, &v)?;
                 self.replies.address(&v)?;
                 if let Some(t) = &v.transcript {
+                    self.own_private.install(&cid, &v, seq);
                     self.private_positions
                         .entry(t.root.clone())
                         .or_default()

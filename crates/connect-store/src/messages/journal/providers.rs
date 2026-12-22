@@ -11,6 +11,7 @@ pub(crate) mod early;
 mod tests;
 pub(crate) use context::{
     context_count, context_messages, contexts, merge_contexts, selection, task_message_rank,
+    PrivateSource,
 };
 use discard::Discard;
 pub(crate) use discard::{discard, discard_event};

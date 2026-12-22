@@ -265,6 +265,60 @@ pub(crate) fn view_for_audience_scope_at(
         }
     }
     let audience = pair.as_deref().or(audience);
+    let own = recipient.is_none() && delegate.is_none() && audience.is_none();
+    current_view(
+        store,
+        c,
+        actor,
+        conversation_id,
+        limit,
+        recipient,
+        delegate,
+        through,
+        private_record,
+        audience,
+        own,
+    )
+}
+
+/// The memory one task may read. Its worker keeps their own identity here,
+/// but no private consultation is exported into a task.
+pub(crate) fn task_view(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    conversation_id: &str,
+    limit: u32,
+) -> Result<ContextView> {
+    current_view(
+        store,
+        c,
+        actor,
+        conversation_id,
+        limit,
+        None,
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+}
+
+/// `own` is a member reading their own context, with no recipient or task.
+fn current_view(
+    store: &Store,
+    c: &Connection,
+    actor: &Actor,
+    conversation_id: &str,
+    limit: u32,
+    recipient: Option<&str>,
+    delegate: Option<&Actor>,
+    through: Option<u64>,
+    private_record: Option<&str>,
+    audience: Option<&[(String, String, u64)]>,
+    own: bool,
+) -> Result<ContextView> {
     if crate::messages::journal::index(c).is_some() {
         return installed::view(
             store,
@@ -277,6 +331,7 @@ pub(crate) fn view_for_audience_scope_at(
             through,
             private_record,
             audience,
+            own,
         );
     }
     ordinary_view(
@@ -290,6 +345,7 @@ pub(crate) fn view_for_audience_scope_at(
         through,
         private_record,
         audience,
+        own,
     )
 }
 
@@ -304,6 +360,7 @@ fn ordinary_view(
     through: Option<u64>,
     private_record: Option<&str>,
     audience: Option<&[(String, String, u64)]>,
+    own: bool,
 ) -> Result<ContextView> {
     crate::audience::member(c, &actor.identity_id, conversation_id, true)?;
     if delegate.is_some_and(|a| !a.permits("context_view")) {

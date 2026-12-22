@@ -3,7 +3,10 @@
 //! the exact recipient appearances before projecting content into a model.
 use super::*;
 use crate::events::order;
-use crate::{audience, messages::journal::providers::context_messages};
+use crate::{
+    audience,
+    messages::journal::providers::{context_messages, PrivateSource},
+};
 use connect_protocol::{
     events::{JournalData, RecordAvailability},
     membership::{ContentKind, MemberView},
@@ -19,6 +22,12 @@ struct Scope<'a> {
     current: MemberView,
     listeners: Vec<MemberView>,
     private: Option<&'a str>,
+}
+/// Only a person recalls their own private transcripts this way. An AI's own
+/// view is provider memory, which excludes them outside the consultation.
+fn is_person(member: &MemberView) -> bool {
+    use connect_protocol::provisioning::IdentityKind;
+    matches!(member.kind, IdentityKind::Human | IdentityKind::External)
 }
 impl<'a> Scope<'a> {
     fn capture(
@@ -57,6 +66,10 @@ impl<'a> Scope<'a> {
             listeners,
             private,
         })
+    }
+    fn private_source(&self) -> PrivateSource<'a> {
+        self.private
+            .map_or(PrivateSource::Excluded, PrivateSource::Consultation)
     }
     fn visible(&self, c: &Connection, kind: ContentKind, id: &str) -> Result<bool> {
         let cid = &self.current.conversation_id;
@@ -313,10 +326,11 @@ pub(super) fn view(
     through: Option<u64>,
     private: Option<&str>,
     listeners: Option<&[(String, String, u64)]>,
+    own: bool,
 ) -> Result<ContextView> {
     let ordinary = through.map(|n| ordinary_through(c, n)).transpose()?;
     let mut view = ordinary_view(
-        store, c, actor, cid, limit, peer, delegate, ordinary, private, listeners,
+        store, c, actor, cid, limit, peer, delegate, ordinary, private, listeners, own,
     )?;
     if delegate.is_some_and(|d| !d.permits("context_view")) || through == Some(0) {
         return Ok(view);
@@ -337,7 +351,11 @@ pub(super) fn view(
         delegate,
         &scope.current,
         &scope.listeners,
-        scope.private,
+        if own && is_person(&scope.current) {
+            PrivateSource::Own
+        } else {
+            scope.private_source()
+        },
         1,
         last,
         take,
@@ -441,7 +459,7 @@ pub(super) fn authorize(
             delegate,
             &scope.current,
             &scope.listeners,
-            scope.private,
+            scope.private_source(),
             seq,
             seq,
             1,
@@ -497,6 +515,22 @@ pub(crate) fn task_rank(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_person_recalls_private_transcripts_outside_the_consultation() {
+        use connect_protocol::provisioning::IdentityKind::*;
+        let member = |kind| MemberView {
+            identity_id: "consultant".into(),
+            participant_id: "p".into(),
+            conversation_id: "room".into(),
+            membership_epoch: 1,
+            role: "participant".into(),
+            active: true,
+            kind,
+            removal_reason: None,
+        };
+        assert!([Human, External].into_iter().all(|k| is_person(&member(k))));
+        assert!(![Ai, System].into_iter().any(|k| is_person(&member(k))));
+    }
     #[test]
     fn a_message_only_grant_does_not_export_reply_or_attachment_references() {
         let file = |id: &str| connect_protocol::messages::AttachmentRef {
