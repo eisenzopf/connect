@@ -282,17 +282,33 @@ class TypedPythonReaders(PythonSdkFixture):
         self.assertTrue(all(v.get('acknowledged') is None for v in actions))
         await stream.close()
 
-    def test_generic_session_matches_the_current_event_snapshot(self):
+    def test_session_result_and_event_snapshot_are_checked_as_different_shapes(self):
         from connect_sdk.protocol import valid_data
         from connect_sdk.event_validation import session_snapshot
 
-        current = dict(id='sess', conversation_id='room', state='active', media=['audio'],
-                       intent=None, capabilities_offer=None, codec_preferences=[], is_main=True,
-                       revision=2, topology_revision=3, created_at=1, updated_at=2, ended_reason=None)
-        legacy = dict(id='sess', conversation_id='room', initiator_id='a', participant_id='b',
-                      state='active', media=['audio'], created_at=1, updated_at=2, ended_reason=None)
-        for shape, expected in ((current, True), (dict(current, capabilities_offer={}), True),
-                                (legacy, False), (dict(current, capabilities_offer=[]), False),
-                                (dict(current, participant_id='legacy'), False)):
+        snapshot = dict(id='sess', conversation_id='room', state='active', media=['audio'],
+                        intent=None, capabilities_offer=None, codec_preferences=[], is_main=True,
+                        revision=2, topology_revision=3, created_at=1, updated_at=2, ended_reason=None)
+        for shape, expected in ((snapshot, True), (dict(snapshot, capabilities_offer={}), True),
+                                (dict(snapshot, capabilities_offer=[]), False),
+                                (dict(snapshot, participant_id='b'), False)):
             self.assertEqual(session_snapshot(shape), expected)
-            self.assertEqual(valid_data('session', shape), expected)
+        # connect_protocol::Session, as a task effect returns it.
+        result = dict(id='sess', conversation_id='room', initiator_id='a', participant_id='b',
+                      state='active', media=['audio'], created_at=1, updated_at=2, ended_reason=None)
+        # Tasks return it inside an effect.
+        effect = lambda data: dict(kind='effect', data=dict(
+            id='effect', task_id='task', step_id='step', request_id='mutation', state='succeeded',
+            outcome=dict(kind='session', data=data)))
+        for accepted in (result, dict(result, ended_reason='done'), dict(result, media=[])):
+            self.assertTrue(valid_data('session', accepted))
+            self.assertTrue(valid_data('task', effect(accepted)))
+            self.assertFalse(session_snapshot(accepted))
+        malformed = [{k: v for k, v in result.items() if k != field} for field in result]
+        malformed += [dict(result, **{field: value}) for field, value in (
+            ('id', 1), ('initiator_id', None), ('participant_id', 2), ('state', None), ('media', 'audio'),
+            ('media', [1]), ('created_at', -1), ('created_at', True), ('updated_at', '2'), ('ended_reason', 3))]
+        for refused in (*malformed, snapshot, None, []):
+            with self.subTest(refused=refused):
+                self.assertFalse(valid_data('session', refused))
+                self.assertFalse(valid_data('task', effect(refused)))
