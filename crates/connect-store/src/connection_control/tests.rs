@@ -795,6 +795,26 @@ fn leaving_one_participant_fences_only_their_preparing_slots_and_preserves_origi
     let original = f.apply(1, one.clone()).unwrap();
     f.apply(1, two).unwrap();
     f.apply(2, other).unwrap();
+    // The Session roster, not a slot row, decides which prepared slot may
+    // still be opened. Take each slot's place there, as its offer does.
+    f.store.load_runtime_memberships().unwrap();
+    let place = |actor: usize, id: &str| {
+        let metadata = f.store.credential_metadata(&f.keys[actor]).unwrap();
+        f.store
+            .require_runtime_owner()
+            .unwrap()
+            .memberships
+            .prepare_offer(
+                &metadata.actor,
+                &metadata.tenant_id,
+                &f.request(actor, id).intent,
+                &f.pids[actor],
+                1,
+            )
+    };
+    let slots = [(1, "one"), (1, "two"), (2, "other")];
+    let places = slots.map(|(actor, id)| place(actor, id).unwrap());
+    assert!(places.iter().all(|p| p.generation.current()));
     f.store
         .execute(
             &f.keys[1],
@@ -812,9 +832,14 @@ fn leaving_one_participant_fences_only_their_preparing_slots_and_preserves_origi
             },
         )
         .unwrap();
+    // The leaver's earlier places are gone for good. The other participant
+    // takes its place again under the new roster.
+    assert!(!places[0].generation.current() && !places[1].generation.current());
+    assert_eq!(
+        slots.map(|(actor, id)| place(actor, id).is_ok()),
+        [false, false, true]
+    );
     let c = f.store.connection().unwrap();
-    let fenced:u64=c.query_row("SELECT COUNT(*) FROM current_native_connections WHERE participant_id=?1 AND state='retiring' AND generation=2",[&f.pids[1]],|r|r.get(0)).unwrap();
-    assert_eq!(fenced, 2);
     let unaffected: String = c
         .query_row(
             "SELECT state FROM current_native_connections WHERE id='connection-other'",

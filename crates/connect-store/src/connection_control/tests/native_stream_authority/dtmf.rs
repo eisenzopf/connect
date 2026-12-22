@@ -678,17 +678,33 @@ fn native_dtmf_definite_no_effect_failure_releases_control_without_a_delivery_cl
 #[test]
 fn native_dtmf_attempt_cannot_be_completed_with_a_media_or_descriptor_receipt() {
     for kind in ["streams", "quality", "descriptor", "data"] {
-        let (f, request) = fixture(true, true);
-        let lease = begin(&f, &request);
+        // The installed Session signal owner issues the only DTMF attempt.
+        let issued = dtmf_recipients::fixture(true, 1);
+        // The attempt has a public record once its recipients are frozen.
+        let _batch = dtmf_recipients::freeze(&issued);
+        let lease = issued.lease;
+        let status = || {
+            issued
+                .f
+                .store
+                .execute_operation_action(
+                    &issued.f.keys[0],
+                    OperationAction::Get {
+                        operation_id: "signal-recipients".into(),
+                    },
+                )
+                .unwrap()
+        };
+        assert_eq!(status().state, OperationState::Preparing);
         let receipt = match kind {
             "streams" => lease.committed(2, true, None),
             "quality" => lease.quality_configured(400),
             "descriptor" => lease.advertisement_received(),
             _ => lease.queued(),
         };
-        assert!(receipt.is_err());
-        assert_eq!(status(&f).state, OperationState::Preparing);
-        assert!(status(&f).result.is_none());
+        assert!(receipt.is_err(), "{kind}");
+        assert_eq!(status().state, OperationState::Preparing, "{kind}");
+        assert!(status().result.is_none(), "{kind}");
     }
 }
 

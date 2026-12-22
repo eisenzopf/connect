@@ -931,24 +931,51 @@ fn native_dormant_retirement_fanout_and_decision_are_atomic_and_replay_exactly()
 }
 #[test]
 fn native_split_budgets_admit_one_cancel_receipt_and_preserve_unknown_cleanup_fanout() {
+    struct Gone<'a>(&'a crate::NativeOfferLease);
+    impl crate::NativeOfferRuntimeObservation for Gone<'_> {
+        fn observe(&self) -> connect_protocol::Result<crate::NativeOfferObservation> {
+            Ok(crate::NativeOfferObservation::Retired {
+                runtime_connection_id: self.0.runtime_connection_id().into(),
+                generation: self.0.generation(),
+            })
+        }
+    }
     for started in [false, true] {
         let mut f = cancellable();
         let (_, proof) = prepared(&f, 600);
-        let operations = f.count("operations");
-        let journal = f.count("journal");
+        // Admission is answered from the Rust budget, which also holds what
+        // the Session itself has reserved.
+        let used = |f: &Fixture| {
+            let c = f.store.connection().unwrap();
+            let least = |fits: &dyn Fn(u64) -> bool| (0..).find(|n| fits(*n)).unwrap();
+            (
+                least(&|n| crate::tasks::budget::receipts(&c, n, 0).unwrap()),
+                least(&|n| crate::tasks::budget::journal(&c, n, 0).unwrap()),
+            )
+        };
+        let (operations, journal) = used(&f);
+        f.store.limits.operation_receipts = operations + 2;
         // Four recipients need five ready facts, five future cleanup facts,
         // two uncertainty/cancel facts, acceptance and optional preparing.
-        f.store.limits.operation_receipts = operations + 2;
+        f.store.limits.journal_events = journal + 12;
+        assert_eq!(
+            f.store
+                .accept_native_offer_with_peer(&f.keys[0], &proof)
+                .unwrap_err()
+                .code,
+            "capacity-exceeded"
+        );
         f.store.limits.journal_events = journal + 13 + u64::from(started);
         f.store
             .accept_native_offer_with_peer(&f.keys[0], &proof)
             .unwrap();
-        if started {
+        let lease = started.then(|| {
             f.store
                 .begin_native_offer_with_peer(&f.keys[0], &proof)
                 .unwrap()
-                .unwrap();
-        }
+                .unwrap()
+                .0
+        });
         drop(proof);
         let denied = Operation::Send {
             request_id: "cannot-use-reserve".into(),
@@ -962,19 +989,28 @@ fn native_split_budgets_admit_one_cancel_receipt_and_preserve_unknown_cleanup_fa
         f.store
             .execute_operation_action(&f.keys[0], cancel_action("cancel-at-capacity"))
             .unwrap();
-        assert_eq!(f.count("operations"), operations + 2);
-        if started {
+        assert_eq!(used(&f).0, operations + 2);
+        if let Some(lease) = lease {
             assert_eq!(status(&f).state, OperationState::Unknown);
             // Receipt space is independent; let a new writer reach the journal
             // check and prove uncertainty did not release cleanup's fanout.
             f.store.limits.operation_receipts += 10;
-            f.store.limits.journal_events = f.count("journal") + 5;
+            // Accepted, started and cancelled are written. One cleanup fact
+            // for each of the four recipients is still held.
+            let held = used(&f).1;
+            assert_eq!(held, journal + 3 + 4);
+            f.store.limits.journal_events = held;
             assert_eq!(
                 f.store.execute(&f.keys[0], &denied).unwrap_err().code,
                 "capacity-exceeded"
             );
             assert!(crate::conversations::writer_capacity(&f.store, 0));
-            assert!(!crate::conversations::writer_capacity(&f.store, 2));
+            assert!(!crate::conversations::writer_capacity(&f.store, 1));
+            // The cleanup itself fits in exactly what was held for it.
+            f.store
+                .settle_native_offer_cleanup(&lease, &Gone(&lease))
+                .unwrap();
+            assert!(used(&f).1 <= held);
         } else {
             assert_eq!(status(&f).state, OperationState::Cancelled);
         }
