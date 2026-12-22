@@ -1,5 +1,6 @@
 //! Actual canonical TLS/QUIC, HTTP and current public SDK share one Store ledger.
 //! Session/connection rows below are trusted control fixtures, not media qualification.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 #[path = "support/agent_mcp_fixture.rs"]
 mod agent;

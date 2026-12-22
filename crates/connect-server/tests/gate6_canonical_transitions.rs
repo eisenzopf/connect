@@ -1,5 +1,6 @@
 //! Signed dispatch, durable admission/refusal and replay using isolated adapter rows.
 //! These rows do not qualify real media readiness, handoff or device migration.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 use connect_client::canonical::{CanonicalClient, CanonicalClientConfig};
 use connect_protocol::{transitions::*, Operation, Outcome};
