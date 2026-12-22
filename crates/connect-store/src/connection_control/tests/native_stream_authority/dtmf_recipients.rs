@@ -13,20 +13,6 @@ pub(super) struct Signals {
     registrations: Vec<crate::SessionOfferLease>,
     roster: Option<crate::RuntimeRoster>,
 }
-pub(super) fn target(
-    f: &mut Fixture,
-    actor: usize,
-    receive: bool,
-) -> Arc<crate::NativeMediaOrigin> {
-    if receive {
-        let owner = f.store.revalidate(&f.keys[actor]).unwrap().identity_id;
-        let mut scope = Scope::collaboration(vec!["*".into()]);
-        scope.operations.push("dtmf.receive".into());
-        f.keys[actor] = f.store.issue(&owner, scope, crate::now() + 600).unwrap().id;
-    }
-    let request = f.native_request_for(actor, 600, &format!("dtmf-target-{actor}"));
-    f.observed_offer(actor, &request).1
-}
 pub(super) fn fixture(receive: bool, count: usize) -> Signals {
     registered_fixture(receive, count, false)
 }
@@ -90,7 +76,10 @@ fn registered_fixture(receive: bool, count: usize, late_listener: bool) -> Signa
 // Signal evidence is one sealed fact per transition with no public delivery.
 // Decode the original payload to count actual frozen recipient bindings.
 fn facts(s: &Signals) -> Vec<serde_json::Value> {
-    let c = s.f.store.connection().unwrap();
+    signal_facts(&s.f.store)
+}
+pub(super) fn signal_facts(store: &Store) -> Vec<serde_json::Value> {
+    let c = store.connection().unwrap();
     let mut q = c
         .prepare("SELECT body FROM durable_journal_facts WHERE subject_kind=?1 ORDER BY seq")
         .unwrap();

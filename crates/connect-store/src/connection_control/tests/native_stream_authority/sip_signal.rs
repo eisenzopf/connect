@@ -32,6 +32,25 @@ fn commanded() -> (
         phone,
         ..
     } = signal_fixture::setup(true);
+    let phone = answered(
+        &f,
+        request,
+        phone.expect("provisioned telephone"),
+        &f.keys[1],
+        &f.admin,
+    );
+    (f, native, phone)
+}
+
+/// The second person's telephone answers under the given Endpoint and route
+/// credentials.
+pub(super) fn answered(
+    f: &Fixture,
+    request: Request,
+    endpoint: String,
+    credential: &str,
+    route: &str,
+) -> Arc<InitialTelephoneMediaOrigin> {
     let origin = f
         .store
         .prepare_initial_telephone(
@@ -39,9 +58,9 @@ fn commanded() -> (
             request,
             &f.pids[1],
             crate::InitialTelephonePolicy {
-                endpoint_id: phone.expect("provisioned telephone"),
-                endpoint_credential_id: f.keys[1].clone(),
-                route_credential_id: f.admin.clone(),
+                endpoint_id: endpoint,
+                endpoint_credential_id: credential.into(),
+                route_credential_id: route.into(),
                 route_reference: "signal-trunk".into(),
                 sip_authority: "127.0.0.1:5099".into(),
                 timeout_seconds: 30,
@@ -87,7 +106,7 @@ fn commanded() -> (
             }),
         )
         .unwrap();
-    (f, native, phone)
+    phone
 }
 
 /// A phone and its signed peer carry the same live Session roles as a public
