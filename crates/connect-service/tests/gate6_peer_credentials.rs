@@ -1,4 +1,5 @@
 //! Real local issuer metadata and Store-backed EdDSA/ES256 key verification.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use connect_protocol::{provisioning::*, Limits};

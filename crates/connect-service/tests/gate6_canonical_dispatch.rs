@@ -1,5 +1,6 @@
 //! Real signed canonical dispatch into an isolated durable Connect Store.
 //! Uses administrator-enrolled Device keys and the owned Store peer policy.
+#![recursion_limit = "256"]
 #![allow(clippy::unwrap_used)]
 use connect_protocol::{conversations::ListQuery, messages::*, Limits, Operation, Outcome};
 use connect_service::{CanonicalHandler, Service, StoreValidator};
