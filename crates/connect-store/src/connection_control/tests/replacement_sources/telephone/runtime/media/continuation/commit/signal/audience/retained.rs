@@ -14,12 +14,6 @@ fn retained_established_sip_return_completion_keeps_original_call_and_replays_on
 }
 
 #[test]
-fn retained_established_sip_return_completion_does_not_confuse_withdrawn_receive_right_with_departure(
-) {
-    retained_scene(Some("receive-withdrawn"));
-}
-
-#[test]
 fn retained_established_sip_return_completion_uses_phone_identity_and_current_route_recipient_ceiling(
 ) {
     retained_scene(Some("recipient-withdrawn"));

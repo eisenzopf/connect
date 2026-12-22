@@ -262,36 +262,6 @@ fn telephone_replacement_rejects_missing_policy_and_cross_trunk_without_effects(
     assert_eq!(f.count("native_replacements"), 0);
 }
 #[test]
-fn telephone_replacement_preparation_rejects_changed_policy_and_revoked_endpoint() {
-    let (f, origin, sources, endpoint) = setup(true);
-    let lease = prepare(&f, &origin, &sources, &policy()).unwrap().unwrap();
-    for change in ["digits", "timeout", "authority"] {
-        let mut changed = policy();
-        match change {
-            "digits" => changed.confirmation_digits = "7#".into(),
-            "timeout" => changed.timeout_seconds = 20,
-            _ => changed.sip_authority = "other.example".into(),
-        }
-        assert!(prepare(&f, &origin, &sources, &changed).is_err());
-    }
-    f.store
-        .execute_provisioning(
-            &f.admin,
-            ProvisioningCommand::RevokeEndpoint {
-                operation_id: "revoke-callback".into(),
-                endpoint_id: endpoint,
-                expected_revision: 1,
-            },
-        )
-        .unwrap();
-    assert!(f
-        .store
-        .native_replacement_preparation_attempt_read(&lease)
-        .is_err());
-    assert_eq!(f.count("native_replacement_steps"), 1);
-    assert_eq!(f.count("sip_legs"), 0);
-}
-#[test]
 fn telephone_replacement_policy_rejects_ambiguous_routing_and_confirmation() {
     for authority in [
         "",

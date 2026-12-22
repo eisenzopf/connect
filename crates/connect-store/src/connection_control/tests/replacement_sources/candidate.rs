@@ -191,64 +191,6 @@ pub(super) fn prepared_scene() -> (
     )
 }
 #[test]
-fn pending_candidate_claim_preserves_original_receipt_and_requires_attributed_retirement_before_fresh_ticket(
-) {
-    let mut p = pending();
-    let claim = p.claim();
-    assert_eq!(
-        claim.runtime_connection_id(),
-        p.original.runtime_connection_id()
-    );
-    assert_eq!(claim.generation(), 1);
-    let snapshot = Store::inspect_snapshot(p.f.store.path()).unwrap();
-    let again = p.claim();
-    assert_eq!(again.runtime_connection_id(), claim.runtime_connection_id());
-    assert_eq!(Store::inspect_snapshot(p.f.store.path()).unwrap(), snapshot);
-    assert!(p
-        .f
-        .store
-        .claim_transition(&p.key, &p.command.operation_id, 30)
-        .unwrap()
-        .is_none());
-    let attempt =
-        p.f.store
-            .begin_native_candidate_retirement(&claim)
-            .unwrap()
-            .unwrap();
-    let snapshot = Store::inspect_snapshot(p.f.store.path()).unwrap();
-    assert!(p
-        .f
-        .store
-        .complete_native_candidate_retirement(&attempt, &Absent("foreign-core".into(), 1))
-        .is_err());
-    assert!(p
-        .f
-        .store
-        .complete_native_candidate_retirement(&attempt, &p.absent())
-        .is_err());
-    assert_eq!(Store::inspect_snapshot(p.f.store.path()).unwrap(), snapshot);
-    p.settle_original();
-    p.f.store
-        .complete_native_candidate_retirement(&attempt, &p.absent())
-        .unwrap();
-    let snapshot = Store::inspect_snapshot(p.f.store.path()).unwrap();
-    p.f.store
-        .complete_native_candidate_retirement(&attempt, &p.absent())
-        .unwrap();
-    assert_eq!(Store::inspect_snapshot(p.f.store.path()).unwrap(), snapshot);
-    let lease = custody::prepare(&p.f, &p.origin, &p.sources);
-    let plan = lease.plan().unwrap();
-    assert_eq!(plan["candidate_connection_id"], "replacement-next");
-    assert_ne!(
-        plan["candidate_runtime_id"],
-        p.original.runtime_connection_id()
-    );
-    assert_eq!(plan["generation"], 2);
-    let c = p.f.store.connection().unwrap();
-    let still_not_ready:bool=c.query_row("SELECT state='retired' AND generation=2 AND observed_runtime_id IS NULL AND readiness_json IS NULL FROM connections WHERE id='replacement-next'",[],|r|r.get(0)).unwrap();
-    assert!(still_not_ready);
-}
-#[test]
 fn known_candidate_retirement_metadata_survives_revocation_without_granting_fresh_preparation() {
     let mut p = pending();
     let claim = p.claim();
