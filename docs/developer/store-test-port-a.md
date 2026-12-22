@@ -224,3 +224,18 @@ Role changes and departures are the public Session commands.
 | A departure ends the physical line | `either_member_leaving_*`, `held_writer_wakes_*` |
 | A role belongs to its own line; an old role is not current | `reissue_needs_*` |
 | Publication wakes a waiting reader | `held_writer_wakes_*` |
+
+## Fourth part: a failed device move beside a waiting handoff
+
+`membership::lifecycle::tests::a_failed_device_move_leaves_no_ghost_no_extra_grace_and_the_waiting_handoff`
+in `connect-session-runtime` is new. It takes the place of the five old
+`commit::scoped_handoff` tests for the Session owner's own decisions. The move
+is cancelled, expires, or loses its old device while the cut is out and is then
+not published. It does not cover the network, media or the journal.
+
+Each of these faults, made in a scratch copy, failed the test: the lost device
+still counts as present; the second device takes over the appearance; the
+cancellation releases or cancels the handoff; the grace starts only after the
+cut answers; a later disconnect extends the grace. Removing only the check that
+a grace is already running did not fail it, because the orchestration chart
+refuses a second start as well.
