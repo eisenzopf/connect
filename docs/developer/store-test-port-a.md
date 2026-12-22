@@ -123,3 +123,81 @@ code. With no rule switched off the same binary passes the test.
 same proof. No single removal made it fail. The same call with the signed offer
 succeeds in the test. The two new `behaviour_connection_replace` tests were not
 run against changed product code.
+
+## Second part: checks whose setup stopped too early
+
+These 26 tests stopped in their setup, so the security check they are named for
+never ran. Each now reaches its original assertion on the Session-owned path.
+None was deleted. One of them, `native_dtmf_attempt_cannot_be_completed_*`,
+was already ported in the first part above; its proof is repeated here. Names are under `connection_control::tests::` unless shown.
+
+| Tests | Why the setup stopped | What changed |
+| --- | --- | --- |
+| `native_stream_authority::dtmf::*` (9) and `dtmf_gateways::*` (11) | The source or call was never registered with the Session owner, so every signal was refused as `forbidden`. | The fixtures register the real signed offer and answer the real telephone call. Evidence is read from the sealed journal facts instead of the retired tables. |
+| `data_gate_capture::permit::*` (2) | The tests opened a permit on SQL rows. The Session owner writes the command to its journal, so those rows do not exist. | The tests drive the journal commit: a record Reader, another installation, a foreign SQL writer and a failed append each leave the file unchanged, and forged observations are refused. |
+| `readmission_of_the_same_publisher_*` | The Session roster was not republished after the member was removed and added again. | The fixture republishes it, as the owner does. |
+| `only_the_committed_target_owns_a_role_*` | An SQL role update changed no row. | The role is changed by the Session command. |
+| `cold_selection_reads_and_events_*` | Hand-written journal rows never entered the owner's ledger. | The acceptances are written by the owner's writer. The roster is republished after readmission. |
+| `enrollment::tests::held_peer::another_current_device_and_key_*` | A second key on an enrolled credential no longer resolves at all. | The second key has its own credential, which is shown to work. A third key that claims the enrolled credential is refused too. |
+
+### Expected results that differ from the retired path
+
+- A signal's first record is `preparing`, because its recipients are frozen with
+  its admission. A changed replay is refused as `conflict` at admission.
+- A stale `expected_revision` is refused as `conflict` and leaves no record. The
+  retired path stored a failed operation.
+- A second freeze under the same lease is refused. An unknown or open signal does
+  not block another one.
+- A signal that was never issued before a restart is `interrupted`, as
+  `contracts/native-signals-profile.md` states, not `failed`.
+- The journal itself refuses a selection receipt whose audience is empty,
+  malformed or incomplete, or whose parent names another connection or epoch.
+
+### Proof that they can fail
+
+| Rule removed in a scratch copy | Tests that then failed |
+| --- | --- |
+| `dtmf.send` is required | `native_dtmf_needs_its_named_*` |
+| A withdrawn physical source loses its signal authority | `native_dtmf_acceptance_cannot_lend_*` |
+| `dtmf.receive` is required of the phone | `native_gateway_dtmf_queue_rechecks_*` |
+| Only a media command takes a media receipt | `native_dtmf_attempt_cannot_be_completed_*` |
+| A cancellation stops new tones | both `*cancellation*` tests |
+| A refused signal is finished at once | `native_dtmf_definite_no_effect_*` |
+| The lease never outlives its proof | `native_dtmf_maximum_schedule_*` |
+| A replay must match the signed request | `native_dtmf_preserves_exact_intent_*` |
+| The operation table refuses readable tones | `native_dtmf_source_schema_*` |
+| The expected revision is checked | `native_dtmf_stale_revision_*` |
+| The journal keeps the actual call's tag; one name is used once | `native_gateway_dtmf_freezes_actual_call_*` |
+| A captured outcome needs no current authority | `native_gateway_dtmf_captured_outcome_*` |
+| One registration is used once | `native_gateway_dtmf_duplicate_registration_*` |
+| The receipt limit is enforced | `native_gateway_dtmf_freeze_and_outcomes_*` |
+| A signal finishes only when every recipient has | `native_gateway_dtmf_mixed_batch_*` |
+| A failed write starts nothing | `native_gateway_dtmf_reservation_storage_failure_*` |
+| One attempt keeps one schedule | `native_gateway_dtmf_reserves_one_schedule_*` |
+| A restart reports a lost or uncertain signal | `native_gateway_dtmf_restart_recovers_*` |
+| Unrelated Session members are not required (rule added, not removed) | `native_gateway_dtmf_selected_pair_*` |
+| The commit needs the record's Writer | `data_gate_permit_*` |
+| An observation names the actual connection generation | `data_gate_exact_rows_*` |
+| Original publisher epochs, the parent generation, and the receipt's seal are checked | `cold_selection_reads_and_events_*` |
+| A removed member no longer counts for a selection made at their old epoch | `readmission_of_the_same_publisher_*` |
+| A role change ends the old publishing grant | `only_the_committed_target_owns_a_role_*` |
+| An enrolled credential uses only its own key; a held proof names the enrolled device and key | `another_current_device_and_key_*` |
+
+Switching off the ready check of a source in the two places that read it did not
+make `native_dtmf_needs_its_named_*` fail in its unfinished-offer half. Another
+layer refuses the same source. Its permission half does fail.
+
+### Open product fault
+
+`private_provider::a_fresh_private_context_recalls_authorized_private_history_*`
+still fails, at its real assertion. Its first refusal was a fixture fault: the
+test Session host refused to decode Session entries that it had committed
+itself. With that fixed, a later private consultation of the same two people
+does not receive the transcript of their earlier one.
+`private-provider-context.md` says that a matching private context can select
+earlier private sources when every original participant may read them.
+`context_messages` and `exportable` in `crates/connect-store/src/messages`
+select only the current consultation's own transcripts. In a scratch copy that
+also offered the earlier consultations' transcripts, the whole test passed,
+including its check that public memory still excludes them. The product code is
+unchanged.
