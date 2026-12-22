@@ -236,6 +236,16 @@ fn historical_lifetime(
 ) -> Result<()> {
     let origin = signal.origin();
     origin.lifetime(store)?;
+    if let Some(exact) = sip::submitted(
+        c,
+        &origin.record,
+        origin.connection_id(),
+        &origin.runtime,
+        signal.runtime_connection_id(),
+        signal.sip_call_id(),
+    )? {
+        return exact.then_some(()).ok_or_else(Error::forbidden);
+    }
     let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n WHERE n.operation_record_id=?1 AND n.signaling_started=1 AND n.attempt_runtime=?2 AND n.runtime_connection_id=?3 AND n.sip_call_id=?4)",params![origin.record,origin.runtime,signal.runtime_connection_id(),signal.sip_call_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
     if !exact {
         return Err(Error::forbidden());
@@ -988,8 +998,17 @@ impl Store {
         }
         let encoded = crate::provisioning::canonical_json(&details)?;
         if row.record.state == OperationState::Completed {
-            let old:String=tx.query_row("SELECT connected_json FROM issued_initial_telephone_answers WHERE operation_record_id=?1",[origin.record_id()],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if old != encoded {
+            let same = match sip::ready_replay(&tx, &origin, &encoded)? {
+                Some(same) => same,
+                None => {
+                    let old: String = tx.query_row(
+                        "SELECT connected_json FROM issued_initial_telephone_answers WHERE operation_record_id=?1",
+                        [origin.record_id()], |r| r.get(0),
+                    ).map_err(|_| Error::storage())?;
+                    old == encoded
+                }
+            };
+            if !same {
                 return Err(conflict());
             }
             return Ok(row.record);

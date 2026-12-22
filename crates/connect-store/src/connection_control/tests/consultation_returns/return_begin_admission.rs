@@ -1,6 +1,5 @@
 //! One exact prepared return survives only definite pre-effect admission misses.
 use super::*;
-use crate::changed_rows::Changed as _;
 #[test]
 fn native_return_prebegin_reader_drain_retains_same_reservation_and_first_read_cutoff() {
     let (f, command, key, _parent, sources) = fixture_full();
@@ -60,12 +59,17 @@ fn native_return_prebegin_reader_drain_retains_same_reservation_and_first_read_c
         .store
         .native_consultation_return_attempt_read_before(&original, first_until)
         .unwrap();
+    let before_duplicate = Store::inspect_snapshot(f.store.path()).unwrap();
     let result =
         f.store
             .try_begin_native_consultation_return_before(original, repeated, first_until);
     assert_eq!(
         result.err().expect("cannot begin same effect twice").code,
         "reconciliation-required"
+    );
+    assert_eq!(
+        Store::inspect_snapshot(f.store.path()).unwrap(),
+        before_duplicate
     );
 }
 #[test]
@@ -182,6 +186,7 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
         let cap = lease.expires_at().min(crate::now() + 3);
         let wait = crate::AuthorityWait::new(Duration::from_secs(2));
         let (at_file, file_wait) = mpsc::channel();
+        let (resume, revoked) = mpsc::channel();
         let (done, result) = mpsc::channel();
         let (observed, early, joined) = std::thread::scope(|scope| {
             let store = &f.store;
@@ -191,6 +196,9 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
                 let read = crate::authority_fences::with_waited_lock_probe(
                     move || {
                         let _ = at_file.send(());
+                        if withdraw {
+                            revoked.recv_timeout(Duration::from_secs(1)).unwrap();
+                        }
                     },
                     || {
                         store.native_consultation_return_attempt_read_with_wait(
@@ -203,11 +211,11 @@ fn return_control_read_releases_sql_for_file_wait_then_rechecks_current_original
             });
             let observed = file_wait.recv_timeout(Duration::from_secs(1));
             if withdraw {
-                let sql = f.store.connection_with_authority(&writer).unwrap();
-                sql.execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&key])
-                    .changed();
-                drop(sql);
+                // The real withdrawal takes its own writer. Keep the read at
+                // the first refused lock until the journal commit is visible.
                 drop(writer);
+                f.revoke_key(&key);
+                resume.send(()).unwrap();
                 (observed, None, worker.join().unwrap())
             } else {
                 // First SQL is gone while file admission waits. After file

@@ -122,11 +122,15 @@ pub(super) async fn invite(
 }
 
 pub(super) async fn open(f: &Fixture, stamp: Instant) -> Consultation {
-    open_scene(f, stamp, FIRST, None).await
+    open_scene(f, stamp, FIRST, None, false).await
 }
 
 pub(super) async fn open_second(f: &Fixture, stamp: Instant, first: &Consultation) -> Consultation {
-    open_scene(f, stamp, SECOND, Some(first)).await
+    open_scene(f, stamp, SECOND, Some(first), false).await
+}
+
+pub(super) async fn open_journey(f: &Fixture, send_first: bool) -> Consultation {
+    open_scene(f, Instant::now(), FIRST, None, send_first).await
 }
 
 async fn open_scene(
@@ -134,6 +138,7 @@ async fn open_scene(
     stamp: Instant,
     scene: Scene,
     existing: Option<&Consultation>,
+    send_first: bool,
 ) -> Consultation {
     let grant = media_grant();
     let (retained, control_config) = if let Some(first) = existing {
@@ -190,6 +195,22 @@ async fn open_scene(
         (room.id, parties.0, parties.1)
     };
     let cid = &conversation;
+    if send_first {
+        let receipt = owner
+            .send_message(
+                "journey-initial",
+                cid,
+                "journey-m1",
+                connect_client::MessageDraft::text(
+                    connect_client::MessageAudience::Participants(vec![retained_pid.clone()]),
+                    "Review requested",
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.conversation_id, conversation);
+        assert_eq!(receipt.message_id, "journey-m1");
+    }
     invite(
         scene,
         &mut owner,

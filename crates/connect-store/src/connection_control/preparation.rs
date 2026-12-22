@@ -149,6 +149,13 @@ impl State {
     }
 }
 impl Index {
+    pub(crate) fn named(&self, id: &str) -> Result<Option<Arc<Preparation>>> {
+        Ok(self.0.read().map_err(io)?.connections.get(id).cloned())
+    }
+    pub(crate) fn contains_name(&self, id: &str) -> Result<bool> {
+        Ok(self.0.read().map_err(io)?.connections.contains_key(id))
+    }
+
     pub(crate) fn private_session(&self, session: &str) -> Result<bool> {
         Ok(self
             .0
@@ -181,6 +188,11 @@ pub(crate) fn get(c: &Connection, id: &str) -> Result<Option<Arc<Preparation>>> 
     };
     let state = v.preparations.0.read().map_err(io)?;
     Ok(state.connections.get(id).cloned())
+}
+pub(crate) fn issued_count(c: &Connection) -> Result<usize> {
+    let v = installed(c).ok_or_else(Error::forbidden)?;
+    let state = v.preparations.0.read().map_err(io)?;
+    Ok(state.connections.len())
 }
 /// Take only the selected session's immutable preparation handles. Release
 /// the preparation lock before reading physical observations.

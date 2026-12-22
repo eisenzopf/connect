@@ -287,13 +287,23 @@ pub(super) fn admit(
                 let guard = store.admit_runtime_replay_peer(request, wait, &replay.scope)?;
                 return Ok((guard, Some(Box::new(CommandSource::Replay(replay)))));
             }
+            let stage = |stage: &'static str| {
+                move |error: &connect_protocol::Error| {
+                    tracing::debug!(stage, code = %error.code, "Device move admission refused");
+                }
+            };
             let admission = crate::session_runtime::replace_submit::admission(
                 replacer.owner(),
                 &caller,
                 command,
-            )?;
-            if let Some(pair) = controller(runtime.ok_or_else(Error::forbidden)?, &admission)? {
-                let guard = store.admit_runtime_controller_peer(request, wait, &pair)?;
+            )
+            .inspect_err(stage("attachment"))?;
+            if let Some(pair) = controller(runtime.ok_or_else(Error::forbidden)?, &admission)
+                .inspect_err(stage("destination"))?
+            {
+                let guard = store
+                    .admit_runtime_controller_peer(request, wait, &pair)
+                    .inspect_err(stage("current-membership"))?;
                 return Ok((guard, Some(Box::new(CommandSource::Controller(pair)))));
             }
             // Transports without a managed pair retain their own checks.

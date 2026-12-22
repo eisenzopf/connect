@@ -1,4 +1,4 @@
-//! Observable original and successor programme while the SIP lifecycle INSERT is withheld.
+//! Original and successor audio while the Session owner holds the real SIP cut.
 use super::super::super::super::super::cleanup::pcmu_marker;
 use super::*;
 use rvoip_uctp::substrate::{pack_rtp_datagram, unpack_rtp_datagram, RtpDatagram, RtpMediaPayload};
@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 use tokio::time::Instant;
 #[path = "programme_playout/early.rs"]
 pub(super) mod early;
+#[path = "programme_playout/roster.rs"]
+pub(super) mod roster;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pcmu_successor_carries_both_speakers_through_the_original_projection_hold() {
@@ -116,67 +118,302 @@ fn old_gap_receipt(direction: &str, heard: &Heard, sent: &[Submitted], anchor: I
         largest_send.map(|p|((p[1].at-p[0].at).as_micros(),us(p[0].at),us(p[1].at),p[0].rtp,p[1].rtp)));
 }
 
-fn original_appearance(db: &rusqlite::Connection, operation: &str) -> (Option<String>, bool) {
-    db.query_row(
-        "SELECT (SELECT p.fact_id FROM session_connected_presence p WHERE p.session_id=c.session_id
-           AND p.participant_id=c.participant_id AND p.membership_epoch=c.membership_epoch AND p.state='joined'),
-           l.retired AND c.state='retired' FROM operations o JOIN connections c ON c.id=o.connection_id
-           JOIN native_connection_lifetimes l ON l.connection_id=c.id
-           WHERE o.command_type='connection.replace' AND o.operation_id=?1",
-        [operation],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap()
+fn original_appearance(db: &rusqlite::Connection, cid: &str, participant: &str) -> Option<String> {
+    use connect_protocol::events::JournalData;
+    let mut original = None;
+    let mut left = false;
+    for fact in participants::observed_lifecycle(db, cid) {
+        match fact {
+            JournalData::SessionParticipantJoined(j)
+                if j.participant.participant_id == participant =>
+            {
+                assert!(
+                    original.is_none(),
+                    "a device cut cannot rejoin its participant"
+                );
+                assert_eq!(j.via_connection, "codec-target");
+                original = Some((j.membership_epoch, j.fact_id));
+            }
+            JournalData::SessionParticipantLeft(l) if l.participant_id == participant => {
+                assert!(!left);
+                assert_eq!(original.as_ref().unwrap().0, l.membership_epoch);
+                left = true;
+            }
+            _ => {}
+        }
+    }
+    if left {
+        None
+    } else {
+        original.map(|(_, id)| id)
+    }
 }
 
-pub(super) async fn exercise(
+type Cut = connect_service::canonical_media_projection_fixture::ReplacementProjectionPause;
+
+pub(super) async fn run(
     f: &Fixture,
-    db: &rusqlite::Connection,
     phone: &PeerSip,
     peers: &mut [Peer],
     payload: u8,
-    operation: &str,
-    controller: &str,
+    controller: &mut CanonicalHttpClient,
+    command: &TransitionCommand,
+    key: &str,
     route: &str,
-    revoke: bool,
-) {
-    let anchor = Instant::now();
-    let record: String = db.query_row(
-        "SELECT record_id FROM operations WHERE operation_id=?1 AND command_type='connection.replace'",
-        [operation], |row| row.get(0),
-    ).unwrap();
+    stop: &Stop,
+    credential: Option<credential_programme::Prepared>,
+) -> Option<roster::Proof> {
+    let revoke = matches!(stop, Stop::RevokedProgrammePcma | Stop::RevokedRosterPcma);
+    let operation = &command.operation_id;
+    let db = rusqlite::Connection::open_with_flags(
+        &f.config.database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let muted = f
+        .server
+        .service
+        .pause_canonical_telephone_muted_activation_for_test(operation)
+        .unwrap();
     let cut = f
         .server
         .service
-        .original_sip_cut_observation_for_test(&record)
+        .pause_canonical_sip_cut_for_test(operation)
         .unwrap();
-    assert!(!cut.committed());
-    let prepared_observed = Instant::now();
-    let writer = projection_recovery::hold_original(f, operation);
-    let projection_held = Instant::now();
+    let first = controller.transition(command.clone()).await.unwrap();
+    let record = first.record_id.as_ref().unwrap().as_str();
+    assert_eq!(first.operation_id.as_str(), operation);
+    tokio::time::timeout(Duration::from_secs(8), muted.entered())
+        .await
+        .expect("the exact answered SIP leg must reach private activation");
+    phone.wait_method(Method::Ack).await;
+    let call = phone
+        .dialog
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .call_id
+        .clone();
+    assert_eq!(phone.unique(), 1);
+    assert!(submitting_move(&db, &call));
+    let replay = controller.transition(command.clone()).await.unwrap();
+    assert_eq!(replay.record_id, first.record_id);
+    assert_eq!(phone.unique(), 1);
+    for (origin, other) in [
+        ("codec-source", "codec-target"),
+        ("codec-target", "codec-source"),
+    ] {
+        assert!(muted.answers(origin, origin));
+        assert!(!muted.answers(origin, other));
+        assert!(muted.keeps_hearing(origin, other));
+    }
+    assert_eq!(cut.sip_readers("codec-source"), None);
+    let participant = peers[1].participant.clone();
+    let appearance = original_appearance(&db, &command.conversation_id, &participant)
+        .expect("original source joined before movement");
+    muted.release();
+    tokio::time::timeout(Duration::from_secs(1), muted.left())
+        .await
+        .unwrap();
+
+    if let Some(proof) = &credential {
+        tokio::join!(phone.rtp(payload), async {
+            private_input_isolation(peers).await;
+            phone.digit("9").await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(
+                submitting_move(&db, &call),
+                "wrong digit advanced the movement"
+            );
+            let duplicate = phone.digit("5").await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let address = phone.dialog.lock().unwrap().as_ref().unwrap().remote;
+            phone.socket.send_to(&duplicate, address).await.unwrap();
+            phone.digit("#").await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(
+                submitting_move(&db, &call),
+                "duplicate SIP INFO counted twice"
+            );
+        });
+        confirm(phone, &cut).await;
+        let pending = movement(&db, operation);
+        let status = status(f, key, operation).await;
+        assert_eq!(status.record_id, record);
+        assert_eq!(status.state, OperationState::Committing);
+        assert!(status.result.is_none());
+        proof.while_unenrolled(f, &cut, phone, &mut peers[0]).await;
+        assert_eq!(movement(&db, operation), pending);
+    } else {
+        exercise(
+            f,
+            phone,
+            peers,
+            payload,
+            &cut,
+            revoke,
+            &command.conversation_id,
+        )
+        .await;
+    }
+    assert_eq!(
+        original_appearance(&db, &command.conversation_id, &participant).as_ref(),
+        Some(&appearance)
+    );
+    let pending = movement(&db, operation);
+    assert_eq!(pending.len(), 3);
+    assert_eq!(pending[1]["Dial"]["call_id"], call);
+    assert!(pending[2]["Issue"]["effect"].is_i64());
+    assert_ne!(pending[1]["Dial"]["effect"], pending[2]["Issue"]["effect"]);
+    assert_eq!(cut.sip_readers("codec-target"), None);
+    assert_eq!(cut.sip_readers("codec-source"), Some((true, true)));
+    if revoke {
+        projection_recovery::revoke_route(f, route).await;
+        silence_after_revoke(phone, &mut peers[0], payload).await;
+        assert_eq!(cut.sip_readers("codec-source"), Some((false, false)));
+        assert_eq!(
+            movement(&db, operation),
+            pending,
+            "revoked before owner publication"
+        );
+    }
+    if matches!(stop, Stop::RevokedRosterPcma) {
+        roster::withdraw(f, controller, command, &peers[0].participant, &cut, &db).await;
+    } else {
+        cut.release();
+    }
+    tokio::time::timeout(Duration::from_secs(2), cut.left())
+        .await
+        .unwrap();
+    let desired = if revoke {
+        OperationState::Unknown
+    } else {
+        OperationState::Completed
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    if matches!(stop, Stop::RevokedRosterPcma) {
+        // The HTTP removal confirms the Conversation mutation. The Session
+        // must also finish projecting its withdrawal before a fresh status
+        // grant can exist. Share the original deadline across both barriers.
+        tokio::time::timeout_at(
+            until,
+            f.server.service.session_withdrawal_projected_for_test(
+                &command.conversation_id,
+                &command.session_id,
+                &peers[0].participant,
+                command.expected_revision + 2,
+            ),
+        )
+        .await
+        .expect("Session withdrawal did not follow the committed SIP cut")
+        .expect("Session withdrawal projection failed");
+    }
+    let done = operation_watch::observe(
+        f,
+        key,
+        operation,
+        operation_watch::Need::State(desired),
+        until.saturating_duration_since(Instant::now()),
+    )
+    .await;
+    assert_eq!(done.record_id, record);
+    let settled = movement(&db, operation);
+    assert_eq!(
+        settled.len(),
+        5,
+        "one admission, two issued and two settled effects"
+    );
+    assert_eq!(settled[..3], pending);
+    assert_eq!(
+        settled[3]["DialAnswer"]["state"],
+        if revoke { "Unknown" } else { "Confirmed" }
+    );
+    assert_eq!(
+        settled[4]["Finish"]["state"],
+        if revoke { "Unknown" } else { "Succeeded" }
+    );
+    if revoke {
+        assert!(done.result.is_none());
+        phone.wait_method(Method::Bye).await;
+        // Physical revocation above is immediate. A lost last device can
+        // retain its appearance through the Session's reconnect grace. Keep
+        // the normal delivery allowance after that exact policy interval.
+        let grace = Duration::from_millis(f.server.store.session_reconnect_grace_ms().unwrap());
+        let until = tokio::time::Instant::now() + grace + Duration::from_secs(5);
+        loop {
+            let changed = f.server.service.journal_change_for_test();
+            if original_appearance(&db, &command.conversation_id, &participant).is_none() {
+                break;
+            }
+            if tokio::time::timeout_at(until, changed).await.is_err() {
+                assert!(
+                    original_appearance(&db, &command.conversation_id, &participant).is_none(),
+                    "original membership must leave on revoked SIP cut after grace"
+                );
+                break;
+            }
+        }
+    } else {
+        tokio::time::timeout(Duration::from_secs(5), cut.sip_recovered())
+            .await
+            .unwrap();
+        let result = done.result.as_ref().unwrap();
+        assert_eq!(result["generation"], 2);
+        assert_eq!(result["retained_connection_ids"], json!(["codec-source"]));
+        assert_eq!(result["retired_connection_ids"], json!(["codec-target"]));
+        assert_eq!(
+            original_appearance(&db, &command.conversation_id, &participant),
+            Some(appearance)
+        );
+        if let Some(proof) = credential {
+            proof.after_settlement(f, phone, &mut peers[0]).await;
+            assert_eq!(movement(&db, operation), settled);
+        }
+    }
+    assert_eq!(phone.unique(), 1);
+    matches!(stop, Stop::RevokedRosterPcma)
+        .then(|| roster::Proof::capture(f, command, &db, &peers[0].participant, record, settled))
+}
+
+async fn confirm(phone: &PeerSip, cut: &Cut) {
+    for digit in ["5", "5", "#"] {
+        phone.digit(digit).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    tokio::time::timeout(Duration::from_secs(4), cut.entered())
+        .await
+        .expect("confirmed call never reached the actual SIP cut");
+    assert_eq!(cut.sip_readers("codec-source"), Some((true, true)));
+}
+
+async fn exercise(
+    f: &Fixture,
+    phone: &PeerSip,
+    peers: &mut [Peer],
+    payload: u8,
+    cut: &Cut,
+    revoke: bool,
+    conversation: &str,
+) {
+    let anchor = Instant::now();
+    let prepared_observed = anchor;
+    let projection_held = anchor;
+    let is_committed = || cut.sip_readers("codec-source") == Some((true, true));
     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
     let control = async {
-        // Wait for actual tagged old duplex before allowing the candidate to move.
         tokio::time::timeout(Duration::from_secs(6), ready_rx)
             .await
             .unwrap()
             .unwrap();
-        until(|| original_appearance(db, operation).0.is_some()).await;
-        let appearance = original_appearance(db, operation).0.unwrap();
-        assert!(!cut.committed());
-        for digit in ["5", "5", "#"] {
-            phone.digit(digit).await;
-            tokio::time::sleep(Duration::from_millis(80)).await;
-        }
-        projection_recovery::wait_for_original_expiry(f, db, operation, controller, phone).await;
+        assert!(!is_committed());
+        confirm(phone, cut).await;
+        // Require six complete seconds of marked duplex while the real
+        // Session owner is unable to publish this exact original result.
+        let through = Instant::now() + Duration::from_millis(6600);
         if !revoke {
-            let conversation: String = db
-                .query_row(
-                    "SELECT conversation_id FROM operations WHERE record_id=?1",
-                    [&record],
-                    |row| row.get(0),
-                )
-                .unwrap();
+            let conversation = conversation.to_owned();
             let store = f.server.store.clone();
             let held = tokio::task::spawn_blocking(move || {
                 store.acquire_authority(
@@ -193,13 +430,15 @@ pub(super) async fn exercise(
             .unwrap();
             let sql = rusqlite::Connection::open(&f.config.database).unwrap();
             sql.execute_batch("BEGIN IMMEDIATE").unwrap();
-            assert!(cut.committed());
             tokio::time::sleep(Duration::from_secs(2)).await;
             sql.execute_batch("ROLLBACK").unwrap();
             drop(held);
         }
+        tokio::select! {
+            _ = cut.left() => panic!("SIP projection hold expired early"),
+            _ = tokio::time::sleep_until(through) => {}
+        }
         done_tx.send(Instant::now()).unwrap();
-        appearance
     };
     let media = async {
         let mut ready_tx = Some(ready_tx);
@@ -220,7 +459,7 @@ pub(super) async fn exercise(
         let mut buffer = [0u8; 4096];
         let mut old_packets_left = true;
         let restored = loop {
-            let committed = cut.committed();
+            let committed = is_committed();
             if committed {
                 at_cut.get_or_insert_with(Instant::now);
             }
@@ -230,7 +469,7 @@ pub(super) async fn exercise(
                 _ = tick.tick() => {
                     assert!(submitted_retained.len() < 1800);
                     submitted_retained.push(emit(retained, RETAINED, 0x47368000));
-                    if !cut.committed() { submitted_original.push(emit(original, ORIGINAL, 0x47368001)); }
+                    if !is_committed() { submitted_original.push(emit(original, ORIGINAL, 0x47368001)); }
                     let sip_send_started = Instant::now();
                     phone.send_rtp_marker(payload, SUCCESSOR).await;
                     let elapsed = sip_send_started.elapsed();
@@ -246,7 +485,7 @@ pub(super) async fn exercise(
                         assert!(new_publish.times.is_empty(), "old speaker replayed after the new speaker");
                         old_publish.record(now, packet.rtp.ssrc, packet.rtp.sequence_number, packet.rtp.timestamp);
                     } else if pcmu_marker::payload_has_tone(bytes, SUCCESSOR) {
-                        assert!(cut.committed(), "private SIP speaker entered programme before the cut");
+                        assert!(is_committed(), "private SIP speaker entered programme before the cut");
                         new_publish.record(now, packet.rtp.ssrc, packet.rtp.sequence_number, packet.rtp.timestamp);
                     }
                     assert!(!pcmu_marker::payload_has_tone(bytes, RETAINED), "retained speaker heard its own marker");
@@ -260,7 +499,7 @@ pub(super) async fn exercise(
                                 old_receive.record(Instant::now(), packet.rtp.ssrc, packet.rtp.sequence_number, packet.rtp.timestamp);
                             }
                         }
-                        Err(_) if cut.committed() => old_packets_left = false,
+                        Err(_) if is_committed() => old_packets_left = false,
                         Err(error) => panic!("original receiver stopped before handoff: {error}"),
                     }
                 }
@@ -273,7 +512,7 @@ pub(super) async fn exercise(
                             pcmu_marker::payload_has_tone(bytes, RETAINED)
                         };
                         if hear {
-                            assert!(cut.committed(), "private candidate heard programme before the cut");
+                            assert!(is_committed(), "private candidate heard programme before the cut");
                             let seq = u16::from_be_bytes([buffer[2], buffer[3]]);
                             let ssrc = u32::from_be_bytes(buffer[8..12].try_into().unwrap());
                             let timestamp = u32::from_be_bytes(buffer[4..8].try_into().unwrap());
@@ -292,7 +531,7 @@ pub(super) async fn exercise(
         eprintln!(
             "SIP held projection marker counts: old_published={} old_received={} new_published={} new_received={} committed={}",
             old_publish.times.len(), old_receive.times.len(), new_publish.times.len(), new_receive.times.len(),
-            cut.committed(),
+            is_committed(),
         );
         let cut_time = at_cut.expect("missing physical Core cut");
         // Bounded in-memory observations only during media. Print both old
@@ -346,45 +585,11 @@ pub(super) async fn exercise(
             assert!(current.last() - current.first() >= Duration::from_secs(6));
         }
     };
-    let (appearance, ()) = tokio::time::timeout(Duration::from_secs(25), async {
+    tokio::time::timeout(Duration::from_secs(25), async {
         tokio::join!(control, media)
     })
     .await
     .unwrap();
-    assert_eq!(original_appearance(db, operation), (Some(appearance.clone()), false),
-        "an exact physically joined takeover lost its original appearance during the projection hold");
-    if revoke {
-        projection_recovery::revoke_route(f, route).await;
-        silence_after_revoke(phone, &mut peers[0], payload).await;
-        let projected: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM telephone_route_publications p JOIN operations o
-             ON p.operation_record_id=o.record_id WHERE o.operation_id=?1 AND o.command_type='connection.replace')",
-            [operation], |r|r.get(0)
-        ).unwrap();
-        assert!(
-            !projected,
-            "revocation silence was observed after ordinary route publication"
-        );
-    }
-    if revoke {
-        // The known cut loses its actual SIP route. Unrelated SQL is still
-        // held, so this verifies real departure releases the original cleanup.
-        until(|| {
-            phone.methods.lock().unwrap().contains(&Method::Bye)
-                && original_appearance(db, operation) == (None, true)
-        })
-        .await;
-        eprintln!("SIP held projection: actual BYE and original durable departure before writer restoration");
-    }
-    projection_recovery::restore_projection(writer);
-    if !revoke {
-        until(|| original_appearance(db, operation).1).await;
-        assert_eq!(
-            original_appearance(db, operation).0.as_ref(),
-            Some(&appearance),
-            "the physical handoff produced an artificial leave and rejoin"
-        );
-    }
 }
 
 async fn silence_after_revoke(phone: &PeerSip, retained: &mut Peer, payload: u8) {

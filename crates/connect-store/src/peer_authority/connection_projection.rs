@@ -103,8 +103,15 @@ impl OfferAudience {
 
 impl PreparedOffer {
     pub fn audience(&self) -> Result<Arc<OfferAudience>> {
-        if self.view.handoff_preparation
-            || self.view.private_consultation.is_some()
+        let private = self.view.private_consultation.as_deref();
+        let handoff = self.view.handoff_preparation;
+        if ((handoff || private.is_some())
+            && !matches!(self.preparation, PreparedSource::Session(_)))
+            || (handoff && (private.is_some() || self.recipients.len() != 1))
+            || (private.is_some() && self.recipients.len() != 2)
+            || self.intent.offer.get("handoff_preparation").is_some() != handoff
+            || self.intent.offer.get("private_consultation").is_some() != private.is_some()
+            || self.intent.offer["private_consultation"]["operation_record_id"].as_str() != private
             || self.intent.offer.get("replacement_preparation").is_some()
             || self.recipients.is_empty()
             || self.recipients.len() > 256

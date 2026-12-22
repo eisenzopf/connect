@@ -142,13 +142,28 @@ impl NativeMediaOrigin {
             },
             intent(request)?.command == Command::End,
         )?;
+        Ok((
+            self.control_scopes()?,
+            active.credentials.deadline(),
+            Some(generation),
+        ))
+    }
+
+    /// Resource names only. The live origin and caller are checked under
+    /// these readers before a selection can resume.
+    pub(in crate::peer_authority) fn control_scopes(&self) -> Result<Vec<AuthorityScope>> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
         let mut scopes = active.scopes.to_vec();
+        scopes.push(AuthorityScope::identity(
+            &active.actor.identity_id,
+            AuthorityMode::Read,
+        )?);
         scopes.push(AuthorityScope::connection(
             self.connection_id(),
             AuthorityMode::Read,
         )?);
         scopes.push(AuthorityScope::record(&active.record, AuthorityMode::Read)?);
-        Ok((scopes, active.credentials.deadline(), Some(generation)))
+        Ok(scopes)
     }
 }
 

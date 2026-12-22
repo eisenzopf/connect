@@ -1,4 +1,4 @@
-//! Capture only the sources of an already admitted signed selection. A
+//! Plan and capture sources of an already admitted signed selection. A
 //! transient refusal before enrollment must not consume the media attempt.
 use connect_protocol::{Error, Result};
 use rvoip_core::staged_streams::metadata_release;
@@ -12,7 +12,27 @@ pub(super) fn current(deadline: Instant, stops: [&CancellationToken; 3]) -> Resu
     Ok(())
 }
 
-pub(super) async fn sources<T>(
+/// Catalog planning and source reads share one bounded contention budget.
+/// Once the plan exists, a source conflict must never select another catalog
+/// revision. Neither operation enrolls readers or calls an adapter effect.
+pub(super) async fn planned_sources<P, T>(
+    deadline: Instant,
+    stops: [&CancellationToken; 3],
+    mut plan: impl FnMut() -> Result<P>,
+    mut read: impl FnMut(&P) -> Result<T>,
+) -> Result<(P, T)> {
+    let mut pinned = None;
+    let value = sources(deadline, stops, || {
+        if pinned.is_none() {
+            pinned = Some(plan()?);
+        }
+        read(pinned.as_ref().ok_or_else(Error::forbidden)?)
+    })
+    .await?;
+    Ok((pinned.ok_or_else(Error::forbidden)?, value))
+}
+
+async fn sources<T>(
     deadline: Instant,
     stops: [&CancellationToken; 3],
     mut read: impl FnMut() -> Result<T>,
@@ -29,6 +49,9 @@ pub(super) async fn sources<T>(
     let ((result, mut store), metadata) =
         metadata_release::recording(|| connect_store::Store::contended_attempt(&mut capture));
     let refusal = match result {
+        // UCTP translates catalog lock contention to busy. A capacity,
+        // negotiation or installation refusal without a lock witness is final.
+        Err(error) if error.code == "busy" && !metadata.is_empty() => error,
         Err(error)
             if error.code == "authority-busy" && (store.blocked() || !metadata.is_empty()) =>
         {
@@ -55,6 +78,70 @@ pub(super) async fn sources<T>(
 mod tests {
     use super::*;
     use std::{cell::Cell, time::Duration};
+
+    #[tokio::test(start_paused = true)]
+    async fn signed_plan_and_sources_share_one_release_and_keep_the_original_revision() {
+        for refused_during_plan in [true, false] {
+            let metadata = metadata_release::ReleaseRwLock::new(());
+            let held = metadata.write().unwrap();
+            let stop = CancellationToken::new();
+            let plans = Cell::new(0);
+            let reads = Cell::new(0);
+            let work = planned_sources(
+                Instant::now() + Duration::from_secs(5),
+                [&stop; 3],
+                || {
+                    plans.set(plans.get() + 1);
+                    if refused_during_plan {
+                        let _guard = metadata
+                            .try_read()
+                            .map_err(|_| Error::new("busy", "catalog"))?;
+                    }
+                    Ok(plans.get())
+                },
+                |revision| {
+                    reads.set(reads.get() + 1);
+                    let _guard = metadata
+                        .try_read()
+                        .map_err(|_| Error::new("authority-busy", "source"))?;
+                    Ok(*revision)
+                },
+            );
+            tokio::pin!(work);
+            tokio::select! { biased;
+                _ = &mut work => panic!("prepared a selection before catalog release"),
+                _ = std::future::ready(()) => {},
+            }
+            assert_eq!(plans.get(), 1);
+            assert_eq!(reads.get(), if refused_during_plan { 0 } else { 1 });
+            drop(held);
+            let expected = if refused_during_plan { 2 } else { 1 };
+            assert_eq!(work.await.unwrap(), (expected, expected));
+            assert_eq!(plans.get(), expected);
+            assert_eq!(reads.get(), if refused_during_plan { 1 } else { 2 });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn signed_plan_never_retries_unowned_busy_or_a_changed_revision() {
+        let stop = CancellationToken::new();
+        let calls = Cell::new(0);
+        for code in ["busy", "conflict", "forbidden"] {
+            let refused = planned_sources(
+                Instant::now() + Duration::from_secs(5),
+                [&stop; 3],
+                || {
+                    calls.set(calls.get() + 1);
+                    Err::<(), _>(Error::new(code, "planner refused"))
+                },
+                |_| -> Result<()> { panic!("enrolled a refused catalog") },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(refused.code, code);
+        }
+        assert_eq!(calls.get(), 3);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn source_capture_cancelled_during_either_successful_read_never_enrolls() {

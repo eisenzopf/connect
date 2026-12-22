@@ -96,6 +96,84 @@ async fn exercise(algorithm: &str, complete: bool) {
 }
 
 async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool) {
+    exercise_admission(algorithm, complete, pending_signal, false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn production_public_sip_original_refuses_receiver_added_after_the_invitation() {
+    exercise_admission("EdDSA", true, false, true).await;
+}
+
+// Membership in the conversation is insufficient. The original SIP invitation
+// and the later signed receiver offer must each address the other appearance.
+async fn original_receiver(
+    f: &Fixture,
+    owner: &mut CanonicalClient,
+    cid: &str,
+    revision: u64,
+    complete: bool,
+) -> Peer {
+    let admin = f.server.store.authenticate(&f.admin).unwrap();
+    let ProvisioningOutcome::Identity {
+        identity_id: identity,
+        ..
+    } = f
+        .server
+        .store
+        .execute_provisioning(
+            &admin.credential_id,
+            ProvisioningCommand::Identity {
+                operation_id: "identity-private-held".into(),
+                alias: "private-held".into(),
+                kind: IdentityKind::Human,
+                display_name: None,
+            },
+        )
+        .unwrap()
+    else {
+        panic!("missing receiver identity")
+    };
+    let added = owner
+        .participant_change(
+            cid,
+            "add-private-held",
+            Some(revision),
+            payload(
+                "conversation.participant.add",
+                json!({"identity_id":identity,"kind":IdentityKind::Human,"role":"consultant"}),
+            ),
+        )
+        .await
+        .unwrap();
+    let connect_client::membership::MembershipOutcome::Participant { participant, .. } = added
+    else {
+        panic!("missing receiver appearance")
+    };
+    let config = if complete {
+        party_with_scope(
+            f,
+            &identity,
+            201,
+            vec!["audio".into()],
+            super::super::received::privacy::signal_scope(),
+        )
+    } else {
+        party_with_capabilities(f, &identity, 201, true, vec!["audio".into()])
+    };
+    Peer {
+        client: CanonicalClient::open(config.clone()).await.unwrap(),
+        config: Some(config),
+        identity,
+        participant: participant.participant_id,
+        id: "private-held".into(),
+        handle: 0,
+        clock: tokio::time::Instant::now(),
+        sequence: 1,
+        live: true,
+    }
+}
+
+async fn exercise_admission(algorithm: &str, complete: bool, pending_signal: bool, late: bool) {
     let ConfiguredInitial { f, peer, .. } = if complete {
         configured_initial_human(algorithm).await
     } else {
@@ -123,39 +201,105 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
         .unwrap()
         .participant_id
         .clone();
-    primary
-        .session_command(Request {
-            operation_id: "public-phone-invite".into(),
-            conversation_id: room.id.clone(),
-            session_id: "native-session".into(),
-            by_participant: Some(own.clone()),
-            expected_revision: None,
-            action: Action::Invite {
-                participants: vec![phone.clone()],
-                medium: "voice".into(),
-                intent: "call".into(),
-                capabilities: json!({"audio":["g.711-mu"]}),
-            },
-        })
+    let mut participants = vec![phone.clone()];
+    let mut receiver = if late {
+        None
+    } else {
+        let held = original_receiver(&f, &mut primary, &room.id, room.revision, complete).await;
+        participants.push(held.participant.clone());
+        Some(held)
+    };
+    let request = Request {
+        operation_id: "public-phone-invite".into(),
+        conversation_id: room.id.clone(),
+        session_id: "native-session".into(),
+        by_participant: Some(own.clone()),
+        expected_revision: None,
+        action: Action::Invite {
+            participants,
+            medium: "voice".into(),
+            intent: "call".into(),
+            capabilities: json!({"audio":["g.711-mu"]}),
+        },
+    };
+    let admission = journal::Admission::arm(&f, &room.id, &request.session_id);
+    let sent = signed_invite(&mut primary, &request).await;
+    if let Some(held) = receiver.as_mut() {
+        use sha2::{Digest, Sha256};
+        let invitation = tokio::time::timeout(
+            Duration::from_secs(5),
+            held.client.receive_session_invitation(),
+        )
         .await
+        .expect("directed original invitation")
         .unwrap();
-    let db = rusqlite::Connection::open_with_flags(
+        let wire = invitation.original();
+        assert_eq!(wire["cid"], room.id);
+        assert_eq!(wire["sid"], request.session_id);
+        let digest = Sha256::digest(sent.record.as_bytes());
+        assert_eq!(
+            wire["operation_id"],
+            format!("sinv_{}", hex::encode(&digest[..16]))
+        );
+        assert_eq!(wire["payload"]["to"], json!([held.participant]));
+        assert_eq!(
+            wire["payload"]["capabilities_offer"],
+            json!({"audio":["g.711-mu"]})
+        );
+    }
+    let journal = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(8);
-    let public = loop {
-        let row:Option<(String,String,String)>=db.query_row("SELECT o.connection_id,n.runtime_connection_id,n.sip_call_id FROM initial_telephone_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id WHERE n.parent_kind='invitation' AND a.connected_at IS NOT NULL AND a.retired_at IS NULL",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().unwrap();
-        if let Some(row) = row {
-            break row;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "public baseline call did not become ready"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let connected = tokio::time::timeout(Duration::from_secs(8), admission.wait(&journal, false))
+        .await
+        .expect("public baseline call did not become ready");
+    assert_eq!(connected.participant, phone);
+    // Reattach the original caller after the asynchronous SIP answer. A
+    // signed replay must relay that exact decision without a second call.
+    let replay = signed_invite(&mut primary, &request).await;
+    assert_eq!(replay.receipt, sent.receipt);
+    acceptance_relay(
+        &mut primary,
+        &request,
+        &phone,
+        &json!({"audio":["g.711-mu"]}),
+        vec![sent.request, replay.request.clone()],
+    )
+    .await;
+    if let Some(held) = receiver.as_mut() {
+        // Serialize answers so each relay can be checked against the exact
+        // signed request that still owns delivery to this physical caller.
+        let capabilities = json!({"audio":["g.711-mu"]});
+        held.client
+            .session_command(Request {
+                operation_id: "accept-private-held".into(),
+                conversation_id: room.id.clone(),
+                session_id: request.session_id.clone(),
+                by_participant: None,
+                expected_revision: Some(revision(&f)),
+                action: Action::Accept {
+                    capabilities: capabilities.clone(),
+                },
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            acceptance_relay(
+                &mut primary,
+                &request,
+                &held.participant,
+                &capabilities,
+                vec![replay.request],
+            ),
+        )
+        .await
+        .expect("receiver acceptance for the replayed original");
+    }
+    let public = (connected.connection, connected.runtime, connected.call);
+    let db = LiveCalls::new(&f);
     assert_eq!(peer.unique(), 1);
     let public_media = *peer.media_target.lock().unwrap();
     let public_dialog = peer.dialog.lock().unwrap().clone();
@@ -181,33 +325,69 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
         json!({"subscriptions":[{"from_participant":phone.clone(),"kinds":["audio"]}]}),
     )
     .await;
-    let mut held = enroll_kind_with_scope(
-        &f,
-        &mut primary,
-        &room.id,
-        "private-held",
-        201,
-        true,
-        false,
-        IdentityKind::Human,
-        if complete {
-            Some(super::super::received::privacy::signal_scope())
-        } else {
-            None
-        },
-    )
-    .await;
+    let mut held = if let Some(mut held) = receiver {
+        let credential = &held.config.as_ref().unwrap().credential;
+        held.handle =
+            offer_public_audio(&f, &mut held.client, &room.id, &held.id, credential).await;
+        held
+    } else {
+        enroll_kind_with_scope(
+            &f,
+            &mut primary,
+            &room.id,
+            "private-held",
+            201,
+            true,
+            false,
+            IdentityKind::Human,
+            Some(super::super::received::privacy::signal_scope()),
+        )
+        .await
+    };
     let held_revision = stream_revision(&f, &held.id);
-    stream_control(
-        &mut held.client,
-        &room.id,
-        &held.id,
-        "held-public-phone",
-        held_revision,
-        "stream.subscribe",
-        json!({"subscriptions":[{"from_participant":phone.clone(),"kinds":["audio"]}]}),
-    )
-    .await;
+    let selection = json!({"subscriptions":[{"from_participant":phone.clone(),"kinds":["audio"]}]});
+    if late {
+        let response = held
+            .client
+            .request_value(
+                "stream.subscribe",
+                selection,
+                CommandScope {
+                    operation_id: Some("held-public-phone".into()),
+                    conversation_id: Some(room.id.clone()),
+                    session_id: Some(request.session_id.clone()),
+                    connection_id: Some(held.id.clone()),
+                    expected_revision: Some(held_revision),
+                },
+            )
+            .await
+            .unwrap();
+        let receipt = &response.frames[0];
+        assert_eq!(receipt.kind(), "operation.updated");
+        let wire = receipt.original();
+        assert_eq!(wire["in_reply_to"], response.request_id);
+        assert_eq!(wire["operation_id"], "held-public-phone");
+        let result = &wire["payload"];
+        assert_eq!(result["state"], "failed");
+        assert_eq!(result["problem"]["code"], "forbidden");
+        assert!(result["result"].is_null());
+        assert!(response
+            .frames
+            .iter()
+            .all(|frame| frame.kind() != "connection.offer"));
+        assert_eq!(stream_revision(&f, &held.id), held_revision);
+    } else {
+        stream_control(
+            &mut held.client,
+            &room.id,
+            &held.id,
+            "held-public-phone",
+            held_revision,
+            "stream.subscribe",
+            selection,
+        )
+        .await;
+    }
     let mut clients = vec![
         Peer {
             client: primary,
@@ -223,6 +403,23 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
         held,
     ];
     let baseline = marked(&peer, &mut clients).await;
+    if late {
+        assert!(
+            baseline[0] > 10,
+            "authorized caller lost the real SIP source"
+        );
+        assert_eq!(
+            baseline[1], 0,
+            "late receiver heard the original SIP source"
+        );
+        assert_eq!(peer.unique(), 1);
+        drop(db);
+        for p in &mut clients {
+            p.client.close();
+        }
+        f.server.shutdown().await.unwrap();
+        return;
+    }
     assert!(
         baseline.iter().all(|count| *count > 10),
         "public phone baseline missing: {baseline:?}"
@@ -259,18 +456,23 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
     let accepted = controller.transition(command.clone()).await.unwrap();
     assert_eq!(accepted.state, OperationState::Accepted);
     let record = accepted.record_id.as_ref().unwrap().as_str().to_owned();
-    let until = tokio::time::Instant::now() + Duration::from_secs(8);
-    let (child, connection, core, call, details) = loop {
-        let row:Option<(String,String,String,String,String)>=db.query_row("SELECT n.operation_record_id,o.connection_id,n.runtime_connection_id,n.sip_call_id,a.connected_json FROM initial_telephone_operations n JOIN operations o ON o.record_id=n.operation_record_id JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id WHERE n.parent_kind='consultation' AND n.parent_record_id=?1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL",[&record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().unwrap();
-        if let Some(row) = row {
-            break row;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "private call did not attest muted original Core admission"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let (child, connection, core, call, details): (String, String, String, String, String) = db
+        .until(Duration::from_secs(8), || {
+            db.query_row(
+                "SELECT n.operation_record_id,o.connection_id,n.runtime_connection_id,
+                        n.sip_call_id,a.connected_json
+                   FROM issued_initial_telephone_operations n
+                   JOIN private_execution_operations o ON o.record_id=n.operation_record_id
+                   JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id
+                   JOIN issued_initial_telephone_private_acceptances consent
+                     ON consent.operation_record_id=n.operation_record_id
+                    AND consent.consultation_record_id=n.parent_record_id
+                    AND consent.endpoint_id=n.endpoint_id AND consent.codec=a.codec
+                  WHERE n.parent_kind='consultation' AND n.parent_record_id=?1
+                    AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL",
+                [&record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+            ).optional().unwrap()
+        }).await.expect("private call did not attest muted original Core admission and consent");
     assert_ne!(connection, public.0);
     assert_ne!(core, public.1);
     assert_ne!(call, public.2);
@@ -287,13 +489,13 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
     assert_eq!(details["private_consultation_record_id"], record);
     let reserved: String = db
         .query_row(
-            "SELECT connection_id FROM sip_consultation_reservations WHERE operation_record_id=?1",
+            "SELECT connection_id FROM issued_sip_consultation_reservations WHERE operation_record_id=?1",
             [&record],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(reserved, connection);
-    assert_eq!(db.query_row("SELECT count(*) FROM native_offer_operations n JOIN operations o ON o.record_id=n.operation_record_id WHERE o.connection_id=?1",[&connection],|r|r.get::<_,u64>(0)).unwrap(),0,"SIP candidate borrowed a native signing/admission source");
+    assert_eq!(db.query_row("SELECT count(*) FROM current_native_admissions n JOIN private_execution_operations o ON o.record_id=n.operation_record_id WHERE o.connection_id=?1",[&connection],|r|r.get::<_,u64>(0)).unwrap(),0,"SIP candidate borrowed a native signing/admission source");
     if complete {
         let observed = json!({"algorithm":algorithm,"conversation_id":room.id,"record":record,"child":child,"connection":connection,"core":core,"call":call,"public":public,"details":details,"baseline":baseline,"pre_allocation_public_backlog":baseline_backlog});
         switched::exercise(
@@ -317,14 +519,14 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
         return;
     }
     let kinds: (String, String) = db.query_row(
-        "SELECT i.kind,p.kind FROM connections c JOIN identities i ON i.id=c.identity_id JOIN participants p ON p.participant_id=c.participant_id WHERE c.id=?1",
+        "SELECT i.kind,p.kind FROM current_native_connections c JOIN identities i ON i.id=c.identity_id JOIN participants p ON p.participant_id=c.participant_id WHERE c.id=?1",
         [&connection], |r| Ok((r.get(0)?, r.get(1)?)),
     ).unwrap();
     assert_eq!(kinds, ("ai".into(), "ai".into()));
     assert_unclaimed_quarantine(&db, &record);
     assert_eq!(
         db.query_row(
-            "SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) WHERE operation_record_id=?1",
+            "SELECT count(*) FROM (SELECT id,operation_record_id FROM issued_consultation_effects UNION ALL SELECT id,operation_record_id FROM issued_private_external_effects) WHERE operation_record_id=?1",
             [&record],
             |r| r.get::<_, u64>(0)
         )
@@ -402,20 +604,16 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
     assert_eq!(peer.unique(), 2, "replay allocated another SIP call");
     let cancel=controller.request(payload("operation.cancel",json!({"operation_id":command.operation_id,"reason":"verified quarantined admission"})),CommandScope {conversation_id:Some(room.id.clone()),session_id:Some("native-session".into()),connection_id:Some("private-primary".into()),operation_id:Some("cancel-private-sip".into()),..Default::default()}).await.unwrap();
     cancel.ack().unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(6);
-    loop {
-        let absent:bool=db.query_row("SELECT c.state='retired' AND a.retired_at IS NOT NULL FROM connections c JOIN operations o ON o.connection_id=c.id JOIN initial_telephone_answers a ON a.operation_record_id=o.record_id WHERE o.record_id=?1",[&child],|r|r.get(0)).unwrap();
-        if absent {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "original private call cleanup was not captured"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    db.until(Duration::from_secs(6), || {
+        db.query_row(
+            "SELECT c.state='retired' AND a.retired_at IS NOT NULL
+               FROM current_native_connections c JOIN private_execution_operations o ON o.connection_id=c.id
+               JOIN issued_initial_telephone_answers a ON a.operation_record_id=o.record_id
+              WHERE o.record_id=?1", [&child], |r| r.get::<_, bool>(0)
+        ).unwrap().then_some(())
+    }).await.expect("original private call cleanup was not captured");
     assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
-    let original_live:bool=db.query_row("SELECT a.retired_at IS NULL AND c.state IN ('ready','active') FROM initial_telephone_operations n JOIN initial_telephone_answers a ON a.operation_record_id=n.operation_record_id JOIN operations o ON o.record_id=n.operation_record_id JOIN connections c ON c.id=o.connection_id WHERE o.connection_id=?1",[&public.0],|r|r.get(0)).unwrap();
+    let original_live:bool=db.query_row("SELECT a.retired_at IS NULL AND c.state IN ('ready','active') FROM issued_initial_telephone_operations n JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id JOIN private_execution_operations o ON o.record_id=n.operation_record_id JOIN current_native_connections c ON c.id=o.connection_id WHERE o.connection_id=?1",[&public.0],|r|r.get(0)).unwrap();
     assert!(original_live);
     *peer.media_target.lock().unwrap() = public_media;
     let recovered = marked(&peer, &mut clients).await;
@@ -438,9 +636,9 @@ async fn exercise_profile(algorithm: &str, complete: bool, pending_signal: bool)
 
 // State is part of the quarantine precondition, including after the packet
 // observation. An audience that legitimately applied is a different profile.
-fn assert_unclaimed_quarantine(db: &rusqlite::Connection, record: &str) {
+fn assert_unclaimed_quarantine(db: &LiveCalls, record: &str) {
     let state: (String, bool, u64, u64) = db.query_row(
-        "SELECT state,cancel_requested,(SELECT count(*) FROM native_consultation_attempts WHERE operation_record_id=?1),(SELECT count(*) FROM (SELECT id,operation_record_id FROM operation_effects UNION ALL SELECT id,operation_record_id FROM external_effects) WHERE operation_record_id=?1) FROM operations WHERE record_id=?1",
+        "SELECT state,cancel_requested,(SELECT count(*) FROM issued_native_consultations WHERE operation_record_id=?1),(SELECT count(*) FROM (SELECT id,operation_record_id FROM issued_consultation_effects UNION ALL SELECT id,operation_record_id FROM issued_private_external_effects) WHERE operation_record_id=?1) FROM private_execution_operations WHERE record_id=?1",
         [record], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
     ).unwrap();
     assert_eq!(
@@ -448,4 +646,58 @@ fn assert_unclaimed_quarantine(db: &rusqlite::Connection, record: &str) {
         ("accepted".into(), false, 0, 0),
         "quarantine requires an accepted, unclaimed, effect-free parent"
     );
+}
+
+// A plain file handle cannot see the running owner's SIP consent or the
+// selected audience. Each observation borrows a fresh committed reader only
+// for the query. A wake never establishes the state being asserted.
+struct LiveCalls<'a> {
+    store: &'a connect_store::Store,
+    changes: Arc<Changes>,
+}
+
+#[derive(Default)]
+struct Changes(tokio::sync::Notify);
+
+impl connect_store::StoreChangeSignal for Changes {
+    fn changed(&self, _: &connect_store::StoreChange) {
+        self.0.notify_one();
+    }
+    fn committed(&self) {
+        self.0.notify_one();
+    }
+}
+
+impl<'a> LiveCalls<'a> {
+    fn new(f: &'a Fixture) -> Self {
+        let changes = Arc::new(Changes::default());
+        let observer: Arc<dyn connect_store::StoreChangeSignal> = changes.clone();
+        let store = &f.server.store;
+        store.register_store_changes(&observer).unwrap();
+        Self { store, changes }
+    }
+
+    fn query_row<T>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+        read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        self.store
+            .with_committed_sql_reader_for_test(|c| c.query_row(sql, params, read))
+            .unwrap()
+    }
+
+    async fn until<T>(&self, timeout: Duration, inspect: impl Fn() -> Option<T>) -> Option<T> {
+        tokio::time::timeout(timeout, async {
+            loop {
+                if let Some(result) = inspect() {
+                    return result;
+                }
+                self.changes.0.notified().await;
+            }
+        })
+        .await
+        .ok()
+    }
 }

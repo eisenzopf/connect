@@ -88,6 +88,7 @@ impl Runtime {
                 .swap(true, std::sync::atomic::Ordering::AcqRel)
             {
                 video.public.signal.notify_one();
+                root.video_progress("public-decoded");
             }
         }
         root.remember_observation(&arrival.intent)?;
@@ -211,7 +212,9 @@ impl Video {
                 .principal()
                 .expires_at
                 .ok_or_else(Error::forbidden)?;
-            let remaining = (until - chrono::Utc::now())
+            let incumbent_cap = chrono::DateTime::from_timestamp(root.controller.deadline(), 0)
+                .ok_or_else(Error::forbidden)?;
+            let remaining = (until.min(incumbent_cap) - chrono::Utc::now())
                 .to_std()
                 .map_err(|_| Error::forbidden())?;
             let limit = ReceiveDrainLimit {
@@ -237,5 +240,41 @@ impl Video {
             })
             .map_err(|_| Error::forbidden())?;
         Ok(true)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl crate::Service {
+    /// Capture the installed dispatch for one authenticated B-Ready while
+    /// the owner still has the original plan. The snapshot observer cannot
+    /// acknowledge a notice, present a track, or prolong a media grant.
+    #[doc(hidden)]
+    pub fn session_publication_receipt_observer_for_test(
+        &self,
+        record: &str,
+        operation: &str,
+    ) -> Result<Box<dyn Fn() -> serde_json::Value + Send + Sync>> {
+        let plan = self
+            .canonical_runtime
+            .get()
+            .and_then(|runtime| runtime.replacer.get())
+            .and_then(|owner| owner.native_plan(record))
+            .filter(|plan| plan.operation == operation)
+            .ok_or_else(Error::forbidden)?;
+        let receipt = plan
+            .video
+            .as_ref()
+            .and_then(|v| v.public.ready.get())
+            .ok_or_else(Error::forbidden)?;
+        if receipt.marker.operation_record_id != record || receipt.dispatch.receipt().is_none() {
+            return Err(Error::forbidden());
+        }
+        let dispatch = receipt.dispatch.clone();
+        Ok(Box::new(move || {
+            dispatch
+                .receipt()
+                .expect("original receipt is write-once")
+                .snapshot()
+        }))
     }
 }

@@ -29,12 +29,16 @@ pub(crate) struct StoreOriginals {
     principals: HashMap<i64, (i64, Hash)>,
     historical: HashSet<Hash>,
     physical: HashSet<Name>,
+    // Only names that are still held by an imported or transitional
+    // operation. Journal device names have their own lifetime directory.
+    offers: HashSet<String>,
 }
 
 pub(crate) enum Change {
     Tenant(i64, Hash),
     Principal(i64, i64, Hash),
     Physical(Name),
+    Offer(String, bool),
 }
 
 fn conflict() -> Error {
@@ -109,11 +113,14 @@ impl StoreOriginals {
                 return Err(conflict());
             }
         }
-        crate::operations::visit_original_names(c, |name| {
+        crate::operations::visit_original_names(c, |name, offer| {
             if index.physical.len() as u64 >= limit {
                 return Err(Error::Invalid("physical receipt budget"));
             }
             if !originals.holds_operation(name) || !index.physical.insert(name) {
+                return Err(conflict());
+            }
+            if offer.is_some_and(|id| !index.offers.insert(id)) {
                 return Err(conflict());
             }
             Ok(())
@@ -223,6 +230,12 @@ impl StoreOriginals {
                 Change::Physical(name) => {
                     self.physical.insert(name);
                 }
+                Change::Offer(id, true) => {
+                    self.offers.insert(id);
+                }
+                Change::Offer(id, false) => {
+                    self.offers.remove(&id);
+                }
             }
         }
     }
@@ -252,6 +265,22 @@ fn freeze(c: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+impl crate::Durable {
+    /// For the installed Store's name veto only. Read under the same
+    /// publication lock as commit_group, including uncertain outcomes.
+    pub fn store_offer_name_taken(&self, id: &str) -> Result<bool> {
+        crate::check::id(id, "connection_id")?;
+        let head = self.sequence().head()?;
+        let store = head
+            .store
+            .as_ref()
+            .ok_or(Error::Storage)?
+            .lock()
+            .map_err(|_| Error::Storage)?;
+        Ok(store.offers.contains(id))
+    }
 }
 
 impl Sequence {
@@ -294,6 +323,12 @@ impl Tx<'_> {
     pub(crate) fn stage_physical(&mut self, name: Name) {
         if self.live.originals.store.is_some() {
             self.stage_name(Change::Physical(name));
+        }
+    }
+
+    pub(crate) fn stage_store_offer(&mut self, id: &str, occupied: bool) {
+        if self.live.originals.store.is_some() {
+            self.stage_name(Change::Offer(id.to_owned(), occupied));
         }
     }
 

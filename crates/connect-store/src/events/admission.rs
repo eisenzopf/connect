@@ -2,8 +2,9 @@
 use super::*;
 use crate::{AuthorityMode, AuthorityScope};
 pub(super) struct Prepared {
-    pub participant: String,
-    pub epoch: u64,
+    // This immutable member belongs only to the current projection. Scope
+    // discovery and the held read each prepare their own admission.
+    pub member: connect_protocol::membership::MemberView,
     pub size: usize,
     pub maximum: Window,
     pub after: Option<Through>,
@@ -95,8 +96,7 @@ pub(super) fn prepare(
     lease.expires_at = lease.expires_at.min(actor.expires_at);
     let needs_resync = expired || maximum.lost || ceiling_changed;
     Ok(Prepared {
-        participant: member.participant_id,
-        epoch,
+        member,
         size,
         maximum,
         after,
@@ -232,16 +232,7 @@ pub(crate) fn event_scopes(
                 store,
             );
         }
-        let (events, _, _) = journal::page(
-            tx,
-            actor,
-            cid,
-            &plan.lease,
-            plan.after.ok_or_else(invalid)?,
-            plan.maximum,
-            plan.size,
-            &tokens,
-        )?;
+        let (events, _, _) = journal::page(tx, actor, cid, &plan, &tokens)?;
         event_projection_scopes(tx, actor, cid, &events)
     })
 }

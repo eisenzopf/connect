@@ -148,6 +148,29 @@ pub(crate) fn issued_connection(
     Ok(observation)
 }
 
+/// A missing installed appearance is a refusal. Only an ID sealed during
+/// import may use the older adapter's proof, including a retired generation.
+fn adapter_owns_connection(c: &Connection, id: &str) -> Result<bool> {
+    Ok(crate::operations::application::history::installed(c)?
+        .is_none_or(|names| names.prior_connection(id)))
+}
+
+type AdapterSlot = (String, String, u64, String, u64, String, Option<String>);
+
+fn adapter_slot(c: &Connection, session: &str, id: &str) -> Result<AdapterSlot> {
+    if !adapter_owns_connection(c, id)? {
+        return Err(Error::forbidden());
+    }
+    crate::authority_facts::row(
+        c,
+        "SELECT participant_id,identity_id,membership_epoch,endpoint_id,generation,state,observed_runtime_id
+         FROM current_native_connections WHERE id=?1 AND session_id=?2",
+        params![id, session],
+        |v| Ok((v.get(0)?, v.get(1)?, v.get(2)?, v.get(3)?, v.get(4)?, v.get(5)?, v.get(6)?)),
+    )?
+    .ok_or_else(Error::forbidden)
+}
+
 /// A current native activation or captured telephone compound move records `ready`.
 /// A declared ready row alone is not a settled retained route. This recognizes
 /// the original still-live local observation, without granting media authority.
@@ -160,6 +183,9 @@ pub(crate) fn retained_ready(c: &Connection, id: &str, state: &str, store: &Stor
     }
     if let Some(slot) = issued_connection(c, id, store.runtime_epoch())? {
         return Ok(slot.state == state && slot.retained);
+    }
+    if !adapter_owns_connection(c, id)? {
+        return Ok(false);
     }
     // Imported telephony and replacement receipts can still be row-owned.
     crate::authority_facts::one(c, "SELECT /*completed replacements only*/ EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id JOIN current_native_sources o ON o.record_id=l.operation_record_id AND o.connection_id=v.id JOIN current_native_sources n ON n.operation_record_id=o.record_id AND n.generation=v.generation AND n.attempt_runtime=l.runtime_epoch JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id WHERE v.id=?1 AND v.state='ready' AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL AND l.retired=0 AND o.state='completed' AND n.effect_started=1 AND e.state='confirmed') OR EXISTS(SELECT 1 FROM current_native_connections v JOIN telephone_connection_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 JOIN telephone_replacement_commits t ON t.operation_record_id=l.operation_record_id AND t.runtime_epoch=l.runtime_epoch JOIN native_replacements n ON n.operation_record_id=t.operation_record_id AND n.candidate_connection_id=v.id AND n.generation=v.generation JOIN current_native_offers o ON o.connection_id=v.id AND o.runtime_connection_id=n.candidate_runtime_id JOIN operations r ON r.record_id=t.operation_record_id AND r.state='completed' JOIN issued_consultation_effects e ON e.id=t.effect_id AND e.state='confirmed' WHERE v.id=?1 AND v.state='ready' AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL) OR EXISTS(SELECT 1 FROM current_native_connections v JOIN private_execution_operations o ON o.connection_id=v.id JOIN issued_initial_telephone_operations n ON n.operation_record_id=o.record_id JOIN issued_initial_telephone_answers a ON a.operation_record_id=n.operation_record_id JOIN issued_private_external_effects e ON e.id=n.effect_id AND e.state='confirmed' WHERE v.id=?1 AND v.state='ready' AND v.generation=1 AND v.observed_runtime_id=?2 AND v.readiness_json IS NOT NULL AND n.attempt_runtime=?2 AND n.signaling_started=1 AND a.accepted=1 AND a.connected_at IS NOT NULL AND a.retired_at IS NULL AND n.runtime_connection_id=json_extract(a.observation_json,'$.runtime_connection_id') AND n.sip_call_id=json_extract(a.observation_json,'$.call_id') AND json_extract(a.connected_json,'$.connection_id')=v.id AND json_extract(a.connected_json,'$.generation')=1 AND json_extract(a.connected_json,'$.participant_id')=v.participant_id AND json_extract(a.connected_json,'$.membership_epoch')=v.membership_epoch AND json_extract(a.connected_json,'$.endpoint_id')=v.endpoint_id)", params![id,store.runtime_epoch()], |r|r.get(0))
@@ -182,23 +208,15 @@ fn add_connection(
         None
     };
     let retained = issued.as_ref().map(|slot| slot.retained);
-    let (pid, owner, epoch, gen, endpoint, state, runtime): (
-        String,
-        String,
-        u64,
-        u64,
-        String,
-        String,
-        Option<String>,
-    ) = match (&held, issued) {
+    let (pid, owner, epoch, endpoint, gen, state, runtime) = match (&held, issued) {
         (Some(live), _) => {
             let origin = live.origin();
             (
                 origin.participant_id().into(),
                 live.identity()?.into(),
                 origin.membership_epoch(),
-                origin.generation(),
                 live.endpoint().into(),
+                origin.generation(),
                 "active".into(),
                 Some(store.runtime_epoch().into()),
             )
@@ -207,12 +225,21 @@ fn add_connection(
             if slot.session != r.session_id {
                 return Err(Error::forbidden());
             }
-            (slot.participant, slot.identity, slot.epoch, slot.generation, slot.endpoint, slot.state, slot.runtime)
+            (
+                slot.participant,
+                slot.identity,
+                slot.epoch,
+                slot.endpoint,
+                slot.generation,
+                slot.state,
+                slot.runtime,
+            )
         }
-        (None, None) => crate::authority_facts::row(c, "SELECT participant_id,identity_id,membership_epoch,generation,endpoint_id,state,observed_runtime_id FROM current_native_connections WHERE id=?1 AND session_id=?2", params![id,r.session_id], |v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?)))?.ok_or_else(Error::forbidden)?,
+        (None, None) => adapter_slot(c, &r.session_id, id)?,
     };
     let m = add_member(c, actor, &r.conversation_id, &pid, sources)?;
     let selected_candidate = held.is_none()
+        && retained.is_none()
         && candidate
         && matches!(&r.intent,TransitionIntent::Replace{candidate_connid:Some(selected),..} if selected==id);
     let pending=selected_candidate && c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_offers m ON m.connection_id=v.id JOIN private_execution_operations o ON o.connection_id=v.id AND o.command_type='connection.offer' JOIN current_native_admissions n ON n.operation_record_id=o.record_id JOIN issued_consultation_effects e ON e.id=n.effect_id JOIN credentials credential ON credential.id=n.credential_id AND credential.revoked=0 JOIN peer_signing_keys key ON key.key_id=n.key_id AND key.revoked=0 WHERE v.id=?1 AND v.state='preparing' AND v.generation=1 AND v.observed_runtime_id IS NULL AND v.readiness_json IS NULL AND n.attempt_runtime=?2 AND n.generation=v.generation AND n.effect_started=1 AND o.state='preparing' AND o.cancel_requested=0 AND o.lease_owner=n.attempt_id AND o.worker_runtime=n.attempt_runtime AND o.lease_expires_at=o.expires_at AND o.expires_at>?3 AND credential.expires_at>?3 AND key.expires_at>?3 AND m.operation_id=o.operation_id AND m.credential_id=n.credential_id AND e.operation_record_id=o.record_id AND e.provider='native-media' AND e.state='submitting' AND e.attempt=1)",params![id,store.runtime_epoch(),crate::now()],|r|r.get::<_,bool>(0)).map_err(|_|Error::storage())?;
@@ -284,12 +311,7 @@ fn current_admission(
     let room = directory(c, &r.conversation_id)?;
     let closed = match &room {
         Some(d) => d.closed || !d.current(),
-        None => crate::authority_facts::one(
-            c,
-            "SELECT closed FROM conversations WHERE id=?1",
-            rusqlite::params![&r.conversation_id],
-            |v| v.get(0),
-        )?,
+        None => crate::membership::journal::room(c, &r.conversation_id)?.closed,
     };
     if revision != r.expected_revision
         && revision != super::consultation_source::admission_revision(c, actor, r, store)?
@@ -557,6 +579,43 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
     rows::read_chain(c, actor, row)
 }
 
+fn adapter_owns_operation(c: &Connection, row: &rows::Saved) -> Result<bool> {
+    Ok(
+        crate::operations::application::history::installed(c)?.is_none_or(|names| {
+            names.record(&row.tenant, &row.owner, &row.record.operation_id)
+                == Some(row.record.record_id.as_str())
+        }),
+    )
+}
+
+/// Mounted decisions and administrative receipts have separate owners.
+/// Neither a missing decision nor a substituted record can establish the
+/// right to inspect a physical receipt.
+fn decision_target(c: &Connection, row: &rows::Saved) -> Result<Option<(String, String)>> {
+    if let Some(target) = native_control::decision(c, &row.record.record_id)? {
+        return Ok(Some(target));
+    }
+    if !adapter_owns_operation(c, row)? {
+        let record = crate::operations::application::find(
+            c,
+            &row.tenant,
+            &row.owner,
+            &row.record.operation_id,
+        )?;
+        if record.as_deref() != Some(row.record.record_id.as_str()) {
+            return Err(Error::forbidden());
+        }
+        return Ok(None);
+    }
+    c.query_row(
+        "SELECT target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
+        [&row.record.record_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(|_| Error::storage())
+}
+
 /// Authorize exactly one typed source. A decision must additionally authorize
 /// its named target. Only the bounded row walker follows that edge.
 pub(super) fn read_step(
@@ -583,22 +642,7 @@ pub(super) fn read_step(
             .map(|()| None);
     }
     if !row.ledger {
-        if let Some((id, action)) = native_control::decision(c, &row.record.record_id)? {
-            if row.record.command_type != format!("operation.{action}") {
-                return Err(Error::forbidden());
-            }
-            actor.require(&row.record.command_type)?;
-            return Ok(Some(id));
-        }
-        let target: Option<(String, String)> = c
-            .query_row(
-                "SELECT target_record_id,action FROM operation_decisions WHERE operation_record_id=?1",
-                [&row.record.record_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| Error::storage())?;
-        if let Some((id, action)) = target {
+        if let Some((id, action)) = decision_target(c, row)? {
             if row.record.command_type != format!("operation.{action}") {
                 return Err(Error::forbidden());
             }
@@ -638,19 +682,24 @@ pub(super) fn read_step(
                 .as_deref()
                 .ok_or_else(Error::storage)?,
         )?;
+        // A signed admission belongs to the mounted installation. Check the
+        // original identities against its directory, including withdrawn
+        // recipients who still own their history. The requesting actor and
+        // membership epoch must be current and the grant must cover every peer.
+        let owner = crate::authority_facts::active_owner(c)
+            .filter(|owner| owner.current())
+            .ok_or_else(Error::forbidden)?;
+        let identities = owner.identities.get().ok_or_else(Error::forbidden)?;
+        crate::authority_facts::used_process_state();
         for (id, _) in a.members.values() {
-            if !actor.permits_recipient(id)
-                || !crate::authority_facts::one(
-                    c,
-                    "SELECT EXISTS(SELECT 1 FROM identities WHERE id=?1 AND tenant_id=?2)",
-                    params![id, row.tenant],
-                    |r| r.get::<_, bool>(0),
-                )?
-            {
+            if !actor.permits_recipient(id) || !identities.contains(id, Some(&row.tenant))? {
                 return Err(Error::forbidden());
             }
         }
         return Ok(None);
+    }
+    if !adapter_owns_operation(c, row)? {
+        return Err(Error::forbidden());
     }
     let original:bool=crate::authority_facts::one(c, "SELECT /*rows of operation ?1*/ EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3 AND identity_id=?4)", params![row.record.record_id,own.participant_id,own.membership_epoch,actor.identity_id], |r|r.get(0))?;
     if !original {
@@ -788,17 +837,7 @@ pub(super) fn local_result(
         let receipt = crate::operations::receipts::by_record(c, &row.record.record_id)?;
         return control_result(c, actor, &receipt);
     }
-    if native_control::decision(c, &row.record.record_id)?.is_some() {
-        return Ok(row.record.result.clone());
-    }
-    let decision: bool = c
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1)",
-            [&row.record.record_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::storage())?;
-    if decision {
+    if decision_target(c, row)?.is_some() {
         return Ok(row.record.result.clone());
     }
     let Some(result) = row.record.result.clone() else {
@@ -852,13 +891,16 @@ fn return_admission(
         {
             return Err(Error::forbidden());
         }
-        moved_primary = target.mounted_native()
+        moved_primary = target.mounted()
             && admitted
                 .connection
                 .as_deref()
                 .is_some_and(|original| original != target.primary);
         sources.members.clone_from(&admitted.members);
     } else {
+        if target.mounted() {
+            return Err(Error::forbidden());
+        }
         let members = crate::authority_facts::all(
             c,
             "SELECT /*rows of operation ?1*/ participant_id,identity_id,membership_epoch FROM handoff_members WHERE operation_record_id=?1",
@@ -1032,9 +1074,43 @@ fn return_admission(
                 continue;
             }
         }
-        let current:Option<(String,String,u64,String,u64,String,Option<String>)>=c.query_row("SELECT participant_id,identity_id,membership_epoch,endpoint_id,generation,state,observed_runtime_id FROM current_native_connections WHERE id=?1 AND session_id=?2",params![id,r.session_id],|v|Ok((v.get(0)?,v.get(1)?,v.get(2)?,v.get(3)?,v.get(4)?,v.get(5)?,v.get(6)?))).optional().map_err(|_|Error::storage())?;
-        let (pid, identity, epoch, endpoint, current_generation, state, runtime) =
-            current.ok_or_else(Error::forbidden)?;
+        use super::private_execution::sip::{captured, Captured};
+        let phone = if matches!(
+            slot["source_kind"].as_str(),
+            Some("initial-sip" | "private-initial-sip")
+        ) {
+            captured(c, slot, Some(store.runtime_epoch()), Some(&r.session_id))?
+        } else {
+            None
+        };
+        let (pid, identity, epoch, endpoint, current_generation, state, runtime) = match phone {
+            Some(Captured::Mismatch) => return Err(Error::forbidden()),
+            Some(call) => {
+                let field = |key: &str| {
+                    slot[key]
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(Error::storage)
+                };
+                let (number, state) = if call == Captured::Retired {
+                    (2, "retired")
+                } else {
+                    (1, "ready")
+                };
+                (
+                    field("participant_id")?,
+                    field("identity_id")?,
+                    slot["membership_epoch"]
+                        .as_u64()
+                        .ok_or_else(Error::storage)?,
+                    field("endpoint_id")?,
+                    number,
+                    state.to_string(),
+                    Some(store.runtime_epoch().into()),
+                )
+            }
+            None => adapter_slot(c, &r.session_id, id)?,
+        };
         if slot["participant_id"] != pid
             || slot["membership_epoch"] != epoch
             || sources.members.get(&pid) != Some(&(identity.clone(), epoch))

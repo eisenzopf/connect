@@ -265,6 +265,7 @@ struct Progress {
 }
 
 struct Run {
+    marked: tokio::sync::Notify,
     progress: Option<Arc<Progress>>,
     window: Mutex<Window>,
     sql: Counters,
@@ -311,6 +312,7 @@ impl PilotRun {
             "only one pilot may own the current process"
         );
         let run = Arc::new(Run {
+            marked: Default::default(),
             progress,
             window: Mutex::new(Window {
                 epoch: Instant::now(),
@@ -485,6 +487,8 @@ pub fn mark(name: &'static str) {
         m.sql = counts;
     }
     m.hits += 1;
+    drop(w);
+    run.marked.notify_waiters();
 }
 
 struct LocalCount(Option<SqlCounts>);
@@ -1041,5 +1045,18 @@ mod tests {
         assert_eq!(report.scopes["error_path"].unwound, 1);
         assert_eq!(report.marks["published"].hits, 2);
         assert!(pilot.mark_instant("published").unwrap() >= pilot.mark_instant("begin").unwrap());
+    }
+}
+
+impl PilotRun {
+    /// Register first so a mark between lookup and suspension cannot be lost.
+    pub async fn wait_for_mark(&self, name: &'static str) -> Instant {
+        loop {
+            let changed = self.0.marked.notified();
+            if let Some(time) = self.mark_instant(name) {
+                return time;
+            }
+            changed.await;
+        }
     }
 }

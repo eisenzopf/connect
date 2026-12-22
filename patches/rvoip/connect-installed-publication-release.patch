@@ -1,0 +1,233 @@
+diff --git a/crates/foundation/rvoip-core/src/staged_streams.rs b/crates/foundation/rvoip-core/src/staged_streams.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams.rs
+@@ -2663,7 +2663,7 @@
+     inflight: Arc<Semaphore>,
+     // Physical retirement and installed publication share only this control
+     // lock. Packet admission never acquires it.
+-    publication_retirement: std::sync::RwLock<()>,
++    publication_retirement: metadata_release::ReleaseRwLock<()>,
+     shutdown: CancellationToken,
+     #[cfg(feature = "memory-diagnostics")]
+     _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard,
+@@ -3125,7 +3125,7 @@
+             selection_scene: crate::staged_streams::metadata_release::ReleaseMutex::new(None),
+             cleanup_lock: tokio::sync::Mutex::new(()),
+             inflight: Arc::new(Semaphore::new(1)),
+-            publication_retirement: std::sync::RwLock::new(()),
++            publication_retirement: metadata_release::ReleaseRwLock::new(()),
+             shutdown: lifetime,
+             #[cfg(feature = "memory-diagnostics")]
+             _memory_owner: rvoip_infra_common::memory_diagnostics::ObjectGuard::new(
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/activation.rs b/crates/foundation/rvoip-core/src/staged_streams/activation.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/activation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/activation.rs
+@@ -79,7 +79,13 @@
+         let _flight = controller
+             .inflight
+             .try_acquire()
+-            .map_err(|_| StreamControlError::NotReady)?;
++            .map_err(|error| match error {
++                tokio::sync::TryAcquireError::NoPermits => {
++                    metadata_release::refused_semaphore(&controller.inflight);
++                    StreamControlError::NotReady
++                }
++                tokio::sync::TryAcquireError::Closed => StreamControlError::Cancelled,
++            })?;
+         let state = controller.state.try_lock().map_err(|error| match error {
+             std::sync::TryLockError::WouldBlock => StreamControlError::NotReady,
+             std::sync::TryLockError::Poisoned(_) => StreamControlError::Authority,
+diff --git a/crates/foundation/rvoip-core/src/staged_streams/tests/replacement_activation.rs b/crates/foundation/rvoip-core/src/staged_streams/tests/replacement_activation.rs
+--- a/crates/foundation/rvoip-core/src/staged_streams/tests/replacement_activation.rs
++++ b/crates/foundation/rvoip-core/src/staged_streams/tests/replacement_activation.rs
+@@ -439,6 +439,62 @@
+     );
+     assert_eq!(receiver.try_recv().unwrap().frame.payload, expected);
+     assert_eq!(controller.shutdown(deadline()).await, 0);
++}
++
++#[tokio::test]
++async fn installed_publication_waits_only_for_actual_refusals() {
++    let (_, policy, held, controller, adapter) = setup(true, false).await;
++    controller
++        .change_with_held(
++            0,
++            &[desired(Medium::Audio)],
++            &BTreeSet::new(),
++            deadline(),
++            CancellationToken::new(),
++            held.clone(),
++        )
++        .await
++        .unwrap();
++    let proof = policy.proof.lock().unwrap().clone().unwrap();
++    let port = adapter.port(Medium::Audio);
++    let attempt = |generation| {
++        crate::staged_streams::metadata_release::recording(|| {
++            proof.try_publish_installed(generation, || ())
++        })
++    };
++    let refusal = || {
++        let (result, refused) = attempt(2);
++        assert!(matches!(result, Err(StreamControlError::NotReady)));
++        assert_eq!(refused.len(), 1);
++        refused
++    };
++    let permit = controller.inflight.try_acquire().unwrap();
++    let flight = refusal();
++    drop(permit);
++    let state = controller.state.lock().unwrap();
++    let controller_lock = refusal();
++    drop(state);
++    let state = port.0.state.lock().unwrap();
++    let port_lock = refusal();
++    drop(state);
++    let held = controller.publication_retirement.read().unwrap();
++    let retirement = refusal();
++    drop(held);
++    // Each release occurred before its waiter started.
++    for refused in [flight, controller_lock, port_lock, retirement] {
++        tokio::time::timeout(Duration::from_secs(1), refused.released())
++            .await
++            .unwrap();
++    }
++    let (wrong, absent) = attempt(3);
++    assert!(matches!(wrong, Err(StreamControlError::Authority)));
++    assert!(absent.is_empty());
++    let (ok, absent) = attempt(2);
++    assert!(ok.is_ok() && absent.is_empty());
++    assert_eq!(controller.shutdown(deadline()).await, 0);
++    let (closed, absent) = attempt(2);
++    assert!(matches!(closed, Err(StreamControlError::Cancelled)));
++    assert!(absent.is_empty());
+ }
+ 
+ #[tokio::test]
+diff --git a/crates/uctp/rvoip-uctp/src/v2/native_negotiation/activation.rs b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/activation.rs
+--- a/crates/uctp/rvoip-uctp/src/v2/native_negotiation/activation.rs
++++ b/crates/uctp/rvoip-uctp/src/v2/native_negotiation/activation.rs
+@@ -9,7 +9,7 @@
+     prepared: arc_swap::ArcSwapOption<PreparedMediaObservation>,
+     // Only preparation/publication state changes serialize here. Ordinary
+     // current readers retain an immutable observation without this mutex.
+-    publication: Mutex<()>,
++    publication: rvoip_core::staged_streams::metadata_release::ReleaseMutex<()>,
+ }
+ impl std::fmt::Debug for NativeMediaActivation {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+@@ -27,7 +27,7 @@
+             broker: Arc::downgrade(broker),
+             source: source.into(),
+             prepared: arc_swap::ArcSwapOption::empty(),
+-            publication: Mutex::new(()),
++            publication: rvoip_core::staged_streams::metadata_release::ReleaseMutex::new(()),
+         })
+     }
+     /// Called only from the original control lease's control_prepared hook.
+@@ -214,7 +214,7 @@
+             broker: Weak::new(),
+             source: "controlled-publication-observation".into(),
+             prepared: arc_swap::ArcSwapOption::empty(),
+-            publication: Mutex::new(()),
++            publication: rvoip_core::staged_streams::metadata_release::ReleaseMutex::new(()),
+         });
+         assert_eq!(activation.try_confirmed_generation().unwrap(), None);
+         let held = activation.publication.lock().unwrap();
+@@ -227,14 +227,19 @@
+         }
+         assert!(began.elapsed() < std::time::Duration::from_millis(50));
+         let invoked = std::sync::atomic::AtomicBool::new(false);
+-        assert!(matches!(
++        let record = || rvoip_core::staged_streams::metadata_release::recording(|| {
+             activation.try_publish_installed(1, || {
+                 invoked.store(true, std::sync::atomic::Ordering::Release);
+-            }),
+-            Err(StreamControlError::NotReady)
+-        ));
++            })
++        });
++        let (busy, refused) = record();
++        assert!(matches!(busy, Err(StreamControlError::NotReady)));
++        assert_eq!(refused.len(), 1);
+         assert!(!invoked.load(std::sync::atomic::Ordering::Acquire));
+         drop(held);
++        let (missing, refused) = record();
++        assert!(matches!(missing, Err(StreamControlError::NotReady)));
++        assert!(refused.is_empty());
+         assert_eq!(activation.try_confirmed_generation().unwrap(), None);
+         let other = activation.clone();
+         assert!(std::thread::spawn(move || {
+@@ -243,6 +248,9 @@
+         })
+         .join()
+         .is_err());
++        let (poisoned, refused) = record();
++        assert!(matches!(poisoned, Err(StreamControlError::Authority)));
++        assert!(refused.is_empty());
+         assert!(matches!(
+             activation.try_confirmed_generation(),
+             Err(StreamControlError::Authority)
+@@ -318,7 +326,7 @@
+             broker: Weak::new(),
+             source: "concurrent-current".into(),
+             prepared: arc_swap::ArcSwapOption::empty(),
+-            publication: Mutex::new(()),
++            publication: rvoip_core::staged_streams::metadata_release::ReleaseMutex::new(()),
+         });
+         let publication = activation.publication.lock().unwrap();
+         let (tx, rx) = std::sync::mpsc::channel();
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media.rs
+@@ -1791,7 +1791,7 @@
+     // One atomic publication pairs the sealed Core fact with the exact actual
+     // original worker facts. Readers can never combine two preparations.
+     prepared: arc_swap::ArcSwapOption<ActivatedMediaObservation>,
+-    publication: Mutex<()>,
++    publication: rvoip_core::staged_streams::metadata_release::ReleaseMutex<()>,
+ }
+ impl RtcMediaActivation {
+     pub(super) fn new(
+@@ -1803,7 +1803,7 @@
+             controller: Arc::downgrade(controller),
+             backend: Arc::downgrade(backend),
+             prepared: arc_swap::ArcSwapOption::empty(),
+-            publication: Mutex::new(()),
++            publication: rvoip_core::staged_streams::metadata_release::ReleaseMutex::new(()),
+         }))
+     }
+     fn current_prepared(&self) -> ControlResult<Arc<ActivatedMediaObservation>> {
+diff --git a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
+--- a/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
++++ b/crates/webrtc/rvoip-webrtc/src/canonical/media/original_ingress_tests.rs
+@@ -734,7 +734,7 @@
+         controller: Weak::new(),
+         backend: Arc::downgrade(&backend),
+         prepared: arc_swap::ArcSwapOption::empty(),
+-        publication: Mutex::new(()),
++        publication: rvoip_core::staged_streams::metadata_release::ReleaseMutex::new(()),
+     });
+     let publication = activation.publication.lock().unwrap();
+     let (tx, rx) = std::sync::mpsc::channel();
+@@ -745,12 +745,19 @@
+     });
+     let before_release = rx.recv_timeout(Duration::from_secs(1));
+     let invoked = AtomicBool::new(false);
+-    let publication_result = activation.try_publish_installed(1, || {
+-        invoked.store(true, std::sync::atomic::Ordering::Release);
++    let record = || rvoip_core::staged_streams::metadata_release::recording(|| {
++        activation.try_publish_installed(1, || {
++            invoked.store(true, std::sync::atomic::Ordering::Release);
++        })
+     });
++    let (publication_result, refused) = record();
+     // Always release/join before asserting; no detached fixture owner remains.
+     drop(publication);
+     worker.join().unwrap();
++    assert_eq!(refused.len(), 1);
++    let (missing, refused) = record();
++    assert!(matches!(missing, Err(StreamControlError::NotReady)));
++    assert!(refused.is_empty());
+     assert!(
+         matches!(before_release, Ok(Err(StreamControlError::NotReady))),
+         "actual RTC current must refuse missing preparation while control publication is still held"

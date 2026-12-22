@@ -546,6 +546,8 @@ mod http_projection_tests {
                 chrono::Utc::now().timestamp() + 600,
             )
             .expect("key");
+        let service = Service::new(store.clone());
+        service.install_canonical_runtime().expect("runtime");
         let connect_protocol::Outcome::Conversation(room) = store
             .execute(
                 &key.id,
@@ -567,8 +569,6 @@ mod http_projection_tests {
             .expect("target")
             .participant_id
             .clone();
-        let service = Service::new(store);
-        service.install_canonical_runtime().expect("runtime");
         let request = Request {
             operation_id: "http-invite".into(),
             conversation_id: room.id.clone(),

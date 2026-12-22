@@ -84,12 +84,45 @@ impl NativeMove {
             .collect::<Vec<_>>();
         let private = origin.private_successor_capture();
         let audience = match (&self.private, publication.handle.private_successor()) {
-            (None, None) if private.is_none() => audience(
-                &self.endpoint.transport,
-                &start.target.offer,
-                boundary.scope(),
-                streams,
-            )?,
+            (None, None) if private.is_none() => {
+                if matches!(boundary.scope(), ReplacementActivationScope::PublicNative) {
+                    let gates = publication
+                        .handle
+                        .audience()
+                        .commit()
+                        .captured_gates(&self.candidate)
+                        .ok_or_else(Error::forbidden)?;
+                    if streams.iter().any(|cut| {
+                        !gates.iter().any(|gate| {
+                            gate.negotiated.requested.logical_id.as_str() == cut.stream_id
+                                && gate.stream_local_id == cut.stream_local_id
+                                && gate.generation == cut.stream_generation
+                        })
+                    }) {
+                        return Err(Error::forbidden());
+                    }
+                }
+                // Core inherits gates only for the mapped streams. A muted
+                // auxiliary camera can be negotiated without joining the cut.
+                let selected_video = self
+                    .video
+                    .iter()
+                    .flat_map(|v| {
+                        v.mapping
+                            .receivers
+                            .iter()
+                            .chain(&v.mapping.publications)
+                            .map(|m| m.replacement.as_str())
+                    })
+                    .collect::<BTreeSet<_>>();
+                audience(
+                    &self.endpoint.transport,
+                    &start.target.offer,
+                    &selected_video,
+                    boundary.scope(),
+                    streams,
+                )?
+            }
             (Some(pair), Some(next))
                 if next.succeeds(&pair.handle)
                     && next.primary_connection() == &actual.admitted
@@ -173,6 +206,52 @@ impl NativeMove {
             }
             result["private_receiver_revisions"] = revisions.into();
             result["private_successor"] = capture;
+        } else {
+            // Preserve the sealed pre-cut scene and actual public receiver
+            // revision even if the physical peer is gone by installation.
+            let retained = &self.retained.origin;
+            let id = &outcome.retained;
+            let before = publication.retained_before.ok_or_else(Error::forbidden)?;
+            let after = *media
+                .receiver_revisions
+                .get(id)
+                .ok_or_else(Error::forbidden)?;
+            let commit = publication.handle.audience().commit();
+            // An already installed, unchanged SIP receiver is also in this
+            // cut. Read only sealed facts here. Live installation separately
+            // verifies the controller, credentials and current ports.
+            let phone = self
+                .sip
+                .as_ref()
+                .map(|sip| sip.phone.owner.connection.connection());
+            if let Some(sip) = phone {
+                let previous = publication.sip_before.ok_or_else(Error::forbidden)?;
+                let observed = *media
+                    .receiver_revisions
+                    .get(sip)
+                    .ok_or_else(Error::forbidden)?;
+                if sip == id
+                    || sip == &outcome.replaced
+                    || sip == &outcome.admitted
+                    || commit.captured_gates(sip).is_none()
+                    || previous == 0
+                    || (previous != observed && previous.checked_add(1) != Some(observed))
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+            if retained.runtime_connection_id() != id.as_str()
+                || commit.captured_gates(id).is_none()
+                || commit.connections().any(|c| {
+                    c != id && c != &outcome.replaced && c != &outcome.admitted && Some(c) != phone
+                })
+                || before == 0
+                || !(before == after || before.checked_add(1) == Some(after))
+            {
+                return Err(Error::forbidden());
+            }
+            result["retained_receiver_revision"] =
+                crate::session_runtime::publications::retained_receipt(retained, before, after);
         }
         if let Some(video) = self.video.as_ref().filter(|v| v.requires_public()) {
             result["webrtc_public_video_phase"] =
@@ -224,6 +303,7 @@ fn private_audience(
 fn audience(
     transport: &EndpointTransport,
     offer: &serde_json::Value,
+    selected_video: &BTreeSet<&str>,
     scope: &ReplacementActivationScope,
     streams: Vec<NativeSequenceCut>,
 ) -> Result<NativeActivationAudience> {
@@ -250,8 +330,12 @@ fn audience(
         .ok_or_else(Error::forbidden)?
         .iter()
         .filter(|s| {
-            matches!(s["kind"].as_str(), Some("audio" | "video"))
-                && matches!(s["direction"].as_str(), Some("recvonly" | "sendrecv"))
+            matches!(s["direction"].as_str(), Some("recvonly" | "sendrecv"))
+                && (s["kind"] == "audio"
+                    || (s["kind"] == "video"
+                        && s["id"]
+                            .as_str()
+                            .is_some_and(|id| selected_video.contains(id))))
         })
         .map(|s| s["id"].as_str().ok_or_else(Error::forbidden))
         .collect::<Result<_>>()?;
@@ -281,34 +365,59 @@ mod tests {
             cursor_ordinal: 1,
             submission_observed: false,
         };
+        let none = BTreeSet::new();
+        let eye_only = BTreeSet::from(["eye"]);
         let target = &EndpointTransport::Webrtc;
         assert!(
-            matches!(audience(target,&rtc,&UnsupportedAdapter,vec![]),Ok(NativeActivationAudience::Unsupported{reason}) if reason=="non-native-adapter")
+            matches!(audience(target,&rtc,&none,&UnsupportedAdapter,vec![]),Ok(NativeActivationAudience::Unsupported{reason}) if reason=="non-native-adapter")
         );
-        assert!(audience(target, &rtc, &PublicNative, vec![cursor.clone()]).is_err());
-        assert!(audience(target, &rtc, &UnsupportedAdapter, vec![cursor.clone()]).is_err());
+        assert!(audience(target, &rtc, &none, &PublicNative, vec![cursor.clone()]).is_err());
+        assert!(audience(
+            target,
+            &rtc,
+            &none,
+            &UnsupportedAdapter,
+            vec![cursor.clone()]
+        )
+        .is_err());
         for (transport, substrate) in [
             (EndpointTransport::Quic, "quic"),
             (EndpointTransport::Webtransport, "webtransport"),
         ] {
             let offer = json!({"substrate":substrate,"streams_offered":[{"id":"ear","kind":"audio","direction":"sendrecv"}]});
-            assert!(audience(&transport, &offer, &PublicNative, vec![cursor.clone()]).is_ok());
-            assert!(audience(&transport, &offer, &PublicNative, vec![]).is_err());
-            assert!(audience(&transport, &offer, &UnsupportedAdapter, vec![]).is_err());
-            assert!(audience(&transport, &rtc, &UnsupportedAdapter, vec![]).is_err());
-            assert!(audience(target, &offer, &UnsupportedAdapter, vec![]).is_err());
+            assert!(audience(
+                &transport,
+                &offer,
+                &none,
+                &PublicNative,
+                vec![cursor.clone()]
+            )
+            .is_ok());
+            assert!(audience(&transport, &offer, &none, &PublicNative, vec![]).is_err());
+            assert!(audience(&transport, &offer, &none, &UnsupportedAdapter, vec![]).is_err());
+            assert!(audience(&transport, &rtc, &none, &UnsupportedAdapter, vec![]).is_err());
+            assert!(audience(target, &offer, &none, &UnsupportedAdapter, vec![]).is_err());
             let av = json!({"substrate":substrate,"streams_offered":[
                 {"id":"ear","kind":"audio","direction":"sendrecv"},
                 {"id":"eye","kind":"video","direction":"recvonly"},
                 {"id":"camera","kind":"video","direction":"sendonly"}
             ]});
-            assert!(audience(&transport, &av, &PublicNative, vec![cursor.clone()]).is_err());
+            assert!(audience(
+                &transport,
+                &av,
+                &eye_only,
+                &PublicNative,
+                vec![cursor.clone()]
+            )
+            .is_err());
+            assert!(audience(&transport, &av, &none, &PublicNative, vec![cursor.clone()]).is_ok());
             let mut eye = cursor.clone();
             eye.stream_id = "eye".into();
             eye.stream_local_id = 2;
             assert!(audience(
                 &transport,
                 &av,
+                &eye_only,
                 &PublicNative,
                 vec![cursor.clone(), eye.clone()]
             )
@@ -316,6 +425,7 @@ mod tests {
             assert!(audience(
                 &transport,
                 &av,
+                &eye_only,
                 &PublicNative,
                 vec![cursor.clone(), eye.clone(), eye]
             )
@@ -339,7 +449,14 @@ fn private_activation_requires_the_original_closed_cut_and_never_a_public_cursor
     assert!(classify("another", &scope).is_err());
     assert!(classify("consult", &PublicNative).is_err());
     assert!(classify("consult", &UnsupportedAdapter).is_err());
-    assert!(audience(&EndpointTransport::Quic, &native, &scope, vec![]).is_err());
+    assert!(audience(
+        &EndpointTransport::Quic,
+        &native,
+        &BTreeSet::new(),
+        &scope,
+        vec![]
+    )
+    .is_err());
     assert!(private_audience(&EndpointTransport::Webrtc, &native, "consult", &scope, &[]).is_err());
     let cut = NativeSequenceCut {
         stream_id: "audio".into(),

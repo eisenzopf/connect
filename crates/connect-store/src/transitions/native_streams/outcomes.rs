@@ -380,6 +380,29 @@ impl Store {
         self.complete_native_stream_with(receipt, Some(wait))
     }
 
+    /// Drain current readers for one captured AV selection on its control
+    /// worker. The caller has released the command readers. No new selection
+    /// or media authority can be obtained from this historical receipt.
+    pub fn complete_native_av_selection_with_wait(
+        &self,
+        receipt: &NativeStreamCommitted,
+        wait: &crate::AuthorityWait,
+    ) -> Result<OperationRecord> {
+        if !matches!(
+            receipt.lease.command,
+            Command::Subscribe | Command::Unsubscribe
+        ) || !matches!(
+            receipt.outcome,
+            CommittedOutcome::Streams {
+                resources_changed: false,
+                ..
+            }
+        ) {
+            return Err(conflict());
+        }
+        self.complete_native_stream_with(receipt, Some(wait))
+    }
+
     /// Settle the original Data queue receipt on its control worker.
     /// This only records an observed enqueue and never publishes Data.
     pub fn complete_native_queued_with_wait(

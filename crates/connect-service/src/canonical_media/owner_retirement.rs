@@ -103,7 +103,7 @@ impl NativeMove {
             .source
             .owner_attachment
             .get()
-            .is_none_or(|(bound, _)| *bound != slot)
+            .is_none_or(|bound| bound.slot != slot)
         {
             return None;
         }
@@ -119,13 +119,9 @@ impl NativeMove {
         };
         let source = self.source.clone();
         let host = runtime.clone();
-        let overlap = self.video.as_ref().and_then(|v| v.overlap());
+        // The issuing control worker has already joined any negotiated
+        // physical drain before releasing this owner's source attachment.
         let work = async move {
-            // Only an armed receive-only overlap has a deadline. All other
-            // retired ports can be torn down on publication.
-            if let Some(overlap) = overlap {
-                overlap.wait(&host.stop).await;
-            }
             let current = match host.media.entries.snapshot() {
                 Ok(entries) => entries.get(&id).cloned(),
                 Err(_) => {
@@ -137,7 +133,11 @@ impl NativeMove {
             // retirement token. A different connection never shares it.
             if let Some(live) = current.filter(|live| {
                 Arc::ptr_eq(&live.physical_retirement, &source.physical_retirement)
-                    && live.owner_attachment.get() == source.owner_attachment.get()
+                    && live
+                        .owner_attachment
+                        .get()
+                        .zip(source.owner_attachment.get())
+                        .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
             }) {
                 if host.native_connection_live(&id)
                     && host

@@ -110,6 +110,29 @@ impl Store {
         }
         Ok(())
     }
+    /// The guard already fences the admitted room and each signing identity.
+    /// Recheck the exact signed request once. Never trust the caller-visible
+    /// metadata or enter the same readers behind a queued revocation.
+    pub(crate) fn history_reader(
+        &self,
+        c: &Connection,
+        proof: &PeerAuthorityGuard,
+        credential: &str,
+        cid: &str,
+    ) -> Result<crate::Actor> {
+        self.require_peer_origin(proof, credential)?;
+        if !matches!(&proof.request.command, PeerCommand::Data {
+            conversation_id, command: PeerDataCommand::MessageHistory
+        } if conversation_id == cid)
+        {
+            return Err(Error::forbidden());
+        }
+        let (metadata, _, scopes, _) = checked(self, c, &proof.request)?;
+        if !self.authority_covers(&proof._scopes, &scopes) {
+            return Err(Error::forbidden());
+        }
+        Ok(metadata.actor)
+    }
     pub(crate) fn require_peer_source(
         &self,
         c: &Connection,
@@ -148,7 +171,9 @@ impl Store {
         credential: &str,
         action: &OperationAction,
     ) -> Result<()> {
-        self.require_peer_source(c, proof, credential)?;
+        // checked() validates all the same signing sources as Binding
+        // together with the operation. Do not read each credential twice.
+        self.require_peer_origin(proof, credential)?;
         let PeerCommand::Operation(claim) = &proof.request.command else {
             return Err(Error::forbidden());
         };

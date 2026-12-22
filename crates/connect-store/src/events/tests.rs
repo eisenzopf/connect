@@ -828,6 +828,23 @@ impl Fixture {
         c.execute("INSERT INTO connections(id,session_id,participant_id,membership_epoch,identity_id,tenant_id,endpoint_id,generation,state,observed_runtime_id) VALUES('source-connection',?1,?2,1,?3,'tnt_default','source-endpoint',1,'active',?4)",params![session.id,alice,self.ids[0],self.store.runtime_epoch()]).unwrap();
         (session.id, "source-connection".into())
     }
+    fn live_observation() -> (Self, String, String, impl Sized) {
+        let (store, dir, host, keys, cid, connection, leases) =
+            Store::observation_fixture_for_test();
+        let ids = keys
+            .iter()
+            .map(|key| store.revalidate(key).unwrap().identity_id)
+            .collect();
+        let fixture = Self {
+            session_host: host.into(),
+            dir,
+            store,
+            ids,
+            keys,
+            cid,
+        };
+        (fixture, "session".into(), connection, leases)
+    }
     fn source(&self, connection: &str) -> crate::SessionObservationSource {
         self.store
             .bind_session_observation_source(
@@ -869,8 +886,7 @@ impl Fixture {
 }
 #[test]
 fn transient_sources_bind_scope_provenance_private_audience_and_declared_capabilities() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     let data = Fixture::transcript("private words");
     assert!(!format!("{data:?}").contains("private words"));
@@ -945,8 +961,7 @@ fn transient_sources_bind_scope_provenance_private_audience_and_declared_capabil
 }
 #[test]
 fn slow_observation_consumers_resync_with_bounded_memory_without_private_gap_counts() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     let alice = f.observations(0, &sid, None);
     let bob = f.observations(1, &sid, None);
@@ -983,20 +998,12 @@ fn slow_observation_consumers_resync_with_bounded_memory_without_private_gap_cou
 }
 #[test]
 fn queued_observations_and_old_publishers_fail_after_connection_generation_or_credential_changes() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     f.store
         .publish_session_observation(&source, "before", Fixture::transcript("before replacement"))
         .unwrap();
-    {
-        let c = f.conversation_fixture_writer();
-        c.execute(
-            "UPDATE connections SET generation=generation+1 WHERE id=?1",
-            [&connection],
-        )
-        .changed();
-    }
+    f.store.advance_observation_generation_for_test(&connection);
     assert_eq!(
         f.store
             .publish_session_observation(&source, "late", Fixture::transcript("stale callback"))
@@ -1564,8 +1571,7 @@ fn agent_data(sequence: u64, content: AgentObservationContent) -> AgentObservati
 }
 #[test]
 fn agent_wire_preserves_large_partial_role_and_repeated_provider_ids_without_operations() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     let before: u64 = f
         .store
@@ -1620,8 +1626,7 @@ fn agent_wire_preserves_large_partial_role_and_repeated_provider_ids_without_ope
 }
 #[test]
 fn agent_capabilities_and_reported_results_do_not_execute_or_confirm_effects() {
-    let f = Fixture::new();
-    let (sid, connection) = f.live_source();
+    let (f, sid, connection, _leases) = Fixture::live_observation();
     let source = f.source(&connection);
     for content in [
         AgentObservationContent::Speech {
@@ -2236,13 +2241,19 @@ fn held_event_page_reads_one_prefix_and_derives_one_key_for_all_cursors() {
     let held = f.store.try_acquire_authority(&scopes).unwrap();
     f.store.connection().unwrap().trace(Some(trace));
     READS.set([0; 3]);
+    let keys = crate::cursor::EVENT_KEYS.get();
     let page = f
         .store
         .conversation_events_with_authority(&f.keys[1], &f.cid, query, &held)
         .unwrap();
     let reads = READS.get();
     f.store.connection().unwrap().trace(None);
-    assert_eq!(reads, [1, 1, 0]);
+    assert_eq!(crate::cursor::EVENT_KEYS.get() - keys, 1);
+    assert_eq!(
+        reads,
+        [0, 0, 0],
+        "a mounted page must use its owner and cursor key"
+    );
     drop(held);
     assert_eq!(page.events.len(), 2);
     assert!(!page.has_more);

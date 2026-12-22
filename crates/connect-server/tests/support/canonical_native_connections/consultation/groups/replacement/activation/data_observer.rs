@@ -37,29 +37,23 @@ pub(in super::super) async fn setup() -> codecs::Running {
     );
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(config.clone()).await.unwrap();
-    let cid = session_with_media(
+    let media = json!({"audio":["g.711-mu"],"data":["reliable-ordered"]});
+    let cid = session_with_peer(
         &f,
         &mut target,
+        Some(&mut source),
+        "native",
         "mixed",
-        json!({"audio":["g.711-mu"],"data":["reliable-ordered"]}),
+        media.clone(),
+        media,
     )
     .await;
-    let database = rusqlite::Connection::open(&f.config.database).unwrap();
-    let media: String = database
-        .query_row(
-            "SELECT media FROM sessions WHERE id='native-session'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
+    let session = session_now(&f);
+    assert_eq!(session.conversation_id, cid);
     assert!(
-        serde_json::from_str::<Vec<String>>(&media)
-            .unwrap()
-            .iter()
-            .any(|kind| kind == "data"),
+        session.media.iter().any(|kind| kind == "data"),
         "Data capability alone does not enable Session Data"
     );
-    drop(database);
     let t = negotiate_media(&mut target, &cid, "codec-target-offer", "codec-target", json!([{"id":"codec-monitor","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]), capabilities()).await;
     let s = negotiate_media(&mut source, &cid, "codec-source-offer", "codec-source", json!([{"id":"codec-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]), capabilities()).await;
     codecs::assert_pcmu_source(&s, av::stream_handle(&s, "codec-voice"));

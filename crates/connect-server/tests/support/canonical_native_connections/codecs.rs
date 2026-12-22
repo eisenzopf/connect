@@ -179,7 +179,7 @@ pub(super) async fn setup_started_capabilities<T>(
     )
     .await
 }
-pub(super) async fn setup_started_dtmf(f: Fixture, receive: bool) -> Running {
+fn dtmf_scope(receive: bool) -> Scope {
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.extend([
         "stream.subscribe".into(),
@@ -189,13 +189,16 @@ pub(super) async fn setup_started_dtmf(f: Fixture, receive: bool) -> Running {
     if receive {
         scope.operations.push("dtmf.receive".into());
     }
+    scope
+}
+pub(super) async fn setup_started_dtmf(f: Fixture, receive: bool) -> Running {
     setup_started_profile(
         f,
         (),
         "codec-target-offer",
         "codec-source-offer",
         capabilities(),
-        Some(scope),
+        Some(dtmf_scope(receive)),
     )
     .await
     .0
@@ -269,10 +272,46 @@ async fn setup_started_session_profile_with_source<T>(
     source_scope: Option<Scope>,
     session_capabilities: Value,
 ) -> (Running, T, CanonicalClientConfig) {
-    ready_endpoint(&f).await;
+    let session = open_session(&f, source_scope, session_capabilities).await;
+    let (running, config) = start_media(
+        f,
+        session,
+        target_operation,
+        source_operation,
+        target_capabilities,
+    )
+    .await;
+    (running, host, config)
+}
+
+/// Both parties have accepted the Session. Connection offers will bind the
+/// audience at negotiation time, so any additional receivers must join first.
+pub(super) struct PendingMedia {
+    pub(super) cid: String,
+    pub(super) target: CanonicalClient,
+    source: CanonicalClient,
+    config: CanonicalClientConfig,
+    opus_preparation: bool,
+}
+
+pub(super) async fn open_voice_session(f: &Fixture, dtmf: bool) -> PendingMedia {
+    open_session(
+        f,
+        dtmf.then(|| dtmf_scope(true)),
+        json!({"audio":["g.711-mu","g.711-a"]}),
+    )
+    .await
+}
+
+async fn open_session(
+    f: &Fixture,
+    source_scope: Option<Scope>,
+    session_capabilities: Value,
+) -> PendingMedia {
+    ready_endpoint(f).await;
     let config = match source_scope {
-        Some(scope) => party_with_scope(&f, &f.peer.identity_id, 99, vec!["audio".into()], scope),
-        None => party_with_capabilities(&f, &f.peer.identity_id, 99, true, vec!["audio".into()]),
+        Some(scope) => party_with_scope(f, &f.peer.identity_id, 99, vec!["audio".into()], scope),
+        None => party_with_capabilities(f, &f.peer.identity_id, 99, true, vec!["audio".into()]),
     };
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(config.clone()).await.unwrap();
@@ -282,7 +321,7 @@ async fn setup_started_session_profile_with_source<T>(
     // This public helper sends both the original Session invitation and its
     // acceptance before any endpoint negotiation or replacement allocation.
     let cid = session_with_peer(
-        &f,
+        f,
         &mut target,
         Some(&mut source),
         "native",
@@ -291,6 +330,41 @@ async fn setup_started_session_profile_with_source<T>(
         session_capabilities,
     )
     .await;
+    PendingMedia {
+        cid,
+        target,
+        source,
+        config,
+        opus_preparation,
+    }
+}
+
+pub(super) async fn start_voice(f: Fixture, session: PendingMedia) -> Running {
+    start_media(
+        f,
+        session,
+        "codec-target-offer",
+        "codec-source-offer",
+        capabilities(),
+    )
+    .await
+    .0
+}
+
+async fn start_media(
+    f: Fixture,
+    session: PendingMedia,
+    target_operation: &str,
+    source_operation: &str,
+    target_capabilities: Value,
+) -> (Running, CanonicalClientConfig) {
+    let PendingMedia {
+        cid,
+        mut target,
+        mut source,
+        config,
+        opus_preparation,
+    } = session;
     let t=negotiate_media(&mut target,&cid,target_operation,"codec-target",json!([{"id":"codec-monitor","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),target_capabilities).await;
     let s=negotiate_media(&mut source,&cid,source_operation,"codec-source",json!([{"id":"codec-voice","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),capabilities()).await;
     assert_pcmu_source(
@@ -352,7 +426,6 @@ async fn setup_started_session_profile_with_source<T>(
                 .as_u64()
                 .unwrap() as u16,
         },
-        host,
         config,
     )
 }

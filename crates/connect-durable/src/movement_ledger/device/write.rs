@@ -180,7 +180,7 @@ impl Tx<'_> {
                 .movement
                 .completed
                 .get(&row.op)
-                .is_none_or(|(r, _)| r != row)
+                .is_none_or(|finish| &finish.row != row)
             || self
                 .live
                 .moves

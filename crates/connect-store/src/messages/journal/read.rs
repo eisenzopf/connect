@@ -288,15 +288,75 @@ pub(crate) fn event(
     if !actor.permits("history") || actor.identity_id != member.identity_id || !member.active {
         return Ok(None);
     }
+    let v = published(c, seq)?;
+    project_event(c, actor, member, seq, subject, &v)
+}
+
+fn published(c: &Connection, seq: i64) -> Result<Arc<Change>> {
     let index = index(c).ok_or_else(Error::storage)?;
-    let v = index
-        .0
-        .read()
-        .map_err(storage)?
-        .public
-        .get(&seq)
-        .cloned()
-        .ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    state.public.get(&seq).cloned().ok_or_else(Error::storage)
+}
+
+/// Merge positions before materializing bodies. Never scan other principals'
+/// deliveries, including for a principal with no messages.
+pub(crate) fn inbox_positions(
+    c: &Connection,
+    actor: &Actor,
+    after: i64,
+    limit: usize,
+) -> Result<Vec<i64>> {
+    actor.require("inbox")?;
+    let index = index(c).ok_or_else(Error::storage)?;
+    let state = index.0.read().map_err(storage)?;
+    let Some(positions) = state.addressed.get(&actor.identity_id) else {
+        return Ok(vec![]);
+    };
+    let start = positions.partition_point(|&seq| seq <= after);
+    Ok(positions[start..].iter().take(limit).copied().collect())
+}
+
+pub(crate) fn inbox_event(
+    c: &Connection,
+    actor: &Actor,
+    seq: i64,
+) -> Result<Option<connect_protocol::Event>> {
+    actor.require("inbox")?;
+    let v = published(c, seq)?;
+    let member = match audience::member(c, &actor.identity_id, v.cid()?, true) {
+        Ok(member) => member,
+        Err(e) if e.code == "forbidden" => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(event) = project_event(c, actor, &member, seq, v.kind(), &v)? else {
+        return Ok(None);
+    };
+    let (message, receipt) = match event.data {
+        JournalData::Message(m) => (Some(m), None),
+        JournalData::Receipt(r) => (None, Some(r)),
+        _ => return Err(Error::storage()),
+    };
+    Ok(Some(connect_protocol::Event {
+        id: event.event_id,
+        kind: event.kind,
+        conversation_id: event.conversation_id,
+        message,
+        receipt,
+        cursor: String::new(),
+        call: None,
+        session: None,
+        artifact: None,
+    }))
+}
+
+fn project_event(
+    c: &Connection,
+    actor: &Actor,
+    member: &MemberView,
+    seq: i64,
+    subject: i64,
+    v: &Change,
+) -> Result<Option<JournalEvent>> {
     let cid = v.cid()?;
     if subject != v.kind()
         || cid != member.conversation_id
@@ -327,7 +387,8 @@ pub(crate) fn event(
             {
                 return Ok(None);
             }
-            let (delivery, read) = index
+            let (delivery, read) = index(c)
+                .ok_or_else(Error::storage)?
                 .0
                 .read()
                 .map_err(storage)?

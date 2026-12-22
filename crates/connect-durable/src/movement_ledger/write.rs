@@ -277,7 +277,7 @@ impl Tx<'_> {
                 self.movement
                     .completed
                     .get(&row.op)
-                    .map_or_else(now_ms, |(r, _)| r.updated_at),
+                    .map_or_else(now_ms, |finish| finish.row.updated_at),
             );
         }
         self.movement.settlements.insert(key, state);
@@ -340,20 +340,27 @@ impl Tx<'_> {
         row.updated_at = now_ms();
         row.finished_at = Some(row.updated_at);
         self.finished.push(row.clone());
-        self.movement.completed.insert(op, (row.clone(), None));
+        self.movement.completed.insert(
+            op,
+            Completion {
+                row: row.clone(),
+                projection: None,
+                withdrawn_cut: None,
+            },
+        );
         Ok(row)
     }
 
     pub(crate) fn project_move(&mut self, projection: Projection) -> Result<bool> {
         let op = projection.operation(self.live.moves.ids.as_ref().ok_or(Error::Storage)?)?;
-        let Some((row, slot)) = self.movement.completed.get_mut(&op) else {
+        let Some(finish) = self.movement.completed.get_mut(&op) else {
             return Ok(false);
         };
-        projection.validate(row)?;
-        if slot.is_some() {
+        projection.validate(&finish.row)?;
+        if finish.projection.is_some() {
             return Err(Error::Conflict("ambiguous movement delivery"));
         }
-        *slot = Some(projection);
+        finish.projection = Some(projection);
         Ok(true)
     }
 
@@ -373,10 +380,15 @@ impl Tx<'_> {
                 .movement
                 .completed
                 .values()
-                .all(|(r, _)| r.owner_epoch != self.epoch as u64);
+                .all(|finish| finish.row.owner_epoch != self.epoch as u64);
         self.flush_admissions()?;
         let mut bytes = self.movement.private_bytes;
-        for (op, (row, projection)) in std::mem::take(&mut self.movement.completed) {
+        for (op, finish) in std::mem::take(&mut self.movement.completed) {
+            let Completion {
+                row,
+                projection,
+                withdrawn_cut,
+            } = finish;
             let current = self.live.moves.by_key.get(&op).ok_or(Error::Storage)?;
             let original_seq = current.seq;
             let phase = if let Some(key) = current.active {
@@ -445,6 +457,7 @@ impl Tx<'_> {
                 state: row.state,
                 code: row.code,
                 payload: row.outcome,
+                withdrawn_cut: withdrawn_cut.map(|effect| effect.get()),
                 projection: Box::new(projection),
             };
             if recovering {

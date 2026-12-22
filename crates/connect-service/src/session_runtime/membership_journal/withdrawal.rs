@@ -252,6 +252,21 @@ impl Writer {
                 );
             }
         }
+        // All authority fences above are immediate. A physical cut already
+        // issued against the old revision must settle before assigning the
+        // removal's base. Wait without a Conversation receipt, one affected
+        // Session at a time. Withdrawing prevents a fresh reservation.
+        for (_, k, _, revoked) in &targets {
+            let sid = revoked.sessions.first().ok_or(Refusal::WrongScope)?;
+            if let Some(turn) = self.views.session_turn(directory, *k, sid.as_str())? {
+                let stop = self.host.stop().unwrap_or_default();
+                tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => return Err(Refusal::Unavailable),
+                    _ = turn.lock_owned() => {}
+                }
+            }
+        }
         // Queue behind accepted commits and prior closures. No owner or
         // SQLite lock is held while waiting. The epoch fences remain active.
         let _published = self.host.publication();

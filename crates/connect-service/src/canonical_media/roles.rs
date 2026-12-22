@@ -320,11 +320,7 @@ impl Runtime {
                 return false;
             }
             let facts = native_facts(read.target());
-            (
-                serial,
-                facts,
-                entry.owner_attachment.get().copied().map(Some),
-            )
+            (serial, facts, entry.session_attachment().map(Some))
         } else {
             let Ok(Some(entry)) = self.media.telephone_target(id) else {
                 return false;

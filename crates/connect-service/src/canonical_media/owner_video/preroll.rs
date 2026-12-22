@@ -155,7 +155,9 @@ impl Video {
         self.resources
             .negotiated
             .set(native)
-            .map_err(|_| LiveRefusal::Stale)
+            .map_err(|_| LiveRefusal::Stale)?;
+        root.video_progress("negotiated");
+        Ok(())
     }
 }
 

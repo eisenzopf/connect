@@ -439,11 +439,7 @@ impl MediaAuthorityLease for StreamHeld {
         &self.owner
     }
     fn stages_selected_rtp(&self) -> bool {
-        self.invocation
-            .connection
-            .established_quic
-            .as_ref()
-            .is_some_and(|route| route.is_ordinary())
+        self.invocation.connection.stages_control_rtp()
     }
 
     fn stage_selected_rtp(

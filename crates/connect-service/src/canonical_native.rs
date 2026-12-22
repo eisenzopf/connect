@@ -283,9 +283,9 @@ impl Runtime {
                     .envelope()
                     .scope(Scope::Connection)
                     .ok_or_else(Error::forbidden)?;
-                let session = attempt::ordinary(&a)
-                    && (physical.binding.transport() != rvoip_core::Transport::WebSocket
-                        || proof(&a)?.admitted_session_offer());
+                let session = proof(&a)?.admitted_session_offer()
+                    || (attempt::ordinary(&a)
+                        && physical.binding.transport() != rvoip_core::Transport::WebSocket);
                 let limit = self.media.store.limits().connections;
                 let registration = if session {
                     self.native_workers

@@ -175,3 +175,203 @@ fn sdk_003_snapshot_and_sdk_025_events_do_not_query_rank_on_mounted_owner() {
     assert!(STATEMENTS.get() > 0, "catch-up trace was not installed");
     assert_eq!(RANK_READS.get(), 0);
 }
+
+#[test]
+fn mounted_inbox_skips_later_ordinary_allocations_without_losing_the_boundary() {
+    thread_local! {
+        static SQL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static ORDINARY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn trace(sql: &str) {
+        SQL.set(SQL.get() + 1);
+        if sql.contains("visible_journal") {
+            ORDINARY.set(ORDINARY.get() + 1);
+        }
+    }
+
+    let f = Fixture::new();
+    let narrow = f
+        .store
+        .issue(
+            &f.ids[1],
+            Scope::messaging(vec![f.ids[2].clone()]),
+            crate::now() + 300,
+        )
+        .unwrap();
+    f.send("early-private", 2, "another audience");
+    f.send("early", 1, "before ordinary");
+    {
+        let c = f.conversation_fixture_writer();
+        let row = || JournalRow::new("between", &f.ids[1], &f.cid, "conversation_changed");
+        assert_eq!(append_new(&c, &[row(), row()]).unwrap(), 1);
+    }
+    f.send("late", 1, "after ordinary");
+
+    let page = |key: &str, cursor, limit| {
+        let Outcome::Inbox { events, cursor } = f
+            .store
+            .execute(
+                key,
+                &Operation::Inbox {
+                    cursor,
+                    wait_ms: 0,
+                    limit,
+                },
+            )
+            .unwrap()
+        else {
+            panic!("missing inbox")
+        };
+        (events, cursor)
+    };
+    f.store.connection().unwrap().trace(Some(trace));
+    SQL.set(0);
+    // A narrow reader consumes a position without learning the source.
+    let (hidden, position) = page(&narrow.id, None, 1);
+    assert!(hidden.is_empty());
+    assert!(position.is_some());
+    let (first, after) = page(&f.keys[1], None, 1);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].message.as_ref().unwrap().body, "before ordinary");
+    assert_eq!(
+        SQL.get(),
+        0,
+        "a later ordinary row caused SQL on an earlier page"
+    );
+
+    // The page spanning both streams must stop at the ordinary event,
+    // even though both available message positions would fill the limit.
+    let (together, _) = page(&f.keys[1], None, 2);
+    assert_eq!(together.len(), 2);
+    assert_eq!(together[0].id, first[0].id);
+    assert_eq!(together[1].id, "between");
+    assert!(ORDINARY.get() > 0, "ordinary query trace was not installed");
+    let (middle, next) = page(&f.keys[1], after, 1);
+    assert_eq!(middle.len(), 1);
+    assert_eq!(middle[0].id, "between");
+    let (last, _) = page(&f.keys[1], next, 1);
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].message.as_ref().unwrap().body, "after ordinary");
+    f.store.connection().unwrap().trace(None);
+}
+
+#[test]
+fn event_page_skips_only_ordinary_rows_beyond_visible_lookahead() {
+    thread_local! {
+        static ORDINARY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn trace(sql: &str) {
+        if sql.contains("visible_journal") {
+            ORDINARY.set(ORDINARY.get() + 1);
+        }
+    }
+
+    let f = Fixture::new();
+    let start = f.snapshot(1, 1).cursor;
+    f.send("first", 1, "before");
+    f.send("hidden", 2, "other audience");
+    f.send("second", 1, "lookahead");
+    {
+        let c = f.conversation_fixture_writer();
+        let row = || JournalRow::new("other", &f.ids[2], &f.cid, "conversation_changed");
+        assert_eq!(append_new(&c, &[row(), row()]).unwrap(), 1);
+    }
+    f.send("last", 1, "after");
+
+    f.store.connection().unwrap().trace(Some(trace));
+    ORDINARY.set(0);
+    let first = f.events(1, &start, 1);
+    assert!(first.has_more);
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(ORDINARY.get(), 0);
+    let second = f.events(1, &first.cursor, 1);
+    assert!(second.has_more);
+    assert_eq!(second.events.len(), 1);
+    assert!(
+        ORDINARY.get() > 0,
+        "lookahead crossed an ordinary allocation"
+    );
+    let last = f.events(1, &second.cursor, 1);
+    assert!(!last.has_more);
+    assert_eq!(last.events.len(), 1);
+    let all = f.events(1, &start, 10);
+    assert!(!all.has_more);
+    assert_eq!(all.events.len(), 3);
+    // Each opaque cursor has its own nonce. Compare the event identities
+    // and resume both final positions through the public reader.
+    let paged = [first.events, second.events, last.events].concat();
+    assert!(all
+        .events
+        .iter()
+        .zip(&paged)
+        .all(|(a, b)| a.event_id == b.event_id && a.data == b.data));
+    for position in [last.cursor, all.cursor] {
+        let next = f.events(1, &position, 1);
+        assert!(next.events.is_empty() && !next.has_more);
+    }
+    f.store.connection().unwrap().trace(None);
+}
+
+#[test]
+fn mounted_event_page_binds_the_prepared_member_and_rechecks_on_release() {
+    let f = Fixture::new();
+    let after = f.snapshot(1, 1).cursor;
+    f.send("addressed", 1, "one recipient");
+    let other = f.participant(2);
+    let mut c = f.store.connection().unwrap();
+    let tx = c
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let actor = actor_from_connection(&tx, &f.keys[1]).unwrap();
+    let tokens = cursor::EventKey::new(&tx);
+    let mut plan = admission::prepare(
+        &tx,
+        &actor,
+        &f.cid,
+        &EventQuery {
+            after: Some(after),
+            limit: Some(1),
+            ..Default::default()
+        },
+        &f.store,
+        &tokens,
+        None,
+    )
+    .unwrap();
+    assert!(!plan.needs_resync);
+    let project = |plan: &admission::Prepared| journal::page(&tx, &actor, &f.cid, plan, &tokens);
+    let (events, _, more) = project(&plan).unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(!more);
+    assert!(matches!(&events[0].event.data, JournalData::Message(m) if m.body == "one recipient"));
+
+    // An active member from another audience, a different admission epoch
+    // or a withdrawn appearance cannot borrow this projection.
+    let member = plan.member.clone();
+    plan.member.identity_id = f.ids[2].clone();
+    assert_eq!(project(&plan).err().unwrap().code, "forbidden");
+    plan.member = member.clone();
+    plan.member.membership_epoch += 1;
+    assert_eq!(project(&plan).err().unwrap().code, "forbidden");
+    plan.member = member.clone();
+    plan.member.active = false;
+    assert_eq!(project(&plan).err().unwrap().code, "forbidden");
+
+    // Release still checks the current participant and epoch independently
+    // of the view that authorized the selected delivery.
+    let fresh = actor_from_connection(&tx, &f.keys[1]).unwrap();
+    let release = |participant: &str, epoch| {
+        check_page_actor(&tx, &f.cid, &actor, &fresh, participant, epoch)
+    };
+    release(&member.participant_id, member.membership_epoch).unwrap();
+    assert_eq!(
+        release(&other, member.membership_epoch).unwrap_err().code,
+        "forbidden"
+    );
+    assert_eq!(
+        release(&member.participant_id, member.membership_epoch + 1)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+}

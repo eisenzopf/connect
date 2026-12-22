@@ -43,17 +43,7 @@ pub(super) async fn begin(
         .send_native_dtmf(scope.clone(), DIGITS, 1000, "info")
         .await
         .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(4);
-    loop {
-        if peer.info.lock().unwrap().len() > info_before {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "private INFO prefix missing"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    peer.wait_info_after(info_before).await;
     {
         let packets = peer.info.lock().unwrap();
         assert_eq!(packets.len(), info_before + 1);
@@ -94,19 +84,7 @@ pub(super) async fn finish(
     public_call: &str,
     pending: Pending,
 ) -> Value {
-    let until = tokio::time::Instant::now() + Duration::from_secs(4);
-    let stopped = loop {
-        let row = settled(status, OPERATION, cid).await;
-        if row["state"] == "unknown" && row["problem"]["signal"]["local_work_complete"] == true {
-            break row;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "pending private tail did not finish: {row}"
-        );
-        assert_eq!(row["state"], "unknown");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let stopped = settled_with_tail(f, status, OPERATION, cid, true).await;
     assert_eq!(stopped["state"], "unknown");
     let summary = &stopped["problem"]["signal"];
     assert_eq!(summary["local_work_complete"], true);
@@ -179,7 +157,7 @@ pub(super) async fn finish(
         .unwrap();
     assert_eq!(frame.scope(WireScope::Operation), Some(fresh));
     assert_eq!(frame.original()["payload"]["digits"], "6");
-    let recovered = settled(status, fresh, cid).await;
+    let recovered = settled(f, status, fresh, cid).await;
     assert_eq!(recovered["state"], "completed");
     let recovered_targets = recovered["result"]["recipients"].as_array().unwrap();
     assert_eq!(recovered_targets.len(), 2);

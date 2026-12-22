@@ -180,7 +180,7 @@ pub(crate) struct Runtime {
     pub(crate) role_scopes: role_scopes::RoleScopes,
     pub(crate) role_projections: std::sync::atomic::AtomicUsize,
     pub(crate) consultation_returns: Mutex<
-        std::collections::BTreeMap<String, Arc<connect_store::NativeConsultationReturnApplied>>,
+        std::collections::BTreeMap<String, crate::canonical_consultation_return::AppliedReturn>,
     >,
     pub(crate) handoffs:
         Mutex<std::collections::BTreeMap<String, crate::canonical_handoff::AppliedHandoff>>,

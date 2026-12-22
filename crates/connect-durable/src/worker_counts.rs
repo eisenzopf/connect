@@ -54,7 +54,7 @@ pub(crate) enum Undo {
     RoomClosed((i64, i64)),
     Principal(i64),
     StoreName,
-    Original(crate::originals::Name),
+    Original(crate::originals::Name, bool),
     Expired(
         crate::originals::Name,
         Option<crate::replacement_expiry::Witness>,
@@ -114,7 +114,7 @@ impl Live {
                 Undo::Principal(key) => {
                     self.originals.principals.remove(&key);
                 }
-                Undo::Original(name) => self.originals.release(name),
+                Undo::Original(name, _) => self.originals.release(name),
                 Undo::Expired(name, _) => self.originals.undo_expiry(name),
                 Undo::Tenant {
                     tenant,

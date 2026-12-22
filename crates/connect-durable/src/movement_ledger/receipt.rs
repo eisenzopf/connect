@@ -240,7 +240,7 @@ impl Ledger {
                 }
             }
             event => {
-                let mut next = prior.before.clone().ok_or(BAD)?;
+                let mut next = prior.before.as_deref().cloned().ok_or(BAD)?;
                 let (revision, phase) = self.receipt_step(op, &event)?;
                 let effects = next.receipt.as_mut().ok_or(BAD)?;
                 let pending = &mut effects.pending;
@@ -378,7 +378,7 @@ impl Ledger {
         if prior.before.is_none() {
             self.names.insert(name(&next.row), op);
         }
-        self.by_key.insert(op, next);
+        self.by_key.insert(op, std::sync::Arc::new(next));
         Ok(prior)
     }
 }

@@ -232,33 +232,15 @@ impl Store {
         Ok(directory::lookup(&*self.connection()?, id)?.identity())
     }
     pub fn resolve(&self, actor: &Actor, address: &str) -> Result<Identity> {
-        let actor = self.revalidate(&actor.credential_id)?;
-        actor.require("resolve")?;
-        let alias = address
-            .strip_prefix("connect:")
-            .and_then(|a| a.strip_suffix("@local"))
-            .ok_or_else(|| Error::new("invalid-request", "Use connect:alias@local"))?;
-        let c = self.connection()?;
-        let identity = if let Some(index) = crate::operations::application::installed(&c) {
-            let person = index.identities.resolve(alias)?;
-            if person.revoked {
-                return Err(Error::forbidden());
-            }
-            person.identity()
-        } else {
-            c.query_row(
-                "SELECT id,alias,capabilities FROM identities WHERE alias=?1 AND revoked=0",
-                [alias],
-                identity_row,
-            )
-            .optional()
-            .map_err(|_| Error::storage())?
-            .ok_or_else(Error::forbidden)?
+        // Dispatch once so authority and the resolved alias share the same
+        // read window, including revocation on another installation handle.
+        let query = connect_protocol::Operation::Resolve {
+            address: address.to_owned(),
         };
-        if !actor.permits_recipient(&identity.id) {
-            return Err(Error::forbidden());
-        };
-        Ok(identity)
+        match self.execute(&actor.credential_id, &query)? {
+            connect_protocol::Outcome::Identity(identity) => Ok(identity),
+            _ => Err(Error::storage()),
+        }
     }
     pub fn issue(
         &self,
@@ -544,16 +526,6 @@ fn create_identity_on_connection(
         Err(_) => Err(Error::storage()),
     }
 }
-fn identity_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Identity> {
-    let capabilities: String = row.get(2)?;
-    Ok(Identity {
-        id: row.get(0)?,
-        alias: row.get(1)?,
-        capabilities: serde_json::from_str(&capabilities)
-            .map_err(|_| rusqlite::Error::InvalidQuery)?,
-    })
-}
-
 pub(crate) fn actor_from_connection(
     connection: &rusqlite::Connection,
     credential_id: &str,

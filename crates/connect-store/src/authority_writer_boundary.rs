@@ -85,7 +85,48 @@ struct Slot {
     established_suspended: Vec<Arc<established::Route>>,
     owner_suspended: Vec<Arc<crate::NativeSessionOwner>>,
     owner_tokens: std::collections::BTreeMap<established::Key, i64>,
-    journal_owner_changes: BTreeSet<established::Key>,
+    journal_owner_changes: JournalOwnerChanges,
+}
+
+/// One SQL unit can own several transactions. Keep a later transaction's
+/// rollback from undoing a withdrawal that already became visible.
+#[derive(Default)]
+struct JournalOwnerChanges {
+    staged: BTreeSet<established::Key>,
+    proposed: BTreeSet<established::Key>,
+    confirmed: BTreeSet<established::Key>,
+    appended: bool,
+}
+
+impl JournalOwnerChanges {
+    // Reaching another transaction means SQLite accepted the last proposal.
+    // A veto would have run rollback_hook before returning to the caller.
+    fn next_transaction(&mut self) {
+        self.confirmed.append(&mut self.proposed);
+    }
+
+    fn propose(&mut self) {
+        // A later *empty* rollback has no intervening write to signal a new
+        // transaction. A real MovementTransaction fences the installation on
+        // any COMMIT failure, so never reopen an append-backed withdrawal in
+        // that ambiguous case. Other proposals can still be vetoed cleanly.
+        if std::mem::take(&mut self.appended) {
+            self.confirmed.append(&mut self.staged);
+        } else {
+            self.proposed = std::mem::take(&mut self.staged);
+        }
+    }
+
+    fn rollback(&mut self) {
+        self.staged.clear();
+        self.proposed.clear();
+        self.appended = false;
+    }
+
+    fn finish(&mut self) -> BTreeSet<established::Key> {
+        self.next_transaction();
+        std::mem::take(self).confirmed
+    }
 }
 
 impl Slot {
@@ -106,6 +147,18 @@ impl State {
             slot: Mutex::new(Slot::default()),
             registry: Arc::downgrade(registry),
         })
+    }
+
+    /// Only the current writer can identify its own precommit suspension.
+    pub(crate) fn movement_ticket(
+        &self,
+        session: &str,
+    ) -> Result<Arc<crate::runtime_membership::Ticket>> {
+        let slot = self.slot.lock().map_err(|_| Error::storage())?;
+        slot.membership_changes
+            .get(session)
+            .cloned()
+            .ok_or_else(Error::storage)
     }
 
     pub(crate) fn require_healthy(&self) -> Result<()> {
@@ -221,7 +274,7 @@ impl State {
                 slot.birth = None;
                 slot.history = None;
                 slot.established_changes.clear();
-                slot.journal_owner_changes.clear();
+                slot.journal_owner_changes.rollback();
                 slot.established_insert_changes.clear();
                 let slot = &mut *slot;
                 slot.rollback_debit();
@@ -570,6 +623,7 @@ impl Unit {
             slot.history = None;
             let phase = slot.phase_ledger.take();
             if !clean {
+                slot.invalidate_disputed_physical();
                 if let Some(owner) = &slot.owner {
                     owner.facts().session_budget().invalidate_occupancy();
                 }
@@ -592,7 +646,7 @@ impl Unit {
                 std::mem::take(&mut slot.membership_changes),
                 std::mem::take(&mut slot.owner_suspended),
                 std::mem::take(&mut slot.owner_tokens),
-                std::mem::take(&mut slot.journal_owner_changes),
+                slot.journal_owner_changes.finish(),
                 std::mem::take(&mut slot.committed_changes),
                 slot.pending_changes.finish(),
                 slot.state_change.take(),

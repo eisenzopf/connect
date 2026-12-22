@@ -245,6 +245,20 @@ fn finish(
     )
 }
 impl Store {
+    /// Bind attribution to a dormant, owner-backed successor after Core has
+    /// switched the pair. It has no SQL lifetime. As with an ordinary Session
+    /// writer, reservation still requires the exact *published* data route.
+    pub fn pending_runtime_data_writer(
+        &self,
+        origin: &NativeMediaOrigin,
+    ) -> Result<NativeDataWriter> {
+        current_owner(self, origin)?;
+        if origin.runtime_successor_current() != Some(true) || origin.session_active().is_some() {
+            return Err(Error::forbidden());
+        }
+        Ok(NativeDataWriter::from_origin(origin))
+    }
+
     pub fn native_data_writer(&self, origin: &NativeMediaOrigin) -> Result<NativeDataWriter> {
         current_owner(self, origin)?;
         // The signed Session attempt has already been checked by current_owner.

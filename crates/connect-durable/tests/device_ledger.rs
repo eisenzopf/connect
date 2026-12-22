@@ -153,8 +153,18 @@ async fn journal_retirement_of_sixty_four_answers_preserves_originals_in_two_ins
     );
     assert!(purge.cost.vm_steps <= 4_889);
     assert_eq!(d.counters().live_operations, 0);
+    let verify_retired = |d: &Durable| {
+        for n in 0..64 {
+            assert!(matches!(
+                d.committed_session_operation(fx.owner, format!("o-{n}").as_bytes()),
+                Ok(connect_durable::movement_ledger::SessionLookup::Absent)
+            ));
+        }
+    };
+    verify_retired(&d);
     d.close();
     let d = installed(&path);
+    verify_retired(&d);
     assert_eq!(d.counters().live_operations, 0);
     assert_eq!(d.purge_operations(i64::MAX, 32).await.unwrap().removed, 0);
     assert!(matches!(

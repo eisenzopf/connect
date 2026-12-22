@@ -25,6 +25,7 @@ pub(crate) use bridge::{install, register};
 pub(super) use decision::Decision;
 pub(crate) mod epochs;
 mod handoff;
+pub(crate) mod imported;
 pub(super) use handoff::confirms_handoff_leg;
 pub(crate) use handoff::consultation_leg;
 mod media;
@@ -227,6 +228,10 @@ struct State {
     preparations: HashMap<String, String>,
     active: HashMap<String, String>,
     media: HashMap<String, Arc<Media>>,
+    // Successful preparations retain their name even after slot release.
+    // Count the latest state per connection, never the number of events.
+    inactive: usize,
+    prior: imported::Slots,
     media_sequence: HashMap<String, i64>,
 }
 
@@ -723,8 +728,21 @@ impl State {
                     self.media_sequence.remove(&next.base.connection);
                 }
             }
-            self.media
+            let inactive =
+                |m: &Media| matches!(m.state.as_str(), "retired" | "failed" | "interrupted");
+            let closed = inactive(&media);
+            let imported =
+                self.prior
+                    .overlay(&next.base.connection, &next.base.session, &media.state);
+            let prior = self
+                .media
                 .insert(next.base.connection.clone(), Arc::new(media));
+            match (prior.as_deref().is_some_and(inactive), closed) {
+                _ if imported => {}
+                (false, true) => self.inactive += 1,
+                (true, false) => self.inactive -= 1,
+                _ => {}
+            }
         }
         self.records.insert(key, Arc::new(next));
     }
@@ -1150,6 +1168,62 @@ impl Store {
     }
 }
 
+/// Caller holds admission. Imported and newly issued physical slots are disjoint.
+pub(crate) fn occupied_preparations(c: &Connection) -> Result<usize> {
+    prepared_slots(c, false)
+}
+
+/// Initial invitations reserve a Store slot until retirement or failure.
+/// Imported interrupted lifetimes still count here. Session-owned offers
+/// and their transport limits remain with the Session owner.
+pub(crate) fn initial_telephone_slots(c: &Connection) -> Result<usize> {
+    if crate::operations::application::history::installed(c)?.is_none() {
+        return c.query_row(
+            "SELECT COUNT(*) FROM current_native_connections WHERE state NOT IN ('retired','failed')",
+            [],
+            |r| r.get(0),
+        ).map_err(err);
+    }
+    prepared_slots(c, true)?
+        .checked_add(super::private_execution::sip::reservation::occupied(c)?)
+        .ok_or_else(Error::storage)
+}
+
+fn prepared_slots(c: &Connection, initial: bool) -> Result<usize> {
+    let issued = crate::connection_control::preparation::issued_count(c)?;
+    read(c, |state| {
+        let imported = if initial {
+            state.prior.initial_slots()?
+        } else {
+            state.prior.occupied()?
+        };
+        issued
+            .checked_sub(state.inactive)
+            .and_then(|v| v.checked_add(imported))
+            .ok_or_else(Error::storage)
+    })?
+    .ok_or_else(Error::forbidden)?
+}
+
+/// Inspect only this Session's imported unknowns and prepared names.
+/// Preparation itself cannot mark a connection Unknown.
+pub(in crate::transitions) fn has_unknown_connection(
+    c: &Connection,
+    session: &str,
+) -> Result<bool> {
+    let names = crate::connection_control::preparation::session_sources(c, session)?;
+    read(c, |state| {
+        Ok(state.prior.unknown(session)?
+            || names.iter().any(|prepared| {
+                state
+                    .media
+                    .get(&prepared.value.connection_id)
+                    .is_some_and(|m| m.state == "unknown")
+            }))
+    })?
+    .ok_or_else(Error::forbidden)?
+}
+
 /// Only a completed, live native offer supplies a lifetime. Public slots
 /// are merged separately by the owner. Historical sessions must include
 /// their physical lifetimes, even when signed offers also exist.
@@ -1318,9 +1392,24 @@ pub(super) fn issued_connection(
     prepared: &crate::connection_control::preparation::Preparation,
     runtime: &str,
 ) -> Result<authority::IssuedConnection> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    crate::authority_facts::used_process_state();
+    issued_by_owner(&owner, prepared, runtime)
+}
+
+/// Resolve the signed offer and its confirmed effect from one live owner.
+/// A missing or non-current command never grants access to another source.
+pub(crate) fn issued_by_owner(
+    owner: &InstallationOwnership,
+    prepared: &crate::connection_control::preparation::Preparation,
+    runtime: &str,
+) -> Result<authority::IssuedConnection> {
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
     let v = &prepared.value;
     let id = &v.connection_id;
-    let (generation, state, observed, retained) = read(c, |index| {
+    let inspect = |index: &State| {
         let Some(media) = index.media.get(id) else {
             return (v.generation, v.state.clone(), None, false);
         };
@@ -1353,10 +1442,19 @@ pub(super) fn issued_connection(
                         if preparation == &prepared.record && core == &prepared.runtime_connection_id
                             && endpoint == &v.endpoint_id)
             });
-        (media.generation, media.state.clone(), media.runtime.clone(), confirmed)
-    })?.ok_or_else(Error::forbidden)?;
-    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
-    let withdrawn = crate::runtime_membership::topology::withdrawn(&owner, id, generation)?;
+        (
+            media.generation,
+            media.state.clone(),
+            media.runtime.clone(),
+            confirmed,
+        )
+    };
+    let (generation, state, observed, retained) = {
+        let index = commands(owner).ok_or_else(Error::forbidden)?;
+        let state = index.entries.read().map_err(err)?;
+        inspect(&state)
+    };
+    let withdrawn = crate::runtime_membership::topology::withdrawn(owner, id, generation)?;
     Ok(authority::IssuedConnection {
         session: v.session_id.clone(),
         participant: v.participant_id.clone(),

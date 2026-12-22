@@ -10,6 +10,68 @@ mod movement_fixture;
 use movement_fixture::*;
 
 #[tokio::test]
+async fn live_lookup_does_not_queue_or_expose_uncommitted_movement() {
+    use movement_ledger::SessionLookup;
+    use std::time::Duration;
+    let path = db("movement-live-lookup");
+    let d = installed(&path);
+    let fx = fixture(&d).await;
+    let (ready, staged) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::sync_channel(1);
+    let pending = d
+        .try_write(move |tx| {
+            let _ = accepted(admit(tx, fx)?);
+            ready.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Err::<(), _>(Error::Invalid("refused staged admission"))
+        })
+        .unwrap();
+    staged.await.unwrap();
+    assert!(matches!(
+        d.committed_session_operation(fx.owner, b"move").unwrap(),
+        SessionLookup::Absent
+    ));
+    release.send(()).unwrap();
+    assert!(matches!(
+        pending.wait().await,
+        Err(Error::Invalid("refused staged admission"))
+    ));
+    assert!(matches!(
+        d.committed_session_operation(fx.owner, b"move").unwrap(),
+        SessionLookup::Absent
+    ));
+    let h = accepted(d.write(move |tx| admit(tx, fx)).await.unwrap().value);
+    assert!(
+        matches!(d.committed_session_operation(fx.owner, b"move").unwrap(),
+        SessionLookup::Found {row, pending_setup: false, withdrawn_cut: false} if row.state == OperationState::Accepted)
+    );
+    prepare(&d, &h).await;
+    let (h, k) = d.write(move |tx| issue(tx, &h)).await.unwrap().value;
+    assert!(
+        matches!(d.committed_session_operation(fx.owner, b"move").unwrap(),
+        SessionLookup::Found {row, ..} if row.state == OperationState::Committing)
+    );
+    let done = d.write(move |tx| finish(tx, &h, k, 9)).await.unwrap().value;
+    let verify = |writer: &Durable| {
+        assert!(
+            matches!(writer.committed_session_operation(fx.owner, b"move").unwrap(),
+            SessionLookup::Found {row, pending_setup: false, withdrawn_cut: false} if row == done)
+        );
+        assert!(matches!(
+            writer
+                .committed_session_operation(fx.owner, b"another")
+                .unwrap(),
+            SessionLookup::Absent
+        ));
+    };
+    verify(&d);
+    d.close();
+    let reopened = installed(&path);
+    verify(&reopened);
+    reopened.close();
+}
+
+#[tokio::test]
 async fn one_move_is_one_admission_one_attempt_and_one_addressed_settlement() {
     let path = db("move");
     let d = installed(&path);

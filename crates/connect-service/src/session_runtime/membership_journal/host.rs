@@ -33,6 +33,44 @@ pub(crate) struct Host {
 pub const END_AFTER_ISSUE: &str = "session.end/after-issue";
 
 impl Host {
+    /// A role receipt advances only the bindings captured before its append.
+    pub(super) fn role_update(
+        &self,
+        slot: SlotRef,
+        action: &Action,
+    ) -> Option<impl FnOnce(u64) + Send + 'static + use<>> {
+        let Action::Role {
+            participant_id,
+            role,
+        } = action
+        else {
+            return None;
+        };
+        let owner = self.owner.upgrade()?;
+        let registrations = owner.capture_role_bindings(slot, participant_id);
+        let participant = participant_id.clone();
+        let role = role.clone();
+        let owner = Arc::downgrade(&owner);
+        Some(move |revision| {
+            if let Some(owner) = owner.upgrade() {
+                owner.publish_role_bindings(slot, revision, &participant, &role, registrations);
+            }
+        })
+    }
+
+    pub(super) fn pending_registration(
+        &self,
+        sid: &str,
+        record: &str,
+        public: &str,
+        generation: u64,
+    ) -> Option<(connect_session_runtime::ConnectionId, u64)> {
+        self.owner
+            .upgrade()?
+            .publications
+            .pending_registration(sid, record, public, generation)
+    }
+
     /// The published cut of this exact handoff record, if the owner holds one.
     pub(super) fn handoff_reservation(
         &self,
@@ -585,20 +623,33 @@ impl Writer {
         let directory = Arc::new(directory);
         if room.is_some() {
             for (sid, k) in self.directory_sessions(&directory).map_err(refused)? {
-                // Terminal Session metadata remains readable through an active
-                // original epoch or an explicit history share after close.
-                if self
-                    .runtime
-                    .resolve(&SessionKey {
-                        tenant: directory.tenant.clone(),
-                        session: sid,
-                    })
-                    .is_ok()
-                {
-                    self.host
-                        .publish(&self.views, &directory, k)
-                        .map_err(refused)?;
+                // Membership writes fence every indexed Session in this room.
+                // A terminal slot can already have been released. Refresh its
+                // retained metadata under the new directory, without allocating
+                // a slot or restoring any former participant's authority.
+                let key = SessionKey {
+                    tenant: directory.tenant.clone(),
+                    session: sid,
+                };
+                match self.runtime.resolve(&key) {
+                    Ok(_) => {}
+                    Err(connect_session_runtime::RuntimeError::UnknownSession) => {
+                        if !self
+                            .views
+                            .session(key.session.as_str())
+                            .is_some_and(|view| {
+                                view.conversation_id == directory.conversation.as_str()
+                                    && crate::canonical_sessions::terminal(&view.state)
+                            })
+                        {
+                            continue;
+                        }
+                    }
+                    Err(_) => return Err(Error::storage()),
                 }
+                self.host
+                    .publish(&self.views, &directory, k)
+                    .map_err(refused)?;
             }
         }
         self.delivery.rebind(&directory).map_err(refused)?;

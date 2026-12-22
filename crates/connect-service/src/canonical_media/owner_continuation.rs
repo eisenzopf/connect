@@ -81,6 +81,12 @@ impl Invocation {
                 .ok_or(StreamControlError::NotReady)?
                 .current_replacement(new, &old, &start.pending);
         }
+        if let Some(sip) = self.root.phone(id) {
+            if matches!(self.phase, HeldPhase::Activate(_) | HeldPhase::Commit(_)) {
+                return sip.control_owner();
+            }
+            return Ok(sip.phone.owner.clone());
+        }
         owner_members::active(self.entry(id)?)
     }
 
@@ -212,6 +218,8 @@ impl Invocation {
         }
         let principal = if candidate {
             &active.start.principal
+        } else if let Some(sip) = self.root.phone(scope.connection) {
+            &sip.phone.principal
         } else {
             &self.entry(scope.connection)?.principal
         };
@@ -351,6 +359,11 @@ impl MediaAuthorityLease for Held {
                 .ok_or(StreamControlError::Authority)?
                 .requested
                 .medium
+        } else if let Some(sip) = i.root.phone(&source.connection) {
+            if !sip.source(source) {
+                return Err(StreamControlError::Authority);
+            }
+            Medium::Audio
         } else {
             // owner() checks both incumbents' current lifetimes and
             // membership. receive() checks the selected edge.
@@ -368,7 +381,21 @@ impl MediaAuthorityLease for Held {
         source: &MediaParticipantSource,
     ) -> ControlResult<Box<MediaOwner>> {
         let origin = self.invocation.owner(&source.connection)?;
-        owner_members::require_participant(source, &origin)?;
+        if let Some(sip) = self.invocation.root.phone(&source.connection) {
+            // SIP signs for this installed call on behalf of its exact party.
+            if source.medium != Medium::Audio
+                || source.conversation != *origin.member.conversation()
+                || source.session != *origin.presence.session()
+                || source.participant != *origin.member.participant()
+                || source.identity != *origin.member.identity()
+                || source.membership_epoch != origin.member.epoch()
+                || !same_credential(&source.principal, &sip.phone.principal)
+            {
+                return Err(StreamControlError::Authority);
+            }
+        } else {
+            owner_members::require_participant(source, &origin)?;
+        }
         self.receive(&source.connection, source.medium)
     }
 }

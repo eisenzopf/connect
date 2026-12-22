@@ -135,6 +135,7 @@ pub(crate) fn check_receipt_authority(
         return Err(Error::forbidden());
     }
     actor.require(saved.operation.required_scope())?;
+    crate::contacts::check_receipt(c, actor, saved)?;
     if let Operation::ConnectionPrepare { request } = &saved.operation {
         if request.intent.offer.get("handoff_preparation").is_some() {
             actor.require("session.handoff")?;

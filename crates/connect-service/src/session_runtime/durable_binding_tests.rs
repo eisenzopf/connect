@@ -211,6 +211,50 @@ fn stored(f: &Fixture, operation: &str) -> durable::OperationRecord {
     crate::session_runtime::durable_open::test_stored(&f.durable, &f._runtime, operation)
 }
 
+/// OPS-001/009. A held transaction on this same writer must not
+/// serialize an installed operation lookup behind the job.
+#[test]
+fn committed_status_and_absence_do_not_queue_behind_an_open_writer() {
+    use std::{sync::mpsc, time::Duration};
+
+    let f = fixture();
+    let accepted = accept(&f.sink, "committed-lookup");
+    let missing = record("absent-lookup", DIGEST).key;
+    let (entered, started) = mpsc::sync_channel(1);
+    let (release, resume) = mpsc::sync_channel(1);
+    let pending = f
+        .durable
+        .try_write(move |_tx| {
+            entered.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    let before = f.sink.spent();
+    let (reply, response) = mpsc::sync_channel(1);
+    let observed = std::thread::scope(|scope| {
+        let sink = &f.sink;
+        let key = accepted.key.clone();
+        scope.spawn(move || {
+            reply
+                .send((sink.stored(&key), sink.stored(&missing)))
+                .unwrap();
+        });
+        let observed = response.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        observed
+    });
+    f._runtime.block_on(pending.wait()).unwrap();
+    let (found, absent) = observed.expect("the journal worker blocked an in-memory read");
+    let row = found.unwrap().unwrap();
+    assert_eq!(row.accepted, accepted);
+    assert_eq!(row.state, DurableState::Accepted);
+    assert!(absent.unwrap().is_none());
+    assert_eq!(before.statements, f.sink.spent().statements);
+    assert_eq!(before.vm_steps, f.sink.spent().vm_steps);
+}
+
 /// Accept uses the credential's assigned keys for one journal append.
 /// Duplicate detection uses the resident ledger.
 #[test]

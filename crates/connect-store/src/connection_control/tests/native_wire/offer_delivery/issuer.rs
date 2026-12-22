@@ -140,3 +140,58 @@ pub(super) fn writer(f: &Fixture) -> Arc<d::Durable> {
     f.store.bind_session_writer(&db).unwrap();
     db
 }
+
+#[test]
+fn installed_handoff_offer_is_target_only_and_requires_exact_muted_audio_grant() {
+    let mut f = Fixture::new();
+    let _writer = writer(&f);
+    f.store.load_runtime_memberships().unwrap();
+    let identity = f.store.revalidate(&f.keys[1]).unwrap().identity_id;
+    let mut scope = Scope::collaboration(vec!["*".into()]);
+    scope.operations.push("session.handoff".into());
+    f.keys[1] = f
+        .store
+        .issue(&identity, scope, crate::now() + 600)
+        .unwrap()
+        .id;
+    let mut signed = f.native_request_for(1, 600, "muted");
+    let mut denied = f.native_request_for(2, 600, "ungranted");
+    for request in [&mut signed, &mut denied] {
+        let crate::PeerCommand::NativeConnectionOffer(wire) = &mut request.command else {
+            panic!()
+        };
+        wire.offer["handoff_preparation"] =
+            serde_json::json!({"profile":"connect-handoff-preparation-v1"});
+    }
+    f.store.endpoint_directory().unwrap();
+    let _occupied = f.store.connection().unwrap();
+    let admit = |request: &crate::PeerAuthorityRequest| {
+        f.store.admit_session_offer_peer(
+            request,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+    };
+    assert!(admit(&denied).is_err());
+    let proof = admit(&signed).unwrap();
+    assert!(proof.admitted_session_offer());
+    let prepared = f.store.plan_session_offer(&f.keys[1], &proof).unwrap();
+    assert_eq!(prepared.audience().unwrap().recipients(), &[identity]);
+    assert!(prepared.view().handoff_preparation);
+    assert!(prepared.view().private_consultation.is_none());
+    assert_eq!(prepared.view().endpoint_capabilities, ["audio"]);
+    drop(proof);
+    for tamper in ["stream", "profile", "coexist"] {
+        let mut changed = signed.clone();
+        let crate::PeerCommand::NativeConnectionOffer(wire) = &mut changed.command else {
+            panic!()
+        };
+        match tamper {
+            "stream" => wire.offer["streams_offered"][0]["direction"] = "recvonly".into(),
+            "profile" => wire.offer["handoff_preparation"]["extra"] = true.into(),
+            _ => {
+                wire.offer["private_consultation"] = serde_json::json!({"profile":"connect-private-audio-v1","operation_record_id":"other"})
+            }
+        }
+        assert!(admit(&changed).is_err(), "{tamper}");
+    }
+}

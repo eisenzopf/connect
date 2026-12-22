@@ -68,13 +68,15 @@ impl Selection<'_> {
         {
             return Err(Error::forbidden());
         }
-        let current = self
+        // The exchange consumed the original plan. A fresh read can only
+        // revalidate those exact resources under the resumed grant.
+        let (_, current) = self
             .runtime
             .media
             .selection_invocation(
                 &self.runtime.core,
                 resource,
-                plan,
+                || Ok(plan.clone()),
                 &self.armed.prepared,
                 self.deadline,
                 Some((grant.clone(), receipt)),

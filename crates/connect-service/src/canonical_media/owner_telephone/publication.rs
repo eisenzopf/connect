@@ -132,9 +132,23 @@ impl Ready {
             if id != &movement.retained || confirmed {
                 return Err(Error::forbidden());
             }
+            let controller = runtime.connection_media_controller(id)?;
+            let (before, after) = commit
+                .revisions_for(&controller)
+                .map_err(|_| Error::forbidden())?;
             runtime
                 .observe_native_audio_audience_commit(id, commit)
                 .map_err(|_| Error::forbidden())?;
+            if controller.revision() != after
+                || root.retained.origin.runtime_connection_id() != id.as_str()
+            {
+                return Err(Error::forbidden());
+            }
+            if root.retained.origin.session_offer_live().is_some() {
+                root.retained
+                    .origin
+                    .observe_replacement_receiver(before, after)?;
+            }
             confirmed = true;
         }
         let physical = line.current()

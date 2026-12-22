@@ -33,7 +33,7 @@ pub(crate) mod preparation;
 pub(crate) mod preparation_custody_fixture;
 pub(crate) mod public_continuation;
 #[cfg(feature = "test-support")]
-mod publication_fixture;
+pub(crate) mod publication_fixture;
 pub(crate) mod reconciliation;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod registry_probe;
@@ -138,7 +138,7 @@ pub(crate) struct Connection {
     pub(crate) owner_view: std::sync::OnceLock<Arc<connect_session_runtime::RouteView>>,
     /// The exact live attachment installed by this physical activation.
     routes: Arc<owner_program::Routes>,
-    owner_attachment: std::sync::OnceLock<(connect_session_runtime::SlotRef, u64)>,
+    owner_attachment: std::sync::OnceLock<Arc<crate::session_runtime::NativeAttachment>>,
 }
 pub(crate) struct Policy {
     pub store: Arc<Store>,
@@ -967,19 +967,21 @@ impl Policy {
         ) else {
             return;
         };
-        match owner.project_attachment(crate::session_runtime::Attachment {
-            key,
-            connection: id.clone(),
-            participant,
-            membership_epoch: origin.membership_epoch(),
-            public: origin.connection_id(),
-            conversation: origin.conversation_id(),
-            topology_revision,
-            identity: &connection.principal.subject,
-            role,
-        }) {
-            Ok((slot, generation)) => {
-                let _ = connection.owner_attachment.set((slot, generation));
+        match owner.project_bound_attachment(
+            crate::session_runtime::Attachment {
+                key,
+                connection: id.clone(),
+                participant,
+                membership_epoch: origin.membership_epoch(),
+                public: origin.connection_id(),
+                conversation: origin.conversation_id(),
+                topology_revision,
+                identity: &connection.principal.subject,
+                role,
+            },
+            Some(&connection.owner_attachment),
+        ) {
+            Ok((slot, _)) => {
                 // Removal can win between registry publication and this
                 // owner turn. Undo only this exact physical admission.
                 let runtime_id = ConnectionId::from_string(origin.runtime_connection_id());
@@ -1031,13 +1033,14 @@ impl Policy {
             return;
         };
         let origin = &connection.origin;
-        let (Some(&(slot, generation)), Ok(id), Ok(participant)) = (
+        let (Some(bound), Ok(id), Ok(participant)) = (
             connection.owner_attachment.get(),
             connect_session_runtime::ConnectionId::new(origin.runtime_connection_id()),
             connect_session_runtime::ParticipantId::new(origin.participant_id()),
         ) else {
             return;
         };
+        let (slot, generation) = bound.snapshot();
         // Only the physical binding identifies the predecessor. Prepared
         // metadata alone cannot prove that a replacement happened.
         let replaces = connection.binding.snapshot().ok().and_then(|slot| {
@@ -1060,7 +1063,7 @@ impl Policy {
                         && owner.membership.get().is_some_and(|writer| {
                             writer.delivery.observed(
                                 origin,
-                                generation,
+                                bound.registered,
                                 connection.original_view.endpoint_transport.as_str(),
                                 replaces,
                                 expires,
@@ -1087,17 +1090,17 @@ impl Policy {
         else {
             return;
         };
-        let (Some(&(slot, generation)), Ok(id)) = (
+        let (Some(bound), Ok(id)) = (
             connection.owner_attachment.get(),
             connect_session_runtime::ConnectionId::new(connection.origin.runtime_connection_id()),
         ) else {
             return;
         };
-        if owner.project_disconnect(slot, &id, generation).is_ok() {
+        if owner.disconnect_native(&id, bound).is_ok() {
             if let Some(writer) = owner.membership.get() {
                 writer
                     .delivery
-                    .disconnected(connection.origin.session_id(), &id, generation);
+                    .disconnected(connection.origin.session_id(), &id, bound.registered);
             }
         }
     }
@@ -1451,13 +1454,42 @@ impl MediaPolicy for Policy {
         transport: Transport,
         binding: &rvoip_core::stream_lifecycle::ReadyMediaBinding,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
+        // The established fast path returns before packet_current. Trace
+        // the actual policy invocation while the joint fixture is armed.
+        #[cfg(feature = "test-support")]
+        let _probe = self.store.observe_packet_policy_for_test();
+        // This unchanged SIP receiver remains on its original adapter. Consult
+        // the newly selected publisher's exact programme at the same Core cut.
+        if let (Transport::Sip, MediaPurpose::Receive { source }) = (transport, &scope.purpose) {
+            match self.staged_targets.active(&source.connection) {
+                Ok(Some(staged)) => {
+                    if let Some(admit) = staged.routes().retained_sip(scope, transport, binding) {
+                        return Some(admit);
+                    }
+                }
+                Err(error) => return Some(Err(error)),
+                Ok(None) => {
+                    if let Ok(entry) = self.entry(&source.connection) {
+                        if let Some(admit) = entry.routes.retained_sip(scope, transport, binding) {
+                            return Some(admit);
+                        }
+                    }
+                }
+            }
+        }
         match self.staged_targets.active(scope.connection) {
             Ok(Some(staged)) => return staged.routes().admit(scope, transport, binding),
             Err(error) => return Some(Err(error)),
             Ok(None) => {}
         }
         if let Ok(target) = self.entry(scope.connection) {
-            if let Some(result) = target.routes.admit(scope, transport, binding) {
+            if let Some(result) = target
+                .routes
+                .admit_installed(scope, transport, binding, || {
+                    self.current_native_quic_packet(scope, transport, binding, Some(&target))
+                        .unwrap_or(Err(StreamControlError::Authority))
+                })
+            {
                 return Some(result);
             }
         }
@@ -1466,7 +1498,7 @@ impl MediaPolicy for Policy {
                 if transport == Transport::Sip {
                     return self.current_sip_rtp_packet(scope, transport, binding);
                 }
-                self.current_native_quic_packet(scope, transport, binding)
+                self.current_native_quic_packet(scope, transport, binding, None)
                     .or_else(|| self.current_sip_rtp_packet(scope, transport, binding))
             })
     }

@@ -95,6 +95,9 @@ impl UnsettledObservation {
 #[derive(Default)]
 pub(crate) struct OperationJobs {
     entries: BTreeMap<String, Arc<OperationEntry>>,
+    // Native moves are admitted by the Session owner. A terminal failure
+    // stops admission, so at most the already issued jobs can transfer here.
+    failed_moves: Vec<FailedPost>,
 }
 impl OperationJobs {
     pub(crate) fn len(&self) -> usize {
@@ -187,8 +190,20 @@ impl OperationJobs {
         }
         observed
     }
+    pub(super) fn retain_failed_move(
+        &mut self,
+        binding: rvoip_core::orchestrator::participant_control::ManagedAttemptBinding<'_>,
+        post: ManagedCutPostPublication,
+    ) {
+        self.failed_moves.push(FailedPost {
+            record: binding.record.to_owned(),
+            attempt: binding.attempt_id.to_owned(),
+            effect: binding.effect_id.to_owned(),
+            post,
+        });
+    }
     pub(crate) fn take_failed(&mut self) -> Vec<FailedPost> {
-        let mut failed = Vec::new();
+        let mut failed = std::mem::take(&mut self.failed_moves);
         for entry in self.entries.values() {
             failed.extend(std::mem::take(
                 &mut *entry.failed.lock().unwrap_or_else(|p| p.into_inner()),

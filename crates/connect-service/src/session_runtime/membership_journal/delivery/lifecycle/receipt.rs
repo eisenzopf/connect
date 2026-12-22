@@ -633,6 +633,17 @@ impl Replay {
                         &scope.actor_participant_id,
                         scope.actor_epoch,
                     );
+                    if let Some(target) = cut.successor {
+                        // Replay only the signed lineage. No physical owner
+                        // survives the process that observed the cut.
+                        session.replay.ready_successor(
+                            &scope.source_connection_id,
+                            &scope.actor_participant_id,
+                            scope.actor_epoch,
+                            target,
+                            None,
+                        );
+                    }
                     self.through = row.seq;
                 }
                 continue;

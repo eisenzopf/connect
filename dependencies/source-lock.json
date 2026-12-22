@@ -4214,6 +4214,30 @@
       "path": "patches/rvoip/connect-replacement-terminal-slot.patch",
       "sha256": "9a56afc4bc37fc9c22ff834ac310ae508662f76824f4fe07de5a9d7848b4c642",
       "source": "Release the last temporary reservation on terminal cleanup after a partial cut, check actual adapter absence and join released test slots before asserting capacity."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-hint-release.patch",
+      "sha256": "9086f360e8976949d7507fc71c8f698ae1554961e04363fd1512f04078673caa",
+      "source": "Wake native capability and reconciliation hints on the final original guard release, retirement or expiry. Resume capability IO on the exact Core metadata release."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-replacement-after-handoff.patch",
+      "sha256": "ec0e2d2d3c7eddd54e26b81ebdfe7042068024ca95a4d167915c345ab385bcb9",
+      "source": "Pin the public native activation boundary to the exact committed handoff and surviving controllers. Preserve the closed receiver group and reject unrelated private restoration."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-native-replacement-answer-refusal.patch",
+      "sha256": "fea3816fee66b7bb5de36e5727a15cd7f9d6736bc3c95ed2072f5b6483c45b21",
+      "source": "Settle a rejected native replacement parameter exchange only after exact original scope, current principal signature, replay and pending-request checks. Preserve the original deadline for unrelated or unverifiable answers."
+    },
+    {
+      "target": "rvoip",
+      "path": "patches/rvoip/connect-installed-publication-release.patch",
+      "sha256": "8f4273b7695ab0578fc4f028c391bb8fbdc6461fa82b14576a6a9124833693bc",
+      "source": "Record exact installed publication refusals for Core control and retirement, UCTP and WebRTC activation. Wait only on real contention, preserving terminal cancellation, generation and authority checks."
     }
   ]
 }

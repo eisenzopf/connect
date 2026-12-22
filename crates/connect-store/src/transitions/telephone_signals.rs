@@ -289,24 +289,46 @@ impl Store {
         native: &NativeMediaOrigin,
         private_record: Option<&str>,
     ) -> Result<()> {
-        use crate::connection_control::private_consultation::private_partner;
-        let phone_partner = private_partner(c, phone)?;
-        let native_partner = private_partner(c, native.connection_id())?;
-        if phone_partner.is_none() && native_partner.is_none() {
+        use crate::connection_control::private_consultation::replacement_lineage::floor;
+        use crate::transitions::private_execution::links::media::registration;
+        let phone_floor = floor(c, phone)?;
+        let native_floor = floor(c, native.connection_id())?;
+        if phone_floor.is_none() && native_floor.is_none() {
             return if private_record.is_none() {
                 Ok(())
             } else {
                 Err(Error::forbidden())
             };
         }
-        if phone_partner.as_deref() != Some(native.connection_id())
-            || native_partner.as_deref() != Some(phone)
+        let phone_floor = phone_floor.ok_or_else(Error::forbidden)?;
+        let native_floor = native_floor.ok_or_else(Error::forbidden)?;
+        if phone_floor.partner != native.connection_id()
+            || native_floor.partner != phone
+            || native_floor.record != phone_floor.record
+            || phone_floor.candidate == native_floor.candidate
         {
             return Err(Error::forbidden());
         }
         // Match both original roles under the same reciprocal floor. Readers
         // separately validate the complete current purpose context and interval;
         // this metadata match cannot authorize signal or media IO on its own.
+        if let Some(saved) = registration(c, &native_floor.record, self.runtime_epoch())? {
+            let leg = saved.candidate;
+            let exact = if native_floor.candidate {
+                leg.offer.is_some()
+                    && leg.sip_policy.is_none()
+                    && leg.connection == native.connection_id()
+                    && leg.primary == phone
+                    && private_record == Some(native_floor.record.as_str())
+            } else {
+                leg.sip_policy.is_some()
+                    && leg.offer.is_none()
+                    && leg.connection == phone
+                    && leg.primary == native.connection_id()
+                    && private_record.is_none()
+            };
+            return exact.then_some(()).ok_or_else(Error::forbidden);
+        }
         let binding: Option<(String, String, String, String)> = c.query_row(
             "SELECT b.operation_record_id,b.candidate_kind,b.connection_id,b.primary_connection_id
              FROM consultation_candidate_bindings b

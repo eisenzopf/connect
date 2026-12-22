@@ -58,27 +58,23 @@ async fn next_commit(
     selector: &sdk::OperationSnapshot,
     prior: Option<&sdk::OperationKey>,
 ) -> (sdk::OperationKey, sdk::StreamSelectionReceipt) {
-    let until = Instant::now() + Duration::from_secs(8);
-    loop {
-        let current = target.native_reconciliation().unwrap();
-        if let Some(hint) = &current {
-            if hint.phase == Phase::Recorded && Some(&hint.key) != prior {
-                assert!(hint.bindings_adopted);
-                assert_eq!(hint.subscription_record_id, selector.record_id);
-                assert_eq!(hint.key.scope, selector.key.scope);
-                let observed = hint.operation(subscriber).wait(options()).await.unwrap();
-                assert_eq!(observed.snapshot.key, hint.key);
-                assert_eq!(observed.snapshot.record_id, hint.record_id);
-                assert!(observed.snapshot.record_id.is_some());
-                return (observed.snapshot.key, observed.value);
-            }
-        }
-        assert!(
-            Instant::now() < until,
-            "missing next materialization after {prior:?}, current {current:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let hint = tokio::time::timeout(
+        Duration::from_secs(8),
+        target.next_recorded_reconciliation_for_test(prior),
+    )
+    .await
+    .expect("new materialization before deadline")
+    .unwrap();
+    assert_eq!(hint.phase, Phase::Recorded);
+    assert_ne!(Some(&hint.key), prior);
+    assert!(hint.bindings_adopted);
+    assert_eq!(hint.subscription_record_id, selector.record_id);
+    assert_eq!(hint.key.scope, selector.key.scope);
+    let observed = hint.operation(subscriber).wait(options()).await.unwrap();
+    assert_eq!(observed.snapshot.key, hint.key);
+    assert_eq!(observed.snapshot.record_id, hint.record_id);
+    assert!(observed.snapshot.record_id.is_some());
+    (observed.snapshot.key, observed.value)
 }
 
 fn camera_handle(value: &sdk::StreamSelectionReceipt) -> u16 {
@@ -136,18 +132,22 @@ async fn unchanged_selector_is_idle_then_a_camera_and_its_new_publisher_both_com
     assert_eq!(original.value.stream_revision, revision(2));
     assert!(original.snapshot.record_id.is_some());
     // First prove an actual successful catalog read, not an unstarted observer.
-    let until = Instant::now() + Duration::from_secs(3);
-    while pilot.mark_instant("session_unchanged_selection").is_none() {
-        assert!(
-            Instant::now() < until,
-            "no empty catalog decision, latest {:?}",
-            target.native_reconciliation()
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        pilot.wait_for_mark("session_unchanged_selection"),
+    )
+    .await
+    .expect("empty catalog decision before deadline");
     let before = pilot.report();
     let explicit = probe.take();
     assert!(explicit.commits > 0);
+    assert_eq!(explicit.reads, 0, "live subscription reread the ledger");
+    assert_eq!(explicit.writes, explicit.journal_writes);
+    assert_eq!(before.sql.select, 0, "live subscription read Store rows");
+    assert_eq!(
+        before.sql.with_cte + before.sql.dml + before.sql.nested + before.sql.other,
+        0
+    );
     tokio::time::sleep(Duration::from_millis(600)).await;
     let after = pilot.report();
     let idle = probe.take();

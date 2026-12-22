@@ -229,6 +229,22 @@
         "withdrawn"
       ],
       "scope": "SessionId/ParticipantId/permit epoch"
+    },
+    "Contact.pairing": {
+      "initial": "absent",
+      "states": [
+        "absent",
+        "pending",
+        "pending1",
+        "pending2",
+        "pending3",
+        "pending4",
+        "verifiedNative",
+        "attemptsExceeded",
+        "expired",
+        "revoked"
+      ],
+      "scope": "PairingId bound to owner credential and peer identity"
     }
   },
   "types": {
@@ -1959,6 +1975,39 @@
         "binding": "token",
         "now": "u64"
       }
+    },
+    "contact.start": {
+      "origin": "normalized-control-input",
+      "source": "contact_pairing_start",
+      "fields": {
+        "now": "u64"
+      }
+    },
+    "contact.present.match": {
+      "origin": "normalized-control-input",
+      "source": "contact_pairing_complete",
+      "fields": {
+        "now": "u64"
+      }
+    },
+    "contact.present.miss": {
+      "origin": "normalized-control-input",
+      "source": "contact_pairing_complete",
+      "fields": {
+        "now": "u64"
+      }
+    },
+    "contact.present.expired": {
+      "origin": "normalized-control-input",
+      "source": "contact_pairing_complete",
+      "fields": {
+        "now": "u64"
+      }
+    },
+    "contact.revoke": {
+      "origin": "normalized-control-input",
+      "source": "contact_pairing_revoke",
+      "fields": {}
     }
   },
   "guards": {
@@ -2351,6 +2400,54 @@
       "left": "fact.ownedSetJoined",
       "right": null,
       "meaning": "Every obligation retained by the accepted close is joined and released. No pending private or external ownership is treated as a successful join."
+    },
+    "pairingOwner": {
+      "operator": "true",
+      "left": "fact.pairingOwner",
+      "right": null,
+      "meaning": "The admitted actor owns this exact pairing. A new ID is unique and names a different permitted peer."
+    },
+    "pairingPeer": {
+      "operator": "true",
+      "left": "fact.pairingPeer",
+      "right": null,
+      "meaning": "The admitted actor is the intended peer under the current owner grant and exact credential binding."
+    },
+    "pairingSlot": {
+      "operator": "true",
+      "left": "fact.pairingSlot",
+      "right": null,
+      "meaning": "The owner has fewer than 32 other pending pairings with deadlines strictly after this instant."
+    },
+    "pairingMatch": {
+      "operator": "true",
+      "left": "fact.pairingMatch",
+      "right": null,
+      "meaning": "The verifier for the presented challenge matches the original pairing."
+    },
+    "pairingMiss": {
+      "operator": "true",
+      "left": "fact.pairingMiss",
+      "right": null,
+      "meaning": "The peer presented a missing, oversized or nonmatching challenge."
+    },
+    "pairingLive": {
+      "operator": "lt",
+      "left": "event.now",
+      "right": "fact.pairingDeadline",
+      "meaning": "The challenge is still live at this journal decision."
+    },
+    "pairingExpired": {
+      "operator": "ge",
+      "left": "event.now",
+      "right": "fact.pairingDeadline",
+      "meaning": "The decision reached or passed the original challenge deadline."
+    },
+    "pairingWindow": {
+      "operator": "ge",
+      "left": "fact.pairingLatestDeadline",
+      "right": "fact.pairingDeadline",
+      "meaning": "The fixed expiry is at most ten minutes after initiation."
     }
   },
   "effects": {
@@ -2881,6 +2978,12 @@
       "args_type": "BoundJournalMutation",
       "completion": "Persist the original, revision, reason, actor, fence and complete child obligations before dispatch. A lost reply requires inspection of that original before any shutdown work. The completion carries the exact custody and an applied witness, definite refusal or unresolved outcome.",
       "symbol": "reserveClose"
+    },
+    "journal.recordContactPairing": {
+      "owner": "journal",
+      "args_type": "BoundJournalMutation",
+      "completion": "Append one private pairing proof with its original request. Publish the resulting state and receipt only on confirmation. No raw challenge or addressed delivery.",
+      "symbol": "recordContactPairing"
     }
   },
   "transitions": [
@@ -9893,6 +9996,254 @@
         "contracts/connection-handoff.md"
       ],
       "proof": "COS-T08"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-start",
+      "family": "ORCH-OPERATION",
+      "on": "contact.start",
+      "from": {
+        "Contact.pairing": [
+          "absent"
+        ]
+      },
+      "guards": [
+        "pairingOwner",
+        "pairingLive",
+        "pairingWindow",
+        "pairingSlot"
+      ],
+      "assign": {
+        "Contact.pairing": "pending"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-miss-1",
+      "family": "ORCH-OPERATION",
+      "on": "contact.present.miss",
+      "from": {
+        "Contact.pairing": [
+          "pending"
+        ]
+      },
+      "guards": [
+        "pairingPeer",
+        "pairingLive",
+        "pairingMiss"
+      ],
+      "assign": {
+        "Contact.pairing": "pending1"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-miss-2",
+      "family": "ORCH-OPERATION",
+      "on": "contact.present.miss",
+      "from": {
+        "Contact.pairing": [
+          "pending1"
+        ]
+      },
+      "guards": [
+        "pairingPeer",
+        "pairingLive",
+        "pairingMiss"
+      ],
+      "assign": {
+        "Contact.pairing": "pending2"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-miss-3",
+      "family": "ORCH-OPERATION",
+      "on": "contact.present.miss",
+      "from": {
+        "Contact.pairing": [
+          "pending2"
+        ]
+      },
+      "guards": [
+        "pairingPeer",
+        "pairingLive",
+        "pairingMiss"
+      ],
+      "assign": {
+        "Contact.pairing": "pending3"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-miss-4",
+      "family": "ORCH-OPERATION",
+      "on": "contact.present.miss",
+      "from": {
+        "Contact.pairing": [
+          "pending3"
+        ]
+      },
+      "guards": [
+        "pairingPeer",
+        "pairingLive",
+        "pairingMiss"
+      ],
+      "assign": {
+        "Contact.pairing": "pending4"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-miss-5",
+      "family": "ORCH-OPERATION",
+      "on": "contact.present.miss",
+      "from": {
+        "Contact.pairing": [
+          "pending4"
+        ]
+      },
+      "guards": [
+        "pairingPeer",
+        "pairingLive",
+        "pairingMiss"
+      ],
+      "assign": {
+        "Contact.pairing": "attemptsExceeded"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-verify",
+      "family": "ORCH-OPERATION",
+      "on": "contact.present.match",
+      "from": {
+        "Contact.pairing": [
+          "pending",
+          "pending1",
+          "pending2",
+          "pending3",
+          "pending4"
+        ]
+      },
+      "guards": [
+        "pairingPeer",
+        "pairingLive",
+        "pairingMatch"
+      ],
+      "assign": {
+        "Contact.pairing": "verifiedNative"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-expire",
+      "family": "ORCH-OPERATION",
+      "on": "contact.present.expired",
+      "from": {
+        "Contact.pairing": [
+          "pending",
+          "pending1",
+          "pending2",
+          "pending3",
+          "pending4"
+        ]
+      },
+      "guards": [
+        "pairingPeer",
+        "pairingExpired"
+      ],
+      "assign": {
+        "Contact.pairing": "expired"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/contact-revoke",
+      "family": "ORCH-OPERATION",
+      "on": "contact.revoke",
+      "from": {
+        "Contact.pairing": [
+          "pending",
+          "pending1",
+          "pending2",
+          "pending3",
+          "pending4",
+          "verifiedNative",
+          "attemptsExceeded",
+          "expired",
+          "revoked"
+        ]
+      },
+      "guards": [
+        "pairingOwner"
+      ],
+      "assign": {
+        "Contact.pairing": "revoked"
+      },
+      "emit": [
+        "journal.recordContactPairing"
+      ],
+      "contract_paths": [
+        "contracts/contact-pairing-v1.md",
+        "contracts/connect-operations.md"
+      ],
+      "proof": "COS-T02"
     }
   ],
   "facts": {
@@ -9949,7 +10300,14 @@
     "hasInvitees": "bool",
     "ownedSetEmpty": "bool",
     "ownedSetNonempty": "bool",
-    "ownedSetJoined": "bool"
+    "ownedSetJoined": "bool",
+    "pairingOwner": "bool",
+    "pairingPeer": "bool",
+    "pairingSlot": "bool",
+    "pairingMatch": "bool",
+    "pairingMiss": "bool",
+    "pairingDeadline": "u64",
+    "pairingLatestDeadline": "u64"
   },
   "wire_bindings": {
     "codegen_target": "crates/connect-orchestration",

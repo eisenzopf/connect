@@ -23,7 +23,7 @@ impl Runtime {
             let received = Received::prepare(
                 self,
                 signed.clone(),
-                metadata::Source::Session(&armed.prepared),
+                &armed.prepared,
                 &physical,
                 armed.deadline(),
             )?;

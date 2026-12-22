@@ -254,6 +254,12 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
             .unwrap();
         let current = stale.session.refresh(options()).await.unwrap();
         assert_eq!(current.state, "cancelled");
+        refused_reject(
+            &stale.session,
+            before.topology_revision,
+            "sdk-incoming-late-reject",
+        )
+        .await;
         assert!(stale
             .session
             .accept(
@@ -263,10 +269,8 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
             )
             .await
             .is_err());
-        assert_eq!(
-            original.refresh(options()).await.unwrap().state,
-            "cancelled"
-        );
+        unchanged(&original, &current).await;
+        assert_no_native_ownership(&f);
         cancellation.cancel();
         assert!(matches!(incoming.next().await,Err(e) if e.kind==sdk::ErrorKind::Cancelled));
         incoming.close().await.unwrap();
@@ -283,7 +287,15 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
         let stale = replacement.next().await.unwrap().unwrap();
         assert_eq!(stale.operation_id.as_str(), second_source);
         assert_eq!(stale.session.id(), second.id());
+        let invited = stale.session.refresh(options()).await.unwrap();
         let before = room.refresh(options()).await.unwrap();
+        assert_eq!(
+            f.server
+                .service
+                .native_session_resident_for_test(original.id().as_str()),
+            Some(false),
+            "cancelled invitation must have released its runtime slot"
+        );
         room.participant_by_id(to)
             .remove(before.revision, mutation("sdk-incoming-remove"))
             .await
@@ -291,16 +303,37 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
             .wait(options())
             .await
             .unwrap();
+        let withdrawn = published_removal(&f, &second, &invited).await;
+        let authority = invitation_owner(&f, &second, &withdrawn).await;
         assert!(stale.session.refresh(options()).await.is_err());
+        refused_reject(
+            &stale.session,
+            invited.topology_revision,
+            "sdk-incoming-removed-reject",
+        )
+        .await;
         assert!(stale
             .session
             .accept(
                 caps,
-                sdk::TopologyRevision::try_from(0).unwrap(),
+                invited.topology_revision,
                 mutation("sdk-incoming-removed-accept")
             )
             .await
             .is_err());
+        unchanged(&second, &withdrawn).await;
+        unchanged(&original, &current).await;
+        assert_eq!(
+            f.server
+                .service
+                .native_session_resident_for_test(original.id().as_str()),
+            Some(false),
+            "refreshing cancelled metadata recreated the released slot"
+        );
+        assert_eq!(invitation_owner(&f, &second, &withdrawn).await, authority);
+        journal::absent(&f, "sdk-incoming-removed-reject", None);
+        journal::absent(&f, "sdk-incoming-removed-accept", None);
+        assert_no_native_ownership(&f);
         replacement.close().await.unwrap();
         callee.close(options()).await.unwrap();
         caller.close(options()).await.unwrap();
@@ -308,6 +341,111 @@ async fn public_sdk_stale_invitation_hint_grants_no_acceptance_after_cancel_or_m
             .await
             .unwrap()
             .unwrap();
-        eprintln!("SDK stale incoming {algorithm}: original cancelled hint and removed membership cannot acquire acceptance/custody; reader cancellation/replacement preserves ordinary control; shutdown joins pending notification work");
+        eprintln!("SDK stale incoming {algorithm}: cancelled and removed invitations refuse decisions without changing the Session");
     }
+}
+
+// The removal receipt closes the old epoch immediately. The Session writer
+// reconciles that withdrawal and publishes a new roster under its receipt lock.
+// Its publication hint is shared, so only the exact signed successor proves it.
+async fn published_removal(
+    f: &Fixture,
+    session: &sdk::Session,
+    invited: &sdk::SessionSnapshot,
+) -> sdk::SessionSnapshot {
+    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    tokio::time::timeout_at(until, async {
+        loop {
+            let published = f.server.service.journal_change_for_test();
+            let request =
+                RequestOptions::new(until.saturating_duration_since(tokio::time::Instant::now()))
+                    .expect("time remaining for the host snapshot");
+            match session.refresh(request).await {
+                Err(error)
+                    if error.kind == sdk::ErrorKind::Application
+                        && error.certainty == sdk::Certainty::ReadOnly
+                        && error.operation.is_none()
+                        && error.observation.is_none()
+                        && error.problem.as_ref().is_some_and(|p| {
+                            p.code == 503
+                                && p.category == "authorization"
+                                && p.reason == "authority_unavailable"
+                        }) =>
+                {
+                    published.await;
+                }
+                result => {
+                    let view = result.expect("signed host snapshot after withdrawal");
+                    assert_eq!(view.id, invited.id);
+                    assert_eq!(
+                        view.topology_revision.get(),
+                        invited.topology_revision.get() + 1
+                    );
+                    assert_eq!(view.revision.get(), invited.revision.get() + 1);
+                    return view;
+                }
+            }
+        }
+    })
+    .await
+    .expect("removed invitation never published a current Session roster")
+}
+
+async fn invitation_owner(
+    f: &Fixture,
+    session: &sdk::Session,
+    signed: &sdk::SessionSnapshot,
+) -> connect_protocol::session_control::SessionView {
+    let (view, flows, started) = tokio::time::timeout(
+        Duration::from_secs(5),
+        f.server.service.session_activation_for_test(
+            session.conversation_id().as_str(),
+            session.id().as_str(),
+            0,
+        ),
+    )
+    .await
+    .expect("invitation owner publication")
+    .expect("the original Session owner must remain installed");
+    assert!(flows.is_empty() && started.is_none());
+    assert_eq!(view.id, signed.id.as_str());
+    assert_eq!(view.state, signed.state);
+    assert_eq!(view.topology_revision, signed.topology_revision.get());
+    assert_eq!(view.revision, signed.revision.get());
+    assert_eq!(view.ended_reason, signed.ended_reason);
+    view
+}
+
+async fn refused_reject(session: &sdk::Session, topology: sdk::TopologyRevision, id: &str) {
+    let Err(error) = session
+        .reject(486, "Unavailable".into(), topology, mutation(id))
+        .await
+    else {
+        panic!("a stale invitation cannot authorize session.reject");
+    };
+    assert_eq!(error.kind, sdk::ErrorKind::Authentication);
+    assert_eq!(error.certainty, sdk::Certainty::Refused);
+    assert!(error.observation.is_none());
+    let key = error.operation.expect("original reject mutation");
+    assert_eq!(key.operation_id.as_str(), id);
+    assert_eq!(key.command, "session.reject");
+    assert_eq!(
+        key.scope.conversation_id.as_ref(),
+        Some(session.conversation_id())
+    );
+    assert_eq!(key.scope.session_id.as_ref(), Some(session.id()));
+    assert!(key.scope.connection_id.is_none());
+    let problem = error.problem.expect("signed refusal from the server");
+    assert_eq!(problem.code, 403);
+    assert_eq!(problem.category, "auth");
+    assert_eq!(problem.reason, "forbidden");
+}
+
+async fn unchanged(session: &sdk::Session, before: &sdk::SessionSnapshot) {
+    let after = session.refresh(options()).await.unwrap();
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.state, before.state);
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.topology_revision, before.topology_revision);
+    assert_eq!(after.ended_reason, before.ended_reason);
 }

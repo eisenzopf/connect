@@ -719,7 +719,10 @@ impl ParticipantControl for RvoipParticipantControl {
             s.core
                 .activate_staged_device_replacement_with_held(&s.handle, planned, &*held),
         ));
-        s.trace("activate", result.as_ref().err().map_or("activated", kind));
+        s.trace(
+            "activate",
+            result.as_ref().err().map_or("activated", preroll_kind),
+        );
         let handle = match result {
             Ok(handle) => handle,
             Err(e) if busy(&e) => {

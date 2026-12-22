@@ -366,10 +366,13 @@ async fn issued_sip_result_after_end_or_candidate_fence_releases_only_the_origin
                 assert!(!s.attachment(&stamp.candidate).unwrap().sends);
             })
             .unwrap();
+        assert!(!r.carriers.telephone_withdrawn(&stamp, &issued));
         assert!(issued.unobserved(&stamp));
         assert!(!issued.unobserved(&stamp));
         assert!(!r.carriers.telephone_published(&stamp, &plan.attempt));
-        assert!(r.carriers.telephone_done(&stamp, Physical::Uncertain));
+        assert!(!r.carriers.telephone_withdrawn(&unrelated, &issued));
+        assert!(r.carriers.telephone_withdrawn(&stamp, &issued));
+        assert!(!r.carriers.telephone_done(&stamp, Physical::Uncertain));
         if let Some(release) = release {
             tokio::time::timeout(std::time::Duration::from_secs(2), release.joined())
                 .await
@@ -390,10 +393,9 @@ async fn issued_sip_result_after_end_or_candidate_fence_releases_only_the_origin
             finished(&r, "phone-1").is_some()
         })
         .await;
-        assert_eq!(
-            finished(&r, "phone-1").unwrap().state,
-            DurableState::Unknown
-        );
+        let record = finished(&r, "phone-1").unwrap();
+        assert_eq!(record.state, DurableState::Unknown);
+        assert_eq!(record.outcome, Some(Finish::UnknownAfterCut));
         assert_eq!(r.sink.writes().finishes, 1);
         r.stop.cancel();
     }

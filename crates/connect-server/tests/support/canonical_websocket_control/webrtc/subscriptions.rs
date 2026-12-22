@@ -51,40 +51,103 @@ async fn completed(
     c: &CanonicalClientConfig,
     op: &str,
 ) -> connect_protocol::transitions::OperationRecord {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let r = record(f, c, op);
-            if r.state == OperationState::Completed {
-                return r;
+    struct Wake {
+        owner: String,
+        operation: String,
+        changed: tokio::sync::Notify,
+    }
+    impl connect_store::StoreChangeSignal for Wake {
+        fn changed(&self, event: &connect_store::StoreChange) {
+            use connect_store::StoreChange;
+            if matches!(event, StoreChange::Operation(row) | StoreChange::OperationLost(row)
+                if row.owner_id == self.owner && row.operation_id == self.operation)
+            {
+                self.changed.notify_one();
             }
-            if !matches!(r.state, OperationState::Accepted | OperationState::Preparing) {
-                let checkpoint = match op {
-                    "rtc-ice-restart-0" => "restart-0",
-                    "rtc-ice-restart-1" => "restart-1",
-                    "rtc-offer-0" | "rtc-offer-1" => "initial-offer",
-                    _ => "other",
-                };
-                let code = r.problem.as_ref().and_then(|p| p.get("code")).and_then(Value::as_str);
-                let code = match code {
-                    None => "none",
-                    Some(code @ ("forbidden" | "conflict" | "reconciliation-required" | "authority-busy" | "storage" | "unsupported-media-profile" | "webrtc-failed")) => code,
-                    _ => "other",
-                };
-                let effects: Vec<_> = r.effects.iter().take(4).map(|effect| json!({"state":effect.state.as_str(),"attempt":effect.attempt})).collect();
-                eprintln!("rtc-operation-failure {}", json!({"checkpoint":checkpoint,"state":r.state.as_str(),"problem_code":code,"result_present":r.result.is_some(),"cancel_requested":r.cancel_requested,"effects":effects}));
-            }
-            assert!(
-                matches!(
-                    r.state,
-                    OperationState::Accepted | OperationState::Preparing
-                ),
-                "{r:?}"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    })
-    .await
-    .unwrap()
+    }
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let wake = std::sync::Arc::new(Wake {
+        owner: f
+            .server
+            .store
+            .authenticate(&c.credential)
+            .unwrap()
+            .identity_id,
+        operation: op.to_owned(),
+        changed: Default::default(),
+    });
+    let listener: std::sync::Arc<dyn connect_store::StoreChangeSignal> = wake.clone();
+    f.server.store.register_store_changes(&listener).unwrap();
+    let mut last = false;
+    let mut pinned = None;
+    loop {
+        let r = record(f, c, op);
+        assert_eq!(
+            r.record_id,
+            *pinned.get_or_insert_with(|| r.record_id.clone())
+        );
+        if r.state == OperationState::Completed {
+            return r;
+        }
+        if !matches!(
+            r.state,
+            OperationState::Accepted | OperationState::Preparing
+        ) {
+            let checkpoint = match op {
+                "rtc-ice-restart-0" => "restart-0",
+                "rtc-ice-restart-1" => "restart-1",
+                "rtc-offer-0" | "rtc-offer-1" => "initial-offer",
+                _ => "other",
+            };
+            let code = r
+                .problem
+                .as_ref()
+                .and_then(|p| p.get("code"))
+                .and_then(Value::as_str);
+            let code = match code {
+                None => "none",
+                Some(
+                    code @ ("forbidden"
+                    | "conflict"
+                    | "reconciliation-required"
+                    | "authority-busy"
+                    | "storage"
+                    | "unsupported-media-profile"
+                    | "webrtc-failed"),
+                ) => code,
+                _ => "other",
+            };
+            let effects: Vec<_> = r
+                .effects
+                .iter()
+                .take(4)
+                .map(|effect| json!({"state":effect.state.as_str(),"attempt":effect.attempt}))
+                .collect();
+            eprintln!(
+                "rtc-operation-failure {}",
+                json!({"checkpoint":checkpoint,"state":r.state.as_str(),"problem_code":code,"result_present":r.result.is_some(),"cancel_requested":r.cancel_requested,"effects":effects})
+            );
+        }
+        assert!(
+            matches!(
+                r.state,
+                OperationState::Accepted | OperationState::Preparing
+            ),
+            "{r:?}"
+        );
+        assert!(
+            !last,
+            "original WebRTC operation {op} still {:?} at deadline",
+            r.state
+        );
+        // A matching change is a hint. Always do one final authorized
+        // read at the original deadline in case notifications coalesced.
+        last = tokio::time::Instant::now() >= until
+            || tokio::time::timeout_at(until, wake.changed.notified())
+                .await
+                .is_err();
+    }
 }
 async fn command(ws: &mut Peer, value: Value) {
     let id = ws.send(value, true).await;

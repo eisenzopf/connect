@@ -41,16 +41,33 @@ impl NativeMove {
                 && edges.iter().any(|edge| edge.track.as_str() == "audio")
                 && (!video || edges.iter().any(|edge| edge.track.as_str() == "video"))
         };
+        // The signed preparation fixes the role. A missing or revoked
+        // speaker selection must never be interpreted as an Observer.
+        let observer = self
+            .started
+            .get()
+            .is_some_and(|active| active.start.target.presence_role == "observer");
+        let switches = if observer {
+            !self.publishes_video() && issued.switch_sources.is_empty()
+        } else {
+            self.edges.local_current()
+                && exact(&issued.switch_sources, old, remote, self.publishes_video())
+        };
+        let removed = if self.video_overlap().is_some() {
+            // This profile drains old audio only. Video stops at the cut.
+            self.receives_video()
+                && matches!(issued.remove.as_slice(), [edge]
+                if edge.source.as_str()==remote && edge.receiver.as_str()==old && edge.track.as_str()=="video")
+        } else {
+            exact(&issued.remove, remote, old, self.receives_video())
+        };
         if issued.attempt.original != self.original
             || !matches!(issued.fence_senders.as_slice(), [id] if id.as_str() == old)
-            || !exact(&issued.switch_sources, old, remote, self.publishes_video())
+            || !switches
             || !exact(&issued.add_receivers, remote, new, self.receives_video())
-            // The public pair retires both old directions. Any negotiated
-            // receive-only overlap is a separate bounded physical drain.
-            || !exact(&issued.remove, remote, old, self.receives_video())
+            || !removed
             || !self.video_selected()
             || !self.edges.remote_current()
-            || !self.edges.local_current()
             || owner.read(self.slot, |s| s.owns_cut(issued)).ok() != Some(true)
         {
             return Err(Error::forbidden());
@@ -82,6 +99,29 @@ impl NativeMove {
         };
         let plan = match (&self.private, plan.media().private_predecessor()) {
             (None, None) => plan,
+            // Core also retains a closed receiver group after a public
+            // handoff. Its original operation alone cannot release it.
+            // Require both published audio directions and the exact Core
+            // handoff handle before capturing public sequence cursors.
+            (None, Some(parent))
+                if self.video.is_none()
+                    && self.provisional.is_none()
+                    && matches!(
+                        self.endpoint.transport,
+                        connect_protocol::provisioning::EndpointTransport::Quic
+                            | connect_protocol::provisioning::EndpointTransport::Webtransport
+                    ) =>
+            {
+                established_native::private_rtp::PrivateMove::public_handoff(
+                    &runtime,
+                    &self.source,
+                    &self.retained,
+                )?;
+                let original =
+                    runtime.committed_handoff_handle(self.source.origin.session_id(), parent)?;
+                plan.with_public_handoff(&original)
+                    .map_err(|_| Error::forbidden())?
+            }
             (Some(pair), Some(parent))
                 if pair.grant.consultation() == parent
                     && pair.handle.primary_connection() == &plan.media().request().source

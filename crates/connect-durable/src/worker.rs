@@ -460,6 +460,29 @@ impl Durable {
         self.published.devices.contains(id)
     }
 
+    /// A successful Ready followed by its exact committed physical release.
+    /// This never treats an absent name or a restart projection as a release.
+    pub fn device_offer_released(&self, id: &str, op: crate::OpKey) -> Result<bool> {
+        self.published.sequence.ensure_current()?;
+        self.published.devices.released(id, op)
+    }
+
+    /// Inspect the last committed Session operation without queuing a
+    /// database job. Scope and authorization still belong to the caller.
+    pub fn committed_session_operation(
+        &self,
+        owner: PrincipalKey,
+        id: &[u8],
+    ) -> Result<crate::movement_ledger::SessionLookup> {
+        if self.sender()?.is_closed() {
+            return Err(Error::Closed);
+        }
+        crate::check::key_bytes(id, "operation_id")?;
+        self.published
+            .sequence
+            .operation(crate::originals::Name::new(owner.tenant, owner.key, id))
+    }
+
     /// A committed expiry only identifies the original audience. It does
     /// not authorize disclosure or allow a physical retry.
     pub fn expired_replacement(
@@ -592,6 +615,31 @@ impl Durable {
         R: Send + 'static,
     {
         self.queue_write(body).await?.wait().await
+    }
+
+    /// Publish one precomputed local result while an installed resource is
+    /// pinned. The worker obtains the SQLite writer before entering the
+    /// synchronous callback. Declining the callback runs no application job.
+    /// No resource guard is carried through queue or database contention.
+    pub async fn write_published<R, F, P>(&self, pin: P, body: F) -> Result<Done<R>>
+    where
+        F: for<'t, 'c> FnOnce(&'t mut Tx<'c>) -> Result<R> + Send + 'static,
+        R: Send + 'static,
+        P: FnOnce(&mut dyn FnMut()) + Send + 'static,
+    {
+        let (run, done) = write_run(body);
+        let (released, receipt) = oneshot::channel();
+        self.sender()?
+            .send(Job::Other(Box::new(move |state| {
+                let result = state.publish_one(run, pin);
+                let _ = released.send(result);
+            })))
+            .await
+            .map_err(|_| Error::Closed)?;
+        // Joining the pin before disclosing success also preserves the
+        // distinction between a denied pin and an unknown writer outcome.
+        receipt.await.map_err(|_| Error::Storage)??;
+        Pending(done).wait().await
     }
 
     /// Queue one job in order, waiting only for queue space. Startup can

@@ -36,7 +36,7 @@ pub(super) struct Prepared {
     cutoff: Instant,
     readiness: NativeReplacementReadiness,
     audio: audio::Decoder,
-    input_ssrc: u32,
+    pub(super) input_ssrc: u32,
 }
 pub(super) struct VideoSource<'a> {
     pub client: &'a CanonicalClient,

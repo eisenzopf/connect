@@ -1014,3 +1014,104 @@ fn signed_close_releases_the_only_writer_before_join_and_honors_revocation() {
     f.store.revoke(&admin, &f.user).unwrap();
     assert!(!admission.current() && !envelope.current() && !proof.current());
 }
+
+/// Conversation-scoped handoff seals a receive-only role, then publishes the
+/// exact movement roster before the committing writer releases its ticket.
+#[test]
+fn published_observer_survives_its_own_role_writer_but_not_a_withdrawal() {
+    handoff_publication(false, true, true);
+}
+
+#[test]
+fn unconfirmed_or_unclean_movement_cannot_resume_a_physical_role() {
+    handoff_publication(false, false, true);
+    handoff_publication(false, true, false);
+}
+
+#[test]
+fn confirmed_leave_does_not_reopen_the_outgoing_observer() {
+    handoff_publication(true, true, true);
+}
+
+fn handoff_publication(leave: bool, confirmed: bool, clean: bool) {
+    use crate::media_authorization::established::Key;
+    use crate::runtime_membership::{adapters, Suspended};
+    let (f, original) = setup();
+    let owner = f.store.require_runtime_owner().unwrap();
+    let stale = roster(&f, &original, 1);
+    let mut next = roster(&f, &original, 2);
+    let old = &original.participant;
+    let sid = &original.session;
+    let other = next
+        .members
+        .iter()
+        .find(|m| m.member.participant_id != *old)
+        .unwrap()
+        .member
+        .clone();
+    let participant = actor_member(&mut next, &original);
+    participant.role = "observer".into();
+    if leave {
+        participant.state = "left".into();
+        participant.accepted = None;
+    }
+    let handoff = crate::ConfirmedHandoff {
+        retirements: Vec::new(),
+        conversation_revision: Some(next.conversation_revision + 1),
+        incoming: other.participant_id.clone(),
+        epoch: other.membership_epoch,
+        role: other.role.clone(),
+        outgoing: old.clone(),
+        prior_epoch: original.epoch,
+        leave,
+    };
+    let changes = [
+        Key::new("conversation-view", &original.conversation, None),
+        Key::new("participant", old, None),
+        Key::new("participant", &other.participant_id, None),
+    ]
+    .into();
+    change(&f, &original, |held| {
+        let c = f.store.connection_with_authority(held).unwrap();
+        let read = || adapters::granted(&c, sid, old, original.epoch);
+        let (_, before) = read().unwrap();
+        let observer = before.given("observer");
+        let mut ticket = Suspended::new();
+        owner.memberships.suspend(&changes, &mut ticket).unwrap();
+        assert_eq!(read().err().unwrap().code, "authority-busy");
+        let movement = ticket.get(sid).unwrap();
+        movement.committed_roles(&next.session, &handoff).unwrap();
+        assert!(movement.confirm_roles().is_err());
+        assert_eq!(
+            f.store.publish_runtime_roster(stale).unwrap_err().code,
+            "forbidden"
+        );
+        assert!(!before.current() && !observer.current());
+        f.store.publish_runtime_roster(next).unwrap();
+        assert!(!before.current() && !observer.current());
+        assert_eq!(read().err().unwrap().code, "authority-busy");
+        if confirmed {
+            movement.confirm_roles().unwrap();
+        }
+        assert!(!observer.current());
+        owner.memberships.settle(&c, ticket, clean);
+        if !confirmed || !clean || leave {
+            assert!(!before.current() && !observer.current());
+            assert!(read().is_err());
+            return;
+        }
+        let (member, current) = read().expect("confirmed movement roster must remain available");
+        assert_eq!(member.role, "observer");
+        assert!(observer.current() && observer.same(&current));
+        assert!(!before.current());
+        let mut withdrawal = Suspended::new();
+        owner
+            .memberships
+            .suspend(&changes, &mut withdrawal)
+            .unwrap();
+        assert!(!observer.current());
+        owner.memberships.settle(&c, withdrawal, true);
+        assert!(!observer.current());
+        assert_eq!(read().err().unwrap().code, "forbidden");
+    });
+}

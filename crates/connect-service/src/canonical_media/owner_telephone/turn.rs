@@ -215,7 +215,14 @@ impl Ready {
                 }) => (
                     Outcome::Moved(Box::new(Publication {
                         pair,
+                        retained_before: plan
+                            .media()
+                            .audience()
+                            .expected_receiver_revisions()
+                            .get(&outcome.retained)
+                            .copied(),
                         observed: outcome,
+                        sip_before: None,
                         private_before: None,
                         handle,
                     })),
@@ -225,7 +232,9 @@ impl Ready {
                     (Outcome::Uncertain, post)
                 }
             };
-            finish_post(&runtime, post).await;
+            if !finish_post(&runtime, binding, post).await && matches!(outcome, Outcome::Moved(_)) {
+                return Ok(Outcome::Uncertain);
+            }
             #[cfg(feature = "test-support")]
             if let (Some(readers), Outcome::Moved(_)) = (readers, &outcome) {
                 runtime

@@ -86,6 +86,11 @@ impl Runtime {
             let _ = tx.send(outcome);
             return;
         }
+        if a.envelope().kind() == "capability.advertise" {
+            // Declaring a capability requires an exact, live Session offer.
+            let _ = tx.send(Err(Error::forbidden()));
+            return;
+        }
         self.ledger_stream_worker(a, physical, credential, tx).await;
     }
 }

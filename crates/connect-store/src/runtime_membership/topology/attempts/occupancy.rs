@@ -13,12 +13,15 @@ pub(super) struct Session {
     cuts: HashMap<String, BTreeSet<(i64, String)>>,
     // Previous audiences order by observed revision, not admission time.
     audiences: HashMap<String, Arc<Audience>>,
+    confirmed: HashMap<String, Arc<Audience>>,
 }
 
 pub(super) struct Audience {
     rank: (Option<u64>, String),
     members: BTreeSet<String>,
     consultation: Option<String>,
+    selected: Vec<Value>,
+    receivers: Value,
 }
 
 pub(super) enum Publication {
@@ -47,7 +50,7 @@ impl Publication {
         {
             return Err(Error::storage());
         }
-        let plan: Value = serde_json::from_str(&a.binding.plan).map_err(err)?;
+        let mut plan: Value = serde_json::from_str(&a.binding.plan).map_err(err)?;
         let request: Value = serde_json::from_str(&parent.admission.intent).map_err(err)?;
         if let Some(observed) = &a.observed {
             let applied: Value = serde_json::from_str(observed).map_err(err)?;
@@ -60,6 +63,8 @@ impl Publication {
             return Ok(Self::Confirmed(Arc::new(Audience {
                 rank: (applied["audience_revision"].as_u64(), p.record.clone()),
                 members,
+                selected: serde_json::from_str(&a.binding.selection).map_err(err)?,
+                receivers: plan["receivers"].take(),
                 consultation: request["payload_extensions"]["consultation_record_id"]
                     .as_str()
                     .map(str::to_owned),
@@ -102,6 +107,7 @@ impl Session {
                 }
             }
             Publication::Confirmed(group) => {
+                self.confirmed.insert(record.into(), group.clone());
                 if let Some(id) = &group.consultation {
                     self.consumed.insert(id.clone());
                 }
@@ -187,6 +193,102 @@ fn read<T: Default>(
     Ok(Lookup::Mounted(select(group, &records, &owner)?))
 }
 
+pub(crate) struct DirectedPair {
+    pub(crate) consultation: Option<String>,
+}
+
+/// Resolve the latest directed handoff for both physical slots together.
+/// A started cut with no observation may not issue a new media grant.
+pub(crate) fn session_pair(
+    owner: &InstallationOwnership,
+    session: &str,
+    receiver: &[String],
+    sender: &[String],
+    matches: impl Fn(bool, &Value) -> bool,
+) -> Result<Option<DirectedPair>> {
+    let runtime = owner.runtime_epoch();
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    if writer.prior_operations.prior_handoffs(runtime) {
+        return Err(Error::forbidden());
+    }
+    let ledger = ledger(owner)?;
+    let group = {
+        let records = ledger.records.read().map_err(err)?;
+        let Some(session) = records.sessions.get(runtime).and_then(|s| s.get(session)) else {
+            return Ok(None);
+        };
+        if session.historical {
+            return Err(Error::forbidden());
+        }
+        let controls = ledger.controls.read().map_err(err)?;
+        let latest = |line: &[String]| {
+            session.latest(line, None, |id| {
+                controls.state(id).ok_or_else(Error::storage)
+            })
+        };
+        let id = match (latest(receiver)?, latest(sender)?) {
+            (None, None) => return Ok(None),
+            (Some(to), Some(from)) if to == from => to,
+            _ => return Err(Error::forbidden()),
+        };
+        session
+            .confirmed
+            .get(id)
+            .cloned()
+            .ok_or_else(Error::forbidden)?
+    };
+    group.require_direction(matches)?;
+    Ok(Some(DirectedPair {
+        consultation: group.consultation.clone(),
+    }))
+}
+
+impl Audience {
+    fn require_direction(&self, matches: impl Fn(bool, &Value) -> bool) -> Result<()> {
+        let port = |target: bool| {
+            let mut ports = self.selected.iter().filter(|slot| matches(target, slot));
+            let id = ports
+                .next()
+                .and_then(|s| s["runtime_connection_id"].as_str())
+                .ok_or_else(Error::forbidden)?;
+            if !self.members.contains(id) || ports.next().is_some() {
+                return Err(Error::forbidden());
+            }
+            Ok(id)
+        };
+        let to = port(true)?;
+        let from = port(false)?;
+        if to == from
+            || !self.receivers[to]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|v| v == from))
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn require_unconsumed(
+    owner: &InstallationOwnership,
+    runtime: &str,
+    session: &str,
+    record: &str,
+) -> Result<()> {
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let records = ledger(owner)?.records.read().map_err(err)?;
+    if writer.prior_operations.prior_handoffs(runtime)
+        || records
+            .sessions
+            .get(runtime)
+            .and_then(|s| s.get(session))
+            .is_some_and(|group| group.historical || group.consumed.contains(record))
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
 /// Once the directed cut is observed, no new reader may reuse the old
 /// consultation grant, even when a later cut supersedes this audience.
 pub(crate) fn consumed(
@@ -257,6 +359,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn confirmed_pair_requires_one_selected_port_per_side_and_respects_receive_only() {
+        let mut audience = Audience {
+            rank: (Some(1), "cut".into()),
+            members: ["observer", "incoming", "retained"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            consultation: None,
+            selected: ["observer", "incoming", "retained", "sibling"]
+                .into_iter()
+                .map(|id| serde_json::json!({"runtime_connection_id":id}))
+                .collect(),
+            receivers: serde_json::json!({
+                "observer":["incoming","retained"], "incoming":["retained"], "retained":["incoming"]
+            }),
+        };
+        let allowed = |group: &Audience, to: &str, from: &str| {
+            group
+                .require_direction(|receiving, slot| {
+                    slot["runtime_connection_id"] == if receiving { to } else { from }
+                })
+                .is_ok()
+        };
+        assert!(allowed(&audience, "observer", "incoming"));
+        assert!(allowed(&audience, "incoming", "retained"));
+        assert!(!allowed(&audience, "incoming", "observer"));
+        assert!(!allowed(&audience, "incoming", "sibling"));
+        assert!(!allowed(&audience, "retained", "retained"));
+        audience.selected.push(audience.selected[1].clone());
+        assert!(!allowed(&audience, "incoming", "retained"));
+    }
+
+    #[test]
     fn latest_cut_follows_lineage_and_uncertainty_blocks_older_authority() {
         let mut s = Session::default();
         for (record, created, id) in [
@@ -291,6 +426,8 @@ mod tests {
                     rank: (Some(revision), record.into()),
                     members: BTreeSet::from(["shared".into(), record.into()]),
                     consultation: (record == "a").then(|| "old".into()),
+                    selected: vec![],
+                    receivers: Value::Null,
                 })),
             );
         }

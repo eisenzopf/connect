@@ -310,3 +310,29 @@ during grace. The existing all-accepted guard remains unchanged for initial
 activation and full-set recovery. Rows 255 and 256 cover loss of the last observed public flow while
 negotiating. Returning during that grace restores negotiation. Only the
 all-accepted readiness transition may record the initial start.
+
+## December 21 · Native contact pairing
+
+Rows 257–265 add `ORCH-OPERATION/contact-*` for the private application
+commands in [TX-026](../../docs/developer/validation/storage.html#TX-026).
+The [pairing contract](../../contracts/contact-pairing-v1.md) governs the
+ten-minute window, 32 pending challenges per owner, five unsuccessful
+presentations and owner revocation. The [operations contract](../../contracts/connect-operations.md)
+requires the chart to decide each transition and the journal to preserve
+the original result.
+
+The Store authenticates both identities, normalizes each presentation and
+supplies the original deadline and journal decision time. The generated
+`Contact.pairing` state holds the count of failed presentations. Any pending
+state can verify a correct challenge before expiry. A fifth miss exhausts the
+pairing. At the deadline, expiry wins even for a matching challenge.
+The [live and recovery reducer](../../crates/connect-store/src/contacts.rs)
+uses the same chart step and the existing private proof encoding. Each
+accepted transition emits one `journal.recordContactPairing` effect.
+[Restart and rollback checks](../../crates/connect-store/tests/contact_pairing.rs)
+cover retries, exhaustion and the final permitted success.
+
+The [previous release](v3-before-contact-pairing.yaml) keeps its first 256
+transition rows intact. Original handoff records for its SHA-256
+`185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b`
+remain readable under the release catalog.

@@ -278,6 +278,46 @@ pub(crate) fn participant_identity(
     )
 }
 
+/// A single response assembled entirely from the mounted directories. Its
+/// caller retains Store custody and revalidates the credential before finish.
+/// The writer hook brackets COMMIT through publication, including on sibling
+/// handles. A crossing commit invalidates the whole page and its cursor.
+/// Unowned SQL writers cannot publish these directories.
+#[must_use]
+pub(crate) struct MountedRead {
+    owner: Arc<InstallationOwnership>,
+    epoch: u64,
+}
+
+impl MountedRead {
+    fn epoch(owner: &InstallationOwnership) -> Result<u64> {
+        let writers = owner.facts().writers.lock().map_err(|_| Error::storage())?;
+        if !owner.current() {
+            return Err(Error::forbidden());
+        }
+        if writers.active != 0 {
+            return Err(crate::events::admission::changed());
+        }
+        Ok(writers.epoch)
+    }
+
+    pub(crate) fn begin(c: &Connection) -> Result<Option<Self>> {
+        let Some(owner) = active_owner(c).filter(|o| o.session_writer.get().is_some()) else {
+            return Ok(None);
+        };
+        used_process_state();
+        let epoch = Self::epoch(&owner)?;
+        Ok(Some(Self { owner, epoch }))
+    }
+
+    pub(crate) fn finish<T>(self, response: T) -> Result<T> {
+        if Self::epoch(&self.owner)? != self.epoch {
+            return Err(crate::events::admission::changed());
+        }
+        Ok(response)
+    }
+}
+
 #[cfg(test)]
 mod ownerless_tests;
 #[cfg(test)]

@@ -49,6 +49,10 @@ TEST_RENAMES = {
 # Keep the original RTEST when an installed adapter takes ownership of a
 # Store fixture. Both the source resolver and the reverse graph use this map.
 TEST_MOVES = {
+    'Regression/crates/connect-store/tests/decision_journal.rs#active_cancel_links_only_the_final_target_event_at_insert':
+        'crates/connect-store/src/transitions/tests/decision_journal.rs',
+    'Regression/crates/connect-store/tests/decision_journal.rs#interrupted_and_terminal_reconcile_keep_one_original_link_each_across_restart':
+        'crates/connect-store/src/transitions/tests/decision_journal.rs',
     'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/allocation/stopped.rs#allocation_only_stop_rolls_back_before_a_required_departure_writer':
         'crates/connect-server/tests/behaviour/replacement_stop.rs',
     'Regression/crates/connect-store/src/connection_control/tests/replacement_sources/commit/not_submitted.rs#candidate_cleanup_still_records_an_actual_participant_departure':

@@ -331,29 +331,40 @@ impl Store {
             return Err(Error::forbidden());
         }
         if !binding.sip {
-            let media = super::native_command::capture(&tx, &context.candidate)?
-                .ok_or_else(Error::forbidden)?;
-            let command =
-                super::native_command::get(&tx, &media.parent)?.ok_or_else(Error::forbidden)?;
-            let prepared = command.record.state == OperationState::Completed
-                && !command.retired
-                && matches!(
-                    command.base.source,
-                    super::native_command::Source::Offer { .. }
-                )
-                && command.base.connection == context.candidate
-                && command.base.session == context.session
-                && command.base.runtime == self.runtime_epoch()
-                && media.runtime.as_deref() == Some(self.runtime_epoch())
-                && command.base.generation == media.generation
-                && command.record.result.as_ref().is_some_and(|value| {
-                    let private = &value["private_consultation"];
-                    private["profile"] == "connect-private-audio-v1"
-                        && private["operation_record_id"] == receipt.record
-                        && private["prepared_muted"] == true
-                });
-            if !prepared {
-                return Err(Error::forbidden());
+            // The validated selection above binds the exact incarnation. A
+            // Session lifetime becomes Ready only after the writer confirms
+            // its private mute. A command-owned offer has its own evidence.
+            if let Some(live) =
+                crate::peer_authority::held_connection(&tx, &context.session, &context.candidate)?
+            {
+                if live.private_parent()? != Some(receipt.record.as_str()) {
+                    return Err(Error::forbidden());
+                }
+            } else {
+                let media = super::native_command::capture(&tx, &context.candidate)?
+                    .ok_or_else(Error::forbidden)?;
+                let command =
+                    super::native_command::get(&tx, &media.parent)?.ok_or_else(Error::forbidden)?;
+                let prepared = command.record.state == OperationState::Completed
+                    && !command.retired
+                    && matches!(
+                        command.base.source,
+                        super::native_command::Source::Offer { .. }
+                    )
+                    && command.base.connection == context.candidate
+                    && command.base.session == context.session
+                    && command.base.runtime == self.runtime_epoch()
+                    && media.runtime.as_deref() == Some(self.runtime_epoch())
+                    && command.base.generation == media.generation
+                    && command.record.result.as_ref().is_some_and(|value| {
+                        let private = &value["private_consultation"];
+                        private["profile"] == "connect-private-audio-v1"
+                            && private["operation_record_id"] == receipt.record
+                            && private["prepared_muted"] == true
+                    });
+                if !prepared {
+                    return Err(Error::forbidden());
+                }
             }
         }
         let base_revision = super::consultation_source::effective_revision(&tx, &row)?;

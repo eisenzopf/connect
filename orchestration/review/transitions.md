@@ -1,6 +1,6 @@
 # Connect orchestration transitions
 
-Model SHA-256 `185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b`
+Model SHA-256 `c21ad759349e333150b62ef6f563e391c438c0f3ebfd38db7fe6ffade74ef4de`
 
 | Transition | Input | Required states | Guards in evaluation order | Atomic assignments | Effects in declaration order | Contracts | Proof |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -260,3 +260,12 @@ Model SHA-256 `185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b`
 | ORCH-END/resume-public-flow | session.public-flow-restored | Session.engagement ∈ {grace} | correlated, currentBinding, targetAuthorized, graceInTime | Session.engagement = active |  | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T08 |
 | ORCH-END/grace-negotiating | session.last-loss | Session.engagement ∈ {negotiating} | remainingSessionEmpty, correlated | Session.engagement = grace | executor.armGraceTimer | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T08 |
 | ORCH-END/resume-negotiating | session.negotiating-flow-restored | Session.engagement ∈ {grace} | correlated, currentBinding, targetAuthorized, graceInTime | Session.engagement = negotiating |  | contracts/connect-transitions.md, contracts/connect-events.md, contracts/private-consultation.md, contracts/connection-handoff.md | COS-T08 |
+| ORCH-OPERATION/contact-start | contact.start | Contact.pairing ∈ {absent} | pairingOwner, pairingLive, pairingWindow, pairingSlot | Contact.pairing = pending | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/contact-miss-1 | contact.present.miss | Contact.pairing ∈ {pending} | pairingPeer, pairingLive, pairingMiss | Contact.pairing = pending1 | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/contact-miss-2 | contact.present.miss | Contact.pairing ∈ {pending1} | pairingPeer, pairingLive, pairingMiss | Contact.pairing = pending2 | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/contact-miss-3 | contact.present.miss | Contact.pairing ∈ {pending2} | pairingPeer, pairingLive, pairingMiss | Contact.pairing = pending3 | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/contact-miss-4 | contact.present.miss | Contact.pairing ∈ {pending3} | pairingPeer, pairingLive, pairingMiss | Contact.pairing = pending4 | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/contact-miss-5 | contact.present.miss | Contact.pairing ∈ {pending4} | pairingPeer, pairingLive, pairingMiss | Contact.pairing = attemptsExceeded | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/contact-verify | contact.present.match | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4} | pairingPeer, pairingLive, pairingMatch | Contact.pairing = verifiedNative | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/contact-expire | contact.present.expired | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4} | pairingPeer, pairingExpired | Contact.pairing = expired | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |
+| ORCH-OPERATION/contact-revoke | contact.revoke | Contact.pairing ∈ {pending, pending1, pending2, pending3, pending4, verifiedNative, attemptsExceeded, expired, revoked} | pairingOwner | Contact.pairing = revoked | journal.recordContactPairing | contracts/contact-pairing-v1.md, contracts/connect-operations.md | COS-T02 |

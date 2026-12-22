@@ -146,7 +146,13 @@ fn apply(
     identity(entry, key, j).map_err(|_| fail(ErrorKind::Protocol))?;
     let revision =
         StreamRevision::try_from(out.stream_revision).map_err(|_| fail(ErrorKind::Protocol))?;
-    entry.observe_revision(revision);
+    // The revision can arrive before its recorded child. Publish both under
+    // the cache lock and wake once, including when only the hint changed.
+    let changed = revision.get() > entry.known_revision.get()
+        || entry.reconciliation.as_ref().is_none_or(|prior| {
+            prior.key != *key || prior.phase != NativeReconciliationPhase::Recorded
+        });
+    entry.known_revision = revision;
     entry.selected.stream_revision = revision;
     entry.reconciliation = Some(NativeReconciliation {
         key: key.clone(),
@@ -157,8 +163,49 @@ fn apply(
         bindings_adopted: adopted,
         error: None,
     });
+    if changed {
+        entry.routing_waiters.changed();
+    }
     Ok(None)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "test-support")]
+impl Connection {
+    /// The caller supplies the deadline. The waiter is scoped to this exact
+    /// connection and is armed under the same lock that publishes progress.
+    pub async fn next_recorded_reconciliation_for_test(
+        &self,
+        prior: Option<&OperationKey>,
+    ) -> Result<NativeReconciliation> {
+        loop {
+            let shared = &self.client().shared;
+            let changed = {
+                let mut cache = shared
+                    .native
+                    .lock()
+                    .map_err(|_| fail(ErrorKind::Protocol))?;
+                let entry = cache
+                    .get_mut(self.id())
+                    .filter(|entry| {
+                        !entry.ended
+                            && &entry.session == self.session_id()
+                            && &entry.conversation == self.conversation_id()
+                    })
+                    .ok_or_else(|| fail(ErrorKind::Protocol))?;
+                if let Some(hint) = entry.reconciliation.as_ref().filter(|hint| {
+                    hint.phase == NativeReconciliationPhase::Recorded && Some(&hint.key) != prior
+                }) {
+                    return Ok(hint.clone());
+                }
+                entry.routing_waiters.arm()
+            };
+            tokio::select! {
+                _ = shared.stop.cancelled() => return Err(fail(ErrorKind::Cancelled)),
+                _ = changed => {}
+            }
+        }
+    }
+}

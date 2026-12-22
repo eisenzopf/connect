@@ -815,15 +815,12 @@
       "TX-024",
       "TX-025"
     ],
-    "responsibility": "Pairing and installation SMS evidence can change delivery permissions. WR-064 owns incoming decisions, and WR-065 owns installed grant and control changes. No installed contact decision writes an ordinary contact table.",
+    "responsibility": "Keep historical contact and SMS parents available for installation checks. WR-064 owns incoming decisions. WR-065 owns mounted pairing, consent and control changes. No mounted pairing decision writes these tables.",
     "owners": [
-      "contacts#complete",
-      "contacts#revoke",
       "sms_eligibility#refresh_sms_grants",
       "sms_eligibility#receive_sms_control"
     ],
     "readers": [
-      "contacts#state",
       "incoming_contacts#incoming_contact",
       "sms_eligibility#eligible"
     ],
@@ -2042,7 +2039,7 @@
     "subject": "SUBJECT_INCOMING_CONTACT"
   },
   "WR-065": {
-    "title": "Installation routing, consent and availability",
+    "title": "Installation routing, pairing, consent and availability",
     "storage": "Rust and facts",
     "transactions": [
       "TX-001",
@@ -2063,7 +2060,7 @@
       "TX-026",
       "TX-027"
     ],
-    "responsibility": "Install route, manifest, endpoint and consent parents once. Publish sealed policy changes and availability receipts after commit. Read current membership, endpoint and slot generations in Rust. Unchanged grant sets renew a local lease without appending. An effective STOP cancels earlier pending SMS jobs even after START. Restart restores the cancellations and expires leases.",
+    "responsibility": "Install route, manifest, endpoint and consent parents once. Publish sealed policy changes and availability receipts after commit. Read current membership, endpoint and slot generations in Rust. Unchanged grant sets renew a local lease without appending. An effective STOP cancels earlier pending SMS jobs even after START. Restart restores the cancellations and expires leases. One private routing fact contains each new pairing decision and its receipt. Restore pairing state from the same decisions. A current issuer may recover a pending challenge only by replaying its exact original start.",
     "owners": [
       "connector_registry#persist_extension_manifest",
       "providers#configure_route",
@@ -2074,7 +2071,10 @@
       "participant_routes/bindings/journal#commit",
       "participant_routes/bindings/journal#stage_availability",
       "participant_routes/bindings/journal#Decision::apply",
-      "messages/journal/providers#cancel_before"
+      "messages/journal/providers#cancel_before",
+      "participant_routes/bindings/journal#stage_pairing",
+      "contacts#Proof::reduce",
+      "participant_routes/bindings/journal#publish_pairing"
     ],
     "readers": [
       "participant_routes/bindings#Directory::bootstrap",
@@ -2092,7 +2092,10 @@
       "events/snapshots/connections#revalidate",
       "availability#get",
       "messages/journal/providers#recover_stops",
-      "participant_routes/bindings/policy#first_stop_after"
+      "participant_routes/bindings/policy#first_stop_after",
+      "contacts#state",
+      "contacts#check_receipt",
+      "contacts#retry_start"
     ],
     "tables": [],
     "subject": "SUBJECT_ROUTING"

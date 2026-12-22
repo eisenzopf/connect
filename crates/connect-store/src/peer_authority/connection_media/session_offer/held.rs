@@ -41,6 +41,9 @@ impl HeldConnection {
             && (now.credential_epoch() > 0
                 || now.binding.credentials.last().map(String::as_str) == Some(credential))
     }
+    pub(crate) fn private_parent(&self) -> Result<Option<&str>> {
+        Ok(self.active()?.view.private_consultation.as_deref())
+    }
     pub(crate) fn endpoint(&self) -> &str {
         &self.0.endpoint_id
     }
@@ -58,10 +61,18 @@ pub(crate) fn held_connection(
         return Ok(None);
     };
     crate::authority_facts::used_process_state();
+    held_by(&owner, session, id)
+}
+
+pub(crate) fn held_by(
+    owner: &Arc<InstallationOwnership>,
+    session: &str,
+    id: &str,
+) -> Result<Option<HeldConnection>> {
     let Some(origin) = owner.session_offers.lookup(session, id)? else {
         return Ok(None);
     };
-    check_original_runtime(&origin, &owner)?;
+    check_original_runtime(&origin, owner)?;
     let active = origin.session_active().ok_or_else(Error::forbidden)?;
     if !origin.credential_matches() || !active.data_ready() {
         return Err(Error::forbidden());
@@ -74,8 +85,7 @@ pub(crate) fn held_connection(
 #[cfg(feature = "test-support")]
 impl Store {
     pub fn held_origin_for_test(&self, session: &str, id: &str) -> Result<Arc<NativeMediaOrigin>> {
-        let c = self.connection()?;
-        Ok(held_connection(&c, session, id)?
+        Ok(held_by(&self.require_runtime_owner()?, session, id)?
             .ok_or_else(Error::forbidden)?
             .0)
     }
@@ -85,6 +95,15 @@ impl Store {
 pub(crate) fn connection_participant(c: &Connection, session: &str, id: &str) -> Result<String> {
     if let Some(live) = held_connection(c, session, id)? {
         return Ok(live.origin().participant_id().to_owned());
+    }
+    if crate::operations::application::history::installed(c)?
+        .is_some_and(|names| !names.prior_connection(id))
+    {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        return crate::transitions::authority::issued_connection(c, id, owner.runtime_epoch())?
+            .filter(|slot| slot.session == session)
+            .map(|slot| slot.participant)
+            .ok_or_else(Error::forbidden);
     }
     crate::authority_facts::row(
         c,

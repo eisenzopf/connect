@@ -299,6 +299,15 @@ impl Writer {
             .lookup_address(&dir, &id)
             .map_err(host::refused)?
             .ok_or_else(Error::forbidden)?;
+        // Already inside the durable writer. Never wait for a competing
+        // physical cut or any other mutation of this Session.
+        let turn = self
+            .views
+            .session_turn(&dir, k, &effect.session)
+            .map_err(host::refused)?
+            .ok_or_else(Error::forbidden)?
+            .try_lock_owned()
+            .map_err(|_| Error::new("authority-busy", "Session topology is changing"))?;
         let at = chrono::Utc::now().timestamp_millis();
         let grants = grants::Grants::acquire(&dir, &id, &[]).map_err(host::refused)?;
         let mut session = self.views.snapshot(&dir, k).map_err(host::refused)?.session;
@@ -354,6 +363,7 @@ impl Writer {
         let finish = Box::new(move |result: connect_protocol::Result<Option<i64>>| {
             let _published = host.publication();
             let _permit = permit;
+            let _turn = turn;
             let (sequence, disposition) = match result {
                 Ok(Some(seq)) => (Some(seq), MembershipWrite::Committed),
                 Ok(None) => (None, MembershipWrite::RolledBack),

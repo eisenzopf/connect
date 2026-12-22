@@ -14,8 +14,8 @@
     "crates/connect-durable/migrations/013_session_journal.sql:40",
     "crates/connect-durable/src/session_journal.rs:665",
     "crates/connect-durable/src/session_journal.rs:731",
-    "crates/connect-durable/src/session_journal.rs:1113",
-    "crates/connect-durable/src/session_journal.rs:1226"
+    "crates/connect-durable/src/session_journal.rs:1135",
+    "crates/connect-durable/src/session_journal.rs:1255"
   ],
   "flows": {
     "invite": {
@@ -167,7 +167,7 @@
         "orchestration/connect.yaml:5374",
         "orchestration/connect.yaml:5555",
         "contracts/connect-records.md:3",
-        "crates/connect-service/src/session_runtime/membership_journal.rs:932"
+        "crates/connect-service/src/session_runtime/membership_journal.rs:936"
       ],
       "variants": [
         {
@@ -533,14 +533,14 @@
         "crates/connect-durable/src/operations.rs:101",
         "crates/connect-durable/src/movement_ledger/write.rs:63",
         "crates/connect-durable/src/movement_ledger/write.rs:179",
-        "crates/connect-durable/src/movement_ledger/telephone.rs:38",
-        "crates/connect-durable/src/movement_ledger/telephone.rs:57",
-        "crates/connect-durable/src/movement_ledger/write.rs:360",
+        "crates/connect-durable/src/movement_ledger/telephone.rs:79",
+        "crates/connect-durable/src/movement_ledger/telephone.rs:98",
+        "crates/connect-durable/src/movement_ledger/write.rs:367",
         "crates/connect-service/src/canonical_media/owner_setup.rs:14",
         "crates/connect-service/src/canonical_media/owner_setup.rs:31",
         "crates/connect-service/src/session_runtime/durable_admission.rs:49",
-        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:349",
-        "crates/connect-service/src/session_runtime/membership_journal/replacement.rs:10"
+        "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle.rs:418",
+        "crates/connect-service/src/session_runtime/membership_journal/replacement.rs:115"
       ],
       "variants": [
         {
@@ -834,7 +834,7 @@
         "contracts/connect-transitions.md:215",
         "contracts/connect-transitions.md:153",
         "contracts/connect-transitions.md:263",
-        "crates/connect-store/src/transitions/consultation_source/join.rs:276",
+        "crates/connect-store/src/transitions/consultation_source/join.rs:362",
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:10",
         "crates/connect-service/src/session_runtime/membership_journal/consultation.rs:39",
         "crates/connect-service/src/session_runtime/membership_journal/receipt.rs:191",

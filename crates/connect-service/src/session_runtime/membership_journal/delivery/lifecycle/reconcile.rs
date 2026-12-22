@@ -297,6 +297,40 @@ impl Snapshot {
     }
 }
 
+impl Live {
+    pub(super) fn lineage_changes(&self, flows: &[Arc<Flow>]) -> Vec<Lineage> {
+        let mut rows = Vec::new();
+        let mut present = BTreeSet::new();
+        for f in flows {
+            let id = &f.connection.connid;
+            present.insert(id);
+            let next = Lineage {
+                connection_id: id.clone(),
+                participant_id: f.connection.participant_id.clone(),
+                membership_epoch: f.epoch,
+                generation: f.physical,
+                replaces: f.replaces.clone(),
+                state: "ready".into(),
+            };
+            if self.lineage.get(id) != Some(&next) {
+                rows.push(next);
+            }
+        }
+        for (id, entry) in &self.lineage {
+            if entry.state == "ready"
+                && !present.contains(id)
+                && !self.awaiting_flow.contains_key(id)
+            {
+                rows.push(Lineage {
+                    state: "retired".into(),
+                    ..entry.clone()
+                });
+            }
+        }
+        rows
+    }
+}
+
 impl Writer {
     pub(super) fn observe(
         &self,
@@ -359,6 +393,19 @@ impl Writer {
             };
             let mut queue = events.lock();
             let live = queue.sessions.get_mut(sid).ok_or(Refusal::Unavailable)?;
+            // A disconnect can win before the Finish is folded. Check the
+            // exact installed attachment under this same owner turn. Merely
+            // waiting for the first packet is neither loss nor active flow.
+            live.awaiting_flow.retain(|public, (runtime, registered)| {
+                live.lineage.get(public).is_some_and(|row| {
+                    s.attachment(runtime).is_some_and(|a| {
+                        a.generation >= *registered
+                            && a.membership_epoch == row.membership_epoch
+                            && a.participant.as_str() == row.participant_id
+                            && matches!(a.state, connect_session_runtime::AttachmentState::Active)
+                    })
+                })
+            });
             live.flows.retain(|runtime, f| {
                 let (Ok(id), Ok(p)) = (
                     ConnectionId::new(runtime),
@@ -489,32 +536,7 @@ impl Writer {
         let lineage = {
             let queue = events.lock();
             let live = queue.sessions.get(sid).ok_or(Refusal::WrongScope)?;
-            let mut rows = Vec::new();
-            let mut present = BTreeSet::new();
-            for f in &snapshot.flows {
-                let id = &f.connection.connid;
-                present.insert(id);
-                let next = Lineage {
-                    connection_id: id.clone(),
-                    participant_id: f.connection.participant_id.clone(),
-                    membership_epoch: f.epoch,
-                    generation: f.physical,
-                    replaces: f.replaces.clone(),
-                    state: "ready".into(),
-                };
-                if live.lineage.get(id) != Some(&next) {
-                    rows.push(next);
-                }
-            }
-            for (id, entry) in &live.lineage {
-                if entry.state == "ready" && !present.contains(id) {
-                    rows.push(Lineage {
-                        state: "retired".into(),
-                        ..entry.clone()
-                    });
-                }
-            }
-            rows
+            live.lineage_changes(&snapshot.flows)
         };
         if changed && deadline.is_some() || !lineage.is_empty() {
             if let Some(last) = changes.last_mut() {
@@ -1060,6 +1082,11 @@ async fn joined_label_comes_from_the_authorized_generation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
     let w = durable_open::TestStore::create(&path);
+    let db = std::sync::Arc::new(durable_open::open(&path, false).unwrap());
+    for id in w.store.unprovisioned_session_identities().unwrap() {
+        durable_keys::provision(&w.store, &db, &id).await.unwrap();
+    }
+    w.store.bind_session_writer(&db).unwrap();
     let ProvisioningOutcome::Identity { identity_id, .. } = w
         .store
         .execute_provisioning(
@@ -1090,10 +1117,6 @@ async fn joined_label_comes_from_the_authorized_generation() {
     else {
         panic!("conversation")
     };
-    let db = durable_open::open(&path, false).unwrap();
-    for id in w.store.unprovisioned_session_identities().unwrap() {
-        durable_keys::provision(&w.store, &db, &id).await.unwrap();
-    }
     let source = w.store.runtime_session_directory(&room.id).unwrap();
     let tenant =
         connect_session_runtime::TenantId::new(w.store.installation_id().unwrap()).unwrap();
@@ -1104,5 +1127,6 @@ async fn joined_label_comes_from_the_authorized_generation() {
         assert_eq!(projected.display_name, expected);
         assert_eq!(projected.epoch, member.epoch);
     }
-    db.close();
+    drop(w);
+    drop(db);
 }

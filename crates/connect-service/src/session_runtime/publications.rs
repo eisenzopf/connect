@@ -12,10 +12,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) use history::install;
+pub(crate) use successor::{retained_receipt, RetainedReceiver};
 
 #[derive(Clone)]
 enum Origin {
-    Native(Weak<NativeMediaOrigin>),
+    Native(Weak<NativeMediaOrigin>, Option<Arc<RetainedReceiver>>),
     Retired,
     Telephone(Weak<Line>),
 }
@@ -23,7 +24,7 @@ impl Origin {
     fn refresh(&self, target: &mut ConnectionState) -> bool {
         match self {
             Self::Retired => false,
-            Self::Native(origin) => {
+            Self::Native(origin, _) => {
                 let Some(revision) = origin.upgrade().and_then(|o| o.successor_stream_revision())
                 else {
                     return false;
@@ -146,9 +147,51 @@ impl Publications {
         let Some(series) = published.sessions.get_mut(sid) else {
             return;
         };
-        if series.pending.remove(record).is_some() && series.pending.is_empty() && series.closed {
-            published.sessions.remove(sid);
+        if let Some(index) = series.pending.remove(record) {
+            if let Some(Observation {
+                origin: Origin::Native(_, retained),
+                ..
+            }) = series.cuts.get_mut(index)
+            {
+                *retained = None;
+            }
+            if series.pending.is_empty() && series.closed {
+                published.sessions.remove(sid);
+            }
         }
+    }
+
+    /// The Ready attempt was rolled back under the installed port pin.
+    /// Only the pending, identical physical generation may become history.
+    pub(super) fn stopped_after_seal(
+        &self,
+        slot: SlotRef,
+        sid: &str,
+        record: &str,
+        target: &ConnectionId,
+        generation: u64,
+    ) -> bool {
+        let mut published = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(series) = published.sessions.get_mut(sid) else {
+            return false;
+        };
+        let Some(&index) = series.pending.get(record) else {
+            return false;
+        };
+        let Some(cut) = series.cuts.get_mut(index) else {
+            return false;
+        };
+        if series.slot != slot
+            || &cut.runtime != target
+            || cut.generation != generation
+            || cut.target.state != "ready"
+            || !matches!(cut.origin, Origin::Native(..))
+        {
+            return false;
+        }
+        cut.target.state = "stopped".into();
+        cut.origin = Origin::Retired;
+        true
     }
 
     /// A committed non-success cannot expose a speculative cut or keep
@@ -340,6 +383,7 @@ impl SessionRuntime {
 
     /// Called under the publishing shard after the observed activation has
     /// acquired this exact public ID and origin. No lookups leave memory.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn project_publication(
         &self,
         slot: SlotRef,
@@ -348,6 +392,7 @@ impl SessionRuntime {
         ready: &PeerConnectionProjection,
         origin: Arc<NativeMediaOrigin>,
         stream_revision: u64,
+        retained: Option<Arc<RetainedReceiver>>,
     ) -> bool {
         let c = &ready.connection;
         let p = &old.connection;
@@ -419,7 +464,7 @@ impl SessionRuntime {
                 runtime: bound.runtime,
                 generation: a.generation,
                 identity: bound.identity,
-                origin: Origin::Native(Arc::downgrade(&origin)),
+                origin: Origin::Native(Arc::downgrade(&origin), retained),
                 claimed_candidate: origin.runtime_claimed_candidate(),
             },
         )

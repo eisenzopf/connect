@@ -19,6 +19,7 @@ use std::{
     sync::{Arc, RwLock, Weak},
     thread::ThreadId,
 };
+pub(crate) mod candidate;
 pub(super) mod consultation;
 mod control;
 #[cfg(test)]
@@ -324,6 +325,7 @@ struct State {
     sip: sip::Directory,
     providers: HashMap<String, Arc<provider::Provider>>,
     records: HashMap<String, Arc<Attempt>>,
+    native_candidates: HashMap<String, candidate::Issued>,
     attempts: HashSet<String>,
     effects: HashSet<String>,
     returning: HashMap<String, String>,
@@ -743,11 +745,14 @@ fn stage_inner(
             ..
         } => {
             let valid = if let Some(p) = &parent {
-                p.progress.state == OperationState::Accepted && p.admission.expires >= *expires
+                p.progress.state == OperationState::Accepted
+                    && p.admission.expires >= *expires
                     && p.admission.runtime == store.runtime_epoch()
-                    && crate::identity::actor_from_connection(c,credential)?.identity_id == p.progress.issuer
-                    && !c.query_row("SELECT EXISTS(SELECT 1 FROM main.operation_effects WHERE id=?1 OR operation_record_id=?2)",
-                        params![plan.effect,id],|r|r.get::<_,bool>(0)).map_err(err)?
+                    && crate::identity::actor_from_connection(c, credential)?.identity_id
+                        == p.progress.issuer
+                    && bound
+                        .prior_operations
+                        .consultation_effect_available(id, &plan.effect)
             } else {
                 c.query_row("SELECT EXISTS(SELECT 1 FROM operations o
                 JOIN credentials k ON k.id=?2 AND k.identity_id=o.owner_id AND k.revoked=0

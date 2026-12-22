@@ -846,6 +846,7 @@ impl Writer {
                     };
                     let occurred_ms = fact.occurred_ms;
                     let confirmed = stamp.clone();
+                    let role_update = host.role_update(slot, &body.request.action);
                     receipt::submit(
                         self,
                         slot,
@@ -863,6 +864,9 @@ impl Writer {
                                     task.publish(seq).map_err(|_| Refusal::Unavailable)?;
                                 }
                                 views.commit_live(proposal, seq, &confirmed, slot)?;
+                                if let Some(apply) = role_update {
+                                    apply(decision.revision);
+                                }
                                 host.publish(&views, &directory, session_k)?;
                                 delivery.publish_end_departures(
                                     &body.request.session_id,

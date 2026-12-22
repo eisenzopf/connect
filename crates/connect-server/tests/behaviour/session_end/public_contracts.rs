@@ -576,7 +576,15 @@ async fn solo_is_one_present_issuer_until_addressed_join_and_close_replays_after
         .await
         .unwrap();
     f.client.endpoint = f.server.address;
-    let fresh = sdk::Client::connect(f.client.clone(), "tnt_default".parse().unwrap())
+    let successor = identities::party_with_scope(
+        &f,
+        &f.client.identity_id,
+        211,
+        vec!["audio".into()],
+        Scope::collaboration(vec!["*".into()]),
+    );
+    assert_ne!(successor.credential, f.client.credential);
+    let fresh = sdk::Client::connect(successor, "tnt_default".parse().unwrap())
         .await
         .unwrap();
     let restored = fresh
@@ -599,7 +607,7 @@ async fn solo_is_one_present_issuer_until_addressed_join_and_close_replays_after
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance() {
     let (f, owner, room, guest, target) = setup().await;
-    let peer = sdk::Client::connect(guest, "tnt_default".parse().unwrap())
+    let peer = sdk::Client::connect(guest.clone(), "tnt_default".parse().unwrap())
         .await
         .unwrap();
     let view = peer.conversation_by_id(room.id().clone());
@@ -640,6 +648,48 @@ async fn history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appe
     assert!(first.value == duplicate.value);
     assert_eq!(first.value.message_id, id);
     assert_eq!(first.value.participant_id, target);
+    // connect-uctp.md: read_at is diagnostic. Only a different resource
+    // changes the read operation, even when the same recipient owns both.
+    let changed = chrono::Utc::now() - chrono::Duration::seconds(10);
+    let diagnostic = view
+        .report_read(id.clone(), changed.to_rfc3339(), mutation("read-public"))
+        .await
+        .unwrap()
+        .wait(options())
+        .await
+        .unwrap();
+    assert_eq!(diagnostic.snapshot.record_id, first.snapshot.record_id);
+    assert!(diagnostic.value == first.value);
+    room.send(
+        "public-next".parse().unwrap(),
+        one(target.clone()),
+        "next message".into(),
+        mutation("send-next"),
+    )
+    .await
+    .unwrap()
+    .wait(options())
+    .await
+    .unwrap();
+    let next: sdk::MessageId = "public-next".parse().unwrap();
+    let Err(problem) = view
+        .report_read(next.clone(), changed.to_rfc3339(), mutation("read-public"))
+        .await
+    else {
+        panic!("a different message reused the signed read receipt")
+    };
+    assert_eq!(problem.kind, sdk::ErrorKind::Conflict);
+    assert_eq!(problem.certainty, sdk::Certainty::Refused);
+    let mut http_peer = http(&f, &guest.credential).await;
+    let original = http_peer
+        .report_read("read-public", room.id().as_str(), id.as_str(), changed)
+        .await
+        .unwrap();
+    assert_eq!(original.message_id.as_str(), id.as_str());
+    assert!(matches!(
+        http_peer.report_read("read-public", room.id().as_str(), next.as_str(), changed).await,
+        Err(ClientError::Application(problem)) if problem.code == "conflict"
+    ));
     let restored = peer
         .restore(saved, peer.operation_kinds().message_read)
         .unwrap();
@@ -647,6 +697,10 @@ async fn history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appe
         restored.status(options()).await.unwrap().record_id,
         first.snapshot.record_id
     );
+    let bounded = view.history(query(), options()).await.unwrap();
+    assert_eq!(bounded.messages.len(), 1);
+    let mut continuation = query();
+    continuation.cursor = Some(bounded.next_cursor.expect("one position remains"));
     let revision = room.refresh(options()).await.unwrap().revision;
     room.participant_by_id(target)
         .remove(revision, mutation("remove-reader"))
@@ -656,6 +710,8 @@ async fn history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appe
         .await
         .unwrap();
     assert!(matches!(view.history(query(), options()).await,
+        Err(e) if e.kind == sdk::ErrorKind::Authentication));
+    assert!(matches!(view.history(continuation, options()).await,
         Err(e) if e.kind == sdk::ErrorKind::Authentication));
     assert!(matches!(restored.status(options()).await,
         Err(e) if e.kind == sdk::ErrorKind::Authentication));
@@ -738,7 +794,7 @@ async fn revoke(f: &Fixture, credential: &str) {
     assert!(f.server.store.authenticate(credential).is_err());
 }
 
-/// RTEST-772 (proposed; ALIGN-013). RTEST-508 narrows scope and withdraws
+/// RTEST-976 (ALIGN-013). RTEST-511 narrows scope and withdraws
 /// membership but never revokes the credential itself. Here both credentials
 /// that issued the three revision 6 originals (conversation.close,
 /// message.history, message.read) are revoked. Neither dispatcher replays an
@@ -800,10 +856,25 @@ async fn revoked_credentials_cannot_replay_revision_6_originals_on_either_route(
             .len(),
         1
     );
-    bearer
+    let original = bearer
         .report_read("revoked-read-http", &cid, id.as_str(), at)
         .await
         .unwrap();
+    let replay = bearer
+        .report_read("revoked-read-http", &cid, id.as_str(), at)
+        .await
+        .unwrap();
+    assert_eq!(replay, original);
+    let later = bearer
+        .report_read(
+            "revoked-read-http",
+            &cid,
+            id.as_str(),
+            at - chrono::Duration::seconds(1),
+        )
+        .await
+        .unwrap();
+    assert_eq!(later, original);
     let close = closing
         .conversation_by_id(room.id().clone())
         .close(

@@ -173,6 +173,7 @@ pub(super) fn finish_in(
         Finish::ExpiredAfterTeardown => return Err(durable::Error::Invalid("unnormalized expiry")),
         Finish::Cancelled => FinishOutcome::Cancelled,
         Finish::Unknown => FinishOutcome::Unknown,
+        Finish::UnknownAfterCut => return tx.close_withdrawn_telephone_cut(handle),
         Finish::Interrupted => {
             return tx.close_operation(
                 handle.op(),

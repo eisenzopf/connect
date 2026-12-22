@@ -5,6 +5,22 @@
 use super::*;
 
 pub(crate) fn current(c: &Connection, actor: &Actor, intent: &OfferIntent) -> Result<bool> {
+    if !validate(actor, intent)? {
+        return Ok(false);
+    }
+    let request = PrepareRequest::new(intent.clone(), "scope-only".into());
+    own(c, actor, &request)?;
+    crate::audience::require_original(
+        c,
+        actor,
+        &intent.conversation_id,
+        ContentKind::Session,
+        &intent.session_id,
+    )?;
+    Ok(true)
+}
+
+pub(crate) fn validate(actor: &Actor, intent: &OfferIntent) -> Result<bool> {
     let Some(marker) = intent.offer.get("handoff_preparation") else {
         return Ok(false);
     };
@@ -29,15 +45,6 @@ pub(crate) fn current(c: &Connection, actor: &Actor, intent: &OfferIntent) -> Re
             "Handoff preparation requires one duplex audio stream",
         ));
     }
-    let request = PrepareRequest::new(intent.clone(), "scope-only".into());
-    own(c, actor, &request)?;
-    crate::audience::require_original(
-        c,
-        actor,
-        &intent.conversation_id,
-        ContentKind::Session,
-        &intent.session_id,
-    )?;
     Ok(true)
 }
 

@@ -5,11 +5,9 @@
 //! single recheck (`Store::contended_attempt`), so a release between the
 //! refusal and the park is retained.
 //!
-//! A refusal without an in-process release owner (SQLite busy from another
-//! connection or process, a cross-process authority holder, metadata
-//! contention, capacity) has no signal to wait for. A site may keep its
-//! original bounded recheck for those codes (`Recheck`), never past its real
-//! deadline; without one the refusal returns to the caller unchanged.
+//! Unowned refusals return the original error immediately. Only an already
+//! captured provider outcome may also wait on explicit storage progress.
+//! That wait never authorizes another provider call.
 use connect_protocol::{Error, Result};
 use connect_store::NativeRecoveryWait;
 use tokio::time::Instant;
@@ -23,49 +21,10 @@ pub(crate) enum Parked {
     Deadline,
 }
 
-/// The original timed recheck of a site, kept only for refusals that no
-/// in-process holder can signal. Missing signals: a cross-process SQLite or
-/// authority unlock notification, metadata-lock release and journal capacity.
-#[derive(Clone, Copy)]
-pub(crate) struct Recheck {
-    pub(crate) codes: &'static [&'static str],
-    pub(crate) every: std::time::Duration,
-    /// Doubling cap; equal to `every` for a fixed interval.
-    pub(crate) max: std::time::Duration,
-}
-impl Recheck {
-    pub(crate) const fn fixed(codes: &'static [&'static str], every: std::time::Duration) -> Self {
-        Self {
-            codes,
-            every,
-            max: every,
-        }
-    }
-    fn applies<T>(&self, result: &Result<T>) -> bool {
-        result
-            .as_ref()
-            .is_err_and(|e| self.codes.contains(&e.code.as_str()))
-    }
-}
-
-/// Sleep one unsignalled recheck interval; false at stop or the deadline.
-async fn unsignalled(
-    stop: &CancellationToken,
-    deadline: Option<Instant>,
-    every: &mut std::time::Duration,
-    max: std::time::Duration,
-) -> bool {
-    let now = Instant::now();
-    if deadline.is_some_and(|at| now >= at) {
-        return false;
-    }
-    let until = deadline.map_or(now + *every, |at| (now + *every).min(at));
-    *every = (*every * 2).min(max);
-    tokio::select! {biased;
-        _ = stop.cancelled() => false,
-        _ = tokio::time::sleep_until(until) => true,
-    }
-}
+mod recording;
+#[cfg(test)]
+pub(crate) use recording::progress_for_test;
+pub(crate) use recording::{recording as recording_turn, settle, Progress as RecordingProgress};
 
 /// One nonblocking attempt on a blocking thread, with its release listener.
 pub(crate) async fn attempt<T: Send + 'static>(
@@ -87,6 +46,14 @@ pub(crate) async fn park(
     deadline: Option<Instant>,
     wake: &mut NativeRecoveryWait,
 ) -> Parked {
+    // An already-due sleep may first return Pending before the timer
+    // driver runs. Never prefer a latched release in that interval.
+    if stop.is_cancelled() {
+        return Parked::Stopped;
+    }
+    if deadline.is_some_and(|at| Instant::now() >= at) {
+        return Parked::Deadline;
+    }
     let expiry = async {
         match deadline {
             Some(at) => tokio::time::sleep_until(at).await,
@@ -100,36 +67,21 @@ pub(crate) async fn park(
     }
 }
 
-/// Repeat one prepared attempt only after its exact holder released, or
-/// after the site's original recheck for an unsignalled refusal. The first
-/// attempt always runs. Ends with the attempt's own result, or with the last
-/// refusal on stop or at the deadline.
+/// The first attempt always runs, even during shutdown. Retry only after
+/// the original holder releases. Keep the original refusal on cancellation.
 pub(crate) async fn until_released<T, W>(
     stop: &CancellationToken,
     deadline: Option<Instant>,
-    recheck: Option<Recheck>,
     mut prepare: impl FnMut() -> W,
 ) -> Result<T>
 where
     W: FnOnce() -> Result<T> + Send + 'static,
     T: Send + 'static,
 {
-    let mut every = recheck.map(|r| r.every).unwrap_or_default();
     loop {
         let (result, mut wake) = attempt(prepare()).await?;
-        if signalled(&result, &wake) {
-            match park(stop, deadline, &mut wake).await {
-                Parked::Released => continue,
-                Parked::Stopped | Parked::Deadline => return result,
-            }
-        }
-        match recheck {
-            Some(r) if r.applies(&result) => {
-                if !unsignalled(stop, deadline, &mut every, r.max).await {
-                    return result;
-                }
-            }
-            _ => return result,
+        if !signalled(&result, &wake) || park(stop, deadline, &mut wake).await != Parked::Released {
+            return result;
         }
     }
 }
@@ -139,25 +91,14 @@ where
 pub(crate) async fn until_released_inline<T>(
     stop: &CancellationToken,
     deadline: Instant,
-    recheck: Option<Recheck>,
     mut read: impl FnMut() -> Result<T>,
 ) -> Result<T> {
-    let mut every = recheck.map(|r| r.every).unwrap_or_default();
     loop {
         let (result, mut wake) = connect_store::Store::contended_attempt(&mut read);
-        if signalled(&result, &wake) {
-            match park(stop, Some(deadline), &mut wake).await {
-                Parked::Released => continue,
-                Parked::Stopped | Parked::Deadline => return result,
-            }
-        }
-        match recheck {
-            Some(r) if r.applies(&result) => {
-                if !unsignalled(stop, Some(deadline), &mut every, r.max).await {
-                    return result;
-                }
-            }
-            _ => return result,
+        if !signalled(&result, &wake)
+            || park(stop, Some(deadline), &mut wake).await != Parked::Released
+        {
+            return result;
         }
     }
 }
@@ -192,24 +133,29 @@ mod tests {
         let [read, write] = scopes();
         let held = store.try_acquire_authority(&[read]).unwrap();
         let attempts = Arc::new(AtomicUsize::new(0));
+        let called = Arc::new(tokio::sync::Notify::new());
         let waiter = {
+            let notify = called.clone();
             let (store, attempts) = (store.clone(), attempts.clone());
             tokio::spawn(async move {
                 let stop = CancellationToken::new();
                 let deadline = Instant::now() + Duration::from_secs(5);
-                until_released(&stop, Some(deadline), None, || {
+                until_released(&stop, Some(deadline), || {
                     let (store, write, attempts) = (store.clone(), write.clone(), attempts.clone());
+                    let notify = notify.clone();
                     move || {
                         attempts.fetch_add(1, Ordering::SeqCst);
-                        store.try_acquire_authority(&[write]).map(drop)
+                        let result = store.try_acquire_authority(&[write]).map(drop);
+                        notify.notify_one();
+                        result
                     }
                 })
                 .await
             })
         };
-        while attempts.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), called.notified())
+            .await
+            .unwrap();
         // Parked: no idle retries while the holder keeps its guard.
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(attempts.load(Ordering::SeqCst), 1, "no idle wakeups");
@@ -239,20 +185,17 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             cancel.cancel();
         });
-        let error = tokio::time::timeout(
-            Duration::from_secs(1),
-            until_released(&stop, None, None, prepare),
-        )
-        .await
-        .expect("stop wakes a parked waiter")
-        .unwrap_err();
+        let error =
+            tokio::time::timeout(Duration::from_secs(1), until_released(&stop, None, prepare))
+                .await
+                .expect("stop wakes a parked waiter")
+                .unwrap_err();
         assert_eq!(error.code, "authority-busy");
         let stop = CancellationToken::new();
         let began = std::time::Instant::now();
         let error = until_released(
             &stop,
             Some(Instant::now() + Duration::from_millis(50)),
-            None,
             prepare,
         )
         .await
@@ -289,7 +232,7 @@ mod tests {
         assert_eq!(parked, Parked::Released);
         // The inline form follows the same contract on the caller's thread.
         let deadline = Instant::now() + Duration::from_secs(5);
-        until_released_inline(&stop, deadline, None, || {
+        until_released_inline(&stop, deadline, || {
             store
                 .try_acquire_authority(std::slice::from_ref(&write))
                 .map(drop)
@@ -303,7 +246,7 @@ mod tests {
         let stop = CancellationToken::new();
         let calls = Arc::new(AtomicUsize::new(0));
         for code in ["storage-unavailable", "authority-busy", "capacity-exceeded"] {
-            let error = until_released(&stop, None, None, || {
+            let error = until_released(&stop, None, || {
                 let calls = calls.clone();
                 move || -> Result<()> {
                     calls.fetch_add(1, Ordering::SeqCst);
@@ -318,49 +261,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unsignalled_refusal_keeps_the_original_recheck_until_the_deadline() {
-        const RECHECK: Recheck = Recheck::fixed(&["storage-unavailable"], Duration::from_millis(5));
+    async fn unowned_pressure_with_a_deadline_never_repeats_an_attempt() {
         let stop = CancellationToken::new();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let result = until_released(
-            &stop,
-            Some(Instant::now() + Duration::from_secs(5)),
-            Some(RECHECK),
-            || {
-                let calls = calls.clone();
-                move || -> Result<u8> {
-                    match calls.fetch_add(1, Ordering::SeqCst) {
-                        0 | 1 => Err(Error::storage()),
-                        _ => Ok(7),
-                    }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for code in ["authority-busy", "storage-unavailable", "capacity-exceeded"] {
+            let mut calls = 0;
+            let result = until_released(&stop, Some(deadline), || {
+                calls += 1;
+                assert_eq!(calls, 1);
+                move || -> Result<()> { Err(Error::new(code, "original refusal")) }
+            })
+            .await;
+            assert_eq!(result.unwrap_err().code, code);
+            let mut inline = 0;
+            let result = until_released_inline(&stop, deadline, || -> Result<()> {
+                inline += 1;
+                assert_eq!(inline, 1);
+                Err(Error::new(code, "original refusal"))
+            })
+            .await;
+            assert_eq!(result.unwrap_err().code, code);
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_and_expiry_win_a_latched_holder_release() {
+        for cancelled in [false, true] {
+            let (_dir, store) = store();
+            let [read, write] = scopes();
+            let held = store.try_acquire_authority(&[read]).unwrap();
+            let (result, mut wake) =
+                attempt(move || store.try_acquire_authority(&[write]).map(drop))
+                    .await
+                    .unwrap();
+            assert!(signalled(&result, &wake));
+            let stop = CancellationToken::new();
+            if cancelled {
+                stop.cancel();
+            }
+            drop(held);
+            assert_eq!(
+                park(&stop, Some(Instant::now()), &mut wake).await,
+                if cancelled {
+                    Parked::Stopped
+                } else {
+                    Parked::Deadline
                 }
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(result, 7);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-        let began = std::time::Instant::now();
-        let error = until_released(
-            &stop,
-            Some(Instant::now() + Duration::from_millis(40)),
-            Some(RECHECK),
-            || move || -> Result<()> { Err(Error::storage()) },
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, "storage-unavailable");
-        assert!(began.elapsed() >= Duration::from_millis(40));
-        assert!(
-            began.elapsed() < Duration::from_secs(2),
-            "never past the deadline"
-        );
-        // Codes outside the site's recheck still return at once.
-        let error = until_released(&stop, None, Some(RECHECK), || {
-            move || -> Result<()> { Err(Error::new("forbidden", "denied")) }
-        })
-        .await
-        .unwrap_err();
-        assert_eq!(error.code, "forbidden");
+            );
+        }
     }
 }

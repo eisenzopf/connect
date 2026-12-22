@@ -1,5 +1,6 @@
 //! Public signed offers, negotiated Streams and actual media on three new QUIC peers.
 use super::*;
+use connect_protocol::events::SnapshotItem;
 use rusqlite::{Connection, OpenFlags};
 use sdk::{Direction, Medium, NonEmpty, OfferedStream, StreamSelector};
 use std::future::Future;
@@ -176,7 +177,44 @@ async fn try_open(
     assert_eq!(binding.codec["name"], "pcmu");
     assert_eq!(binding.codec["params"]["payload_type"], 0);
     assert!(binding.stream_local_id.is_some());
-    let connection_view = connection.refresh(options()).await.unwrap();
+    // Read the connection and this signer's Session appearance from the same
+    // signed cut. A local negotiation on its own cannot establish either role
+    // or current authority after restart.
+    let conversation = client.conversation_by_id(room.parse().unwrap());
+    let mut events = conversation.events(None, options());
+    let signed = events.snapshot().await.unwrap().expect("fresh signed cut");
+    events.close().await.unwrap();
+    assert_eq!(signed.conversation.id.as_str(), room);
+    let connection_view = signed
+        .connections
+        .iter()
+        .find(|v| &v.id == connection.id())
+        .expect("signer can see its own offered connection");
+    let mut appearances = signed.facts.iter().filter_map(|item| match item {
+        SnapshotItem::SessionParticipant(p)
+            if p.session_id == SID && p.participant_id == participant =>
+        {
+            Some(p)
+        }
+        _ => None,
+    });
+    let appearance = appearances.next().expect("missing signed membership");
+    assert!(appearances.next().is_none());
+    assert_eq!(appearance.state, "present");
+    assert_eq!(
+        appearance.membership_epoch,
+        connection_view.membership_epoch
+    );
+    assert_eq!(connection_view.id.as_str(), id);
+    assert_eq!(connection_view.state, "ready");
+    assert_eq!(
+        connection_view.stream_revision,
+        Some(selected.stream_revision)
+    );
+    assert_eq!(
+        connection.receipt_stream_revision(),
+        connection_view.stream_revision
+    );
     assert_eq!(connection_view.session_id.as_str(), SID);
     assert_eq!(connection_view.conversation_id.as_str(), room);
     assert_eq!(connection_view.participant_id.as_str(), participant);
@@ -232,11 +270,14 @@ async fn try_open(
     assert_eq!(membership["identity"], current["issuer"]);
     let role = &membership["role"];
     let presence = &membership["presence"];
+    assert_eq!(role, &json!(appearance.role));
+    assert_eq!(presence, &json!(appearance.state));
     let stream = connection.stream_by_id(voice.parse().unwrap());
     let evidence = json!({
         "participant":participant, "identity":config.identity_id, "endpoint":connection_view.endpoint_id.as_str(),
         "membership_epoch":connection_view.membership_epoch, "device":config.device_id, "old_connection":old_id,
         "new_connection":id, "old_runtime_connection":old_physical, "new_runtime_connection":fresh_physical, "old_stream":format!("{old_id}-voice"), "new_stream":voice,
+        "signed_stream_revision":selected.stream_revision.get(),
         "offer_operation":offer, "offer_record":record.as_str(), "generation":connection_view.generation,
         "requested_direction":direction, "negotiated_direction":binding.direction, "current_session_role":role, "current_presence":presence, "codec":binding.codec, "stream_local_id":binding.stream_local_id
     });
@@ -251,7 +292,28 @@ async fn try_open(
 async fn subscribe(peer: &Peer, sources: &[&Peer], operation: String) -> Value {
     try_subscribe(peer, sources, operation)
         .await
-        .unwrap_or_else(|e| panic!("signed reconnect subscription: {e:?} {:?}", e.problem))
+        .unwrap_or_else(|e| {
+            let recorded = e.observation.as_ref().map(|s| {
+                let code = s.problem.as_ref()?.get("code")?;
+                Some(match code {
+                    Value::String(value)
+                        if value.len() <= 64
+                            && value
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
+                    {
+                        value.clone()
+                    }
+                    Value::Number(value) => value.to_string(),
+                    _ => return None,
+                })
+            });
+            panic!(
+                "signed reconnect subscription {e:?} code={:?} recorded={:?}",
+                e.problem.as_ref().map(|p| p.code),
+                recorded.flatten()
+            )
+        })
 }
 async fn try_subscribe(peer: &Peer, sources: &[&Peer], operation: String) -> sdk::Result<Value> {
     let selector = |p: &Peer| StreamSelector::Stream(p.stream.id().clone());
@@ -274,6 +336,14 @@ async fn try_subscribe(peer: &Peer, sources: &[&Peer], operation: String) -> sdk
         .await?;
     assert_eq!(result.value.connection.id(), peer.connection.id());
     assert_eq!(result.value.connection_generation, 1);
+    assert_eq!(
+        result.value.stream_revision,
+        peer.connection
+            .native_negotiation()
+            .unwrap()
+            .unwrap()
+            .stream_revision
+    );
     Ok(
         json!({"operation":id,"record":result.snapshot.record_id.unwrap().as_str(),"receiver":peer.connection.id().as_str(),
            "subscribed_streams":sources.iter().map(|p|p.stream.id().as_str()).collect::<Vec<_>>(),"stream_revision":result.value.stream_revision.get()}),
@@ -328,12 +398,17 @@ pub(super) async fn fresh_audio(
     .await;
     drop(database);
     let select = |p: &Peer| format!("select-{}", p.connection.id().as_str());
+    assert_eq!(b.evidence["current_session_role"], "participant");
+    for source in [&r, &d] {
+        assert_ne!(source.evidence["current_session_role"], "observer");
+        assert_eq!(
+            source.evidence["negotiated_direction"],
+            json!(Direction::Sendrecv)
+        );
+    }
     let retained_selection = match outgoing_direction {
         Direction::Recvonly => subscribe(&r, &[&d], select(&r)).await,
-        Direction::Sendrecv => {
-            assert_eq!(b.evidence["current_session_role"], "participant");
-            subscribe(&r, &[&d, &b], select(&r)).await
-        }
+        Direction::Sendrecv => subscribe(&r, &[&d, &b], select(&r)).await,
         _ => unreachable!("unsupported outgoing reconnect direction"),
     };
     let mut subscriptions = vec![

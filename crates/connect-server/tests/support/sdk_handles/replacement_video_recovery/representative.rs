@@ -172,6 +172,7 @@ fn audio_continuity_snapshot(
 /// Bounded scalar observation. The full media stays with its original reader.
 #[derive(Clone, Debug)]
 struct Progress {
+    decoded: Option<tokio::sync::watch::Sender<()>>,
     first_key_timing: FirstKeyTiming,
     video_diagnostics: video_diagnostics::History,
     encoded_frames: u64,
@@ -223,6 +224,7 @@ struct Progress {
 impl Default for Progress {
     fn default() -> Self {
         Self {
+            decoded: Default::default(),
             first_key_timing: FirstKeyTiming::default(),
             video_diagnostics: Default::default(),
             encoded_frames: Default::default(),
@@ -707,6 +709,7 @@ async fn finish_encoder(encoder: Encoder) -> bool {
 // old owner or accepts an Unsupported result merely because Ready was built.
 #[derive(Clone)]
 struct RetiredMove {
+    mixed_ledger: bool,
     record: String,
     reservation: String,
     candidate: String,
@@ -821,14 +824,18 @@ impl RetirementWitness {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();
-        let committed = db.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n
+        let committed = if original.mixed_ledger {
+            native_rtc_public_b::movement::finished(&db, &self.source, &original).is_some()
+        } else {
+            db.query_row("SELECT EXISTS(SELECT 1 FROM native_replacements n
             JOIN native_replacement_steps s ON s.operation_record_id=n.operation_record_id AND s.phase='commit' AND s.started=1
             JOIN operation_effects e ON e.id=s.effect_id AND e.operation_record_id=n.operation_record_id AND e.provider='native-replacement-commit' AND e.state='confirmed'
             JOIN connections old ON old.id=?1 AND old.state='retired' AND old.generation=?6
             JOIN connections target ON target.id=n.candidate_connection_id AND target.replaces=old.id AND target.state='ready' AND target.generation=?6
             JOIN connection_offers media ON media.connection_id=target.id AND media.runtime_connection_id=?5
             WHERE n.operation_record_id=?2 AND n.reservation_id=?3 AND n.candidate_connection_id=?4 AND n.candidate_runtime_id=?5 AND n.generation=?6)",
-            rusqlite::params![self.source,original.record,original.reservation,original.candidate,original.runtime,original.generation],|row|row.get(0)).unwrap();
+            rusqlite::params![self.source,original.record,original.reservation,original.candidate,original.runtime,original.generation],|row|row.get(0)).unwrap()
+        };
         if committed {
             // This exact confirmed commit remains historical fact when its
             // target subsequently moves again. It grants no media authority.
@@ -867,6 +874,7 @@ fn capture_retirement(
         "movement cannot renew original reservation"
     );
     RetiredMove {
+        mixed_ledger: false,
         record,
         reservation,
         candidate,
@@ -899,6 +907,7 @@ fn retirement_control() -> (tempfile::TempDir, RetirementWitness, rusqlite::Conn
         database,
         source: "source".into(),
         original: Mutex::new(Some(RetiredMove {
+            mixed_ledger: false,
             record: "record".into(),
             reservation: "reservation".into(),
             candidate: "target".into(),
@@ -1225,6 +1234,9 @@ fn observe_video(
 ) {
     let mut state = progress.lock().unwrap();
     state.frames += 1;
+    if let Some(events) = &state.decoded {
+        events.send_replace(());
+    }
     if frame.keyframe && state.video_waiting_key {
         state.recovered_keys += 1;
         state.video_diagnostics.record(
@@ -1261,6 +1273,9 @@ fn observe_audio(progress: &SharedProgress, decoder: &readiness_audio::Decoder, 
         state.audio_last_nonincrease = Some(now);
     }
     state.audio_samples = samples;
+    if let Some(events) = &state.decoded {
+        events.send_replace(());
+    }
     state.audio_peak_samples = state.audio_peak_samples.max(samples);
     state.last_audio = Some(now);
     if let Some(observation) = decoder.continuity() {

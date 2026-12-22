@@ -10,9 +10,10 @@ use connect_session_runtime::CutPlan;
 use rvoip_core::{
     ids::ConversationId,
     orchestrator::participant_control::{
-        FinalControlGrant, ManagedAttemptBinding, ManagedCutAttempt, ManagedCutPostPublication,
-        ManagedCutPublished, ParticipantControlError, ParticipantReplacementLease,
-        ParticipantReplacementScope, PreparedManagedCut, ReplacementPhase,
+        FinalControlGrant, ManagedAttemptBinding, ManagedCutAttempt, ManagedCutPostCompletion,
+        ManagedCutPostFinishError, ManagedCutPostPublication, ManagedCutPublished,
+        ParticipantControlError, ParticipantReplacementLease, ParticipantReplacementScope,
+        PreparedManagedCut, ReplacementPhase,
     },
     staged_streams::{
         device_replacement::{AudioDeviceReplacementHandle, AudioDeviceReplacementOutcome},
@@ -25,6 +26,8 @@ pub(crate) struct Publication {
     pub(super) pair: Pair,
     pub(super) observed: AudioDeviceReplacementOutcome,
     pub(super) handle: AudioDeviceReplacementHandle,
+    pub(super) retained_before: Option<u64>,
+    pub(super) sip_before: Option<u64>,
     pub(super) private_before: Option<std::collections::BTreeMap<ConnectionId, u64>>,
 }
 
@@ -68,6 +71,22 @@ fn resources(
     successor: &Arc<Connection>,
 ) -> ControlResult<(FinalResourceBank, Pair)> {
     let requirements = token.try_final_replacement_packet_requirements()?;
+    if let Some(sip) = &held.root.sip {
+        // Match the exact controller before the cut. After publication the
+        // physical leg may retire without erasing Core's original observation.
+        let controller = sip.controller().ok_or(StreamControlError::Authority)?;
+        let mut selected = requirements
+            .controls
+            .iter()
+            .filter(|(id, _, _)| sip.names(id));
+        if !selected
+            .next()
+            .is_some_and(|(_, c, _)| Arc::ptr_eq(c, &controller))
+            || selected.next().is_some()
+        {
+            return Err(StreamControlError::Authority);
+        }
+    }
     let start = &held.started()?.start;
     let pair = Pair::stage(
         held,
@@ -87,6 +106,9 @@ fn resources(
                 generation: start.pending.generation(),
             });
         }
+        if let Some(sip) = held.root.phone(id) {
+            return Ok(FinalResourceOwner::RetainedSip(sip.phone.clone()));
+        }
         let entry = held.entry(id)?;
         Ok(FinalResourceOwner::Canonical {
             activation: entry.activation()?.ok_or(StreamControlError::NotReady)?,
@@ -104,7 +126,7 @@ impl Prepared {
         successor: &Arc<Connection>,
         record: &str,
         attempt: &ExternalAttempt,
-    ) -> Result<Outcome> {
+    ) -> Result<(Outcome, Option<ManagedCutPostCompletion>)> {
         let Prepared {
             runtime,
             held,
@@ -222,6 +244,19 @@ impl Prepared {
                 })) => (
                     Outcome::Moved(Box::new(Publication {
                         pair,
+                        retained_before: plan
+                            .media()
+                            .audience()
+                            .expected_receiver_revisions()
+                            .get(&outcome.retained)
+                            .copied(),
+                        sip_before: root.sip.as_ref().and_then(|sip| {
+                            plan.media()
+                                .audience()
+                                .expected_receiver_revisions()
+                                .get(sip.phone.owner.connection.connection())
+                                .copied()
+                        }),
                         observed: outcome,
                         handle,
                         // Keep the same plan's immutable pre-cut observations.
@@ -239,26 +274,72 @@ impl Prepared {
                     (Outcome::Uncertain, post)
                 }
             };
-            finish_post(&runtime, post).await;
-            return Ok(outcome);
+            if matches!(outcome, Outcome::Moved(_)) {
+                #[cfg(feature = "test-support")]
+                tracing::debug!(target: "connect_service::core_replacement_publication",
+                    operation_record = record, attempt_id = attempt.id.as_str(), "Core published replacement");
+                // Core cannot complete an armed drain until the successor has
+                // presented, authority ends, or the original deadline expires.
+                // Submit its reserved worker now. The same control worker must
+                // project the move and release B before joining that worker.
+                if root.video.as_ref().is_some_and(|v| v.overlap().is_some()) {
+                    return Ok(match start_post(&runtime, binding, post) {
+                        Some(completion) => (outcome, Some(completion)),
+                        None => (Outcome::Uncertain, None),
+                    });
+                }
+            }
+            if !finish_post(&runtime, binding, post).await && matches!(outcome, Outcome::Moved(_)) {
+                return Ok((Outcome::Uncertain, None));
+            }
+            return Ok((outcome, None));
+        }
+    }
+}
+
+fn start_post(
+    runtime: &Arc<crate::canonical_runtime::Runtime>,
+    binding: ManagedAttemptBinding<'_>,
+    post: ManagedCutPostPublication,
+) -> Option<ManagedCutPostCompletion> {
+    match runtime.core.start_managed_cut_publication(post) {
+        Ok(completion) => Some(completion),
+        Err(failure) => {
+            // Core already consumed the final token. A rejected submission
+            // returns the original post. Retain it until the host has joined
+            // every admitted job. Never start another cut or release B.
+            runtime.retirement_failed.store(true, Ordering::Release);
+            runtime.stop.cancel();
+            if let ManagedCutPostFinishError::SubmissionFailed { post, .. } = failure {
+                runtime
+                    .consultation_jobs
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .retain_failed_move(binding, post);
+            }
+            tracing::error!(
+                record = binding.record,
+                "Managed move cleanup remains unconfirmed"
+            );
+            None
         }
     }
 }
 
 pub(super) async fn finish_post(
     runtime: &Arc<crate::canonical_runtime::Runtime>,
+    binding: ManagedAttemptBinding<'_>,
     post: ManagedCutPostPublication,
-) {
-    // Every consumed final token has a cleanup obligation even on refusal.
-    // Cleanup failure cannot turn publication into a new send opportunity.
-    if runtime
-        .core
-        .finish_managed_cut_publication(post)
-        .await
-        .is_err()
-    {
+) -> bool {
+    let Some(completion) = start_post(runtime, binding, post) else {
+        return false;
+    };
+    if completion.wait().await.is_err() {
         runtime.retirement_failed.store(true, Ordering::Release);
+        runtime.stop.cancel();
+        return false;
     }
+    true
 }
 
 #[cfg(test)]

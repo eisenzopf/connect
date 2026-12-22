@@ -1200,6 +1200,64 @@ fn native_return_get_recovers_only_under_fresh_writer_and_keeps_current_and_term
 }
 
 #[test]
+fn native_return_capture_drains_current_reader_without_holding_sql_or_reissuing() {
+    let (f, command, key, _, sources) = fixture_full();
+    let (lease, _) = prepared(&f, command, &key, &sources);
+    let read = f
+        .store
+        .native_consultation_return_attempt_read(&lease)
+        .unwrap();
+    let (attempt, cut) = f
+        .store
+        .begin_native_consultation_return(lease, read)
+        .unwrap();
+    drop(cut);
+    let observed = observation(&attempt.plan().unwrap());
+    let metadata = crate::native_stream_projection::unchanged_audience_metadata_for_test(&observed);
+    let receipt = attempt.applied(observed, metadata).unwrap();
+    let scope = crate::AuthorityScope::conversation(&f.cid, crate::AuthorityMode::Read).unwrap();
+    let store = &f.store;
+    let reader = store.try_acquire_authority(&[scope.clone()]).unwrap();
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let saved = std::thread::scope(|threads| {
+        let original = &receipt;
+        let writer = threads.spawn(move || {
+            crate::authority_fences::with_waited_lock_probe(
+                move || entered.send(()).unwrap(),
+                || store.record_native_consultation_return_applied(original),
+            )
+        });
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("historical writer reserved the admission gate");
+        drop(
+            store
+                .try_connection()
+                .expect("SQL free while old reader drains"),
+        );
+        assert!(
+            matches!(store.try_acquire_authority(&[scope]), Err(e) if e.code == "authority-busy")
+        );
+        drop(reader);
+        writer.join().unwrap().unwrap()
+    });
+    assert_eq!(saved.effects.len(), 1);
+    assert_eq!(saved.effects[0].attempt, 1);
+    assert_eq!(
+        saved.effects[0].state,
+        connect_protocol::transitions::EffectState::Confirmed
+    );
+    let snapshot = Store::inspect_snapshot(store.path()).unwrap();
+    assert_eq!(
+        store
+            .record_native_consultation_return_applied(&receipt)
+            .unwrap(),
+        saved
+    );
+    assert_eq!(Store::inspect_snapshot(store.path()).unwrap(), snapshot);
+}
+
+#[test]
 fn native_return_metadata_keeps_identity_readers_through_reservation_begin_and_capture() {
     let (f, command, key, _, sources) = fixture_full();
     f.store

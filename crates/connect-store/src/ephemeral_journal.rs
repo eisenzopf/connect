@@ -427,8 +427,15 @@ impl Store {
             // all such withdrawals have committed.
             recovering(
                 "physical",
-                self.connection()
-                    .and_then(|c| bound.originals.routing.physical.bootstrap(&c)),
+                self.connection().and_then(|c| {
+                    let physical = &bound.originals.routing.physical;
+                    physical.bootstrap(&c)?;
+                    if bound.prior_operations.has_prior_connections() {
+                        physical.import_slots(&owner)?;
+                        crate::authority_writer_boundary::occupancy::observe_imported(&c)?;
+                    }
+                    Ok(())
+                }),
             )?;
             while recovering(
                 "assistant-reconcile",
@@ -493,6 +500,9 @@ impl Store {
         let writer = connect_durable::Durable::open(
             self.transition_database(),
             connect_durable::Config {
+                // Unit fixtures share this writer, including the signed-offer
+                // SQL budget checks. A second metered writer cannot join it.
+                meter: cfg!(test),
                 installation_id: [4; 16],
                 id_secret: [3; 32],
                 transition_journal: Some(

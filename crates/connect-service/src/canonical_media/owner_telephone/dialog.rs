@@ -188,6 +188,14 @@ impl Dialog {
             .map_err(|_| Error::forbidden())
     }
 
+    /// An end acknowledgement may be applied only to this admitted candidate.
+    pub(crate) fn candidate_absent(&self, line: &super::line::Line) -> bool {
+        let leg = &self.held.permit.leg;
+        Arc::ptr_eq(&self.context, &line.context)
+            && line.connection == leg.pair.candidate
+            && !leg.adapter.is_connection_live(&leg.pair.candidate)
+    }
+
     /// Wait for the adapter's exact cleanup result, not merely absence of
     /// a public route. Cancellation can hide the route before cleanup ends.
     pub(crate) async fn teardown(&self) -> bool {

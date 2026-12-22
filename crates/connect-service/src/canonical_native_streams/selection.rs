@@ -262,17 +262,17 @@ impl Selection<'_> {
             return Err(Error::forbidden());
         };
         self.armed.check(self.runtime, a, &self.physical)?;
-        let plan = self
-            .native
-            .plan_native_subscriptions(&self.runtime.core, &self.id, a)
-            .map_err(refused)?;
-        let invocation = self
+        let (plan, invocation) = self
             .runtime
             .media
             .selection_invocation(
                 &self.runtime.core,
                 a.clone(),
-                plan.clone(),
+                || {
+                    self.native
+                        .plan_native_subscriptions(&self.runtime.core, &self.id, a)
+                        .map_err(refused)
+                },
                 &self.armed.prepared,
                 self.deadline,
                 None,

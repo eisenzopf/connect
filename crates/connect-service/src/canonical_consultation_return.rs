@@ -1,6 +1,8 @@
 //! Restore only the actual original Core audience handle under fresh return authority.
 use crate::{
-    canonical_consultation::{descriptor, retry_metadata, store_call, MovementWait},
+    canonical_consultation::{
+        descriptor, retry_metadata, store_call, MovementWait, ReceiverRetirements,
+    },
     canonical_media::consultation::{AudienceInvocation, AudienceRead},
     canonical_runtime::Runtime,
 };
@@ -14,6 +16,16 @@ use std::{
     },
     time::Duration,
 };
+use tokio_util::sync::CancellationToken;
+
+/// A replay may retry recording or retirement, never the physical restore.
+/// Keep the original commit notification without retaining a media lease.
+#[derive(Clone)]
+pub(crate) struct AppliedReturn {
+    receipt: Arc<connect_store::NativeConsultationReturnApplied>,
+    retirement: Option<CancellationToken>,
+}
+
 struct Job {
     runtime: crate::back_reference::BackRef<Runtime>,
     record: String,
@@ -116,7 +128,7 @@ impl Runtime {
                 // Only Store's typed pre-DML None may loop. SQL/policy/commit
                 // errors after entry return immediately, never replaying begin.
                 store.try_begin_native_consultation_return_with_wait(
-                    original, read, original_until.load(Ordering::Acquire), &wait)
+                    original, read.drain_readers_on_contention(), original_until.load(Ordering::Acquire), &wait)
             }));
             tokio::pin!(pending);
             let result = tokio::select! { biased;
@@ -166,7 +178,7 @@ impl Runtime {
             store_call(move || store.native_consultation_return_origin(&credential, command))
         })
         .await.map_err(|error|{tracing::debug!(target:"connect_service::canonical_consultation",stage="return-origin",code=%error.code,"Native return refused");error})?;
-        let (session, handle, start_receipt, original_receivers) = {
+        let (session, handle, start_receipt, original_receivers, retirements) = {
             let audiences = self
                 .consultation_audiences
                 .lock()
@@ -179,6 +191,7 @@ impl Runtime {
                 a.handle.clone(),
                 a.receipt.clone(),
                 a.original_receivers.clone(),
+                a.retirements.clone(),
             )
         };
         if session != command.session_id
@@ -218,6 +231,20 @@ impl Runtime {
                 .media
                 .scene_origins(&command.session_id)
                 .map_err(|error|{tracing::debug!(target:"connect_service::canonical_consultation",stage="return-scene",?error,"Native return refused");Error::forbidden()})?;
+            // Transport EOF can remove the receiver from this scene before
+            // the original worker releases its Store lifetime. Wait outside
+            // all readers, then re-plan and check every departure as usual.
+            if let Some(retired) = pending_retirement(&retirements, &original_receivers, |id| {
+                sources.iter().any(|s| s.runtime_connection_id() == id)
+            }) {
+                tracing::debug!(target:"connect_service::canonical_consultation",stage="return-retirement","Waiting for original receiver retirement");
+                tokio::select! { biased;
+                    _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                    _ = tokio::time::sleep_until(planning_deadline) =>
+                        return Err(Error::new("authority-busy", "Original receiver retirement pending")),
+                    _ = retired.cancelled() => continue,
+                }
+            }
             let sips = self
                 .media
                 .scene_sip_origins(&command.session_id)
@@ -331,7 +358,7 @@ impl Runtime {
                             return Err(Error::forbidden());
                         }
                         store.prepare_native_consultation_return_with_wait(
-                            read,
+                            read.drain_readers_on_contention(),
                             intent,
                             original_until,
                             &reserve_wait,
@@ -372,7 +399,11 @@ impl Runtime {
             }
         };
         let (attempt, read) = self.begin_original_return(Arc::new(lease)).await?;
+        tracing::debug!(target:"connect_service::canonical_consultation",stage="return-issued","Native restoration attempt issued");
         let remaining = (read.expires_at() - chrono::Utc::now().timestamp()).max(0) as u64;
+        // Subscribe before the restore can make the private transport
+        // retire. Its separate durable writer does not advance MovementWait.
+        let retirement = candidate_retirement(&retirements, read.native_candidate_runtime_id());
         let invocation = AudienceInvocation {
             policy: self.media.clone(),
             plan: plan.clone(),
@@ -410,10 +441,13 @@ impl Runtime {
             }
         };
         let observation = serde_json::json!({"operation_id":outcome.operation_id,"audience_revision":outcome.audience_revision,"receiver_revisions":outcome.receiver_revisions.iter().map(|(k,v)|(k.as_str().to_owned(),*v)).collect::<BTreeMap<_,_>>(),"restored":outcome.restored,"departed_connections":outcome.departed_connections.iter().map(|c|c.as_str()).collect::<Vec<_>>(),"participant_handoff":null,"participant_replacement":null});
-        let receipt = Arc::new(attempt.applied(
-            observation,
-            crate::canonical_runtime::capture_audience_metadata(handle.commit())?,
-        )?);
+        let receipt = AppliedReturn {
+            receipt: Arc::new(attempt.applied(
+                observation,
+                crate::canonical_runtime::capture_audience_metadata(handle.commit())?,
+            )?),
+            retirement,
+        };
         self.consultation_returns
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -437,9 +471,13 @@ impl Runtime {
     }
     async fn settle_consultation_return(
         &self,
-        receipt: Arc<connect_store::NativeConsultationReturnApplied>,
+        applied: AppliedReturn,
         capture: ReturnCapture,
     ) -> Result<()> {
+        let AppliedReturn {
+            receipt,
+            mut retirement,
+        } = applied;
         // A retained receipt may have been saved before its first recording
         // succeeded. Both paths record here, then retry only retirement.
         let recording = retry_metadata(&self.media.store, &self.stop, || {
@@ -447,7 +485,10 @@ impl Runtime {
             let receipt = receipt.clone();
             self.owned_store_call(move || store.record_native_consultation_return_applied(&receipt))
         });
-        capture.record(recording, &self.stop).await?;
+        capture.record(recording, &self.stop).await.inspect_err(|error| {
+            tracing::debug!(target:"connect_service::canonical_consultation",stage="return-capture",code=%error.code,"Native restoration recording stopped");
+        })?;
+        tracing::debug!(target:"connect_service::canonical_consultation",stage="return-recorded","Native restoration captured");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         let mut events = MovementWait::new(&self.media.store);
         loop {
@@ -480,9 +521,54 @@ impl Runtime {
                     "Native private retirement is not yet observed",
                 ));
             }
-            tokio::select! {biased; _=self.stop.cancelled()=>return Err(Error::forbidden()),_=tokio::time::sleep_until(deadline)=>return Err(Error::new("reconciliation-required","Native private retirement is not yet observed")), _=events.changed(contention)=>{}}
+            tokio::select! { biased;
+                _ = self.stop.cancelled() => return Err(Error::forbidden()),
+                _ = tokio::time::sleep_until(deadline) => return Err(Error::new(
+                    "reconciliation-required", "Native private retirement is not yet observed")),
+                _ = settlement_changed(&mut retirement, &mut events, contention) => {}
+            }
         }
     }
+}
+
+fn candidate_retirement(
+    retirements: &ReceiverRetirements,
+    candidate: Option<&str>,
+) -> Option<CancellationToken> {
+    let id = candidate?;
+    let (_, worker) = retirements.iter().find(|(port, _)| port == id)?;
+    worker.upgrade()?.notice()
+}
+
+async fn settlement_changed(
+    retirement: &mut Option<CancellationToken>,
+    events: &mut MovementWait<'_>,
+    contention: bool,
+) {
+    if let Some(commit) = retirement.as_ref() {
+        // Only the original worker signals after a successful retirement
+        // commit or its confirmed replay. Consume the hint once, then the
+        // Store must still prove the exact released generation and command.
+        tokio::select! { biased;
+            _ = commit.cancelled() => *retirement = None,
+            _ = events.changed(contention) => {}
+        }
+    } else {
+        events.changed(contention).await;
+    }
+}
+
+fn pending_retirement(
+    retirements: &ReceiverRetirements,
+    original_receivers: &BTreeSet<String>,
+    present: impl Fn(&str) -> bool,
+) -> Option<tokio_util::sync::CancellationToken> {
+    retirements.iter().find_map(|(id, worker)| {
+        if !original_receivers.contains(id) || present(id) {
+            return None;
+        }
+        worker.upgrade()?.notice().filter(|n| !n.is_cancelled())
+    })
 }
 
 enum ReturnCapture {
@@ -584,6 +670,80 @@ where
 mod return_recording_tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    #[test]
+    fn return_waits_for_only_the_absent_original_transport_to_commit() {
+        use crate::canonical_media::PhysicalRetirement;
+        let transport = Arc::new(PhysicalRetirement::default());
+        let replaced = Arc::new(PhysicalRetirement::default());
+        let peers = BTreeSet::from(["remote".to_owned(), "successor".to_owned()]);
+        let notices: ReceiverRetirements = vec![
+            ("former".into(), Arc::downgrade(&replaced).into()),
+            ("remote".into(), Arc::downgrade(&transport).into()),
+        ];
+        assert!(pending_retirement(&notices, &peers, |id| id == "remote").is_none());
+        let eof = tokio_util::sync::CancellationToken::new();
+        transport.bind(&eof);
+        eof.cancel();
+        let pending = pending_retirement(&notices, &peers, |_| false).unwrap();
+        replaced.committed();
+        assert!(
+            !pending.is_cancelled(),
+            "EOF and another worker cannot settle this release"
+        );
+        transport.committed();
+        assert!(
+            pending.is_cancelled(),
+            "a commit before await must be retained"
+        );
+        assert!(pending_retirement(&notices, &peers, |_| false).is_none());
+        drop(transport);
+        assert!(notices[1].1.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn candidate_commit_wakes_fresh_and_retained_returns_without_a_store_change() {
+        use crate::canonical_media::PhysicalRetirement;
+        let candidate = Arc::new(PhysicalRetirement::default());
+        let other = Arc::new(PhysicalRetirement::default());
+        let notices: ReceiverRetirements = vec![
+            ("other".into(), Arc::downgrade(&other).into()),
+            ("private".into(), Arc::downgrade(&candidate).into()),
+        ];
+        assert!(candidate_retirement(&notices, None).is_none());
+        assert!(candidate_retirement(&notices, Some("missing")).is_none());
+        let mut fresh = candidate_retirement(&notices, Some("private"));
+        let mut retained = fresh.clone();
+        let eof = CancellationToken::new();
+        candidate.bind(&eof);
+        eof.cancel();
+        other.committed();
+        let mut events = MovementWait::Inject(false);
+        {
+            let waiting = settlement_changed(&mut fresh, &mut events, false);
+            tokio::pin!(waiting);
+            tokio::select! { biased;
+                _ = &mut waiting => panic!("EOF or an unrelated commit woke settlement"),
+                _ = std::future::ready(()) => {}
+            }
+            candidate.committed();
+            tokio::select! { biased;
+                _ = &mut waiting => {}
+                _ = std::future::ready(()) => panic!("Original commit did not wake settlement"),
+            }
+        }
+        assert!(fresh.is_none());
+        drop(candidate);
+        tokio::select! { biased;
+            _ = settlement_changed(&mut retained, &mut events, false) => {}
+            _ = std::future::ready(()) => panic!("Replay lost the original commit"),
+        }
+        assert!(retained.is_none());
+        tokio::select! { biased;
+            _ = settlement_changed(&mut retained, &mut events, false) => panic!("Repeated wake"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+
     #[tokio::test]
     async fn fresh_and_retained_returns_record_once_before_retirement() {
         use ReturnCapture::{Carried, ConfirmationLost, Retained};

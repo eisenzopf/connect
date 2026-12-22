@@ -140,11 +140,16 @@ async fn expired_target_at_the_issued_cut_can_only_complete_a_witnessed_stopped_
                 }
             ));
         } else {
-            assert!(!r
-                .replacer
-                .published(r.slot, &plan.attempt, ready.into(), |_| panic!(
-                    "a revoked cut must not stage a live projection"
-                )));
+            assert_eq!(
+                r.replacer.publish_while_current(
+                    r.slot,
+                    &plan.attempt,
+                    ready.into(),
+                    || true,
+                    |_| panic!("a revoked cut must not stage a live projection"),
+                ),
+                ProjectionResult::AppliedWithoutSeal
+            );
         }
         let (_, notice) = tokio::time::timeout(Duration::from_secs(2), notices.recv())
             .await

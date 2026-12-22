@@ -49,18 +49,57 @@ pub(super) fn primary(c: &Connection, record: &str) -> Result<Option<String>> {
 /// The only connection that may exchange media with this physical slot while
 /// a private consultation holds it. `slot` names the connection and the ones
 /// it replaced: a device change does not leave the private conversation.
-pub(crate) fn partner(owner: &InstallationOwnership, slot: &[String]) -> Result<Option<String>> {
+pub(crate) fn partner(
+    owner: &InstallationOwnership,
+    slot: &[String],
+    marked: Option<(&str, &crate::NativeMediaOrigin)>,
+    consumed: Option<&str>,
+) -> Result<Option<String>> {
     let Some(index) = owner.private_executions.get() else {
-        return Ok(None);
+        return if marked.is_some() {
+            Err(Error::forbidden())
+        } else {
+            Ok(None)
+        };
     };
     let held = {
         let state = index.0.read().map_err(err)?;
-        if let Some(primary) = slot.iter().find_map(|id| state.links.primary_of(id)) {
+        if let Some((record, source)) = marked {
+            let (origin, runtime, candidate) =
+                state.links.binding(record).ok_or_else(Error::forbidden)?;
+            if origin.restore
+                || origin.id != record
+                || origin.session != source.session_id()
+                || runtime != owner.runtime_epoch()
+                || candidate.connection != source.connection_id()
+                || candidate.participant != source.participant_id()
+                || candidate.epoch != source.membership_epoch()
+                || candidate.offer.is_none()
+                || candidate.sip_policy.is_some()
+                || state
+                    .returning
+                    .get(record)
+                    .and_then(|id| state.attempt(id))
+                    .is_some_and(|a| a.applied.is_some())
+                || state.providers.get(record).is_some_and(|p| p.unavailable())
+            {
+                return Err(Error::forbidden());
+            }
+            if consumed != Some(record) {
+                return Ok(Some(candidate.primary.clone()));
+            }
+        } else if let Some(primary) = slot
+            .iter()
+            .find_map(|id| state.links.primary_of(id, consumed))
+        {
             return Ok(Some(primary.to_owned()));
         }
         slot.iter()
             .flat_map(|id| state.links.consulted_by(id))
             .filter_map(|(record, candidate)| {
+                if consumed == Some(record) {
+                    return None;
+                }
                 let started = state.holding(record)?;
                 Some((record.to_owned(), candidate.to_owned(), started))
             })
@@ -103,6 +142,18 @@ struct Claim {
 
 fn claims(c: &Connection, id: &str) -> Result<Vec<Claim>> {
     let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    claims_by(&owner, id)
+}
+
+pub(crate) fn registration_floor(owner: &InstallationOwnership, id: &str) -> Result<Option<Floor>> {
+    let mut items = claims_by(owner, id)?;
+    if items.len() > 1 {
+        return Err(Error::forbidden());
+    }
+    Ok(items.pop().map(|claim| claim.floor))
+}
+
+fn claims_by(owner: &InstallationOwnership, id: &str) -> Result<Vec<Claim>> {
     let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
     let inherited = match owner.session_offers.successor_session(id)? {
         Some(session) => owner.session_offers.private_ancestor(&session, id)?,
@@ -153,7 +204,7 @@ fn claims(c: &Connection, id: &str) -> Result<Vec<Claim>> {
     for mut claim in claims {
         if let Some(started) = claim.started {
             let state =
-                native_control::state(&owner, &claim.floor.record)?.ok_or_else(Error::forbidden)?;
+                native_control::state(owner, &claim.floor.record)?.ok_or_else(Error::forbidden)?;
             if over(state, started) {
                 continue;
             }

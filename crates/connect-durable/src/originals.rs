@@ -67,6 +67,12 @@ impl Originals {
         self.names.remove(&name);
     }
 
+    pub(crate) fn operation_names(&self) -> impl Iterator<Item = Name> + '_ {
+        self.names
+            .iter()
+            .filter_map(|(&name, owner)| matches!(owner, Owner::Operation).then_some(name))
+    }
+
     pub(crate) fn holds_operation(&self, name: Name) -> bool {
         matches!(self.names.get(&name), Some(Owner::Operation))
     }
@@ -127,8 +133,9 @@ impl Tx<'_> {
         if self.live.originals.names.contains_key(&name) {
             return self.poison(Error::Conflict("operation ID already in use"));
         }
+        let operation = matches!(owner, Owner::Operation);
         self.live.originals.names.insert(name, owner);
-        self.undo.push(Undo::Original(name));
+        self.undo.push(Undo::Original(name, operation));
         Ok(())
     }
 }

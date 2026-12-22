@@ -542,17 +542,78 @@ impl Runtime {
                 }
                 return;
             }
-            Err(_) => {
+            Err(error) => {
+                tracing::debug!(code=%error.code, "RTC captured outcome awaits durable recording");
                 let _ = tx.send(Ok(reply(started)));
             }
         }
+        let selection = matches!(
+            a.envelope().payload(),
+            Payload::StreamSubscribe(_) | Payload::StreamUnsubscribe(_)
+        );
         // Metadata retries retain only this actual result, never a live command
         // reader or an opportunity to perform another routing mutation.
         drop(a);
         drop(physical);
         drop(credential);
-        if captured.settle(store, &self.stop).await && refresh_routes {
+        let recorded = match captured {
+            CapturedStreamOutcome::Committed(receipt) if selection => {
+                record_rtc_selection(receipt, store, &self.stop, deadline).await
+            }
+            other => other.settle(store, &self.stop).await,
+        };
+        if recorded && refresh_routes {
             self.refresh_native_quic_routes(&id);
+        }
+    }
+}
+
+/// An active receiver can hand off one read directly to its next media frame.
+/// After the original peer readers leave, announce a writer once so later
+/// readers queue behind the same captured outcome. Never wait on a reactor
+/// thread or let shutdown detach the recording job.
+async fn record_rtc_selection(
+    receipt: connect_store::NativeStreamCommitted,
+    store: &Arc<Store>,
+    stop: &CancellationToken,
+    deadline: Instant,
+) -> bool {
+    if stop.is_cancelled() {
+        return false;
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let wait = connect_store::AuthorityWait::new(remaining.min(Duration::from_secs(2)));
+    let worker_wait = wait.clone();
+    let writer = store.clone();
+    let mut work = crate::runtime_retention::spawn_blocking(
+        crate::runtime_retention::Kind::ControlStore,
+        move || {
+            let saved = writer.complete_native_av_selection_with_wait(&receipt, &worker_wait);
+            (receipt, saved)
+        },
+    );
+    let joined = tokio::select! {
+        result = &mut work => result,
+        _ = stop.cancelled() => {
+            wait.cancel();
+            let _ = work.await;
+            return false;
+        }
+    };
+    let Ok((original, result)) = joined else {
+        return false;
+    };
+    match result {
+        Ok(_) => true,
+        Err(error) if crate::canonical_native_streams::stream_recording_retryable(&error) => {
+            tracing::debug!(code=%error.code, "RTC selection awaits metadata release after writer admission");
+            CapturedStreamOutcome::Committed(original)
+                .settle(store, stop)
+                .await
+        }
+        Err(error) => {
+            tracing::debug!(code=%error.code, "RTC selection recording refused permanently");
+            false
         }
     }
 }

@@ -150,32 +150,7 @@ impl Consulted<'_> {
         held: &Arc<crate::AuthorityGuardSet>,
         approve: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let mut c = self.store.connection_with_authority(held)?;
-        let tx = writer(&mut c);
-        let plan = serde_json::json!({"operation_id":record}).to_string();
-        let until = crate::now() + 30;
-        let pending = stage(
-            self.store,
-            &tx,
-            record,
-            Change::Prepare {
-                plan: Plan {
-                    attempt: format!("attempt-{}", uuid::Uuid::new_v4()),
-                    effect: format!("effect-{}", uuid::Uuid::new_v4()),
-                    digest: hex::encode(Sha256::digest(plan.as_bytes())),
-                    plan,
-                    selection: serde_json::json!({"remote":{"connection_id":self.retained}})
-                        .to_string(),
-                    worker: self.store.transition_runtime.clone(),
-                    until,
-                },
-                credential: self.key.into(),
-                runtime: self.store.runtime_epoch().into(),
-                expires: until,
-            },
-        )?;
-        assert!(pending.is_some());
-        commit_if(self.store, tx, pending, approve)
+        claim(self.store, self.key, self.retained, record, held, approve)
     }
 
     /// Record that the private audience was handed to the engine.
@@ -206,4 +181,60 @@ impl Consulted<'_> {
         .commit(self.store, tx, || Ok(()))
         .unwrap();
     }
+}
+
+/// Model a corrupted observation with the same selection at admission and
+/// completion. The independently issued SIP call remains untouched.
+pub(crate) fn replace_phone_selection(store: &Store, id: &str, selection: &serde_json::Value) {
+    let owner = store.require_runtime_owner().unwrap();
+    let mut state = owner.private_executions.get().unwrap().0.write().unwrap();
+    let attempt = Arc::make_mut(state.records.get_mut(id).unwrap());
+    assert!(attempt.started && attempt.applied.is_some());
+    let plan = Arc::make_mut(attempt.plan.as_mut().unwrap());
+    plan.selection = selection.to_string();
+}
+
+pub(crate) fn claim(
+    store: &Store,
+    key: &str,
+    retained: &str,
+    record: &str,
+    held: &Arc<crate::AuthorityGuardSet>,
+    approve: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let mut c = store.connection_with_authority(held)?;
+    thread_local! {static STATEMENTS:std::cell::Cell<u32>=const{std::cell::Cell::new(0)};}
+    c.trace(Some(|_| STATEMENTS.set(STATEMENTS.get() + 1)));
+    let tx = writer(&mut c);
+    let plan = serde_json::json!({"operation_id":record}).to_string();
+    let until = crate::now() + 30;
+    STATEMENTS.set(0);
+    let pending = stage(
+        store,
+        &tx,
+        record,
+        Change::Prepare {
+            plan: Plan {
+                attempt: format!("attempt-{}", uuid::Uuid::new_v4()),
+                effect: format!("nce_{}", uuid::Uuid::new_v4()),
+                digest: hex::encode(Sha256::digest(plan.as_bytes())),
+                plan,
+                selection: serde_json::json!({"remote":{"connection_id":retained}}).to_string(),
+                worker: store.transition_runtime.clone(),
+                until,
+            },
+            credential: key.into(),
+            runtime: store.runtime_epoch().into(),
+            expires: until,
+        },
+    )?;
+    assert!(pending.is_some());
+    assert_eq!(
+        STATEMENTS.get(),
+        0,
+        "signed consultation Prepare read SQLite"
+    );
+    let result = commit_if(store, tx, pending, approve);
+    c.trace(None);
+    result
 }

@@ -39,6 +39,7 @@ pub(crate) struct NativeMove {
     pub(super) controller: connect_store::RuntimeCredentialWitness,
     pub(super) membership: Arc<connect_store::RuntimeControllerMembership>,
     pub(super) edges: super::owner_routes::Directions,
+    pub(super) sip: Option<super::sip_installed::Retained>,
     pub(crate) slot: SlotRef,
     pub(crate) original: OriginalId,
     pub(super) operation: String,
@@ -161,7 +162,16 @@ impl NativeMove {
         if let Some(pair) = &private {
             authority.private_consultation = Some(pair.grant.consultation().to_owned());
         }
+        let sip = if private_audio && private.is_none() {
+            runtime
+                .media
+                .retained_sip(&source)
+                .map_err(super::sip_installed::packet_prepare_error)?
+        } else {
+            None
+        };
         let plan = Arc::new(Self {
+            sip,
             private,
             runtime: Arc::downgrade(runtime).into(),
             retirement: Default::default(),
@@ -254,6 +264,9 @@ impl NativeMove {
     /// Independent incumbent and retained authority. This check never
     /// grants anything to the targeted or withdrawn Device.
     pub(super) fn current_pair(&self, runtime: &Runtime) -> Result<()> {
+        if self.sip.as_ref().is_some_and(|sip| !sip.current()) {
+            return Err(Error::forbidden());
+        }
         self.current_member(runtime, &self.source)?;
         self.current_member(runtime, &self.retained)
     }
@@ -263,11 +276,7 @@ impl NativeMove {
     pub(super) fn current_member(&self, runtime: &Runtime, bound: &Arc<Connection>) -> Result<()> {
         let id = ConnectionId::from_string(bound.origin.runtime_connection_id());
         let entry = runtime.media.entry(&id).map_err(|_| Error::forbidden())?;
-        let (slot, generation) = bound
-            .owner_attachment
-            .get()
-            .copied()
-            .ok_or_else(Error::forbidden)?;
+        let (slot, generation) = bound.session_attachment().ok_or_else(Error::forbidden)?;
         let owner = runtime.session_owner.get().ok_or_else(Error::forbidden)?;
         let attachment = connect_session_runtime::ConnectionId::new(id.as_str())
             .map_err(|_| Error::forbidden())?;
@@ -277,6 +286,7 @@ impl NativeMove {
                     s.attachment(&attachment).is_some_and(|a| {
                         a.generation == generation
                             && a.participant.as_str() == bound.origin.participant_id()
+                            && a.membership_epoch == bound.origin.membership_epoch()
                             && matches!(a.state, connect_session_runtime::AttachmentState::Active)
                             && s.permit_of(&a.participant)
                                 .is_some_and(|p| p.epoch == bound.origin.membership_epoch())

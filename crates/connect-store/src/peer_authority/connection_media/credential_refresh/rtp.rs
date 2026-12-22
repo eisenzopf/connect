@@ -6,10 +6,15 @@ pub(in crate::peer_authority::connection_media) struct RtpCredentialProjection {
     runtime: String,
     refresh: String,
     row: Reserved,
+    permit: Option<session::Permit>,
     predecessor: Arc<NativeMediaOrigin>,
 }
 
 impl RtpCredentialProjection {
+    pub(in crate::peer_authority::connection_media) fn session_permit_current(&self) -> bool {
+        self.permit.as_ref().is_some_and(session::Permit::current)
+    }
+
     pub(in crate::peer_authority::connection_media) fn predecessor(&self) -> &NativeMediaOrigin {
         &self.predecessor
     }
@@ -109,6 +114,7 @@ impl NativeCredentialRefreshAttempt {
                 refresh: self.refresh.clone(),
                 row: row.clone(),
                 predecessor: target.original.clone(),
+                permit: plan.session.as_ref().map(session::Token::permit),
             }));
         }
         Ok(resolved)

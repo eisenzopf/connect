@@ -96,7 +96,12 @@ pub(super) fn admit(
     let model = a
         .session_incarnation
         .as_ref()
-        .map(|id| digest(&handoff_model::admission(id)))
+        .map(|id| {
+            let binding = handoff_model::admission(id);
+            #[cfg(test)]
+            let binding = unpinned_fixture::binding(&r.operation_id, binding);
+            digest(&binding)
+        })
         .transpose()?;
     let returning = private_execution::bind_return(store, c, r, actor, &p, a.returning.as_deref())?;
     native_control::admit(
@@ -238,4 +243,49 @@ pub(crate) fn recover_batch(store: &Store, limit: u32) -> Result<u32> {
         }
     }
     Ok(count)
+}
+
+// Construct one historical admission before the normal digest, seal, append
+// and publication. No reader, recovery rule or durable fact is modified.
+#[cfg(test)]
+pub(crate) mod unpinned_fixture {
+    use serde_json::{json, Value};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static OPERATION: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn admit(operation: &str, f: impl FnOnce()) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                OPERATION.set(None);
+            }
+        }
+        assert!(OPERATION.replace(Some(operation.to_owned())).is_none());
+        let _reset = Reset;
+        f();
+        assert!(
+            OPERATION.take().is_none(),
+            "the selected admission did not run"
+        );
+    }
+
+    pub(super) fn binding(operation: &str, current: Value) -> Value {
+        if !OPERATION.with_borrow(|id| id.as_deref() == Some(operation)) {
+            return current;
+        }
+        OPERATION.set(None);
+        assert_eq!(
+            current["model_version"],
+            connect_orchestration::compiler::MODEL_VERSION
+        );
+        assert_eq!(
+            current["model_sha256"],
+            connect_orchestration::compiler::MODEL_HASH
+        );
+        assert_eq!(current["store_schema_version"], crate::SCHEMA_VERSION);
+        json!({"incarnation": current["incarnation"]})
+    }
 }

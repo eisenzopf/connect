@@ -51,6 +51,8 @@ impl<'a> Current<'a> {
         for id in resources.connections() {
             let principal = if id == &invocation.root.candidate {
                 &start.principal
+            } else if let Some(sip) = invocation.root.phone(id) {
+                &sip.phone.principal
             } else {
                 &invocation.entry(id)?.principal
             };
@@ -118,8 +120,10 @@ impl<'a> Current<'a> {
         }
     }
     fn current(&self, attempt: ManagedAttemptBinding<'_>) -> bool {
-        let root = match self.adapter {
-            Adapter::Native { invocation, .. } => &invocation.root,
+        let (root, observer) = match self.adapter {
+            Adapter::Native { invocation, start } => {
+                (&invocation.root, start.target.presence_role == "observer")
+            }
             Adapter::Telephone { invocation, route } => {
                 return attempt.record == self.attempt.record
                     && attempt.attempt_id == self.attempt.attempt_id
@@ -140,13 +144,14 @@ impl<'a> Current<'a> {
             && tokio::time::Instant::now() < root.deadline
             && root.credential.actor.expires_at > now.timestamp()
             && root.private.as_ref().is_none_or(|pair| pair.current())
+            && root.sip.as_ref().is_none_or(|sip| sip.current())
             && root.controller.current()
             // Conversation close fences a new cut before Session teardown
             // invalidates the generation. This is an in-memory witness.
             && root.membership.current()
             && !root.endpoint.withdrawn()
             && root.edges.remote_current()
-            && root.edges.local_current()
+            && (if observer { !root.publishes_video() } else { root.edges.local_current() })
             && root.video_selected()
             && !root.source.physical_retirement.peer_ended()
             && !root.retained.physical_retirement.peer_ended()
@@ -281,6 +286,20 @@ impl ReplacementFinalCurrent for Current<'_> {
                     && match self.adapter {
                         // The installed SIP route principal and logical
                         // participant are deliberately distinct.
+                        Adapter::Native { invocation, .. }
+                            if invocation.root.phone(&source.connection).is_some() =>
+                        {
+                            source.medium == Medium::Audio
+                                && self
+                                    .principals
+                                    .get(&source.connection)
+                                    .is_some_and(|route| {
+                                        rvoip_core::staged_streams::reliable_data::same_credential(
+                                            route,
+                                            &source.principal,
+                                        )
+                                    })
+                        }
                         Adapter::Telephone { invocation, .. }
                             if source.connection == invocation.bound.root.candidate =>
                         {

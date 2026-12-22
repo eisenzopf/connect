@@ -56,16 +56,7 @@ pub struct ProviderVoiceRoute {
     pub driver: Arc<dyn VoiceConnector>,
     pub automatic_outbound: bool,
 }
-// One weak subscription per configured host. Only unsettled captures
-// wait here. A commit is evidence that storage advanced, never proof of
-// an outcome or permission to issue another request.
-struct RecordingProgress(tokio::sync::watch::Sender<()>);
-impl connect_store::StoreChangeSignal for RecordingProgress {
-    fn changed(&self, _: &connect_store::StoreChange) {}
-    fn committed(&self) {
-        let _ = self.0.send(());
-    }
-}
+use crate::store_wait::{recording_turn, RecordingProgress};
 
 struct Profile {
     progress: Arc<RecordingProgress>,
@@ -196,7 +187,7 @@ impl Worker {
                     "Provider voice target has ambiguous configured accounts",
                 ));
             }
-            profiles.push(Arc::new(Profile {
+            profiles.push(Profile {
                 policy: route.policy,
                 driver: route.driver,
                 manifest,
@@ -206,7 +197,7 @@ impl Worker {
                 recording_stop: recording_stop.clone(),
                 progress: progress.clone(),
                 reconcile: tokio::sync::watch::channel(()).0,
-            }));
+            });
         }
         if ingress.len() > store.limits().connections {
             return Err(Error::new(
@@ -238,11 +229,12 @@ impl Worker {
         }
         // Register only after the complete composition validates. Recovery must
         // acquire the same exclusive role retained by old transports/captures.
-        let signal: Arc<dyn connect_store::StoreChangeSignal> = progress;
-        store.register_store_changes(&signal)?;
-        for p in &profiles {
+        let shared = RecordingProgress::register(&store, || progress)?;
+        for p in &mut profiles {
+            p.progress = shared.clone();
             store.register_extension_manifest(&p.manifest)?;
         }
+        let profiles = profiles.into_iter().map(Arc::new).collect();
         let role = store.acquire_provider_session_voice_worker()?;
         store.recover_provider_session_voice(&role)?;
         for incoming in &ingress {
@@ -705,12 +697,18 @@ async fn attempt(
     settle_provider_recording(&profile.recording_stop, &profile.progress, || {
         let store = store.clone();
         let capture = capture.clone();
+        let progress = profile.progress.clone();
         async move {
             let scope = store.release_scope();
             let worker = scope.clone();
-            let result =
-                database(move || worker.enter(|| store.record_provider_session_voice(&capture)))
-                    .await;
+            let result = database(move || {
+                worker.enter(|| {
+                    recording_turn(Some(&progress), || {
+                        store.record_provider_session_voice(&capture)
+                    })
+                })
+            })
+            .await;
             (result, scope.refused().then(|| scope.busy()))
         }
     })
@@ -1261,16 +1259,19 @@ mod outcome_recording_tests {
             assert!(Arc::ptr_eq(&capture, &original));
             let call = calls.fetch_add(1, Ordering::SeqCst);
             use connect_store::StoreChangeSignal;
-            progress.committed();
-            std::future::ready((
+            let outcome = recording_turn(Some(&progress), || {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| progress.committed()).join().unwrap();
+                });
+                progress.committed();
                 match call {
                     0 => Err(Error::new("authority-busy", "Original snapshot draining")),
                     1 => Err(Error::storage()),
                     2 => Err(Error::new("capacity-exceeded", "Original journal full")),
                     _ => Ok(7),
-                },
-                None,
-            ))
+                }
+            });
+            std::future::ready((outcome, None))
         })
         .await
         .unwrap();
@@ -1292,7 +1293,11 @@ mod outcome_recording_tests {
             &signal,
             || {
                 calls.fetch_add(1, Ordering::SeqCst);
-                std::future::ready((Err(Error::storage()), None))
+                let result = recording_turn(Some(&signal), || {
+                    signal.committed();
+                    Err(Error::storage())
+                });
+                std::future::ready((result, None))
             }
         ));
         for expected in 1..=2 {

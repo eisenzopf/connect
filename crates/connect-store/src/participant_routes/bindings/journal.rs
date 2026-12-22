@@ -18,6 +18,7 @@ pub(crate) enum Change {
     Voice(VoiceRoute),
     Bind(Vec<Binding>),
     Sms(SmsChange),
+    Pairing(crate::contacts::Proof),
     Presence {
         operation: Operation,
         tenant: String,
@@ -54,6 +55,7 @@ impl Decision {
                 ..
             } => (request_id.clone(), 2),
             Change::Presence { .. } => return Err(Error::storage()),
+            Change::Pairing(p) => (p.request.clone(), 2),
             _ => (format!("route_{}", hex::encode(digest)), 1),
         };
         Ok(Fact {
@@ -137,6 +139,13 @@ impl Decision {
                 return Ok(changed);
             }
             Change::Sms(v) => return s.sms.validate(v, limit),
+            Change::Pairing(p) => {
+                if s.receipts
+                    .contains_key(&(p.actor.clone(), p.request.clone()))
+                {
+                    return Err(Error::storage());
+                }
+            }
             Change::Presence {
                 operation,
                 owner,
@@ -168,6 +177,10 @@ impl Decision {
                 }
             }
             Change::Sms(v) => s.sms.apply(v, seq, self.at)?,
+            Change::Pairing(p) => {
+                let step = p.reduce(&s.pairings, self.at)?;
+                publish_pairing(s, index, p, self.at, step)?;
+            }
             Change::Presence {
                 operation,
                 owner,
@@ -398,6 +411,87 @@ pub(crate) fn stage_availability(
     })?;
     Ok(OperationCommit {
         outcome: result.map(Outcome::Availability),
+        new_receipt: true,
+    })
+}
+
+fn publish_pairing(
+    s: &mut State,
+    index: &Originals,
+    proof: crate::contacts::Proof,
+    at: i64,
+    step: crate::contacts::Step,
+) -> Result<()> {
+    let saved = step.saved;
+    index.install(Original {
+        tenant: proof.tenant,
+        owner: proof.actor.clone(),
+        id: proof.request.clone(),
+        command: saved.operation.name().into(),
+        digest: saved.digest.clone(),
+        conversation: None,
+        at,
+        receipt: Some(Arc::new(saved.clone())),
+        result: None,
+    })?;
+    if let Some(next) = step.next {
+        s.pairings.publish(next);
+    }
+    s.receipts.insert((proof.actor, proof.request), saved);
+    Ok(())
+}
+
+pub(crate) fn stage_pairing(
+    c: &Connection,
+    store: &Store,
+    actor: &Actor,
+    operation: &Operation,
+    digest: &str,
+    completion: Option<crate::contacts::Completion>,
+) -> Result<OperationCommit> {
+    let owner = store.require_runtime_owner()?;
+    let mounted = owner.session_writer.get().ok_or_else(Error::storage)?;
+    let index = mounted.originals.clone();
+    let person = crate::identity::directory::lookup(c, &actor.identity_id)?;
+    if person.revoked {
+        return Err(Error::forbidden());
+    }
+    let (tenant, principal) = person.keys.ok_or_else(Error::storage)?;
+    let (proof, mut deadline) = crate::contacts::Proof::prepare(
+        completion,
+        actor,
+        person.tenant_id,
+        operation,
+        digest,
+        &mounted.sdp,
+    )?;
+    let at = crate::now();
+    let decision = Decision {
+        installation: index.routing.installation()?,
+        tenant,
+        principal,
+        at,
+        change: Change::Pairing(proof),
+    };
+    let fact = decision.seal(&mounted.sdp)?;
+    let step = {
+        let s = index.routing.state.read().map_err(err)?;
+        decision.validate(&s, store.limits.operation_receipts)?;
+        let Change::Pairing(p) = &decision.change else {
+            return Err(Error::storage());
+        };
+        p.reduce(&s.pairings, at)?
+    };
+    let Change::Pairing(p) = decision.change else {
+        return Err(Error::storage());
+    };
+    let outcome = p.response(&step, &mounted.sdp, &mut deadline)?;
+    store.stage_application(fact, deadline, move |_| {
+        let mut s = index.routing.state.write().map_err(err)?;
+        publish_pairing(&mut s, &index, p, at, step)
+    })?;
+    Ok(OperationCommit {
+        outcome,
         new_receipt: true,
     })
 }

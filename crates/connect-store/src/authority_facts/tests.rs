@@ -491,3 +491,33 @@ fn opening_another_database_does_not_change_the_admission_epoch() {
     assert_eq!(unowned_writes(), epoch + 2);
     assert_eq!(read(), (true, true));
 }
+
+#[test]
+fn mounted_read_refuses_an_in_progress_publication_and_a_crossing_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite3");
+    let store = Store::initialize_owned_for_test(&path, Limits::default()).unwrap();
+    let who = store.create_identity("reader").unwrap().id;
+    let key = store
+        .issue(&who, Scope::operator(), crate::now() + 300)
+        .unwrap();
+    let admin = store.revalidate(&key.id).unwrap();
+    let owner = store.require_runtime_owner().unwrap();
+    let sibling = Store::open_with_ownership(&path, Limits::default(), &owner).unwrap();
+    let read = store.connection().unwrap();
+    let epoch = MountedRead::begin(&read).unwrap().unwrap();
+    assert_eq!(epoch.finish(17).unwrap(), 17);
+    {
+        let _change = Change::begin(Some(owner.clone()));
+        assert!(MountedRead::begin(&read).is_err_and(|e| e.code == "authority-busy"));
+    }
+    let pending = MountedRead::begin(&read).unwrap().unwrap();
+    let actor = crate::identity::actor_from_connection(&read, &key.id).unwrap();
+    assert_eq!(actor.identity_id, who);
+    sibling.revoke(&admin, &key.id).unwrap();
+    assert!(pending
+        .finish(17)
+        .is_err_and(|e| e.code == "authority-busy"));
+    assert!(crate::identity::actor_from_connection(&read, &key.id)
+        .is_err_and(|e| e.code == "unauthorized"));
+}

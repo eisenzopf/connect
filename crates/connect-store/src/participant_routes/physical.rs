@@ -83,6 +83,15 @@ impl Directory {
         }
         self.0.set(p).map_err(err)
     }
+    pub(crate) fn import_slots(&self, owner: &crate::InstallationOwnership) -> Result<()> {
+        let slots = self
+            .get()?
+            .sessions
+            .values()
+            .flat_map(|rows| rows.values().map(|p| &p.state));
+        crate::transitions::native_command::imported::restore(owner, slots)
+    }
+
     pub(crate) fn private_session(&self, session: &str) -> Result<bool> {
         let p = self.get()?;
         Ok(p.sessions

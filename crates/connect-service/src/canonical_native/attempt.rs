@@ -72,7 +72,7 @@ impl Runtime {
         if rtc && (!ordinary(a) || self.webrtc.get().is_none()) {
             return Err(Error::forbidden());
         }
-        if ordinary(a) {
+        if proof.admitted_session_offer() || ordinary(a) {
             if self
                 .session_owner
                 .get()
@@ -174,12 +174,6 @@ impl Attempt {
         match self {
             Self::Session(r) => r.lease.expires_at(),
             Self::Private(l) => l.expires_at(),
-        }
-    }
-    pub(super) fn admission_id(&self) -> &str {
-        match self {
-            Self::Session(r) => r.lease.operation_id(),
-            Self::Private(l) => l.record_id(),
         }
     }
     pub(crate) fn origin(

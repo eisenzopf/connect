@@ -253,3 +253,28 @@ fn malformed_historical_success_never_becomes_public_ready_details() {
         assert!(decode(&wrong).is_err(), "{wrong}");
     }
 }
+
+#[test]
+fn isolated_offer_receipts_require_one_exact_muted_profile() {
+    let mut details = serde_json::json!({
+        "streams":["mic"],"stream_revision":2,"participant_revision":4,
+        "private_consultation":{"profile":"connect-private-audio-v1","operation_record_id":"original","prepared_muted":true}
+    });
+    let decode = |v: &serde_json::Value| ready::details(Some(&serde_json::to_vec(v).unwrap()));
+    assert_eq!(decode(&details).unwrap(), details);
+    details["private_consultation"]["prepared_muted"] = false.into();
+    assert!(decode(&details).is_err());
+    details["private_consultation"]["prepared_muted"] = true.into();
+    details["handoff_preparation"] =
+        serde_json::json!({"profile":"connect-handoff-preparation-v1","prepared_muted":true});
+    assert!(decode(&details).is_err());
+    details["private_consultation"] = serde_json::Value::Null;
+    assert!(decode(&details).is_err());
+    details
+        .as_object_mut()
+        .unwrap()
+        .remove("private_consultation");
+    assert_eq!(decode(&details).unwrap(), details);
+    details["handoff_preparation"]["operation_record_id"] = "injected".into();
+    assert!(decode(&details).is_err());
+}

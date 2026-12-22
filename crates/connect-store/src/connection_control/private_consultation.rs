@@ -5,6 +5,7 @@ use crate::{AuthorityMode, AuthorityScope, NativeConsultationOrigin};
 use connect_protocol::transitions::TransitionIntent;
 pub(crate) mod active;
 pub(crate) mod replacement_lineage;
+pub(crate) mod session;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -113,6 +114,9 @@ impl Store {
             || intent.session_id != origin.request().session_id
         {
             return Err(Error::forbidden());
+        }
+        if self.require_runtime_owner()?.session_writer.get().is_some() {
+            return session::register(self, origin, &intent, endpoint, primary);
         }
         let _held = self.stable_authority(
             &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
@@ -667,6 +671,9 @@ impl Store {
         parent: &NativeConsultationOrigin,
         candidate: &crate::NativeMediaOrigin,
     ) -> Result<bool> {
+        if let Some(matched) = candidate.session_consultation_candidate(self, parent)? {
+            return Ok(matched);
+        }
         candidate.require_runtime(self)?;
         let c = self.try_connection()?;
         parent.require(self, &c)?;

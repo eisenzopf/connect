@@ -11,7 +11,36 @@ use connect_protocol::{
 };
 
 pub(crate) fn effective_revision(c: &Connection, row: &rows::Saved) -> Result<u64> {
-    let original = rows::request(row)?.expected_revision;
+    let request = rows::request(row)?;
+    let original = request.expected_revision;
+    if !matches!(request.intent, TransitionIntent::Consult { .. }) {
+        return Ok(original);
+    }
+    if let Some(parent) = native_control::parent(c, &row.record.record_id)? {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        let p = &parent.progress;
+        let a = &parent.admission;
+        if !row.ledger
+            || row.tombstoned
+            || p.record != row.record.record_id
+            || p.operation != request.operation_id
+            || p.command != row.record.command_type
+            || p.original_digest != row.digest
+            || p.issuer != row.owner
+            || a.tenant != row.tenant
+            || a.expected != original
+            || row.intent.as_ref() != Some(&a.intent)
+        {
+            return Err(Error::forbidden());
+        }
+        return links::joined_revision(&owner, &parent);
+    }
+    if crate::operations::application::history::installed(c)?.is_some_and(|names| {
+        names.record(&row.tenant, &row.owner, &request.operation_id)
+            != Some(row.record.record_id.as_str())
+    }) {
+        return Err(Error::forbidden());
+    }
     let revision: Option<u64> = c.query_row(
         "SELECT effective_revision FROM issued_native_consultation_joins WHERE operation_record_id=?1 AND original_digest=?2 AND base_revision=?3",
         params![row.record.record_id,row.digest,original], |r|r.get(0)
@@ -28,16 +57,57 @@ pub(crate) fn admission_revision(
     if !matches!(request.intent, TransitionIntent::Consult { .. }) {
         return Ok(request.expected_revision);
     }
-    // This runs on current private media reads before completion. Resolve only
-    // the causal revision binding, not effects, results and the whole journal.
-    // Cache the compiled program; every call still binds the complete original
-    // intent and reads current rows under its caller's authority fence.
+    // Only the issuer's exact original can absorb the invite/accept delta.
+    // Other commands retain their requested revision and fail the caller's
+    // topology comparison. Never borrow another controller's approval.
     let mut value = serde_json::to_value(request).map_err(|_| Error::storage())?;
     value
         .as_object_mut()
         .ok_or_else(Error::storage)?
         .remove("operation_id");
     let (hash, intent) = digest(&value)?;
+    if let Some(names) = crate::operations::application::history::installed(c)? {
+        let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+        let issuer = owner
+            .identities
+            .get()
+            .ok_or_else(Error::forbidden)?
+            .get(&actor.identity_id)?;
+        if issuer.revoked || !Arc::ptr_eq(&owner, &store.require_runtime_owner()?) {
+            return Err(Error::forbidden());
+        }
+        if let Some(record) = native_control::find(
+            c,
+            &issuer.tenant_id,
+            &actor.identity_id,
+            &request.operation_id,
+        )? {
+            let Some(parent) = native_control::parent(c, &record)? else {
+                return Ok(request.expected_revision);
+            };
+            let a = &parent.admission;
+            let p = &parent.progress;
+            if p.command == "session.consult"
+                && p.record == record
+                && p.operation == request.operation_id
+                && p.issuer == actor.identity_id
+                && p.original_digest == hash
+                && a.tenant == issuer.tenant_id
+                && a.expected == request.expected_revision
+                && a.intent == intent
+                && a.runtime == store.runtime_epoch()
+            {
+                return links::joined_revision(&owner, &parent);
+            }
+            return Ok(request.expected_revision);
+        }
+        if names
+            .record(&issuer.tenant_id, &actor.identity_id, &request.operation_id)
+            .is_none()
+        {
+            return Ok(request.expected_revision);
+        }
+    }
     let revision:Option<u64>=c.prepare_cached("SELECT j.effective_revision FROM private_execution_operations o
         JOIN issued_native_consultation_joins j ON j.operation_record_id=o.record_id AND j.original_digest=o.digest AND j.base_revision=o.expected_revision
         JOIN identities i ON i.id=o.owner_id AND i.tenant_id=o.tenant_id AND i.revoked=0
@@ -89,11 +159,13 @@ impl NativeConsultationOrigin {
         {
             return Err(Error::forbidden());
         }
-        let endpoint_revision: u64 = if let Some(e) = crate::operations::application::installed(c)
-            .map(|o| o.resources.endpoint(endpoint))
-            .transpose()?
-            .flatten()
+        let endpoint_revision: u64 = if let Some(index) =
+            crate::operations::application::installed(c)
         {
+            let e = index
+                .resources
+                .endpoint(endpoint)?
+                .ok_or_else(Error::forbidden)?;
             if !e.verified()
                 || e.device.identity != actor.identity_id
                 || !matches!(e.transport.as_str(), "quic" | "webtransport")
@@ -116,9 +188,23 @@ impl NativeConsultationOrigin {
             target.membership_epoch,
         )?
         .is_some_and(|m| m.identity == actor.identity_id);
-        let prior:Option<(String,String,u64)>=crate::authority_facts::row(c,
-            "SELECT delegate_credential_id,endpoint_id,endpoint_revision FROM issued_native_consultation_joins WHERE operation_record_id=?1",
-            params![self.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        let prior = if let Some(parent) = native_control::parent(c, &self.record)? {
+            let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+            links::joined_endpoint(&owner, &parent)?
+        } else {
+            if let Some(names) = crate::operations::application::history::installed(c)? {
+                let caller = actor_from_connection(c, &self.credential)?;
+                let tenant = authority::tenant(c, &caller)?;
+                if names.record(&tenant, &caller.identity_id, &self.request.operation_id)
+                    != Some(self.record.as_str())
+                {
+                    return Err(Error::forbidden());
+                }
+            }
+            crate::authority_facts::row(c,
+                "SELECT delegate_credential_id,endpoint_id,endpoint_revision FROM issued_native_consultation_joins WHERE operation_record_id=?1",
+                params![self.record],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
+        };
         if let Some((saved, key, revision)) = prior {
             self.require(store, c)?;
             if saved != delegate || key != endpoint || revision != endpoint_revision || !present {

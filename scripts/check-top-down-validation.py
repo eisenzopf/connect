@@ -704,6 +704,7 @@ def build(numbers):
     # A renamed function leaves a navigable historical number. A broken
     # anchor or an unreviewed deletion still fails Numbers.verify().
     for file, former, current in (
+        ('crates/connect-store/src/peer_authority/runtime_replacement/controller.rs', "Subject<'a>::receipt_generation", "Subject<'a>::resident_grant"),
         ('crates/connect-service/src/canonical_native_streams/projection.rs', 'captured_projection', 'committed_projection'),
         ('crates/connect-service/src/canonical_native_streams/projection.rs', 'controller_projection', 'committed_projection'),
         ('crates/connect-client/src/sdk/helper/managed/events.rs', 'Reader::new', 'Slot::new'),
@@ -860,6 +861,9 @@ def build(numbers):
             edge(code, check, 'Assigned regressions', 'Required by findings')
     for ref, (status, scope) in validate_receipts(manifest, numbers.data).items():
         graph.items[ref].update(status=status, note=scope + '. See service verification for the limits of this run.')
+    for wire in mapping['wire']:
+        for check in wire.get('profile', {}).get('checks', []):
+            edge(names['UCTP/'+wire['verb']], check, 'Required checks', 'Wire claims')
     for name, item in read(DOC/'connect-sdk-routes.json')['session.invite']['variants'].items():
         code = names['Invite/'+name]
         edge(code,'WIRE-013','UCTP command','Invitation variant')
@@ -942,7 +946,7 @@ def check_index(index):
                 actual = [index.items[k]['source'] for k in links['SDK implementation']]
                 require(any('/browser' in x for x in actual) and any('/node_' in x for x in actual),
                         'Require browser and Node sources '+key)
-    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',237),('Historical rule',19),
+    for kind,n in [('VoIP 3 noun',6),('Action',21),('SDK method',28),('YAML v3',246),('Historical rule',19),
                    ('Transaction',27),('Journal path',67),('Contract file',170),('Gate acceptance',93),
                    ('Wire',70),('HTTP route',29),('Requirement',63)]:
         require(counts[kind]==n, f'Review {kind} inventory {counts[kind]}')

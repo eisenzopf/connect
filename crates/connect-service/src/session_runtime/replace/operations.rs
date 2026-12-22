@@ -7,13 +7,16 @@ use connect_protocol::transitions::OperationState;
 /// into a completed activation.
 #[derive(Clone)]
 pub(super) enum SealedResult {
-    Published(String),
+    Published(String, Option<super::super::durable_sink::PublicationPin>),
     Stopped(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectionResult {
     Sealed,
+    /// The exact Session attempt consumed a physical publication. The
+    /// successor cannot be certified, e.g. revocation won before sealing.
+    AppliedWithoutSeal,
     /// The owner still holds the original issued cut. No activation or
     /// settlement has escaped and the exact physical owner must stop.
     CustodyLost,
@@ -118,6 +121,68 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                 (record(session), effects)
             })
             .unwrap_or(false)
+    }
+
+    /// Only the holder of the physical answer can supersede a denied
+    /// publication. The journal has already proved that Ready did not commit.
+    /// Do not run the physical cut or its owner transition a second time.
+    pub(crate) fn settle_unpublished_target(
+        &self,
+        slot: SlotRef,
+        original: &OriginalId,
+        accepted: &AcceptedRef,
+        target: &ConnectionId,
+        generation: u64,
+        stopped: Option<String>,
+    ) -> bool {
+        let sid = {
+            let live = self.carriers.lock();
+            let Some(entry) = live.get(original).filter(|e| {
+                e.slot == slot
+                    && &e.new == target
+                    && e.accepted.as_ref() == Some(accepted)
+                    && e.finished.is_none()
+                    && e.finishing
+                    && e.owed.is_some()
+                    && matches!(
+                        e.result_json.get(),
+                        Some(SealedResult::Published(_, Some(_)))
+                    )
+            }) else {
+                return false;
+            };
+            entry.record.session.clone()
+        };
+        let recorded = stopped.is_some()
+            && self.owner.publications.stopped_after_seal(
+                slot,
+                &sid,
+                &accepted.record_id,
+                target,
+                generation,
+            );
+        let mut live = self.carriers.lock();
+        let Some(entry) = live.get_mut(original).filter(|e| {
+            e.accepted.as_ref() == Some(accepted)
+                && e.slot == slot
+                && e.finishing
+                && e.finished.is_none()
+        }) else {
+            return false;
+        };
+        entry.owed = Some(if let Some(result_json) = stopped.filter(|_| recorded) {
+            entry.result_json =
+                Arc::new(OnceLock::from(SealedResult::Stopped(result_json.clone())));
+            Finish::Completed { result_json }
+        } else {
+            entry.result_json = Arc::default();
+            Finish::Unknown
+        });
+        entry.finishing = false;
+        entry.finish_hint = None;
+        drop(live);
+        self.owner.resume_finish(original.clone(), accepted.clone());
+        recorded
     }
 
     /// Never infer publication from a missing slot. A terminal Session may
@@ -432,6 +497,7 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
     /// Couple a verified physical observation to the exact owner cut. A
     /// stale report cannot install data for a newer attempt. The result is
     /// visible to the finish worker before the owner releases its effects.
+    #[cfg(test)]
     pub(crate) fn published(
         &self,
         slot: SlotRef,
@@ -448,6 +514,18 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
         slot: SlotRef,
         attempt: &CutAttempt,
         result_json: String,
+        current: impl FnOnce() -> bool,
+        seal: impl FnOnce(&connect_session_runtime::Session) -> bool,
+    ) -> ProjectionResult {
+        self.publish_installed(slot, attempt, result_json, None, current, seal)
+    }
+
+    pub(crate) fn publish_installed(
+        &self,
+        slot: SlotRef,
+        attempt: &CutAttempt,
+        result_json: String,
+        pin: Option<super::super::durable_sink::PublicationPin>,
         current: impl FnOnce() -> bool,
         seal: impl FnOnce(&connect_session_runtime::Session) -> bool,
     ) -> ProjectionResult {
@@ -484,11 +562,13 @@ impl<S: DurableSink, M: ReplaceMedia> Replacer<S, M> {
                     && s.receipt(&attempt.original)
                         .is_some_and(|r| matches!(r.state, ReceiptState::Published { .. }))
                     && seal(s)
-                    && result.set(SealedResult::Published(result_json)).is_ok();
+                    && result
+                        .set(SealedResult::Published(result_json, pin))
+                        .is_ok();
                 let projection = if recorded {
                     ProjectionResult::Sealed
                 } else {
-                    ProjectionResult::Unobserved
+                    ProjectionResult::AppliedWithoutSeal
                 };
                 (projection, effects)
             })

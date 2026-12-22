@@ -164,29 +164,22 @@ where
     T: Send + 'static,
 {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    // Cross-process contention has no in-process release signal: original
-    // 20 ms recheck within the 5 s admission deadline.
-    let recheck = crate::store_wait::Recheck::fixed(
-        &["authority-busy", "storage-unavailable"],
-        Duration::from_millis(20),
-    );
-    crate::store_wait::until_released(stop, Some(deadline), Some(recheck), prepare).await
+    crate::store_wait::until_released(stop, Some(deadline), prepare).await
 }
+// The final archive and historical recording each retain an admitted
+// capture for a bounded cleanup turn, independent of any media grant.
+const RECORDING_BUDGET: Duration = Duration::from_secs(5);
+
 /// Observation retry never reacquires an IO permit or repeats a network write.
-/// It resumes only after the exact busy holder released, or ends on stop.
+/// Park on the exact holder, or on a commit when storage has no local holder.
 async fn record(
     store: &Arc<Store>,
     f: impl Fn(&Store) -> Result<()> + Send + Sync + 'static,
     stop: &CancellationToken,
 ) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + RECORDING_BUDGET;
     let f = Arc::new(f);
-    // Cross-process contention and journal capacity have no in-process
-    // release signal: original 20 ms recheck until stop.
-    let recheck = crate::store_wait::Recheck::fixed(
-        &["authority-busy", "storage-unavailable", "capacity-exceeded"],
-        Duration::from_millis(20),
-    );
-    crate::store_wait::until_released(stop, None, Some(recheck), || {
+    crate::store_wait::settle(store, stop, Some(deadline), || {
         let work = f.clone();
         let s = store.clone();
         move || work(&s)
@@ -326,19 +319,22 @@ async fn run(
         drop(socket);
         false
     };
-    if observed {
+    let recorded = if observed {
         let captured = receipt.clone();
         record(
             &store,
             move |s| s.record_private_provider_closed(&captured),
             &stop,
         )
-        .await?;
-    }
+        .await
+    } else {
+        Ok(())
+    };
     // The actual created receipt remains owned until all initialization/media
     // and termination observations above have settled. No reconstructed call.
     drop(created);
     let _ = native.shutdown().await;
+    recorded?;
     result.map(|_| ())
 }
 fn phase_error(phase: &'static str, error: Error) -> Error {
@@ -361,7 +357,7 @@ mod record_tests {
     fn store() -> (tempfile::TempDir, Arc<Store>) {
         let root = tempfile::tempdir().unwrap();
         let store = Arc::new(
-            Store::initialize(
+            Store::initialize_owned_for_test(
                 &root.path().join("store.sqlite"),
                 connect_protocol::Limits::default(),
             )
@@ -387,7 +383,9 @@ mod record_tests {
         let owned = original.clone();
         let count = attempts.clone();
         let output = seen.clone();
+        let called = Arc::new(tokio::sync::Notify::new());
         let waiter = {
+            let notify = called.clone();
             let store = store.clone();
             tokio::spawn(async move {
                 record(
@@ -395,17 +393,20 @@ mod record_tests {
                     move |s| {
                         output.lock().unwrap().push(Arc::as_ptr(&owned) as usize);
                         count.fetch_add(1, Ordering::SeqCst);
-                        s.try_acquire_authority(std::slice::from_ref(&write))
-                            .map(drop)
+                        let result = s
+                            .try_acquire_authority(std::slice::from_ref(&write))
+                            .map(drop);
+                        notify.notify_one();
+                        result
                     },
                     &CancellationToken::new(),
                 )
                 .await
             })
         };
-        while attempts.load(Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
+        tokio::time::timeout(Duration::from_secs(2), called.notified())
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
             attempts.load(Ordering::SeqCst),
@@ -433,10 +434,17 @@ mod record_tests {
         let owned = original.clone();
         let count = attempts.clone();
         let output = seen.clone();
+        // A sibling commits while the recording turn is still running.
+        // A subsequent self-hint followed by a veto must not mask it.
+        let progress = crate::store_wait::progress_for_test(&store);
         record(
             &store,
             move |_| {
                 output.lock().unwrap().push(Arc::as_ptr(&owned) as usize);
+                std::thread::scope(|scope| {
+                    scope.spawn(|| progress.committed()).join().unwrap();
+                });
+                progress.committed();
                 match count.fetch_add(1, Ordering::SeqCst) {
                     0 => Err(Error::new(
                         "capacity-exceeded",
@@ -457,6 +465,37 @@ mod record_tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 4);
         assert_eq!(*seen.lock().unwrap(), vec![expected; 4]);
         assert_eq!(Arc::strong_count(&original), 1);
+    }
+
+    #[tokio::test]
+    async fn historical_record_without_storage_progress_returns_the_first_refusal_at_cleanup() {
+        let (_dir, store) = store();
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let count = attempts.clone();
+        let stop = CancellationToken::new();
+        let started = tokio::time::Instant::now();
+        let error = tokio::time::timeout(
+            RECORDING_BUDGET + Duration::from_secs(2),
+            record(
+                &store,
+                move |_| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Err(Error::new(
+                        "capacity-exceeded",
+                        "original capture unconfirmed",
+                    ))
+                },
+                &stop,
+            ),
+        )
+        .await
+        .expect("recording waited beyond its cleanup budget")
+        .unwrap_err();
+        assert_eq!(error.code, "capacity-exceeded");
+        assert_eq!(error.message, "original capture unconfirmed");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() >= RECORDING_BUDGET);
+        assert!(!stop.is_cancelled());
     }
 
     #[tokio::test]

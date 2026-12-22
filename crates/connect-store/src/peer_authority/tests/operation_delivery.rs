@@ -4,9 +4,16 @@ use connect_protocol::transitions::{OperationRecord, OperationState};
 #[test]
 fn signed_get_wake_reacquires_original_scope_without_sql_and_rejects_revocation() {
     let f = Fixture::with_scope(600, Scope::operator());
-    f.store
-        .record_identity_durable_keys(&f.identity, 1, 2)
+    let original = f
+        .store
+        .identity_durable_keys(&f.identity)
+        .unwrap()
+        .keys
         .unwrap();
+    assert_eq!(
+        f.store.credential_metadata(&f.user).unwrap().durable_keys,
+        Some(original)
+    );
     let record = OperationRecord {
         operation_id: "waiting".into(),
         record_id: "original".into(),

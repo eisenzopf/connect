@@ -131,11 +131,23 @@ impl Store {
         p: InitialTelephoneProjection,
     ) -> Result<InitialTelephoneSignalRead> {
         p.endpoint_actor.require(direction.permission())?;
-        let connected: bool = c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND generation=1 AND state IN ('ready','active') AND observed_runtime_id=?2 AND readiness_json IS NOT NULL)",
-            params![origin.connection_id(), self.runtime_epoch()],
-            |r| r.get(0),
-        ).map_err(|_| Error::storage())?;
+        let connected = match crate::transitions::private_execution::sip::issued_connection(
+            c, origin.connection_id(), self.runtime_epoch(),
+        )? {
+            Some(current) => current.retained
+                && current.session == origin.source().session_id
+                && current.generation == 1
+                && current.runtime.as_deref() == Some(self.runtime_epoch())
+                && current.participant == p.member.participant_id
+                && current.epoch == p.member.membership_epoch
+                && current.identity == p.member.identity_id
+                && current.endpoint == origin.source().endpoint_id,
+            None => c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE id=?1 AND generation=1 AND state IN ('ready','active') AND observed_runtime_id=?2 AND readiness_json IS NOT NULL)",
+                params![origin.connection_id(), self.runtime_epoch()],
+                |r| r.get(0),
+            ).map_err(|_| Error::storage())?,
+        };
         if !p.connected || !connected || !p.session.media.iter().any(|m| m == "audio") {
             return Err(Error::forbidden());
         }

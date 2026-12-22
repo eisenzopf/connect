@@ -127,7 +127,7 @@ impl Store {
     pub fn publish_runtime_roster(&self, roster: RuntimeRoster) -> Result<()> {
         let owner = self.require_runtime_owner()?;
         let index = owner.memberships.0.get().ok_or_else(Error::storage)?;
-        let terminal = terminal_records::Pending::capture(&roster, index)?;
+        let mut terminal = terminal_records::Pending::capture(&roster, index)?;
         if roster.closed && terminal.is_none() {
             return Err(Error::forbidden());
         }
@@ -140,6 +140,9 @@ impl Store {
         let id = next.id.clone();
         let mut retired = Withdrawals::default();
         let mut entries = index.directory.write().map_err(|_| Error::storage())?;
+        if let Some(ticket) = entries.suspended.get(id.as_ref()) {
+            ticket.project_roles(&mut next)?;
+        }
         if next.original.len() > index.limits.participants
             || (entries.sessions.len() as u64 >= index.limits.sessions
                 && !entries.sessions.contains_key(id.as_ref()))
@@ -155,6 +158,13 @@ impl Store {
                 || old.view.session.topology_revision > next.view.session.topology_revision
             {
                 return Err(Error::forbidden());
+            }
+            // The first publication enqueues the terminal record under this
+            // same directory lock. Only a successful handoff to the record
+            // writer removes that work. Refreshing an identical terminal
+            // receipt must neither replace a pending item nor requeue it.
+            if terminal.is_some() && old.view.session == next.view.session {
+                terminal = None;
             }
             for (pid, m) in &mut next.original {
                 if let Some(prior) = old.original.get(pid).filter(|v| {
@@ -188,6 +198,19 @@ impl Store {
                 Arc::make_mut(&mut prior.view).session.is_main = false;
             }
         }
+        let defer_resume = if let Some(change) = entries
+            .suspended
+            .get(id.as_ref())
+            .and_then(|ticket| ticket.movement.get())
+        {
+            change
+                .published
+                .set(next.generation.clone())
+                .map_err(|_| Error::storage())?;
+            true
+        } else {
+            false
+        };
         entries.bindings.reconcile(&next);
         let previous = entries.remove(&id, &mut retired);
         // SessionProjection::is_open concerns the Conversation fence.
@@ -200,7 +223,7 @@ impl Store {
         if let Some(prior) = previous {
             let current = entries.sessions.get(id.as_ref());
             prior.transfer_controls(current, Refresh::Membership, &mut retired);
-            prior.transfer_presence(current, &mut retired);
+            prior.transfer_presence(current, defer_resume, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
             }
@@ -242,7 +265,7 @@ impl Store {
         let removed = entries.remove(sid, &mut retired);
         if let Some(prior) = &removed {
             prior.withdraw_controls(&mut retired);
-            prior.transfer_presence(None, &mut retired);
+            prior.transfer_presence(None, false, &mut retired);
             if let Some(enrollment) = prior.enrollment.get() {
                 retired.invalidate(enrollment);
             }
@@ -270,6 +293,50 @@ impl Index {
             Ok((*live.view).clone())
         })?
         .ok_or_else(Error::forbidden)
+    }
+
+    /// Fault injection for a candidate whose Session kind disagrees with
+    /// the directory. Either AI designation must require provider readiness.
+    #[cfg(test)]
+    pub(crate) fn phone_kind_for_test(
+        &self,
+        sid: &str,
+        pid: &str,
+        kind: connect_protocol::provisioning::IdentityKind,
+    ) {
+        let mut directory = self.0.get().unwrap().directory.write().unwrap();
+        let member = directory
+            .sessions
+            .get_mut(sid)
+            .unwrap()
+            .original
+            .get_mut(pid)
+            .unwrap();
+        assert!(member.active && !member.left);
+        assert_ne!(member.kind, kind);
+        member.kind = kind;
+    }
+
+    /// Replace only the accepted audio preference. Keep the same live
+    /// appearance so signal and closure tests still exercise that original.
+    #[cfg(test)]
+    pub(crate) fn narrow_phone_codecs_for_test(&self, sid: &str, pid: &str) {
+        let mut retire = Withdrawals::default();
+        let mut directory = self.0.get().unwrap().directory.write().unwrap();
+        let session = directory.sessions.get_mut(sid).unwrap();
+        let member = session.original.get_mut(pid).unwrap();
+        assert!(member.active && !member.left);
+        let narrowed = Arc::new(serde_json::json!({"audio":["g.711-a"]}));
+        assert_ne!(member.accepted.as_ref(), Some(&narrowed));
+        member.accepted = Some(narrowed.clone());
+        if let Some(status) = session.status_reads.take() {
+            retire.invalidate(&status);
+        }
+        retire.invalidate(&session.generation);
+        session.generation = Generation::default();
+        if let Some(presence) = member.presence.get() {
+            presence.narrow_for_test(narrowed, &mut retire);
+        }
     }
 
     #[cfg(feature = "test-support")]

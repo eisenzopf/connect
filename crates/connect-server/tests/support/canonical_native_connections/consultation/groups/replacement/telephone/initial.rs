@@ -540,6 +540,14 @@ async fn initial_selected_signal_case(
     // The same canonical Core now admits an actual signed native endpoint and
     // routes marked PCMU through the guarded initial telephone controller.
     ready_endpoint(&f).await;
+    // Each receiver's offer snapshots its eligible audience. The retained
+    // sibling must already be an accepted member of the public Session.
+    #[cfg(feature = "test-support")]
+    let retained = if signal == Some("native-cut-held-ready") {
+        Some(enroll(&f, &mut client, &room.id, "sip-cut-retained", 460, true).await)
+    } else {
+        None
+    };
     let answer = negotiate_named(
         &mut client,
         &room.id,
@@ -603,13 +611,7 @@ async fn initial_selected_signal_case(
     }];
     #[cfg(feature = "test-support")]
     let registration = if signal == Some("registration-held") {
-        let runtime_id: String = db
-            .query_row(
-                "SELECT runtime_connection_id FROM initial_telephone_operations",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
+        let runtime_id = connected.runtime.clone();
         let held = hold_sip_registration(&f, runtime_id.clone()).await;
         let before = f
             .server
@@ -622,19 +624,31 @@ async fn initial_selected_signal_case(
     };
     sip_native_duplex(&peer, &mut native, 0, "initial-public-native-duplex").await;
     #[cfg(feature = "test-support")]
-    if signal == Some("native-cut-held-ready") {
+    if let Some(retained) = retained {
         use futures_util::FutureExt;
         use std::panic::AssertUnwindSafe;
-        let outcome = AssertUnwindSafe(native_cut::exercise(&f, &peer, &mut native[0], &room.id))
-            .catch_unwind()
-            .await;
-        // This case owns a retired original and a separately joined successor.
-        // It must never continue through the old client's command/media checks.
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(60),
+            AssertUnwindSafe(native_cut::exercise(
+                &f,
+                &peer,
+                &mut native[0],
+                retained,
+                &room.id,
+            ))
+            .catch_unwind(),
+        )
+        .await;
+        // A refused Start cannot deliver another callback. Bound draining as
+        // well as media observation, without masking the original failure.
         native[0].client.close();
-        f.server.shutdown().await.unwrap();
-        if let Err(failure) = outcome {
+        let drain = tokio::time::timeout(Duration::from_secs(30), f.server.shutdown()).await;
+        if let Err(failure) = outcome.expect("native SIP cut exceeded the fixture deadline") {
             std::panic::resume_unwind(failure);
         }
+        drain
+            .expect("native SIP cut shutdown exceeded the drain deadline")
+            .unwrap();
         assert!(peer.methods.lock().unwrap().contains(&Method::Bye));
         return;
     }
@@ -648,19 +662,22 @@ async fn initial_selected_signal_case(
         use futures_util::FutureExt;
         use std::panic::AssertUnwindSafe;
         let result = AssertUnwindSafe(async {
-            if signal == Some("mixed-credential-begin-busy") {
-                subscriptions::credential_refresh::begin_busy(&f, &peer, &mut native[0]).await;
-            } else {
-                subscriptions::credential_refresh::exercise(
-                    &f,
-                    &peer,
-                    &mut native[0],
-                    &room.id,
-                    &phone_credential,
-                    signal == Some("mixed-credential-reduced"),
-                )
-                .await;
-            }
+            subscriptions::credential_refresh::exercise(
+                &f,
+                &peer,
+                &mut native[0],
+                &room.id,
+                &phone_credential,
+                &connected.runtime,
+                signal == Some("mixed-credential-reduced"),
+                signal == Some("mixed-credential-begin-busy"),
+            )
+            .await;
+            assert_eq!(
+                admission.read(&db).as_ref(),
+                Some(&connected),
+                "rotating or revoking the native credential must leave the same SIP child live"
+            );
         })
         .catch_unwind()
         .await;

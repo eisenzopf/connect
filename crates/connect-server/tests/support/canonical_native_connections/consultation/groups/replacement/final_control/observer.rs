@@ -41,35 +41,16 @@ impl Evidence {
         assert_eq!(readiness.audio().stream_local_id, peers[2].handle);
         assert_eq!(readiness.audio().payload_type, 0);
         readiness.audio().native_egress.validate().unwrap();
-        let originals = activation::pre_core::original_bindings(f);
-        let retained = originals
-            .iter()
-            .find(|row| row.0 == "codec-source")
-            .unwrap();
-        let old = originals
-            .iter()
-            .find(|row| row.0 == "codec-target")
-            .unwrap();
-        // Tuple .3 is the installation/process epoch, NOT the Core connection.
-        // The immutable offer mapping is the actual Core identity used by
-        // NativeMediaOrigin.runtime_connection_id() and MediaSource.connection.
-        let retained_runtime_epoch = retained.3.clone().unwrap();
-        assert_eq!(retained_runtime_epoch, f.server.store.runtime_epoch());
-        assert_eq!(old.3.as_deref(), Some(f.server.store.runtime_epoch()));
-        let (retained_runtime, old_runtime) = {
-            let database = rusqlite::Connection::open(&f.config.database).unwrap();
-            let core_mapping = |wire: &str, generation: u64, runtime_epoch: &str| -> String {
-                database.query_row(
-                    "SELECT mapping.runtime_connection_id FROM connection_offers mapping JOIN connections c ON c.id=mapping.connection_id JOIN native_connection_lifetimes life ON life.connection_id=c.id AND life.generation=c.generation AND life.runtime_epoch=c.observed_runtime_id AND life.retired=0 JOIN sessions session ON session.id=c.session_id JOIN operations root ON root.record_id=?4 AND root.conversation_id=session.conversation_id AND root.session_id=c.session_id WHERE c.id=?1 AND c.generation=?2 AND c.observed_runtime_id=?3 AND c.state IN ('ready','active') AND c.readiness_json IS NOT NULL",
-                    rusqlite::params![wire, generation, runtime_epoch, record],
-                    |row| row.get(0),
-                ).unwrap()
-            };
-            (
-                core_mapping(&retained.0, retained.2, &retained_runtime_epoch),
-                core_mapping(&old.0, old.2, old.3.as_deref().unwrap()),
-            )
-        }; // All SQLite connection/statement custody ends BEFORE any await.
+        // Use the exact live physical origins. Wire names and the process
+        // epoch are insufficient to identify a Core connection.
+        let originals = activation::pre_core::original_bindings(f, candidate_runtime);
+        let (retained, old) = originals.core_pair();
+        assert_eq!(old.generation(), readiness.source_generation());
+        assert_eq!(retained.session_id(), old.session_id());
+        assert_eq!(retained.conversation_id(), old.conversation_id());
+        let retained_runtime_epoch = f.server.store.runtime_epoch().to_owned();
+        let retained_runtime = retained.runtime_connection_id().to_owned();
+        let old_runtime = old.runtime_connection_id().to_owned();
         assert_ne!(retained_runtime, old_runtime);
         assert_ne!(retained_runtime, retained_runtime_epoch);
         let observation = loop {
@@ -115,7 +96,7 @@ impl Evidence {
             audio_diagnostics,
             observation,
             candidate_runtime: candidate_runtime.into(),
-            retained_generation: retained.2,
+            retained_generation: retained.generation(),
             retained_runtime,
             retained_runtime_epoch,
             old_runtime,

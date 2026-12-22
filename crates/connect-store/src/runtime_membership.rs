@@ -168,6 +168,7 @@ struct Installed {
 /// A pending ticket ceases to match if a later writer replaces it.
 pub(crate) struct Ticket {
     refresh: Refresh,
+    movement: OnceLock<Box<writer::CommittedRoles>>,
     settled: OnceLock<Generation>,
 }
 pub(crate) type Suspended = HashMap<String, Arc<Ticket>>;

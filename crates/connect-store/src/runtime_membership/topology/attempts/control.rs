@@ -232,6 +232,11 @@ pub(crate) fn parent(c: &Connection, id: &str) -> Result<Option<Parent>> {
     read(c, |s| s.parent(id))
 }
 
+/// Signed original and its latest state, copied under one control read.
+pub(crate) fn session_parent(owner: &InstallationOwnership, id: &str) -> Result<Option<Parent>> {
+    Ok(ledger(owner)?.controls.read().map_err(err)?.parent(id))
+}
+
 /// The decided state of one original, for a reader with no SQL snapshot.
 pub(crate) fn state(owner: &InstallationOwnership, id: &str) -> Result<Option<OperationState>> {
     let state = ledger(owner)?.controls.read().map_err(err)?;
@@ -1642,4 +1647,13 @@ mod tests {
         a.resources[0].2 += 1;
         assert_ne!(env.data.sign(&key).unwrap(), env.seal);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn uncertain_projection_for_test(store: &crate::Store, id: &str) {
+    let owner = store.require_runtime_owner().unwrap();
+    let mut state = ledger(&owner).unwrap().controls.write().unwrap();
+    let original = Arc::make_mut(state.originals.get_mut(id).unwrap());
+    assert_eq!(original.progress.state, OperationState::Accepted);
+    original.progress.state = OperationState::Unknown;
 }

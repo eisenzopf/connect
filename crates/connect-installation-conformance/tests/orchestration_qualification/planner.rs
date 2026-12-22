@@ -11,6 +11,7 @@ use tracing_subscriber::{filter::Targets, layer::Context, prelude::*, Layer};
 
 #[derive(Clone, Default, Debug)]
 pub(super) struct Counts {
+    transfer: Option<tokio::sync::watch::Sender<Option<bool>>>,
     pub(super) rust_scenes: u64,
     pub(super) missing_candidate_audio: u64,
     pub(super) duplex_candidates: BTreeSet<String>,
@@ -96,10 +97,21 @@ pub(super) fn observe() -> &'static Planners {
             // Scope the additional output to control operations. Their stage,
             // original and error distinguish preflight retries from physical custody.
             targets = targets
+                .with_target("connect_service::session_runtime", tracing::Level::DEBUG)
+                .with_target(
+                    "connect_service::canonical_transitions",
+                    tracing::Level::DEBUG,
+                )
+                .with_target("connect_service::peer_authority", tracing::Level::DEBUG)
+                .with_target("connect_service::canonical_media", tracing::Level::DEBUG)
+                .with_target("connect_store::peer_admission", tracing::Level::DEBUG)
                 .with_target("connect_service::operation_delivery", tracing::Level::DEBUG)
                 .with_target("connect_service::canonical_handoff", tracing::Level::DEBUG);
         }
+        // Keep diagnostic lines with the test that emitted them. A direct
+        // stdout write can split libtest's result line in a multi-case run.
         let diagnostics = tracing_subscriber::fmt::layer()
+            .with_test_writer()
             .with_ansi(false)
             .with_filter(targets);
         // Native custody ends once per connection. Select only the four lifetime
@@ -135,6 +147,25 @@ pub(super) fn observe() -> &'static Planners {
     counts
 }
 impl Planners {
+    fn transfer(&self, record: &str) -> tokio::sync::watch::Sender<Option<bool>> {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(record.to_owned())
+            .or_default()
+            .transfer
+            .get_or_insert_with(|| tokio::sync::watch::channel(None).0)
+            .clone()
+    }
+
+    // A fast enrollment can finish before the signed completion arrives.
+    // Retain the decision for this consultation only, including refusal.
+    pub(super) async fn installed(&self, record: &str) -> bool {
+        let mut result = self.transfer(record).subscribe();
+        let observed = *result.wait_for(Option::is_some).await.unwrap();
+        observed.unwrap()
+    }
+
     pub(super) fn counts(&self, record: &str) -> Counts {
         self.0
             .lock()
@@ -150,6 +181,7 @@ struct Fields {
     lane: String,
     routes: Option<u64>,
     phase: String,
+    installed: Option<bool>,
     code: String,
     detail: String,
     predecessor: String,
@@ -170,6 +202,11 @@ impl Visit for Fields {
             "code" => self.code = value.into(),
             "detail" => self.detail = value.into(),
             _ => {}
+        }
+    }
+    fn record_bool(&mut self, key: &Field, value: bool) {
+        if key.name() == "installed" {
+            self.installed = Some(value);
         }
     }
     fn record_u64(&mut self, key: &Field, value: u64) {
@@ -211,7 +248,11 @@ impl<S: Subscriber> Layer<S> for CounterLayer {
             return;
         }
         if event.metadata().target() == "connect_service::canonical_consultation" {
-            if fields.phase == "plan-after-handoff" {
+            if fields.phase == "session-owner-transfer" {
+                self.0
+                    .transfer(&fields.record)
+                    .send_replace(fields.installed);
+            } else if fields.phase == "plan-after-handoff" {
                 assert!(!fields.record.is_empty() && !fields.predecessor.is_empty());
                 self.0
                      .0

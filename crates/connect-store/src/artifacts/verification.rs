@@ -60,6 +60,8 @@ pub(crate) struct Uploads {
     staged: Mutex<BTreeMap<String, Staged>>,
     proofs: Mutex<BTreeMap<String, Verified>>,
     pub(super) windows: Mutex<BTreeMap<String, super::read::Window>>,
+    #[cfg(feature = "test-support")]
+    progress: Mutex<Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>>,
     #[cfg(test)]
     pub(in crate::artifacts) hold: Mutex<Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>>,
 }
@@ -130,6 +132,8 @@ impl Uploads {
             staged: Mutex::new(BTreeMap::new()),
             proofs: Mutex::new(BTreeMap::new()),
             windows: Mutex::new(BTreeMap::new()),
+            #[cfg(feature = "test-support")]
+            progress: Mutex::new(None),
             #[cfg(test)]
             hold: Mutex::new(None),
         }
@@ -217,6 +221,17 @@ impl Uploads {
 }
 
 impl Store {
+    /// Pause a multi-piece upload after the first piece has been hashed and
+    /// copied, while the verifier still has unread pieces. No registry lock is held.
+    #[cfg(feature = "test-support")]
+    pub fn set_artifact_verification_hook_for_test(
+        &self,
+        hook: Option<std::sync::Arc<dyn Fn(&str) + Send + Sync>>,
+    ) -> Result<()> {
+        *self.uploads.progress.lock().map_err(|_| Error::storage())? = hook;
+        Ok(())
+    }
+
     /// All task/grant/command policies and the business receipt are checked
     /// again by the original transaction while this reservation remains live.
     pub(crate) fn prepare_artifact_io<'a>(
@@ -619,6 +634,13 @@ fn verify_chunks(store: &Store, artifact: &Artifact, revision: u64) -> Result<St
         hash.update(&bytes);
         if let Some(temp) = candidate.as_mut() {
             temp.file.write_all(&bytes).map_err(io)?;
+        }
+        #[cfg(feature = "test-support")]
+        if offset == 0 && piece.size < artifact.size {
+            let hook = store.uploads.progress.lock().map_err(io)?.clone();
+            if let Some(hook) = hook {
+                hook(&artifact.id);
+            }
         }
         offset += piece.size;
     }

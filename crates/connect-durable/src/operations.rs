@@ -457,6 +457,11 @@ impl Tx<'_> {
             }
             self.claim_original(name, crate::originals::Owner::Operation)?;
             self.stage_physical(name);
+            if intent.command == Command::ConnectionOffer {
+                if let Some(id) = source.and_then(|s| s.connection_id.as_deref()) {
+                    self.stage_store_offer(id, true);
+                }
+            }
             self.keys.legacy_high = op;
             self.keys.operation_tail_removed = false;
             self.keys.op = op;
@@ -806,7 +811,8 @@ fn retire_legacy(tx: &mut Tx<'_>, low: i64, high: i64, finished_before: i64) -> 
              'conversation',conversation_id,'session',session_id,'source',connection_id,
              'participant',actor_participant_id,'epoch',actor_epoch,'initiator',initiator_identity,
              'retained_owner',retained_identity,'retained',retained_connection_id,
-             'candidate',candidate_connection_id) END",
+             'candidate',candidate_connection_id) END,
+           CASE WHEN command<2 THEN connection_id END",
             crate::external_effects::OPEN_OPERATIONS,
             crate::session_journal::PINNED_OPERATIONS,
             Command::ConnectionReplace.code()
@@ -841,6 +847,9 @@ fn retire_legacy(tx: &mut Tx<'_>, low: i64, high: i64, finished_before: i64) -> 
                 deliveries: vec![],
             });
             outcomes |= row.get::<_, bool>(6).map_err(storage)?;
+            if let Some(id) = row.get::<_, Option<String>>(8).map_err(storage)? {
+                tx.stage_store_offer(&id, false);
+            }
         }
     }
     let removed = i64::try_from(retired.len()).map_err(|_| Error::Storage)?;
@@ -1008,10 +1017,10 @@ pub(crate) const MOVE_KEY_COLLISION: &str =
 /// Supply occupied names without retaining rows or outcome payloads.
 pub(crate) fn visit_original_names(
     c: &Connection,
-    mut visit: impl FnMut(crate::originals::Name) -> Result<()>,
+    mut visit: impl FnMut(crate::originals::Name, Option<String>) -> Result<()>,
 ) -> Result<()> {
     let mut physical = c
-        .prepare("SELECT tenant_k,owner_k,operation_id FROM durable_operations")
+        .prepare("SELECT tenant_k,owner_k,operation_id,CASE WHEN command<2 THEN connection_id END FROM durable_operations")
         .map_err(storage)?;
     let mut rows = physical.query([]).map_err(storage)?;
     while let Some(row) = rows.next().map_err(storage)? {
@@ -1020,11 +1029,14 @@ pub(crate) fn visit_original_names(
             .map_err(storage)?
             .as_blob()
             .map_err(|_| Error::Storage)?;
-        visit(crate::originals::Name::new(
-            row.get(0).map_err(storage)?,
-            row.get(1).map_err(storage)?,
-            id,
-        ))?;
+        visit(
+            crate::originals::Name::new(
+                row.get(0).map_err(storage)?,
+                row.get(1).map_err(storage)?,
+                id,
+            ),
+            row.get(3).map_err(storage)?,
+        )?;
     }
     Ok(())
 }

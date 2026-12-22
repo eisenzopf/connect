@@ -326,6 +326,7 @@ fn finish_fields(
             if let Some(fields) = result.as_mut().and_then(serde_json::Value::as_object_mut) {
                 fields.remove("private_successor");
                 fields.remove("private_receiver_revisions");
+                fields.remove("retained_receiver_revision");
             }
             (result, None)
         }
@@ -537,6 +538,7 @@ fn private_movement_evidence_stays_out_of_the_sdk_reply() {
     let result = serde_json::json!({
         "private_successor": {"target":{"credential_id":"restricted"}},
         "private_receiver_revisions": {"private-controller":[4,5]},
+        "retained_receiver_revision": {"runtime_connection_id":"restricted"},
         "native_activation": {"audience":{"scope":"private-consultation","original_operation":"consult"}},
         "activation_state":"ready"
     });

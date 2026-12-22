@@ -290,18 +290,35 @@ fn creation_receipt_keeps_its_identity_reader_after_a_member_leaves() {
 
 #[test]
 fn decision_depth_and_cycle_are_bounded_before_rendering_or_publishing_a_page() {
-    let f = Fixture::new();
-    // Inject malformed persisted links. The public mutation route already
-    // disallows nested decisions. Put the deepest first in snapshot order.
+    // Nested decisions exist only on imported installations. Use a real
+    // imported parent. The current writer never creates an operations row.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::initialize(&dir.path().join("state.sqlite3"), Limits::default()).unwrap();
+    let alice = store.create_identity("alice").unwrap().id;
+    let bob = store.create_identity("bob").unwrap().id;
+    let key = store
+        .issue(&alice, Scope::operator(), crate::now() + 600)
+        .unwrap()
+        .id;
+    let cid = "historical".to_string();
+    store.import_prior_room_for_test(&cid, &alice, &bob);
+    let f = Fixture {
+        session_host: Default::default(),
+        dir,
+        store,
+        ids: vec![alice, bob],
+        keys: vec![key],
+        cid,
+    };
     {
         let db = f.conversation_fixture_writer();
-        let mut previous: String = db
-            .query_row(
-                "SELECT record_id FROM operations WHERE owner_id=?1 AND operation_id='create'",
-                [&f.ids[0]],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let mut previous = String::from("malformed-0");
+        db.execute(
+            "INSERT INTO operations(record_id,tenant_id,owner_id,operation_id,digest,
+             command_type,conversation_id,state,result_json,created_at,updated_at)
+             VALUES(?1,'tnt_default',?2,'create',?3,'provision.identity',?4,'completed',NULL,100,100)",
+            params![previous, f.ids[0], "0".repeat(64), f.cid]
+        ).unwrap();
         for n in 1..=32 {
             let record = format!("malformed-{n}");
             assert_eq!(
@@ -323,6 +340,12 @@ fn decision_depth_and_cycle_are_bounded_before_rendering_or_publishing_a_page() 
             previous = record;
         }
     }
+    let f = Fixture {
+        store: f.store.owned_for_test().unwrap(),
+        ..f
+    };
+    f.session_host
+        .get_or_init(|| f.store.session_host_for_test());
     let read = |record: &str| {
         let db = f.store.connection().unwrap();
         let actor = actor_from_connection(&db, &f.keys[0]).unwrap();

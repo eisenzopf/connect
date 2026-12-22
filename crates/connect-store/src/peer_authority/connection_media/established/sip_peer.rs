@@ -163,9 +163,40 @@ impl Store {
                 Some(codec),
             ),
         ]);
+        // Only the private RTP reservation may stage the successor before
+        // Core switches signers. The ordinary route reader must continue
+        // to reject projected credentials. A later recheck of this same
+        // installed route must find its exact applied signer, never a peer
+        // that happens to reuse the same connection ID.
+        let actor = match (&origin.rtp_credential_projection, origin.session_active()) {
+            (Some(projection), Some(active)) => {
+                let current = current_owner(self, origin)?
+                    .session_offers
+                    .lookup(origin.session_id(), origin.connection_id())?
+                    .ok_or_else(Error::forbidden)?;
+                let previous = projection.predecessor();
+                let staged = std::ptr::eq(current.as_ref(), previous);
+                let applied = current
+                    .session_active()
+                    .is_some_and(|live| Arc::ptr_eq(live, active));
+                if !projection.session_permit_current()
+                    || !(staged || applied)
+                    || !current.session_offer_current()
+                    || !origin.same_session_lease(previous)
+                    || previous.credential_epoch().checked_add(1) != Some(origin.credential_epoch())
+                    || !origin.credential_matches()
+                    || !active.current()
+                    || active.actor().identity_id != view.session.actor.identity_id
+                {
+                    return Err(Error::forbidden());
+                }
+                active.actor().clone()
+            }
+            _ => self.native_media_route_actor(c, origin)?,
+        };
         Ok(EstablishedSipPeer {
             may_subscribe,
-            actor: self.native_media_route_actor(c, origin)?,
+            actor,
             view,
             scopes,
             keys,

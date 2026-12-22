@@ -286,6 +286,11 @@ async fn signed_offer_counts_durable_and_store_work_through_retirement() {
             phase.store_vm_progress, phase.durable_vm_progress, phase.elapsed_us,
         );
         assert_eq!(
+            phase.durable.reads, 0,
+            "live offer or retirement reread the ledger at {}",
+            phase.name
+        );
+        assert_eq!(
             phase.durable.statements,
             phase.durable.controls + phase.durable.top_level_reads + phase.durable.top_level_writes
         );

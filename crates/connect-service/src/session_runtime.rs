@@ -240,6 +240,7 @@ pub(crate) struct Attachment<'a> {
 }
 
 mod attachments;
+pub(crate) use attachments::NativeAttachment;
 mod projections;
 pub(crate) mod publications;
 mod terminal;
@@ -350,6 +351,36 @@ impl SessionRuntime {
     /// Monotonic owner ticks: milliseconds since this owner started.
     pub(crate) fn now(&self) -> u64 {
         self.clock.elapsed().as_millis() as u64
+    }
+
+    pub(crate) fn bind_video_drain(
+        &self,
+        slot: SlotRef,
+        attempt: &connect_session_runtime::CutAttempt,
+        until: tokio::time::Instant,
+    ) -> bool {
+        let limit = until.saturating_duration_since(self.clock).as_millis() as u64;
+        self.turn(slot, |s| (s.bind_video_drain(attempt, limit), Vec::new()))
+            .unwrap_or(false)
+    }
+
+    // Observe only an existing physical retirement, even while shutdown
+    // refuses new commands. The shard checks the publication stamp again.
+    pub(crate) fn finish_video_drain(
+        &self,
+        slot: SlotRef,
+        attempt: &connect_session_runtime::CutAttempt,
+        reason: connect_session_runtime::RetireReason,
+        presentation: TrackId,
+    ) {
+        let track = TrackKey {
+            track: presentation,
+            direction: connect_session_runtime::Direction::Receive,
+        };
+        let _ = self.apply_turn(slot, |s| {
+            let effects = s.finish_video_drain(attempt, reason, &[track], self.now());
+            ((), effects)
+        });
     }
 
     pub(crate) fn depths(&self) -> LaneDepths {

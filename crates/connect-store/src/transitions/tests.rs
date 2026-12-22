@@ -2432,3 +2432,5 @@ fn snapshot_scope_plan_preserves_owned_operation_decision_provenance() {
                 if value.operation_id == operation_id)));
     }
 }
+
+mod decision_journal;

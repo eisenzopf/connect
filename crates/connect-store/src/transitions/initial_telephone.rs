@@ -149,6 +149,12 @@ redacted!(
     InitialTelephoneAttempt,
     InitialTelephoneRead
 );
+struct CurrentCall {
+    actors: (Actor, Actor, i64),
+    required: Vec<AuthorityScope>,
+    allocation: lifecycle::Allocation,
+}
+
 impl InitialTelephoneOrigin {
     pub fn record_id(&self) -> &str {
         &self.record
@@ -179,48 +185,46 @@ impl InitialTelephoneOrigin {
         Ok(())
     }
     fn current(&self, store: &Store, c: &Connection) -> Result<(Actor, Actor, i64)> {
+        self.current_with_scopes(store, c).map(|(actors, _)| actors)
+    }
+    fn current_with_scopes(
+        &self,
+        store: &Store,
+        c: &Connection,
+    ) -> Result<((Actor, Actor, i64), Vec<AuthorityScope>)> {
+        self.inspect(store, c, None).map(|v| (v.actors, v.required))
+    }
+    fn inspect(&self, store: &Store, c: &Connection, attempt: Option<&str>) -> Result<CurrentCall> {
         self.lifetime(store)?;
-        let caller = actor_from_connection(c, &self.credential)?;
-        let (source, ep, route, expires) = match &self.source.parent {
-            InitialTelephoneParent::Invitation { request, .. } => source(
-                store,
-                c,
-                &caller,
-                request,
-                &self.source.target.participant_id,
-                &self.policy,
-            )?,
+        let ((source, ep, route, expires), required) = match &self.source.parent {
+            InitialTelephoneParent::Invitation { request, .. } => (
+                source(
+                    store,
+                    c,
+                    &actor_from_connection(c, &self.credential)?,
+                    request,
+                    &self.source.target.participant_id,
+                    &self.policy,
+                )?,
+                Vec::new(),
+            ),
             InitialTelephoneParent::Consultation { connection_id, .. } => {
-                private::source(store, c, &caller, connection_id, &self.policy)?.0
+                private::source(store, c, &self.credential, connection_id, &self.policy)?
             }
         };
         if source != self.source || crate::now() >= self.expires_at {
             return Err(Error::forbidden());
         }
-        let row = rows::by_record(c, &self.record)?;
-        if !row.initial_telephone
-            || row.record.cancel_requested
-            || !matches!(
-                row.record.state,
-                OperationState::Accepted | OperationState::Preparing
-            )
-        {
-            return Err(Error::forbidden());
-        }
-        Ok((ep, route, expires.min(self.expires_at)))
+        Ok(CurrentCall {
+            actors: (ep, route, expires.min(self.expires_at)),
+            required,
+            allocation: lifecycle::allocation(c, store, self, attempt)?,
+        })
     }
 }
 impl InitialTelephoneAttempt {
     pub fn origin(&self) -> &InitialTelephoneOrigin {
         &self.origin
-    }
-    fn require(&self, store: &Store, c: &Connection) -> Result<()> {
-        self.origin.current(store, c)?;
-        let exact:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM issued_initial_telephone_operations n JOIN private_execution_operations o ON o.record_id=n.operation_record_id WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.attempt_runtime=?3 AND n.allocation_started=1 AND o.state='preparing' AND o.lease_owner=?2 AND o.worker_runtime=?4 AND o.lease_expires_at>?5)",params![self.origin.record,self.attempt,self.origin.runtime,store.transition_runtime,crate::now()],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !exact {
-            return Err(Error::forbidden());
-        }
-        Ok(())
     }
 }
 impl InitialTelephoneRead {
@@ -272,15 +276,9 @@ fn source(
     let saved = crate::runtime_membership::invitation(c, caller, request, Some(target))?;
     let parent = saved.record_id.clone();
     let own = crate::audience::member(c, &caller.identity_id, &request.conversation_id, true)?;
-    let identity: String = c
-        .query_row(
-            "SELECT identity_id FROM connect_current_participants_v161 WHERE participant_id=?1 AND conversation_id=?2",
-            params![target, request.conversation_id],
-            |r| r.get(0),
-        )
-        .map_err(|_| Error::forbidden())?;
-    let target = crate::audience::member(c, &identity, &request.conversation_id, true)?;
-    if target.identity_id == caller.identity_id || !saved.resources.contains(&identity) {
+    let target = crate::membership::journal::participant(c, &request.conversation_id, target)?;
+    let identity = &target.identity_id;
+    if target.identity_id == caller.identity_id || !saved.resources.contains(identity) {
         return Err(Error::forbidden());
     }
     crate::session_gateways::runtime::original(
@@ -313,7 +311,7 @@ fn source(
     {
         return Err(Error::forbidden());
     }
-    if ep.identity_id != identity {
+    if &ep.identity_id != identity {
         return Err(Error::forbidden());
     }
     let mut audience = vec![];
@@ -346,13 +344,9 @@ fn source(
         Option<String>,
         String,
         String,
-    ) = if let Some(e) = crate::operations::application::installed(c)
-        .map(|o| o.resources.endpoint(&policy.endpoint_id))
-        .transpose()?
-        .flatten()
-    {
+    ) = if let Some(e) = crate::connection_control::preparation::endpoint(c, &policy.endpoint_id)? {
         if !e.verified()
-            || e.device.identity != identity
+            || &e.device.identity != identity
             || !matches!(e.transport.as_str(), "telephone" | "sip")
         {
             return Err(Error::forbidden());
@@ -424,6 +418,17 @@ fn scopes(source: &InitialTelephoneSource, write: bool) -> Result<Vec<AuthorityS
     Ok(result)
 }
 pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<()> {
+    if let Some(call) = super::private_execution::sip::call(c, &row.record.record_id)? {
+        let source = &call.start.source;
+        return match &source.parent {
+            InitialTelephoneParent::Consultation { record_id, .. } => {
+                authority::read(c, actor, &rows::by_record(c, record_id)?)
+            }
+            InitialTelephoneParent::Invitation { record_id, request } => {
+                require_invitation(c, actor, request, &source.target.participant_id, record_id)
+            }
+        };
+    }
     let (parent, kind):(String,String)=c.query_row("SELECT parent_record_id,parent_kind FROM issued_initial_telephone_operations WHERE operation_record_id=?1",[&row.record.record_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|_|Error::storage())?;
     if kind == "consultation" {
         return authority::read(c, actor, &rows::by_record(c, &parent)?);
@@ -439,12 +444,17 @@ pub(super) fn read(c: &Connection, actor: &Actor, row: &rows::Saved) -> Result<(
     let InitialTelephoneParent::Invitation { request, .. } = &source.parent else {
         return Err(Error::forbidden());
     };
-    let saved = crate::runtime_membership::invitation(
-        c,
-        actor,
-        request,
-        Some(&source.target.participant_id),
-    )?;
+    require_invitation(c, actor, request, &source.target.participant_id, &parent)
+}
+
+fn require_invitation(
+    c: &Connection,
+    actor: &Actor,
+    request: &session_control::Request,
+    target: &str,
+    parent: &str,
+) -> Result<()> {
+    let saved = crate::runtime_membership::invitation(c, actor, request, Some(target))?;
     if saved.record_id != parent {
         return Err(Error::forbidden());
     }
@@ -461,16 +471,17 @@ impl Store {
         policy: InitialTelephonePolicy,
     ) -> Result<InitialTelephoneOrigin> {
         request.normalize()?;
-        let guard = self.stable_authority(
+        let required = {
+            let c = self.connection()?;
+            let actor = actor_from_connection(&c, credential)?;
+            scopes(
+                &source(self, &c, &actor, &request, target, &policy)?.0,
+                true,
+            )?
+        };
+        let guard = self.acquire_authority(
+            &required,
             &AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
-                let c = self.connection()?;
-                let actor = actor_from_connection(&c, credential)?;
-                scopes(
-                    &source(self, &c, &actor, &request, target, &policy)?.0,
-                    true,
-                )
-            },
         )?;
         let mut c = self.connection_with_authority(&guard)?;
         let tx = c
@@ -492,6 +503,37 @@ impl Store {
             )))
         );
         let tenant = authority::tenant(&tx, &actor)?;
+        // The exact parent invitation and current grants have already been
+        // checked under this guard. A replay reuses the original binding and
+        // deadline even if the transport attempt has since ended.
+        use super::private_execution::sip;
+        if let Some(record) = sip::find(&tx, &tenant, &actor.identity_id, &operation)? {
+            let saved = sip::call(&tx, &record)?.ok_or_else(Error::storage)?;
+            if saved.start.digest != hash || saved.start.operation != operation {
+                return Err(conflict());
+            }
+            if saved.start.credential != credential
+                || saved.start.source.parent != source.parent
+                || saved.start.source.target.participant_id != target
+                || saved.start.policy != policy
+                || saved.root != record
+            {
+                return Err(Error::forbidden());
+            }
+            let owner = self.require_runtime_owner()?;
+            tx.commit().map_err(|_| Error::storage())?;
+            return Ok(InitialTelephoneOrigin {
+                owner: Arc::downgrade(&owner),
+                runtime: self.runtime_epoch().into(),
+                credential: credential.into(),
+                record,
+                operation,
+                connection: saved.connection,
+                source: saved.start.source.clone(),
+                policy,
+                expires_at: saved.start.expires,
+            });
+        }
         let record = if let Some(row) = rows::find(&tx, &tenant, &actor.identity_id, &operation)? {
             if !row.initial_telephone || row.digest != hash {
                 return Err(conflict());
@@ -504,21 +546,14 @@ impl Store {
                 return Err(conflict());
             }
             capacity(&tx, self, 2)?;
-            let used: u64 = tx
-                .query_row(
-                    "SELECT COUNT(*) FROM current_native_connections WHERE state NOT IN ('retired','failed')",
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(|_| Error::storage())?;
-            if used >= self.limits.connections as u64 {
+            let used = super::native_command::initial_telephone_slots(&tx)?;
+            if used >= self.limits.connections {
                 return Err(Error::new(
                     "capacity-exceeded",
                     "Initial telephone Connection capacity exhausted",
                 ));
             }
-            let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections WHERE session_id=?1 AND state='unknown')",[&request.session_id],|r|r.get(0)).map_err(|_|Error::storage())?;
-            if unknown {
+            if super::private_execution::sip::session_unknown(&tx, &request.session_id)? {
                 return Err(Error::new(
                     "reconciliation-required",
                     "Session has unresolved physical Connection custody",
@@ -529,7 +564,7 @@ impl Store {
             let expires = (crate::now() + i64::from(policy.timeout_seconds)).min(expiry);
             self.require_unclaimed_name(&tx, &connection)?;
             if crate::runtime_membership::topology::attempts::installed(&tx) {
-                use crate::transitions::private_execution::sip::{self, Action, Start};
+                use crate::transitions::private_execution::sip::{Action, Start};
                 let start = Start::new(
                     &tx,
                     source.clone(),

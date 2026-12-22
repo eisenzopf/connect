@@ -166,11 +166,27 @@ impl Start {
                 {
                     return Err(StreamControlError::Authority);
                 }
-                if !grant
+                if grant
                     .route
                     .upgrade()
                     .is_some_and(|route| route.permits(source))
                 {
+                    // C022: the isolated, muted public native endpoint may
+                    // decode the independently authorized local probe. Its
+                    // future retained programme is not preparation audio.
+                    // Private consultation and separately mapped preview
+                    // retain their own exact grants. After the cut the
+                    // installed packet programme owns the live direction.
+                    use connect_protocol::provisioning::EndpointTransport;
+                    if root.private.is_none()
+                        && matches!(
+                            root.endpoint.transport,
+                            EndpointTransport::Quic | EndpointTransport::Webtransport
+                        )
+                    {
+                        return Err(StreamControlError::Authority);
+                    }
+                } else {
                     if !root
                         .video
                         .as_ref()

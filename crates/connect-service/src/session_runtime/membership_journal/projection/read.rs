@@ -87,6 +87,50 @@ impl Views {
         Ok(())
     }
 
+    /// A held cut may advance the topology after a Conversation removal
+    /// fenced an original appearance but before its Session withdrawal.
+    /// Only that exact closing epoch can defer the intermediate roster.
+    pub(in crate::session_runtime::membership_journal) fn pending_cut_withdrawal(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        sid: &str,
+        revision: u64,
+    ) -> Result<bool, Refusal> {
+        if directory.withdrawing.load(Ordering::Acquire) == 0
+            || directory.propagation_failed.load(Ordering::Acquire)
+        {
+            return Ok(false);
+        }
+        let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
+        let live = state
+            .sessions
+            .get(&(directory.tenant_k, session_k))
+            .ok_or(Refusal::WrongScope)?;
+        if live.session.id != sid
+            || live.session.conversation_id != directory.conversation.as_str()
+            || live.conversation_k != directory.conversation_k
+            || live.session.topology_revision != revision
+        {
+            return Err(Refusal::WrongScope);
+        }
+        let revoked = directory.revoked.read().map_err(|_| Refusal::Unavailable)?;
+        let mut pending = false;
+        for appearance in live
+            .participants
+            .values()
+            .filter(|a| !matches!(a.state, "left" | "removed"))
+        {
+            let member = &appearance.member;
+            let prior = directory.member(&member.identity)?;
+            if !prior.same_appearance(member) {
+                return Err(Refusal::StaleEpoch);
+            }
+            pending |= revoked.contains(&member.identity);
+        }
+        Ok(pending)
+    }
+
     /// Metadata lookup for admission only. The caller must check current
     /// credential scope and obtain the protected result before replying.
     pub(crate) fn operation(&self, identity: &str, operation: &str) -> Option<OperationRecord> {

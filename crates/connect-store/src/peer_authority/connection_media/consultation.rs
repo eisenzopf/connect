@@ -439,9 +439,40 @@ fn selected_views(
     } else {
         None
     };
-    let original_remote: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)", params![origin.record,remote.participant_id(),remote.membership_epoch()], |r| r.get(0)).map_err(|_|Error::storage())?;
-    if !original_remote {
+    // Read this exact admission once. Mounted originals have no operation
+    // member rows and must not be inferred from other Session appearances.
+    let admission =
+        crate::runtime_membership::topology::attempts::control::admission(c, origin.record_id())?;
+    let original_member = |participant: &str, epoch: u64| -> Result<bool> {
+        if let Some(issued) = &admission {
+            return Ok(issued
+                .members
+                .get(participant)
+                .is_some_and(|(_, e)| *e == epoch));
+        }
+        if origin
+            .owner
+            .upgrade()
+            .is_some_and(|o| o.session_writer.get().is_some())
+        {
+            return Err(Error::forbidden());
+        }
+        c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM operation_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",
+            params![origin.record, participant, epoch],
+            |r| r.get(0),
+        ).map_err(|_| Error::storage())
+    };
+    if !original_member(remote.participant_id(), remote.membership_epoch())? {
         return Err(Error::forbidden());
+    }
+    // The signed native primary and the private SIP leg share one original
+    // consultation admission. Only selected members need to be in that
+    // admission. A public sibling still needs its own current route below.
+    for phone in private.iter().filter_map(ConsultationMediaOrigin::sip) {
+        if !original_member(phone.participant_id(), phone.membership_epoch())? {
+            return Err(Error::forbidden());
+        }
     }
     let sips = remote
         .sip()
@@ -498,8 +529,7 @@ fn selected_views(
         {
             return Err(Error::forbidden());
         }
-        let original:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM handoff_members WHERE operation_record_id=?1 AND participant_id=?2 AND membership_epoch=?3)",params![origin.record,target.participant_id(),target.membership_epoch()],|r|r.get(0)).map_err(|_|Error::storage())?;
-        if !original
+        if !original_member(target.participant_id(), target.membership_epoch())?
             && !outside
                 .iter()
                 .any(|p| p.connection_id() == target.connection_id())
@@ -634,7 +664,8 @@ fn selected_views(
         }
     }
     let (private_scopes, private_expiry) =
-        consultation_sip::private::private_facts(store, c, origin, private)?;
+        consultation_sip::private::private_facts(store, c, origin, private)
+            .map_err(|e| phase_error("private pair", e))?;
     scopes.extend(private_scopes);
     expiry = expiry.min(private_expiry);
     if crate::now() >= expiry {

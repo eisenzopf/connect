@@ -133,11 +133,6 @@ async fn metadata_read(
     }
 }
 
-fn unsignalled_busy<T>(result: &Result<T>) -> bool {
-    result
-        .as_ref()
-        .is_err_and(|e| matches!(e.code.as_str(), "authority-busy" | "storage-unavailable"))
-}
 /// Park a busy phase on its exact holder's release, bounded by the original
 /// read cutoff. A cutoff reports busy, as the next loop check would.
 async fn park(
@@ -174,13 +169,7 @@ async fn phase_read(
         let f = read.clone();
         let (result, mut wake) = crate::store_wait::attempt(move || f(&s)).await?;
         if !crate::store_wait::signalled(&result, &wake) {
-            if !unsignalled_busy(&result) {
-                return result;
-            }
-            // Cross-process SQLite or authority contention has no in-process
-            // release signal: keep the original 5 ms recheck to the cutoff.
-            tokio::select! { _=stop.cancelled()=>return Err(problem("cancelled")), _=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{} }
-            continue;
+            return result;
         }
         park(stop, until, &mut wake).await?;
     }
@@ -214,13 +203,7 @@ async fn reserve_creation(
         })
         .await?;
         if !crate::store_wait::signalled(&result, &wake) {
-            if !unsignalled_busy(&result) {
-                return result;
-            }
-            // Cross-process SQLite or authority contention has no in-process
-            // release signal: keep the original 5 ms recheck to the cutoff.
-            tokio::select! { _=stop.cancelled()=>return Err(problem("cancelled")), _=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{} }
-            continue;
+            return result;
         }
         // The refused reservation released its read; take a fresh one.
         park(stop, until, &mut wake).await?;
@@ -255,13 +238,7 @@ async fn reserve_export(
         })
         .await?;
         if !crate::store_wait::signalled(&result, &wake) {
-            if !unsignalled_busy(&result) {
-                return result;
-            }
-            // Cross-process SQLite or authority contention has no in-process
-            // release signal: keep the original 5 ms recheck to the cutoff.
-            tokio::select! { _=stop.cancelled()=>return Err(problem("cancelled")), _=tokio::time::sleep(Duration::from_millis(5).min(remaining(until)))=>{} }
-            continue;
+            return result;
         }
         // The refused reservation released its read; take a fresh one.
         park(stop, until, &mut wake).await?;
@@ -569,9 +546,9 @@ pub(super) async fn forward(
         };
         tokio::select! {biased;
             _=stop.cancelled()=>return Ok(MediaEnd::Stopped),
+            result=archive.ready()=>result?,
             _=ticker.tick()=>{
                 counts.ticks+=1;
-                archive.tick().await?;
                 let queued = audio.frame(tokio::time::Instant::now());
                 let (frame, original) = match queued {
                     Some((frame, epoch)) => (frame, Some(epoch)),

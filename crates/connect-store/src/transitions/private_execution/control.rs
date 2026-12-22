@@ -49,10 +49,10 @@ pub(crate) fn bind_return(
         audience: crate::provisioning::canonical_json(&context.audience)?,
     };
     // Only a target resolved from the signed control, applied private pair
-    // and current Rust slot can be mounted_native. The immutable selection
+    // and exact native or initial SIP slot can be mounted. The immutable selection
     // used by return_admission is exactly what this writer will sign.
-    if !context.mounted_native() {
-        // Standalone originals and SIP candidates retain their physical checks.
+    if !context.mounted() {
+        // Standalone originals retain their physical checks.
         // The candidate is not a database row. Supply only the exact original
         // being admitted, preserving the same media lineage checks as the
         // historical adapter without publishing uncommitted authority.

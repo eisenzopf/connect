@@ -24,6 +24,15 @@ impl Issued {
         true
     }
 
+    pub(super) fn consumed(&self, stamp: &Registration) -> Option<&CutAttempt> {
+        (self.possible
+            && self.answered
+            && stamp == &self.registration
+            && stamp.slot == self.slot
+            && stamp.original == self.plan.attempt.original)
+            .then_some(&self.plan.attempt)
+    }
+
     /// Core published but supplied no usable receipt. Consume just this
     /// in-flight plan and remove the matching successor in the same turn.
     /// Never downgrade publication to an opportunity to dial again.

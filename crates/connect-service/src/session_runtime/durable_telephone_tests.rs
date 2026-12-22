@@ -139,6 +139,88 @@ fn a_completed_telephone_cut_replays_one_movement_without_legacy_rows() {
     );
 }
 
+#[test]
+fn only_a_proved_sip_cut_advances_topology_in_an_unknown_finish_and_cold_fold() {
+    use crate::session_runtime::durable_open::test_config;
+    use durable::movement_ledger::{applied_cut, session_address};
+    for proved in [false, true] {
+        let f = fixture();
+        let accepted = accept_telephone(&f, "withdrawn");
+        for attempt in [dial(), cut()] {
+            f.sink.begin_external(&accepted, &attempt).unwrap();
+        }
+        let (finish, crossed) = if proved {
+            (Finish::UnknownAfterCut, Finish::Unknown)
+        } else {
+            (Finish::Unknown, Finish::UnknownAfterCut)
+        };
+        let notes = [note(&owner())];
+        let before = f.sink.spent();
+        LOSE.with(|lose| lose.set(true));
+        assert_eq!(
+            f.sink.finish(&accepted, &finish, &notes),
+            Err(DurableError::Unknown)
+        );
+        assert_eq!(
+            f.sink.spent().data_statements() - before.data_statements(),
+            2
+        );
+        assert_eq!(
+            f.sink.finish(&accepted, &crossed, &notes),
+            Err(DurableError::NotOpen)
+        );
+        let (done, grant) = f.sink.finish_published(&accepted, &finish, &notes).unwrap();
+        assert!(grant.is_none());
+        assert_eq!(done.state, DurableState::Unknown);
+        assert_eq!(done.applied_cut(), proved);
+        assert_eq!(done.outcome, Some(finish));
+        assert_eq!(f.entries().len(), 1);
+        assert_eq!(
+            f.sink.begin_external(&accepted, &dial()),
+            Err(DurableError::NotOpen)
+        );
+        let attempts = pending(&f);
+        assert_eq!(attempts.len(), 2);
+        assert!(attempts
+            .iter()
+            .all(|e| e.state == durable::EffectState::Unknown));
+        let op = attempts[0].op;
+        drop(f.sink);
+        drop(f.journal);
+        f.world.release_view();
+        Arc::try_unwrap(f.durable).ok().unwrap().close();
+        let db =
+            durable::Durable::open(&f.dir.path().join("state.sqlite"), test_config(2)).unwrap();
+        let cid = f.world.conversation_k;
+        let tenant = accepted.key.keys.tenant;
+        let sid = session_address(tenant, cid, "ses");
+        f._runtime
+            .block_on(db.read(move |reader| {
+                let rows = reader.session_observations(tenant, cid, sid, 0, 8)?;
+                let mut cuts = 0;
+                for row in rows {
+                    reader.verify_movement(&row)?;
+                    if applied_cut(&row.fact)? {
+                        cuts += 1;
+                        assert_eq!(row.fact.deliveries.len(), 1);
+                        assert!(matches!(
+                            row.fact.phase,
+                            durable::session_journal::Phase::Unknown { .. }
+                        ));
+                    }
+                }
+                assert_eq!(cuts, usize::from(proved));
+                assert_eq!(reader.movement_withdrawn_cut(op), proved);
+                let row = reader.operation_by_key(op)?.unwrap();
+                assert_eq!(row.state, durable::OperationState::Unknown);
+                assert!(row.outcome.is_none());
+                Ok(())
+            }))
+            .unwrap();
+        db.close();
+    }
+}
+
 fn lose_begin(second: bool) {
     let f = fixture();
     let accepted = accept_telephone(&f, "op-dropped-begin");
@@ -174,6 +256,11 @@ fn lose_begin(second: bool) {
     assert!(f.entries().is_empty());
 
     let notes = [note(&owner())];
+    assert_eq!(
+        f.sink.finish(&accepted, &Finish::UnknownAfterCut, &notes),
+        Err(DurableError::Refused)
+    );
+    assert_eq!(pending(&f), before);
     let done = f.sink.finish(&accepted, &Finish::Unknown, &notes).unwrap();
     assert_eq!(done.accepted, accepted);
     assert_eq!(done.state, DurableState::Unknown);

@@ -478,6 +478,7 @@ struct Owner {
     accepted: std::collections::BTreeMap<String, Value>,
     created: i64,
     phone: Option<crate::RuntimeTelephoneFlow>,
+    public_loss_deadline: Option<i64>,
 }
 
 // This fixture has no physical edges. A membership change whose decision
@@ -517,6 +518,7 @@ impl Owner {
             accepted: Default::default(),
             created: crate::now(),
             phone: None,
+            public_loss_deadline: None,
         }
     }
 
@@ -1113,7 +1115,7 @@ impl Owner {
                 .as_ref()
                 .is_some_and(|f| f.expires > crate::now()),
             terminal: matches!(self.roster.phase(), membership::Phase::Ended(_)),
-            deadline: None,
+            deadline: self.public_loss_deadline,
         })
     }
 }
@@ -1250,6 +1252,42 @@ pub(crate) struct TaskSessionHost {
 }
 
 impl TaskSessionHost {
+    /// Capture the authoritative hosted state even after a withdrawal has
+    /// invalidated the former public Session reader. Never grants a lease.
+    pub(crate) fn published_state_for_test(&self, sid: &str) -> Value {
+        let owners = self.owners.0.lock().unwrap();
+        let owner = &owners[sid];
+        let members = owner
+            .roster
+            .presences()
+            .map(|(pid, p)| {
+                json!([
+                    pid.as_str(),
+                    p.epoch,
+                    p.role.as_str(),
+                    format!("{:?}", p.state),
+                    owner.accepted.get(pid.as_str())
+                ])
+            })
+            .collect::<Vec<_>>();
+        json!([
+            owner.roster.revision(),
+            format!("{:?}", owner.roster.phase()),
+            owner.engaged,
+            members
+        ])
+    }
+
+    /// The test has observed every public native transport's retirement.
+    /// Keep the installed phone slot untouched. A public SIP appearance
+    /// would still suppress the ordinary reconnect work at this deadline.
+    pub(crate) fn public_loss_for_test(&self, sid: &str) {
+        let mut owners = self.owners.0.lock().unwrap();
+        let owner = owners.get_mut(sid).unwrap();
+        assert!(owner.engaged);
+        owner.public_loss_deadline = Some(chrono::Utc::now().timestamp_millis() - 1);
+    }
+
     pub(crate) fn invited_for_test(&self, sid: &str, pid: &str) -> bool {
         let owners = self.owners.0.lock().unwrap();
         owners[sid]

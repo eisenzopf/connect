@@ -33,8 +33,17 @@ pub struct NativeReturnRead {
     candidate: String,
     interval: Arc<AuthorityGuardSet>,
     mutation_routing: Vec<AuthorityScope>,
+    pub(crate) drain_readers: bool,
 }
 impl NativeReturnRead {
+    /// The owned control worker can wait for other readers to leave after
+    /// consuming this view. Its original AuthorityWait and expiry still apply.
+    /// This choice grants no scope and never follows the resulting media read.
+    pub fn drain_readers_on_contention(mut self) -> Self {
+        self.drain_readers = true;
+        self
+    }
+
     pub(crate) fn limit(&mut self, deadline: i64) -> Result<()> {
         self.expires_at = self.expires_at.min(deadline);
         if !self.current() {
@@ -55,6 +64,15 @@ impl NativeReturnRead {
     pub fn is_primary_sip(&self, id: &str) -> bool {
         self.selection.origin.request.connection_id.as_deref() == Some(id)
             && self.sip_reads.contains_key(id)
+    }
+    /// Bind a retirement listener to the exact native transport selected
+    /// for this return. SIP and previously departed candidates have none.
+    pub fn native_candidate_runtime_id(&self) -> Option<&str> {
+        self.selection
+            .sources
+            .iter()
+            .find(|source| source.connection_id() == self.candidate)
+            .map(|source| source.runtime_connection_id())
     }
     pub fn is_candidate_sip(&self, id: &str) -> bool {
         self.candidate == id && self.sip_reads.contains_key(id)
@@ -468,9 +486,29 @@ fn resolve(
             .iter()
             .chain(std::iter::once(&context["remote"]))
         {
-            if original["connection_id"] == source.connection_id() && original != &describe(source)
-            {
-                return Err(Error::forbidden());
+            if original["connection_id"] == source.connection_id() {
+                let deadline = captured_deadline(
+                    original,
+                    describe(source),
+                    source.credential_epoch(),
+                    || {
+                        // An RTP-only projection precedes Applied. It cannot authorize a return.
+                        if source.rtp_credential_projection.is_some() {
+                            return Err(Error::forbidden());
+                        }
+                        let (offer, signer, expiry) = store.current_return_signer(
+                            c,
+                            &selection.origin.request,
+                            original,
+                            source.session_active().is_some(),
+                        )?;
+                        if offer != source.offer_record_id() {
+                            return Err(Error::forbidden());
+                        }
+                        Ok((signer, expiry))
+                    },
+                )?;
+                expires_at = expires_at.min(deadline);
             }
         }
         let (view, required, expiry) =
@@ -708,7 +746,104 @@ impl Store {
             sip_reads,
             interval: held,
             mutation_routing,
+            drain_readers: false,
         })
+    }
+}
+
+/// A return still names the immutable consultation slot. Only the owner
+/// of that same physical leg may attest a later signer and its new cutoff.
+/// The original private lifetime remains an upper bound on the admission.
+fn captured_deadline(
+    original: &serde_json::Value,
+    mut current: serde_json::Value,
+    epoch: u64,
+    rotation: impl FnOnce() -> Result<(String, i64)>,
+) -> Result<i64> {
+    let until = original["physical_expires_at"]
+        .as_i64()
+        .ok_or_else(Error::forbidden)?;
+    if original == &current {
+        return Ok(until);
+    }
+    if epoch == 0 {
+        return Err(Error::forbidden());
+    }
+    let (signer, expires) = rotation()?;
+    if current["credential_id"] != signer || current["physical_expires_at"] != expires {
+        return Err(Error::forbidden());
+    }
+    current["credential_id"] = original["credential_id"].clone();
+    current["physical_expires_at"] = original["physical_expires_at"].clone();
+    if current != *original {
+        return Err(Error::forbidden());
+    }
+    Ok(until.min(expires))
+}
+
+impl Store {
+    /// Read the signer from the same owner used to prove the port live.
+    /// This is identity evidence only. The caller must verify current rights.
+    pub(crate) fn current_return_signer(
+        &self,
+        c: &Connection,
+        request: &connect_protocol::transitions::TransitionRequest,
+        port: &serde_json::Value,
+        session_owned: bool,
+    ) -> Result<(String, String, i64)> {
+        let text = |key: &str| {
+            port[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(Error::forbidden)
+        };
+        let connection = text("connection_id")?;
+        let runtime = text("runtime_connection_id")?;
+        let participant = (
+            text("participant_id")?,
+            port["membership_epoch"]
+                .as_u64()
+                .ok_or_else(Error::forbidden)?,
+        );
+        let generation = port["generation"].as_u64().ok_or_else(Error::forbidden)?;
+        let endpoint = text("endpoint_id")?;
+        let device = text("device_id")?;
+        let key = text("key_id")?;
+        let original = text("credential_id")?;
+        if session_owned {
+            let live = held_connection(c, &request.session_id, connection)?
+                .ok_or_else(Error::forbidden)?;
+            if !live.is_incarnation(
+                &request.conversation_id,
+                runtime,
+                participant,
+                generation,
+                (endpoint, device, key),
+                original,
+            ) {
+                return Err(Error::forbidden());
+            }
+            return Ok((
+                live.origin().offer_record_id().to_owned(),
+                live.credential()?.to_owned(),
+                live.origin().expires_at,
+            ));
+        }
+        let leg = native_command::consultation_leg(
+            c,
+            self.runtime_epoch(),
+            &request.session_id,
+            &request.conversation_id,
+            connection,
+            runtime,
+            participant,
+            generation,
+            endpoint,
+            device,
+            key,
+            original,
+        )?;
+        Ok((leg.offer, leg.credential, leg.expires))
     }
 }
 
@@ -806,4 +941,44 @@ fn physical_facts(
             .min(origin.expires_at)
             .min(attempt_expiry.unwrap_or(i64::MAX)),
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn return_rotation_requires_an_observed_signer_on_the_identical_physical_leg() {
+    use serde_json::json;
+    let original = json!({
+        "connection_id":"first", "runtime_connection_id":"core", "participant_id":"p",
+        "membership_epoch":1, "generation":2, "credential_id":"previous", "key_id":"k",
+        "key_algorithm":"EdDSA", "public_key_sha256":"hash", "device_id":"d",
+        "device_kind":"desktop", "device_platform":"platform", "endpoint_id":"ep",
+        "physical_expires_at":300
+    });
+    let mut now = original.clone();
+    now["credential_id"] = json!("successor");
+    now["physical_expires_at"] = json!(400);
+    let proof = || Ok(("successor".to_owned(), 400));
+    assert_eq!(
+        captured_deadline(&original, original.clone(), 0, || unreachable!()).unwrap(),
+        300
+    );
+    assert_eq!(
+        captured_deadline(&original, now.clone(), 1, proof).unwrap(),
+        300
+    );
+    assert!(captured_deadline(&original, now.clone(), 0, || unreachable!()).is_err());
+    assert!(captured_deadline(&original, now.clone(), 1, || Err(Error::forbidden())).is_err());
+    for key in now.as_object().unwrap().keys() {
+        let mut changed = now.clone();
+        changed[key] = json!("other");
+        assert!(
+            captured_deadline(&original, changed, 1, proof).is_err(),
+            "{key}"
+        );
+    }
+    now["physical_expires_at"] = json!(200);
+    assert_eq!(
+        captured_deadline(&original, now, 1, || Ok(("successor".to_owned(), 200))).unwrap(),
+        200
+    );
 }

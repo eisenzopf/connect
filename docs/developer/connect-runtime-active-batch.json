@@ -1,8 +1,8 @@
 {
   "ALIGN-004": {
     "title": "Close recovery",
-    "edits": "Sealed the exact child set and started release markers before external work. Close retries now check the exact private issue pair, linked settlement and unchanged prefix. Idle expiry records one addressed close and requires YAML-239 admission and YAML-005 settlement at commit and replay. A standalone resumed child now emits its pending Left before End and joins the close using the actual End sequence. The fixture checks both releases after a second restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation.",
-    "remaining": "Exercise two restarts, a missing child and a late provider release.",
+    "edits": "Sealed the exact child set and started release markers before external work. Close retries now check the exact private issue pair, linked settlement and unchanged prefix. Idle expiry records one addressed close and requires YAML-239 admission and YAML-005 settlement at commit and replay. A standalone resumed child now emits its pending Left before End and joins the close using the actual End sequence. The fixture checks both releases after a second restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Mac run 115 passed the eight close-recovery checks, including the second restart, missing child, late release and both settlement failures.",
+    "remaining": "Confirm the same eight cases on the current build and check delayed release against the configured provider profile.",
     "sources": [
       "crates/connect-service/src/session_runtime/membership_journal/close_journal/driver.rs",
       "crates/connect-service/src/session_runtime/membership_journal/tests/conversation_close/mixed.rs",
@@ -18,7 +18,7 @@
       "crates/connect-service/src/session_runtime/replace/tests/telephone_handoff.rs"
     ],
     "implementation": "checkhandoffs, yaml_scope_check20, revoked48, coordinator",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-472",
       "RTEST-473",
@@ -56,22 +56,12 @@
       "RTEST-1275",
       "RTEST-1276"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-008": {
     "title": "Session end",
-    "edits": "Added private admission and attempt, join confirmation, retry fencing and a signed public settlement. Local replay tests check private issue order and scope expiry across settlement. The restart check now distinguishes the authorization result for a status read from the refusal of a mutation. Interrupted End runs with the local fault point enabled. Session End serializes concurrent decisions. Each departure is checked against the sealed membership before the public terminal result and any paired task outcome are committed together. YAML-254 through YAML-256 keep the original negotiation separate from an already started Session on loss and verified return. Both explicit End paths use the committed engagement. The owner checks two devices for one participant, an old epoch, a current second participant and a duplicate observation. The signed activation and early End tests wait for the exact observed generation and committed receipt. Neither needs a SQL state poll. Terminal media cleanup listens for the projection and associated grant, task or Session loss. It checks initial and lagged ownership and observes actual deadlines. An empty message queue parks on eligible jobs, settlement and lease expiry. Local voice control observes credential and Session lifetimes. Pull-only remote status and discovery retain the bounded connector schedule. Media teardown retains unresolved obligations after failed end requests. Observe the original lock, selection change or fresh control input. An unattributed refusal alone cannot schedule regular factory or stream staging work. Reopen a fresh third writer epoch and verify that the original stream rehold survives and recovery neither repeats the close nor redelivers a previously issued effect. Keep the first routed End request and credential until the original Session closes. A failed worker or failed admission rollback remains visible to shutdown. No socket or idle worker can impersonate terminal evidence. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Establish media test Sessions through the canonical client and supply an explicit scoped browser route delegate. Retain packet, revocation and expiry assertions. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred.",
-    "remaining": "Confirm revocation on both sides of the last authorization check and before physical release.",
+    "edits": "Added private admission and attempt, join confirmation, retry fencing and a signed public settlement. Local replay tests check private issue order and scope expiry across settlement. The restart check now distinguishes the authorization result for a status read from the refusal of a mutation. Interrupted End runs with the local fault point enabled. Session End serializes concurrent decisions. Each departure is checked against the sealed membership before the public terminal result and any paired task outcome are committed together. YAML-254 through YAML-256 keep the original negotiation separate from an already started Session on loss and verified return. Both explicit End paths use the committed engagement. The owner checks two devices for one participant, an old epoch, a current second participant and a duplicate observation. The signed activation and early End tests wait for the exact observed generation and committed receipt. Neither needs a SQL state poll. Terminal media cleanup listens for the projection and associated grant, task or Session loss. It checks initial and lagged ownership and observes actual deadlines. An empty message queue parks on eligible jobs, settlement and lease expiry. Local voice control observes credential and Session lifetimes. Pull-only remote status and discovery retain the bounded connector schedule. Media teardown retains unresolved obligations after failed end requests. Observe the original lock, selection change or fresh control input. An unattributed refusal alone cannot schedule regular factory or stream staging work. Reopen a fresh third writer epoch and verify that the original stream rehold survives and recovery neither repeats the close nor redelivers a previously issued effect. Keep the first routed End request and credential until the original Session closes. A failed worker or failed admission rollback remains visible to shutdown. No socket or idle worker can impersonate terminal evidence. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Establish media test Sessions through the canonical client and supply an explicit scoped browser route delegate. Retain packet, revocation and expiry assertions. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. The earlier integrated run checked recovery of an issued end, unresolved joins, a missing provider and a withdrawn audience.",
+    "remaining": "Demonstrate authorization withdrawal on both sides of the final commit and at the physical release on the integrated server.",
     "sources": [
       "crates/connect-service/src/session_runtime/membership_journal/end_attempt.rs",
       "crates/connect-service/src/session_runtime/membership_journal/host.rs",
@@ -139,7 +129,7 @@
       "patches/rvoip/connect-replacement-terminal-slot.patch"
     ],
     "implementation": "coordinator, yaml_scope_check20, idle_review40, terminal_wakes41, occupancy43, revoked48, busy49, lifecycle58",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-469",
       "RTEST-470",
@@ -205,22 +195,12 @@
       "RTEST-1275",
       "RTEST-1276"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-011": {
     "title": "Native finish",
-    "edits": "Signed subject 40 owns handoff control and 34 records reservation, dispatch and observed streams. The incumbent stays active until duplex confirmation. Subject 41 pairs native Data admission with message history 21 in one append. Subject 47 binds each writer reservation to its target and recovers pending writes as uncertain. DTMF uses signed Session capture. Retired connection events and snapshots now resolve verified endpoints in the installed provisioning owner and check the original participant and epoch. The WebRTC meter checks individual journal batches and the rollback path. Current grants, purpose and connection revision gate replay. A Store trace of one WebRTC offer counted one fact and one delivery INSERT at each of preparation, admission, dispatch, Ready and retirement. A lost Ready guard rolled back its two INSERTs and a replay wrote nothing. The trace separates recursive ancestry reads from data changes. Only metadata contention keeps a pending cut token. An uncertain installation fences the candidate without resending. Mount imports reserved operation names once. The two journal INSERTs now use the installed name index. Cold imports retain an explicit collision check and a stale handle cannot change a retired name. A committed device acceptance is published under the writer sequence lock. Cold replay reconstructs the same revision and original sequence. Operation scope uses the issued membership instead of querying operation_members. Mounted offers check immutable imported connection and candidate names alongside current preparations. Setup seals late SQL creation or renaming before importing the directory. The physical handoff directory rules out ordinary moves by Session and runtime under the publication lock. Imported handoff epochs stay occupied. An index hit supplies no permission. The WebRTC transport publishes each state edge after its flags change. Admission and replacement listen for the original transport and authority lifetime. Replacement checks include exact post-departure rollback and the retained SIP directions through a confirmed switch. The three earlier standalone coordinator failures are listed separately. Native retirement observes physical absence first and waits on the exact writer release, original lease or shutdown deadline. Signed crash tests start the public audio pair before a private consultation and verify the canonical JSON digest from the committed journal. Movement replay requires confirmed setup before attempting a switch. The two cleanup tests now hold a live sibling reader across writer refusal and retry against the mounted authority and ledger. RTEST-1051 moved to the installed telephone test with physical reader stamps, induced acknowledgement loss and a real loopback SIP peer. Scene activation joins the effect-free admission then waits for the specific refusing Store or media lock under the original deadline. Exercise the installed replacement stop handler with a retained sibling reader at the finish boundary. Record one Prepare and one Discard for the original candidate, an unchanged incumbent through rollback and one departure after release. Use generation, Session and Connection indexes for occupied handoffs. Keep uncertain cuts exclusive and check current physical media plus the exact private floor and predecessor. Recheck the original duplex cut on a Core delivery or decode event and use the installed media deadline. Keep the SIP projection fence through the answer. Reject stale detach probes and preserve the live private speaker identity. Reopen a fresh third writer epoch and verify that the original stream rehold survives and recovery neither repeats the close nor redelivers a previously issued effect. Hold the authenticated private partner and remote through the cut. On loss after confirmed movement, require target retirement and a scoped stopped receipt. No Ready event or speculative second movement is allowed. Retain the private video evidence for validation. Strip internal video fields from normal movement results on initial submission, Get and replay. Only authorized operation.get may return named video fields above the result. A stopped move advertises no active bridge. Fence public as well as private handoffs through owner publication. Require the exact RTC driver and binding join for a stopped target, withhold receiver release and verify original retirement and the video seal on cold replay. Check the stopped physical stream list against native cursor IDs and reserved preview and public streams. Get and replay both require the internal seal and never project its live fields after a stop. After the YAML revocation fence, retain a completed stopped outcome only when the original physical cut and target retirement are both witnessed. Discard a failed staged projection by its record ID. Keep the staged target until the next custodian accepts it. Retire the old source on the admitted worker after a committed cut. A receiver drain waits for the owner grant and checks the exact generation. Submit a signed public target through the server and revoke it after the physical cut both before and after installation. Check the original stopped record and retained peer across restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Arm the live event subscription and check its acknowledgement before closing the last remote route. Retain independent checks of catch-up after departure. Record target setup and binding refusals on the private control path without packet logging. Trace the typed attempt and authority release that can resume it. Record target setup and binding refusals on the private control path without packet logging. Retain admitted Write proof during private read contention. Capture Store and Core Session release before commit and give cancellation priority when both wake. Match the issued lease before resuming its own Connection reservation. A second operation still conflicts. The physical reader remains fenced across a contended activation. Arm the target departure signal before stopping the adapter. Require roster absence on that original Session before sealing a stopped result, under the original deadline. Bind the opening slot to committed membership. A verified new Session with no cuts returns an empty movement history directly. Unknown, recovered and closed incarnations still need the historical projection. Advance membership from the confirmed movement fact once. Restore it between the same surrounding journal entries, keeping the actor and original initiator separate. Reusing the previous revision for a role change must fail. Fold addressed offer lifetimes after commit and on restart. Read the addressed epoch at a fixed high-water mark and enforce current disclosure before returning each item. Inject precommit failure at the shared Session batch writer. Verify that neither a failed device release nor its rolled-back sequence leaks into the resident view. Recover a current-boot cut and subsequent role change from a single ordered reader. A retired slot stays fenced until its own recorded finish and cannot revive media on reactivation. Assert the availability decision as well as cancellation. Only unreadable authority can wait for a holder, commit or real expiry. Definite withdrawal retires the connection immediately. Keep a read-only status grant across one published cut or reconnect grace change only when the exact membership, audience and authority are unchanged. Cancel, replay and target commands retain their original fences. Record the point of lost delivery without logging credentials. Fence the pre-cut packet path against loss of the original private consultation or held remote. Confirm withdrawal invalidates the existing private epoch before readiness. Keep an ordinary route enrollment from replacing the private selection during preparation. Check again inside the Session turn for a competing activation. Verify that both exact directed generations survive the pending move while the held remote stays outside the private audience. Require three correlated Setup and Prepared pairs followed by one irreversible Issue and its unique terminal Finish. Check the same subject, original, generation, operation and delivery epoch. Missing or crossed records fail. Report the exact restart boundary and the failing recovery check when the integrated telephone rehearsal cannot reopen its installation. Return to the original held remote through the current private primary. Bind the checked Rust selection once under admission, including the signed parent, generation, audience and membership. Reject the retired device and a different held connection before the valid return. Use the production Start observation guard in the queued-departure test. Keep route loss immediately visible and order both real disconnects before the terminal append without changing the production path. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Read the signed consultation, applied pair, previous return and consumed handoff directly from the Rust owner. Verify the authorized partner through quiet before reversing the paused audio probe. Coordinate fresh and retained return observations in one metadata step. Preserve the first confirmed result even if carry or shutdown interrupts retirement. Resolve signed return custody, readiness, uncertainty, recording and retirement through the Rust private execution index. Exercise original versus successor identity, cancellation, crossed proof and zero SQL lookup before and after recording. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. Select the exact Session roster from signed native preparation and lifetime state. Imported Session IDs retain the historical check. Verify zero SQL for live, retired and foreign ports. Keep the latest verified private slot until return or Session end. Permit a missing device only with exact signed retirement and unchanged membership and endpoint revision. Refuse a vanished owner with no retirement or a crossed physical binding. Verify the original cleanup refusal and signed lease recovery against Rust authority and journal state. Exercise return after a real signed successor publication and test the historical trigger independently. Check the exact session, consultation and full signed private successor tuple directly in Rust for a retired primary. A lost weak handle or crossed generation cannot establish departure. Keep current endpoint revocation effective. Send audio on the original peer sample clock, skipping missed slots without changing the decoder. Observe the paused direction while admission and SQL writers are held. Capture exact retained and held receiver revisions from the private Core cut. Bind changes to the signed outcome and project them in Rust without an extra append. Check the predecessor on replay and conceal physical evidence in SDK replies. Resolve native receiver revisions and observations against the signed offer in Rust. Require the original physical port and generation. Cross the physical port and stream revision under SQL tracing. Keep the original endpoint revision for a Session lease that ends between admission and execution. Test authorized departure and subsequent withdrawal for both the primary and the remote. Fence the original private peer by exact retained origin, sender role, physical presence and credential dependencies after the cut. An unrelated waiting metadata writer must not invalidate the selected private route. Record both pre-cut revisions from the exact issued plan and both post-cut revisions from the same Core commit without requiring another live controller. Verify private proof on all stopped responses and ensure no internal fields escape to SDK callers. Pin the held native receiver’s original credential, identity, enrollment and delegation issuer with its signing key, endpoint and device. Check native substitutions and SIP dependency isolation. Use the sealed name index before inspecting historical connection or descriptor rows. SQL traces cover receipt projection as well as departure and crossed receiver checks. Validate the submitted SIP set against the signed public and private Session roster in Rust. Check omitted live phones, retirement, wrong runtime and zero SQL on a mounted Session. Engage the signed Session before the replacement and preserve its predecessor revision on repeated switches. Assert immediate route withdrawal after the original authority is revoked. Drive the role and departure countertest through the authorized Session controller on the current revision. When Core metadata blocks a native offer, wake on the exact controller release. A Store refusal uses the existing Store notice. Cancellation and the original absolute deadline take priority. The retry performs no transport or negotiation effect. Store the SIP dial identity and device cut as distinct private attempts. Settle both in a single addressed append. Replay the exact movement in Session order. Refuse crossed, missing or reordered attempts. Require the WebRTC adapter to confirm the same physical generation after Start. Preserve the reserved stream pair and refuse an early cut. Invalidate obsolete observations before submitting a committed cut. Replay the Session journal before reconnect workers start and preserve the first startup error. Compare live and restored topology after a real telephone transfer. Check both effects after interruption, one operation on retry and no legacy operation, effect or outcome writes. Require a movement scope, transport and base revision before a mounted replacement can reserve the original. Validate the conversation binding in Rust. Restore pending operations and effects from the journal fold with zero extra statements when no other writer allocated keys. Rebind the installed directory across restart. Verify that invalid history cannot issue close-outs, both SIP witnesses recover as unknown, and a failed second recovery batch rolls back the entire job. Retire only the committed predecessor participant and epoch during live projection and replay. Wake deferred lifecycle work at the required topology revision and preserve unrelated live channels. Refuse a mounted replacement without its source before private receipt dispatch. With or without a Session key, rejection leaves the journal unchanged and the original available for a valid request. If a later movement projects before a committed Ready receipt can fold, apply the cut to the same predecessor while publishing the receipt. Test the inverted callback order against journal order and retain unrelated media. Provision signed identities on a mounted writer before planting historical malformed input. Reopen with the actual history reader to check that neither damaged operation produces a delivery. Pre-arm the publication signal before capturing a stopped private route. Retry the same cursor on authority-busy only after a journal event and within the original cutoff. Keep the signed SDK refresh on the same connection and deadline. Wait for a journal notification only after read-only authority unavailability. Surface all other errors and missing states. Expose the existing journal publication notification to test-support readers. It grants no authority and never overrides the normal SDK or Store checks. Require the history read to accept its original cursor and cover the entire event window. A resync or a truncated page cannot prove there were no deliveries.",
-    "remaining": "Repeat through the signed server and real adapters. Remove remaining SQL reads on the installed path, including the private ancestry lookup.",
+    "edits": "Signed subject 40 owns handoff control and 34 records reservation, dispatch and observed streams. The incumbent stays active until duplex confirmation. Subject 41 pairs native Data admission with message history 21 in one append. Subject 47 binds each writer reservation to its target and recovers pending writes as uncertain. DTMF uses signed Session capture. Retired connection events and snapshots now resolve verified endpoints in the installed provisioning owner and check the original participant and epoch. The WebRTC meter checks individual journal batches and the rollback path. Current grants, purpose and connection revision gate replay. A Store trace of one WebRTC offer counted one fact and one delivery INSERT at each of preparation, admission, dispatch, Ready and retirement. A lost Ready guard rolled back its two INSERTs and a replay wrote nothing. The trace separates recursive ancestry reads from data changes. Only metadata contention keeps a pending cut token. An uncertain installation fences the candidate without resending. Mount imports reserved operation names once. The two journal INSERTs now use the installed name index. Cold imports retain an explicit collision check and a stale handle cannot change a retired name. A committed device acceptance is published under the writer sequence lock. Cold replay reconstructs the same revision and original sequence. Operation scope uses the issued membership instead of querying operation_members. Mounted offers check immutable imported connection and candidate names alongside current preparations. Setup seals late SQL creation or renaming before importing the directory. The physical handoff directory rules out ordinary moves by Session and runtime under the publication lock. Imported handoff epochs stay occupied. An index hit supplies no permission. The WebRTC transport publishes each state edge after its flags change. Admission and replacement listen for the original transport and authority lifetime. Replacement checks include exact post-departure rollback and the retained SIP directions through a confirmed switch. The three earlier standalone coordinator failures are listed separately. Native retirement observes physical absence first and waits on the exact writer release, original lease or shutdown deadline. Signed crash tests start the public audio pair before a private consultation and verify the canonical JSON digest from the committed journal. Movement replay requires confirmed setup before attempting a switch. The two cleanup tests now hold a live sibling reader across writer refusal and retry against the mounted authority and ledger. RTEST-1051 moved to the installed telephone test with physical reader stamps, induced acknowledgement loss and a real loopback SIP peer. Scene activation joins the effect-free admission then waits for the specific refusing Store or media lock under the original deadline. Exercise the installed replacement stop handler with a retained sibling reader at the finish boundary. Record one Prepare and one Discard for the original candidate, an unchanged incumbent through rollback and one departure after release. Use generation, Session and Connection indexes for occupied handoffs. Keep uncertain cuts exclusive and check current physical media plus the exact private floor and predecessor. Recheck the original duplex cut on a Core delivery or decode event and use the installed media deadline. Keep the SIP projection fence through the answer. Reject stale detach probes and preserve the live private speaker identity. Reopen a fresh third writer epoch and verify that the original stream rehold survives and recovery neither repeats the close nor redelivers a previously issued effect. Hold the authenticated private partner and remote through the cut. On loss after confirmed movement, require target retirement and a scoped stopped receipt. No Ready event or speculative second movement is allowed. Retain the private video evidence for validation. Strip internal video fields from normal movement results on initial submission, Get and replay. Only authorized operation.get may return named video fields above the result. A stopped move advertises no active bridge. Fence public as well as private handoffs through owner publication. Require the exact RTC driver and binding join for a stopped target, withhold receiver release and verify original retirement and the video seal on cold replay. Check the stopped physical stream list against native cursor IDs and reserved preview and public streams. Get and replay both require the internal seal and never project its live fields after a stop. After the YAML revocation fence, retain a completed stopped outcome only when the original physical cut and target retirement are both witnessed. Discard a failed staged projection by its record ID. Keep the staged target until the next custodian accepts it. Retire the old source on the admitted worker after a committed cut. A receiver drain waits for the owner grant and checks the exact generation. Submit a signed public target through the server and revoke it after the physical cut both before and after installation. Check the original stopped record and retained peer across restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Arm the live event subscription and check its acknowledgement before closing the last remote route. Retain independent checks of catch-up after departure. Record target setup and binding refusals on the private control path without packet logging. Trace the typed attempt and authority release that can resume it. Record target setup and binding refusals on the private control path without packet logging. Retain admitted Write proof during private read contention. Capture Store and Core Session release before commit and give cancellation priority when both wake. Match the issued lease before resuming its own Connection reservation. A second operation still conflicts. The physical reader remains fenced across a contended activation. Arm the target departure signal before stopping the adapter. Require roster absence on that original Session before sealing a stopped result, under the original deadline. Bind the opening slot to committed membership. A verified new Session with no cuts returns an empty movement history directly. Unknown, recovered and closed incarnations still need the historical projection. Advance membership from the confirmed movement fact once. Restore it between the same surrounding journal entries, keeping the actor and original initiator separate. Reusing the previous revision for a role change must fail. Fold addressed offer lifetimes after commit and on restart. Read the addressed epoch at a fixed high-water mark and enforce current disclosure before returning each item. Inject precommit failure at the shared Session batch writer. Verify that neither a failed device release nor its rolled-back sequence leaks into the resident view. Recover a current-boot cut and subsequent role change from a single ordered reader. A retired slot stays fenced until its own recorded finish and cannot revive media on reactivation. Assert the availability decision as well as cancellation. Only unreadable authority can wait for a holder, commit or real expiry. Definite withdrawal retires the connection immediately. Keep a read-only status grant across one published cut or reconnect grace change only when the exact membership, audience and authority are unchanged. Cancel, replay and target commands retain their original fences. Record the point of lost delivery without logging credentials. Fence the pre-cut packet path against loss of the original private consultation or held remote. Confirm withdrawal invalidates the existing private epoch before readiness. Keep an ordinary route enrollment from replacing the private selection during preparation. Check again inside the Session turn for a competing activation. Verify that both exact directed generations survive the pending move while the held remote stays outside the private audience. Require three correlated Setup and Prepared pairs followed by one irreversible Issue and its unique terminal Finish. Check the same subject, original, generation, operation and delivery epoch. Missing or crossed records fail. Report the exact restart boundary and the failing recovery check when the integrated telephone rehearsal cannot reopen its installation. Return to the original held remote through the current private primary. Bind the checked Rust selection once under admission, including the signed parent, generation, audience and membership. Reject the retired device and a different held connection before the valid return. Use the production Start observation guard in the queued-departure test. Keep route loss immediately visible and order both real disconnects before the terminal append without changing the production path. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Read the signed consultation, applied pair, previous return and consumed handoff directly from the Rust owner. Verify the authorized partner through quiet before reversing the paused audio probe. Coordinate fresh and retained return observations in one metadata step. Preserve the first confirmed result even if carry or shutdown interrupts retirement. Resolve signed return custody, readiness, uncertainty, recording and retirement through the Rust private execution index. Exercise original versus successor identity, cancellation, crossed proof and zero SQL lookup before and after recording. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. Select the exact Session roster from signed native preparation and lifetime state. Imported Session IDs retain the historical check. Verify zero SQL for live, retired and foreign ports. Keep the latest verified private slot until return or Session end. Permit a missing device only with exact signed retirement and unchanged membership and endpoint revision. Refuse a vanished owner with no retirement or a crossed physical binding. Verify the original cleanup refusal and signed lease recovery against Rust authority and journal state. Exercise return after a real signed successor publication and test the historical trigger independently. Check the exact session, consultation and full signed private successor tuple directly in Rust for a retired primary. A lost weak handle or crossed generation cannot establish departure. Keep current endpoint revocation effective. Send audio on the original peer sample clock, skipping missed slots without changing the decoder. Observe the paused direction while admission and SQL writers are held. Capture exact retained and held receiver revisions from the private Core cut. Bind changes to the signed outcome and project them in Rust without an extra append. Check the predecessor on replay and conceal physical evidence in SDK replies. Resolve native receiver revisions and observations against the signed offer in Rust. Require the original physical port and generation. Cross the physical port and stream revision under SQL tracing. Keep the original endpoint revision for a Session lease that ends between admission and execution. Test authorized departure and subsequent withdrawal for both the primary and the remote. Fence the original private peer by exact retained origin, sender role, physical presence and credential dependencies after the cut. An unrelated waiting metadata writer must not invalidate the selected private route. Record both pre-cut revisions from the exact issued plan and both post-cut revisions from the same Core commit without requiring another live controller. Verify private proof on all stopped responses and ensure no internal fields escape to SDK callers. Pin the held native receiver’s original credential, identity, enrollment and delegation issuer with its signing key, endpoint and device. Check native substitutions and SIP dependency isolation. Use the sealed name index before inspecting historical connection or descriptor rows. SQL traces cover receipt projection as well as departure and crossed receiver checks. Validate the submitted SIP set against the signed public and private Session roster in Rust. Check omitted live phones, retirement, wrong runtime and zero SQL on a mounted Session. Engage the signed Session before the replacement and preserve its predecessor revision on repeated switches. Assert immediate route withdrawal after the original authority is revoked. Drive the role and departure countertest through the authorized Session controller on the current revision. When Core metadata blocks a native offer, wake on the exact controller release. A Store refusal uses the existing Store notice. Cancellation and the original absolute deadline take priority. The retry performs no transport or negotiation effect. Store the SIP dial identity and device cut as distinct private attempts. Settle both in a single addressed append. Replay the exact movement in Session order. Refuse crossed, missing or reordered attempts. Require the WebRTC adapter to confirm the same physical generation after Start. Preserve the reserved stream pair and refuse an early cut. Invalidate obsolete observations before submitting a committed cut. Replay the Session journal before reconnect workers start and preserve the first startup error. Compare live and restored topology after a real telephone transfer. Check both effects after interruption, one operation on retry and no legacy operation, effect or outcome writes. Require a movement scope, transport and base revision before a mounted replacement can reserve the original. Validate the conversation binding in Rust. Restore pending operations and effects from the journal fold with zero extra statements when no other writer allocated keys. Rebind the installed directory across restart. Verify that invalid history cannot issue close-outs, both SIP witnesses recover as unknown, and a failed second recovery batch rolls back the entire job. Retire only the committed predecessor participant and epoch during live projection and replay. Wake deferred lifecycle work at the required topology revision and preserve unrelated live channels. Refuse a mounted replacement without its source before private receipt dispatch. With or without a Session key, rejection leaves the journal unchanged and the original available for a valid request. If a later movement projects before a committed Ready receipt can fold, apply the cut to the same predecessor while publishing the receipt. Test the inverted callback order against journal order and retain unrelated media. Provision signed identities on a mounted writer before planting historical malformed input. Reopen with the actual history reader to check that neither damaged operation produces a delivery. Pre-arm the publication signal before capturing a stopped private route. Retry the same cursor on authority-busy only after a journal event and within the original cutoff. Keep the signed SDK refresh on the same connection and deadline. Wait for a journal notification only after read-only authority unavailability. Surface all other errors and missing states. Expose the existing journal publication notification to test-support readers. It grants no authority and never overrides the normal SDK or Store checks. Require the history read to accept its original cursor and cover the entire event window. A resync or a truncated page cannot prove there were no deliveries. A mixed descriptor requires both original audiences, private partner authorization, ready connections and current memberships. The live primary lookup uses the exact Session and physical origin.",
+    "remaining": "Confirm the signed mixed private descriptor and candidate cases. The mounted authority resolves current private ancestry in Rust. Check the historical-name fallback and remove the remaining live SIP SQL reads.",
     "sources": [
       "crates/connect-durable/src/movement.rs",
       "crates/connect-store/src/transitions/native_handoffs.rs",
@@ -517,8 +497,8 @@
       "crates/connect-durable/src/movement_ledger/history.rs",
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
-    "implementation": "checkwrites, append_boundary, coordinator, mounted_misses, webrtc_wakes41, idle_review40, replacement42, occupancy43, terminal_wakes41, public_loss47, revoked48, public_case48, busy49, private50, activation52, opening52, crash51, rollback53, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63",
-    "coding": "Verified",
+    "implementation": "checkwrites, append_boundary, coordinator, mounted_misses, webrtc_wakes41, idle_review40, replacement42, occupancy43, terminal_wakes41, public_loss47, revoked48, public_case48, busy49, private50, activation52, opening52, crash51, rollback53, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63, independent_sdk118, pair_chart120",
+    "coding": "In review",
     "checks": [
       "RTEST-474",
       "RTEST-475",
@@ -774,22 +754,12 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-012": {
     "title": "Movement",
-    "edits": "Installed consultation and return commands use signed control admissions, private observations, scoped resource links and ordered topology completion. Rust restores issuer events, leases, cancellation, provider release, initial SIP calls and receiver revisions from their original evidence. Activation imports historical resource generations once. Admission checks the live reservation and the initial generation. Added a signed move that cancels before duplex acknowledgement. The signed move trace recorded ten appends and twelve journal INSERTs with zero other writes. Cancellation before duplex acknowledgement preserved the original route even when readiness arrived late. A mounted movement that lacks its signed private attempt now stops for reconciliation before applying a handoff, consultation or return. Historical movement receipts remain readable after activation. Cancellation, worker claims and recovery cannot rewrite them. Startup filters them before limiting its batch. A missing signed reservation fences historical effect evidence and cleanup. Unsettled history exposes uncertainty under the original revision. The transfer traces preserve the existing path until exact duplex confirmation. TX-010 stages the signed invitation, acceptance and private parent in one ordered batch. Verify both directions of the link during recovery and the isolated rollback case. Completion matches the installed attempt, original, sealed observation, decoded audio and exact live SIP child. New consultations and returns cannot write to either retired attempt table. Committed candidate bindings and the exact live native media parent supply the participant, prepared-muted result and provider check. The remaining adapter predicates still need statement traces. The current private pair is read from the applied attempt and topology decision. An unconfirmed pair cannot inherit a successor. The typed signed offer supplies media and credential lineage for prepared legs. The mounted consultation floor uses the admitted physical owner, applied private pair and live slot. A conflicting or public successor cannot claim a private route. Two live continuation tests are tracked. The signed movement authority now carries the private consultation ID along with the original generation. The continuation tests cover the private route and a refused attempt while paused. Private continuation evidence binds signed attempts, both partner epochs and the single physical cut. The test fixture observes the actual owner pause. Consultation status now registers for an addressed wake before reading the original. The physical handoff directory rules out ordinary moves by Session and runtime under the publication lock. Imported handoff epochs stay occupied. An index hit supplies no permission. Replacement checks include exact post-departure rollback and the retained SIP directions through a confirmed switch. The three earlier standalone coordinator failures are listed separately. The two cleanup tests now hold a live sibling reader across writer refusal and retry against the mounted authority and ledger. RTEST-1051 moved to the installed telephone test with physical reader stamps, induced acknowledgement loss and a real loopback SIP peer. Exercise the installed replacement stop handler with a retained sibling reader at the finish boundary. Record one Prepare and one Discard for the original candidate, an unchanged incumbent through rollback and one departure after release. Use generation, Session and Connection indexes for occupied handoffs. Keep uncertain cuts exclusive and check current physical media plus the exact private floor and predecessor. Recheck the original duplex cut on a Core delivery or decode event and use the installed media deadline. Keep the SIP projection fence through the answer. Reject stale detach probes and preserve the live private speaker identity. Hold the authenticated private partner and remote through the cut. On loss after confirmed movement, require target retirement and a scoped stopped receipt. No Ready event or speculative second movement is allowed. Use one unlisted operation and the checked participant scopes throughout the private leg admission. Subsequent intervals still require fresh authorization. Retain the private video evidence for validation. Strip internal video fields from normal movement results on initial submission, Get and replay. Only authorized operation.get may return named video fields above the result. A stopped move advertises no active bridge. Fence public as well as private handoffs through owner publication. Require the exact RTC driver and binding join for a stopped target, withhold receiver release and verify original retirement and the video seal on cold replay. Check the stopped physical stream list against native cursor IDs and reserved preview and public streams. Get and replay both require the internal seal and never project its live fields after a stop. After the YAML revocation fence, retain a completed stopped outcome only when the original physical cut and target retirement are both witnessed. Discard a failed staged projection by its record ID. Keep the staged target until the next custodian accepts it. Retire the old source on the admitted worker after a committed cut. A receiver drain waits for the owner grant and checks the exact generation. Submit a signed public target through the server and revoke it after the physical cut both before and after installation. Check the original stopped record and retained peer across restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Arm the live event subscription and check its acknowledgement before closing the last remote route. Retain independent checks of catch-up after departure. Record target setup and binding refusals on the private control path without packet logging. Trace the typed attempt and authority release that can resume it. Record target setup and binding refusals on the private control path without packet logging. Retain admitted Write proof during private read contention. Capture Store and Core Session release before commit and give cancellation priority when both wake. Match the issued lease before resuming its own Connection reservation. A second operation still conflicts. The physical reader remains fenced across a contended activation. Arm the target departure signal before stopping the adapter. Require roster absence on that original Session before sealing a stopped result, under the original deadline. Advance membership from the confirmed movement fact once. Restore it between the same surrounding journal entries, keeping the actor and original initiator separate. Reusing the previous revision for a role change must fail. Recover a current-boot cut and subsequent role change from a single ordered reader. A retired slot stays fenced until its own recorded finish and cannot revive media on reactivation. Assert the availability decision as well as cancellation. Only unreadable authority can wait for a holder, commit or real expiry. Definite withdrawal retires the connection immediately. Keep a read-only status grant across one published cut or reconnect grace change only when the exact membership, audience and authority are unchanged. Cancel, replay and target commands retain their original fences. Record the point of lost delivery without logging credentials. Fence the pre-cut packet path against loss of the original private consultation or held remote. Confirm withdrawal invalidates the existing private epoch before readiness. Keep an ordinary route enrollment from replacing the private selection during preparation. Check again inside the Session turn for a competing activation. Verify that both exact directed generations survive the pending move while the held remote stays outside the private audience. Require three correlated Setup and Prepared pairs followed by one irreversible Issue and its unique terminal Finish. Check the same subject, original, generation, operation and delivery epoch. Missing or crossed records fail. Report the exact restart boundary and the failing recovery check when the integrated telephone rehearsal cannot reopen its installation. Return to the original held remote through the current private primary. Bind the checked Rust selection once under admission, including the signed parent, generation, audience and membership. Reject the retired device and a different held connection before the valid return. Use the production Start observation guard in the queued-departure test. Keep route loss immediately visible and order both real disconnects before the terminal append without changing the production path. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Read the signed consultation, applied pair, previous return and consumed handoff directly from the Rust owner. Verify the authorized partner through quiet before reversing the paused audio probe. Coordinate fresh and retained return observations in one metadata step. Preserve the first confirmed result even if carry or shutdown interrupts retirement. Resolve signed return custody, readiness, uncertainty, recording and retirement through the Rust private execution index. Exercise original versus successor identity, cancellation, crossed proof and zero SQL lookup before and after recording. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. Select the exact Session roster from signed native preparation and lifetime state. Imported Session IDs retain the historical check. Verify zero SQL for live, retired and foreign ports. Keep the latest verified private slot until return or Session end. Permit a missing device only with exact signed retirement and unchanged membership and endpoint revision. Refuse a vanished owner with no retirement or a crossed physical binding. Verify the original cleanup refusal and signed lease recovery against Rust authority and journal state. Exercise return after a real signed successor publication and test the historical trigger independently. Check the exact session, consultation and full signed private successor tuple directly in Rust for a retired primary. A lost weak handle or crossed generation cannot establish departure. Keep current endpoint revocation effective. Send audio on the original peer sample clock, skipping missed slots without changing the decoder. Observe the paused direction while admission and SQL writers are held. Capture exact retained and held receiver revisions from the private Core cut. Bind changes to the signed outcome and project them in Rust without an extra append. Check the predecessor on replay and conceal physical evidence in SDK replies. Resolve native receiver revisions and observations against the signed offer in Rust. Require the original physical port and generation. Cross the physical port and stream revision under SQL tracing. Keep the original endpoint revision for a Session lease that ends between admission and execution. Test authorized departure and subsequent withdrawal for both the primary and the remote. Fence the original private peer by exact retained origin, sender role, physical presence and credential dependencies after the cut. An unrelated waiting metadata writer must not invalidate the selected private route. Record both pre-cut revisions from the exact issued plan and both post-cut revisions from the same Core commit without requiring another live controller. Verify private proof on all stopped responses and ensure no internal fields escape to SDK callers. Pin the held native receiver’s original credential, identity, enrollment and delegation issuer with its signing key, endpoint and device. Check native substitutions and SIP dependency isolation. Use the sealed name index before inspecting historical connection or descriptor rows. SQL traces cover receipt projection as well as departure and crossed receiver checks. Validate the submitted SIP set against the signed public and private Session roster in Rust. Check omitted live phones, retirement, wrong runtime and zero SQL on a mounted Session. Engage the signed Session before the replacement and preserve its predecessor revision on repeated switches. Assert immediate route withdrawal after the original authority is revoked. Drive the role and departure countertest through the authorized Session controller on the current revision. When Core metadata blocks a native offer, wake on the exact controller release. A Store refusal uses the existing Store notice. Cancellation and the original absolute deadline take priority. The retry performs no transport or negotiation effect. Store the SIP dial identity and device cut as distinct private attempts. Settle both in a single addressed append. Replay the exact movement in Session order. Refuse crossed, missing or reordered attempts. Require the WebRTC adapter to confirm the same physical generation after Start. Preserve the reserved stream pair and refuse an early cut. Invalidate obsolete observations before submitting a committed cut. Replay the Session journal before reconnect workers start and preserve the first startup error. Compare live and restored topology after a real telephone transfer. Check both effects after interruption, one operation on retry and no legacy operation, effect or outcome writes. Require a movement scope, transport and base revision before a mounted replacement can reserve the original. Validate the conversation binding in Rust. Restore pending operations and effects from the journal fold with zero extra statements when no other writer allocated keys. Rebind the installed directory across restart. Verify that invalid history cannot issue close-outs, both SIP witnesses recover as unknown, and a failed second recovery batch rolls back the entire job. Retire only the committed predecessor participant and epoch during live projection and replay. Wake deferred lifecycle work at the required topology revision and preserve unrelated live channels. Refuse a mounted replacement without its source before private receipt dispatch. With or without a Session key, rejection leaves the journal unchanged and the original available for a valid request. If a later movement projects before a committed Ready receipt can fold, apply the cut to the same predecessor while publishing the receipt. Test the inverted callback order against journal order and retain unrelated media. Provision signed identities on a mounted writer before planting historical malformed input. Reopen with the actual history reader to check that neither damaged operation produces a delivery. Pre-arm the publication signal before capturing a stopped private route. Retry the same cursor on authority-busy only after a journal event and within the original cutoff. Keep the signed SDK refresh on the same connection and deadline. Wait for a journal notification only after read-only authority unavailability. Surface all other errors and missing states. Expose the existing journal publication notification to test-support readers. It grants no authority and never overrides the normal SDK or Store checks. Require the history read to accept its original cursor and cover the entire event window. A resync or a truncated page cannot prove there were no deliveries.",
-    "remaining": "Verify production consultation and SIP release across failure and restart. Historical SQL readers still bridge prior resource generations.",
+    "edits": "Installed consultation and return commands use signed control admissions, private observations, scoped resource links and ordered topology completion. Rust restores issuer events, leases, cancellation, provider release, initial SIP calls and receiver revisions from their original evidence. Activation imports historical resource generations once. Admission checks the live reservation and the initial generation. Added a signed move that cancels before duplex acknowledgement. The signed move trace recorded ten appends and twelve journal INSERTs with zero other writes. Cancellation before duplex acknowledgement preserved the original route even when readiness arrived late. A mounted movement that lacks its signed private attempt now stops for reconciliation before applying a handoff, consultation or return. Historical movement receipts remain readable after activation. Cancellation, worker claims and recovery cannot rewrite them. Startup filters them before limiting its batch. A missing signed reservation fences historical effect evidence and cleanup. Unsettled history exposes uncertainty under the original revision. The transfer traces preserve the existing path until exact duplex confirmation. TX-010 stages the signed invitation, acceptance and private parent in one ordered batch. Verify both directions of the link during recovery and the isolated rollback case. Completion matches the installed attempt, original, sealed observation, decoded audio and exact live SIP child. New consultations and returns cannot write to either retired attempt table. Committed candidate bindings and the exact live native media parent supply the participant, prepared-muted result and provider check. The remaining adapter predicates still need statement traces. The current private pair is read from the applied attempt and topology decision. An unconfirmed pair cannot inherit a successor. The typed signed offer supplies media and credential lineage for prepared legs. The mounted consultation floor uses the admitted physical owner, applied private pair and live slot. A conflicting or public successor cannot claim a private route. Two live continuation tests are tracked. The signed movement authority now carries the private consultation ID along with the original generation. The continuation tests cover the private route and a refused attempt while paused. Private continuation evidence binds signed attempts, both partner epochs and the single physical cut. The test fixture observes the actual owner pause. Consultation status now registers for an addressed wake before reading the original. The physical handoff directory rules out ordinary moves by Session and runtime under the publication lock. Imported handoff epochs stay occupied. An index hit supplies no permission. Replacement checks include exact post-departure rollback and the retained SIP directions through a confirmed switch. The three earlier standalone coordinator failures are listed separately. The two cleanup tests now hold a live sibling reader across writer refusal and retry against the mounted authority and ledger. RTEST-1051 moved to the installed telephone test with physical reader stamps, induced acknowledgement loss and a real loopback SIP peer. Exercise the installed replacement stop handler with a retained sibling reader at the finish boundary. Record one Prepare and one Discard for the original candidate, an unchanged incumbent through rollback and one departure after release. Use generation, Session and Connection indexes for occupied handoffs. Keep uncertain cuts exclusive and check current physical media plus the exact private floor and predecessor. Recheck the original duplex cut on a Core delivery or decode event and use the installed media deadline. Keep the SIP projection fence through the answer. Reject stale detach probes and preserve the live private speaker identity. Hold the authenticated private partner and remote through the cut. On loss after confirmed movement, require target retirement and a scoped stopped receipt. No Ready event or speculative second movement is allowed. Use one unlisted operation and the checked participant scopes throughout the private leg admission. Subsequent intervals still require fresh authorization. Retain the private video evidence for validation. Strip internal video fields from normal movement results on initial submission, Get and replay. Only authorized operation.get may return named video fields above the result. A stopped move advertises no active bridge. Fence public as well as private handoffs through owner publication. Require the exact RTC driver and binding join for a stopped target, withhold receiver release and verify original retirement and the video seal on cold replay. Check the stopped physical stream list against native cursor IDs and reserved preview and public streams. Get and replay both require the internal seal and never project its live fields after a stop. After the YAML revocation fence, retain a completed stopped outcome only when the original physical cut and target retirement are both witnessed. Discard a failed staged projection by its record ID. Keep the staged target until the next custodian accepts it. Retire the old source on the admitted worker after a committed cut. A receiver drain waits for the owner grant and checks the exact generation. Submit a signed public target through the server and revoke it after the physical cut both before and after installation. Check the original stopped record and retained peer across restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Arm the live event subscription and check its acknowledgement before closing the last remote route. Retain independent checks of catch-up after departure. Record target setup and binding refusals on the private control path without packet logging. Trace the typed attempt and authority release that can resume it. Record target setup and binding refusals on the private control path without packet logging. Retain admitted Write proof during private read contention. Capture Store and Core Session release before commit and give cancellation priority when both wake. Match the issued lease before resuming its own Connection reservation. A second operation still conflicts. The physical reader remains fenced across a contended activation. Arm the target departure signal before stopping the adapter. Require roster absence on that original Session before sealing a stopped result, under the original deadline. Advance membership from the confirmed movement fact once. Restore it between the same surrounding journal entries, keeping the actor and original initiator separate. Reusing the previous revision for a role change must fail. Recover a current-boot cut and subsequent role change from a single ordered reader. A retired slot stays fenced until its own recorded finish and cannot revive media on reactivation. Assert the availability decision as well as cancellation. Only unreadable authority can wait for a holder, commit or real expiry. Definite withdrawal retires the connection immediately. Keep a read-only status grant across one published cut or reconnect grace change only when the exact membership, audience and authority are unchanged. Cancel, replay and target commands retain their original fences. Record the point of lost delivery without logging credentials. Fence the pre-cut packet path against loss of the original private consultation or held remote. Confirm withdrawal invalidates the existing private epoch before readiness. Keep an ordinary route enrollment from replacing the private selection during preparation. Check again inside the Session turn for a competing activation. Verify that both exact directed generations survive the pending move while the held remote stays outside the private audience. Require three correlated Setup and Prepared pairs followed by one irreversible Issue and its unique terminal Finish. Check the same subject, original, generation, operation and delivery epoch. Missing or crossed records fail. Report the exact restart boundary and the failing recovery check when the integrated telephone rehearsal cannot reopen its installation. Return to the original held remote through the current private primary. Bind the checked Rust selection once under admission, including the signed parent, generation, audience and membership. Reject the retired device and a different held connection before the valid return. Use the production Start observation guard in the queued-departure test. Keep route loss immediately visible and order both real disconnects before the terminal append without changing the production path. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Read the signed consultation, applied pair, previous return and consumed handoff directly from the Rust owner. Verify the authorized partner through quiet before reversing the paused audio probe. Coordinate fresh and retained return observations in one metadata step. Preserve the first confirmed result even if carry or shutdown interrupts retirement. Resolve signed return custody, readiness, uncertainty, recording and retirement through the Rust private execution index. Exercise original versus successor identity, cancellation, crossed proof and zero SQL lookup before and after recording. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. Select the exact Session roster from signed native preparation and lifetime state. Imported Session IDs retain the historical check. Verify zero SQL for live, retired and foreign ports. Keep the latest verified private slot until return or Session end. Permit a missing device only with exact signed retirement and unchanged membership and endpoint revision. Refuse a vanished owner with no retirement or a crossed physical binding. Verify the original cleanup refusal and signed lease recovery against Rust authority and journal state. Exercise return after a real signed successor publication and test the historical trigger independently. Check the exact session, consultation and full signed private successor tuple directly in Rust for a retired primary. A lost weak handle or crossed generation cannot establish departure. Keep current endpoint revocation effective. Send audio on the original peer sample clock, skipping missed slots without changing the decoder. Observe the paused direction while admission and SQL writers are held. Capture exact retained and held receiver revisions from the private Core cut. Bind changes to the signed outcome and project them in Rust without an extra append. Check the predecessor on replay and conceal physical evidence in SDK replies. Resolve native receiver revisions and observations against the signed offer in Rust. Require the original physical port and generation. Cross the physical port and stream revision under SQL tracing. Keep the original endpoint revision for a Session lease that ends between admission and execution. Test authorized departure and subsequent withdrawal for both the primary and the remote. Fence the original private peer by exact retained origin, sender role, physical presence and credential dependencies after the cut. An unrelated waiting metadata writer must not invalidate the selected private route. Record both pre-cut revisions from the exact issued plan and both post-cut revisions from the same Core commit without requiring another live controller. Verify private proof on all stopped responses and ensure no internal fields escape to SDK callers. Pin the held native receiver’s original credential, identity, enrollment and delegation issuer with its signing key, endpoint and device. Check native substitutions and SIP dependency isolation. Use the sealed name index before inspecting historical connection or descriptor rows. SQL traces cover receipt projection as well as departure and crossed receiver checks. Validate the submitted SIP set against the signed public and private Session roster in Rust. Check omitted live phones, retirement, wrong runtime and zero SQL on a mounted Session. Engage the signed Session before the replacement and preserve its predecessor revision on repeated switches. Assert immediate route withdrawal after the original authority is revoked. Drive the role and departure countertest through the authorized Session controller on the current revision. When Core metadata blocks a native offer, wake on the exact controller release. A Store refusal uses the existing Store notice. Cancellation and the original absolute deadline take priority. The retry performs no transport or negotiation effect. Store the SIP dial identity and device cut as distinct private attempts. Settle both in a single addressed append. Replay the exact movement in Session order. Refuse crossed, missing or reordered attempts. Require the WebRTC adapter to confirm the same physical generation after Start. Preserve the reserved stream pair and refuse an early cut. Invalidate obsolete observations before submitting a committed cut. Replay the Session journal before reconnect workers start and preserve the first startup error. Compare live and restored topology after a real telephone transfer. Check both effects after interruption, one operation on retry and no legacy operation, effect or outcome writes. Require a movement scope, transport and base revision before a mounted replacement can reserve the original. Validate the conversation binding in Rust. Restore pending operations and effects from the journal fold with zero extra statements when no other writer allocated keys. Rebind the installed directory across restart. Verify that invalid history cannot issue close-outs, both SIP witnesses recover as unknown, and a failed second recovery batch rolls back the entire job. Retire only the committed predecessor participant and epoch during live projection and replay. Wake deferred lifecycle work at the required topology revision and preserve unrelated live channels. Refuse a mounted replacement without its source before private receipt dispatch. With or without a Session key, rejection leaves the journal unchanged and the original available for a valid request. If a later movement projects before a committed Ready receipt can fold, apply the cut to the same predecessor while publishing the receipt. Test the inverted callback order against journal order and retain unrelated media. Provision signed identities on a mounted writer before planting historical malformed input. Reopen with the actual history reader to check that neither damaged operation produces a delivery. Pre-arm the publication signal before capturing a stopped private route. Retry the same cursor on authority-busy only after a journal event and within the original cutoff. Keep the signed SDK refresh on the same connection and deadline. Wait for a journal notification only after read-only authority unavailability. Surface all other errors and missing states. Expose the existing journal publication notification to test-support readers. It grants no authority and never overrides the normal SDK or Store checks. Require the history read to accept its original cursor and cover the entire event window. A resync or a truncated page cannot prove there were no deliveries. A witnessed SIP switch can retire the predecessor and advance topology in the original Unknown finish. It cannot grant successor media or resume the dial. Both active and recovered projections require the matching effect.",
+    "remaining": "Verify enrolled and revoked SIP calls through restart and a concurrent roster change. Replace the live SIP reservation and topology capture reads with owner state. Qualify private consultation and return on installed adapters.",
     "sources": [
       "crates/connect-store/src/runtime_membership/topology.rs",
       "crates/connect-durable/src/movement.rs",
@@ -1086,8 +1056,8 @@
       "crates/connect-durable/src/movement_ledger/history.rs",
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
-    "implementation": "checkhandoffs, coordinator, mounted_misses, originals_lookup, idle_review40, replacement42, occupancy43, public_loss47, revoked48, public_case48, busy49, private50, activation52, crash51, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63",
-    "coding": "Verified",
+    "implementation": "checkhandoffs, coordinator, mounted_misses, originals_lookup, idle_review40, replacement42, occupancy43, public_loss47, revoked48, public_case48, busy49, private50, activation52, crash51, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63, independent_sdk118, pair_chart120",
+    "coding": "In review",
     "checks": [
       "RTEST-517",
       "RTEST-518",
@@ -1328,22 +1298,12 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-051": {
     "title": "Protected custody",
-    "edits": "Protected setup, capture and restart bind the sealed operation, Connection generation and Ready lineage. Installed server and library replacements dispatch to the Session owner. A recovered writer with no route rejects admission. Mounting the owner fences standalone preparation reads and reserved attempts. Backup checks the sealed parent and rejects missing or crossed references. Direct ICE binds protected admission to the original prepared parent, command issue, Ready evidence and audience. Unanchored direct entries fail recovery. Cleanup runs after provider and assistant restoration. The Store tests reject unanchored direct ICE admissions, partial or crossed evidence and missing recipients. Older pre-alpha direct ICE entries that omit origin now fail recovery. RTEST-616 and RTEST-617 now cover the earlier refusal before host activation and the exclusive guard during mount. They retain the original IDs. A historical standalone reservation can no longer be created through an installed writer. A competing mount must witness a failed lock acquisition while an earlier handle holds the reservation. That handle must resolve to the new owner after publication. Fence public as well as private handoffs through owner publication. Require the exact RTC driver and binding join for a stopped target, withhold receiver release and verify original retirement and the video seal on cold replay. Check the stopped physical stream list against native cursor IDs and reserved preview and public streams. Get and replay both require the internal seal and never project its live fields after a stop. After the YAML revocation fence, retain a completed stopped outcome only when the original physical cut and target retirement are both witnessed. Discard a failed staged projection by its record ID. Keep the staged target until the next custodian accepts it. Retire the old source on the admitted worker after a committed cut. A receiver drain waits for the owner grant and checks the exact generation. Submit a signed public target through the server and revoke it after the physical cut both before and after installation. Check the original stopped record and retained peer across restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Install the initial journal before reading Session history. Reopen recovery under a new owner and writer while retaining and rejecting the stale original handle. Record target setup and binding refusals on the private control path without packet logging. Trace the typed attempt and authority release that can resume it. Record target setup and binding refusals on the private control path without packet logging. Retain admitted Write proof during private read contention. Capture Store and Core Session release before commit and give cancellation priority when both wake. Match the issued lease before resuming its own Connection reservation. A second operation still conflicts. The physical reader remains fenced across a contended activation. Arm the target departure signal before stopping the adapter. Require roster absence on that original Session before sealing a stopped result, under the original deadline. Assert the availability decision as well as cancellation. Only unreadable authority can wait for a holder, commit or real expiry. Definite withdrawal retires the connection immediately. Keep a read-only status grant across one published cut or reconnect grace change only when the exact membership, audience and authority are unchanged. Cancel, replay and target commands retain their original fences. Record the point of lost delivery without logging credentials. Fence the pre-cut packet path against loss of the original private consultation or held remote. Confirm withdrawal invalidates the existing private epoch before readiness. Keep an ordinary route enrollment from replacing the private selection during preparation. Check again inside the Session turn for a competing activation. Verify that both exact directed generations survive the pending move while the held remote stays outside the private audience. Require three correlated Setup and Prepared pairs followed by one irreversible Issue and its unique terminal Finish. Check the same subject, original, generation, operation and delivery epoch. Missing or crossed records fail. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. When Core metadata blocks a native offer, wake on the exact controller release. A Store refusal uses the existing Store notice. Cancellation and the original absolute deadline take priority. The retry performs no transport or negotiation effect. Keep the signed SDK refresh on the same connection and deadline. Wait for a journal notification only after read-only authority unavailability. Surface all other errors and missing states. Expose the existing journal publication notification to test-support readers. It grants no authority and never overrides the normal SDK or Store checks.",
-    "remaining": "Exercise restore at issue, cut and adoption. Verify the pre-mount refusal, stale handle cases, duplex retirement and SQL costs. Standalone Store fixture paths still use ordinary replacement rows.",
+    "edits": "Protected setup, capture and restart bind the sealed operation, Connection generation and Ready lineage. Installed server and library replacements dispatch to the Session owner. A recovered writer with no route rejects admission. Mounting the owner fences standalone preparation reads and reserved attempts. Backup checks the sealed parent and rejects missing or crossed references. Direct ICE binds protected admission to the original prepared parent, command issue, Ready evidence and audience. Unanchored direct entries fail recovery. Cleanup runs after provider and assistant restoration. The Store tests reject unanchored direct ICE admissions, partial or crossed evidence and missing recipients. Older pre-alpha direct ICE entries that omit origin now fail recovery. RTEST-616 and RTEST-617 now cover the earlier refusal before host activation and the exclusive guard during mount. They retain the original IDs. A historical standalone reservation can no longer be created through an installed writer. A competing mount must witness a failed lock acquisition while an earlier handle holds the reservation. That handle must resolve to the new owner after publication. Fence public as well as private handoffs through owner publication. Require the exact RTC driver and binding join for a stopped target, withhold receiver release and verify original retirement and the video seal on cold replay. Check the stopped physical stream list against native cursor IDs and reserved preview and public streams. Get and replay both require the internal seal and never project its live fields after a stop. After the YAML revocation fence, retain a completed stopped outcome only when the original physical cut and target retirement are both witnessed. Discard a failed staged projection by its record ID. Keep the staged target until the next custodian accepts it. Retire the old source on the admitted worker after a committed cut. A receiver drain waits for the owner grant and checks the exact generation. Submit a signed public target through the server and revoke it after the physical cut both before and after installation. Check the original stopped record and retained peer across restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Install the initial journal before reading Session history. Reopen recovery under a new owner and writer while retaining and rejecting the stale original handle. Record target setup and binding refusals on the private control path without packet logging. Trace the typed attempt and authority release that can resume it. Record target setup and binding refusals on the private control path without packet logging. Retain admitted Write proof during private read contention. Capture Store and Core Session release before commit and give cancellation priority when both wake. Match the issued lease before resuming its own Connection reservation. A second operation still conflicts. The physical reader remains fenced across a contended activation. Arm the target departure signal before stopping the adapter. Require roster absence on that original Session before sealing a stopped result, under the original deadline. Assert the availability decision as well as cancellation. Only unreadable authority can wait for a holder, commit or real expiry. Definite withdrawal retires the connection immediately. Keep a read-only status grant across one published cut or reconnect grace change only when the exact membership, audience and authority are unchanged. Cancel, replay and target commands retain their original fences. Record the point of lost delivery without logging credentials. Fence the pre-cut packet path against loss of the original private consultation or held remote. Confirm withdrawal invalidates the existing private epoch before readiness. Keep an ordinary route enrollment from replacing the private selection during preparation. Check again inside the Session turn for a competing activation. Verify that both exact directed generations survive the pending move while the held remote stays outside the private audience. Require three correlated Setup and Prepared pairs followed by one irreversible Issue and its unique terminal Finish. Check the same subject, original, generation, operation and delivery epoch. Missing or crossed records fail. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. When Core metadata blocks a native offer, wake on the exact controller release. A Store refusal uses the existing Store notice. Cancellation and the original absolute deadline take priority. The retry performs no transport or negotiation effect. Keep the signed SDK refresh on the same connection and deadline. Wait for a journal notification only after read-only authority unavailability. Surface all other errors and missing states. Expose the existing journal publication notification to test-support readers. It grants no authority and never overrides the normal SDK or Store checks. Installed routes require the live Session owner. The standalone replacement rows cannot authorize a mounted move.",
+    "remaining": "Recheck actual adapter interruption at issue, switch and adoption. Verify exact custody, late physical retirement, SQL costs and stale-handle refusal on restore.",
     "sources": [
       "crates/connect-store/src/protected_sdp/journal.rs",
       "crates/connect-store/src/protected_sdp/journal/fold.rs",
@@ -1449,7 +1409,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "crosscheck, checkhandoffs, coordinator, yaml_scope_check20, public_loss47, revoked48, public_case48, busy49, private50, activation52, peer54, operation54, projection56, crash51, lifecycle58",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-478",
       "RTEST-523",
@@ -1502,17 +1462,7 @@
       "RTEST-1305",
       "RTEST-1306"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-013": {
     "title": "Revision 6 routes",
@@ -1545,7 +1495,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkhandoffs, yaml_scope_check20, coordinator, selection52, crash51",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-508",
       "RTEST-509",
@@ -1580,17 +1530,7 @@
       "RTEST-1302",
       "RTEST-1303"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-015": {
     "title": "ICE and passive repair",
@@ -1635,7 +1575,7 @@
       "crates/connect-service/src/session_runtime/offer_journal/live.rs"
     ],
     "implementation": "crosscheck, repair_chart, webrtc_wakes41, coordinator, busy49",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-478",
       "RTEST-958",
@@ -1682,17 +1622,7 @@
       "RTEST-1236",
       "RTEST-1237"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-018": {
     "title": "Solo admission",
@@ -1713,7 +1643,7 @@
       "crates/connect-service/src/session_runtime/membership_journal/races.rs"
     ],
     "implementation": "checkhandoffs, yaml_scope_check20, coordinator, decision49",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-510",
       "RTEST-720",
@@ -1726,22 +1656,12 @@
       "RTEST-995",
       "RTEST-1277"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-019": {
     "title": "Handoff",
-    "edits": "The typed v3 selector checks consultation, return and handoff commands and private phase effects. Replacement and handoff workers wait on metadata releases, commits, adapter retirement, duplex evidence and original cutoffs. Incumbent retirement follows confirmed cutover. SIP prompt timing follows the preparation audio cadence. The cancellation case withholds duplex confirmation and checks that late readiness cannot displace the incumbent. All ten selected server connection replacements and four native Mac checks passed. A signed move proved cancellation cannot transfer the incumbent to a late candidate. SIP fixture setup provisions its route owner and observes the original subject 39 child through commit notifications. Controller visibility now requires a confirmed effect in the original Session and the exact signed membership epoch. The controller-withdrawal check observes a fixed 300 ms tail after signaling, enough for ten 20 ms frames plus the allowed 100 ms gap. It checks silence at both ends as well as between frames. Linked transfer traces M17 through M21 cover readiness and failed cuts. A metadata release wakes the waiting turn. A detached or superseded candidate cannot consume a stale cut. The Session writer is installed before recovery attempts to settle a replacement. Browser audio and video readiness wait on decoder output, route changes and retirement with one deadline. Browser status watches the original operation before sending a read. The live server cases cover acceptance and replay while the retained device is still active. Private admission checks candidate and held remote occupancy in the mounted Rust indexes. The historical owner is classified at bootstrap. The successive-interruption oracle now authenticates the signed journal at the named checkpoints. The reader waits for publication events and a deadline. Private continuation evidence binds signed attempts, both partner epochs and the single physical cut. The test fixture observes the actual owner pause. Consultation status now registers for an addressed wake before reading the original. The physical handoff directory rules out ordinary moves by Session and runtime under the publication lock. Imported handoff epochs stay occupied. An index hit supplies no permission. The WebRTC transport publishes each state edge after its flags change. Admission and replacement listen for the original transport and authority lifetime. Replacement checks include exact post-departure rollback and the retained SIP directions through a confirmed switch. The three earlier standalone coordinator failures are listed separately. Native retirement observes physical absence first and waits on the exact writer release, original lease or shutdown deadline. Signed crash tests start the public audio pair before a private consultation and verify the canonical JSON digest from the committed journal. Movement replay requires confirmed setup before attempting a switch. The two cleanup tests now hold a live sibling reader across writer refusal and retry against the mounted authority and ledger. RTEST-1051 moved to the installed telephone test with physical reader stamps, induced acknowledgement loss and a real loopback SIP peer. Scene activation joins the effect-free admission then waits for the specific refusing Store or media lock under the original deadline. Exercise the installed replacement stop handler with a retained sibling reader at the finish boundary. Record one Prepare and one Discard for the original candidate, an unchanged incumbent through rollback and one departure after release. Use generation, Session and Connection indexes for occupied handoffs. Keep uncertain cuts exclusive and check current physical media plus the exact private floor and predecessor. Recheck the original duplex cut on a Core delivery or decode event and use the installed media deadline. Keep the SIP projection fence through the answer. Reject stale detach probes and preserve the live private speaker identity. Hold the authenticated private partner and remote through the cut. On loss after confirmed movement, require target retirement and a scoped stopped receipt. No Ready event or speculative second movement is allowed. Use one unlisted operation and the checked participant scopes throughout the private leg admission. Subsequent intervals still require fresh authorization. Retain the private video evidence for validation. Strip internal video fields from normal movement results on initial submission, Get and replay. Only authorized operation.get may return named video fields above the result. A stopped move advertises no active bridge. Fence public as well as private handoffs through owner publication. Require the exact RTC driver and binding join for a stopped target, withhold receiver release and verify original retirement and the video seal on cold replay. Check the stopped physical stream list against native cursor IDs and reserved preview and public streams. Get and replay both require the internal seal and never project its live fields after a stop. After the YAML revocation fence, retain a completed stopped outcome only when the original physical cut and target retirement are both witnessed. Discard a failed staged projection by its record ID. Keep the staged target until the next custodian accepts it. Retire the old source on the admitted worker after a committed cut. A receiver drain waits for the owner grant and checks the exact generation. Submit a signed public target through the server and revoke it after the physical cut both before and after installation. Check the original stopped record and retained peer across restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Arm the live event subscription and check its acknowledgement before closing the last remote route. Retain independent checks of catch-up after departure. Observe signed public offers from their subject 13 journal entries and the exact Core lease at successful issue. Keep decoded audio moving through client startup and compare fresh and historical routes. Record target setup and binding refusals on the private control path without packet logging. Trace the typed attempt and authority release that can resume it. Record target setup and binding refusals on the private control path without packet logging. Retain admitted Write proof during private read contention. Capture Store and Core Session release before commit and give cancellation priority when both wake. Retain the original signed envelope through local stream selection refusals. Check every Ready recipient and projection exactly once and keep private identifiers out of other recipients’ events. Match the issued lease before resuming its own Connection reservation. A second operation still conflicts. The physical reader remains fenced across a contended activation. Arm the target departure signal before stopping the adapter. Require roster absence on that original Session before sealing a stopped result, under the original deadline. Classify resource preparation failures from the broker outcome, operation cancellation and deadline. A dropped command cannot turn an incompatible profile into cancellation or disclose an activation. Advance membership from the confirmed movement fact once. Restore it between the same surrounding journal entries, keeping the actor and original initiator separate. Reusing the previous revision for a role change must fail. Inject precommit failure at the shared Session batch writer. Verify that neither a failed device release nor its rolled-back sequence leaks into the resident view. Recover a current-boot cut and subsequent role change from a single ordered reader. A retired slot stays fenced until its own recorded finish and cannot revive media on reactivation. Keep the signed selection and original deadline on a busy source capture. Await a recorded release before one fresh read. Release the packet reservation before notifying contenders. No SQL, enrollment or adapter effect runs on a refused reservation. Assert the availability decision as well as cancellation. Only unreadable authority can wait for a holder, commit or real expiry. Definite withdrawal retires the connection immediately. Keep a read-only status grant across one published cut or reconnect grace change only when the exact membership, audience and authority are unchanged. Cancel, replay and target commands retain their original fences. Record the point of lost delivery without logging credentials. Fence the pre-cut packet path against loss of the original private consultation or held remote. Confirm withdrawal invalidates the existing private epoch before readiness. Replay the committed cut from the joined Session revision before closing and purging. A deliberately crossed revision must refuse startup. Confirm the retained original over both signed and HTTP routes. Keep an ordinary route enrollment from replacing the private selection during preparation. Check again inside the Session turn for a competing activation. Verify that both exact directed generations survive the pending move while the held remote stays outside the private audience. Require three correlated Setup and Prepared pairs followed by one irreversible Issue and its unique terminal Finish. Check the same subject, original, generation, operation and delivery epoch. Missing or crossed records fail. Report the exact restart boundary and the failing recovery check when the integrated telephone rehearsal cannot reopen its installation. Return to the original held remote through the current private primary. Bind the checked Rust selection once under admission, including the signed parent, generation, audience and membership. Reject the retired device and a different held connection before the valid return. Use the production Start observation guard in the queued-departure test. Keep route loss immediately visible and order both real disconnects before the terminal append without changing the production path. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Read the signed consultation, applied pair, previous return and consumed handoff directly from the Rust owner. Verify the authorized partner through quiet before reversing the paused audio probe. Coordinate fresh and retained return observations in one metadata step. Preserve the first confirmed result even if carry or shutdown interrupts retirement. Resolve signed return custody, readiness, uncertainty, recording and retirement through the Rust private execution index. Exercise original versus successor identity, cancellation, crossed proof and zero SQL lookup before and after recording. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. Select the exact Session roster from signed native preparation and lifetime state. Imported Session IDs retain the historical check. Verify zero SQL for live, retired and foreign ports. Keep the latest verified private slot until return or Session end. Permit a missing device only with exact signed retirement and unchanged membership and endpoint revision. Refuse a vanished owner with no retirement or a crossed physical binding. Verify the original cleanup refusal and signed lease recovery against Rust authority and journal state. Exercise return after a real signed successor publication and test the historical trigger independently. Check the exact session, consultation and full signed private successor tuple directly in Rust for a retired primary. A lost weak handle or crossed generation cannot establish departure. Keep current endpoint revocation effective. Send audio on the original peer sample clock, skipping missed slots without changing the decoder. Observe the paused direction while admission and SQL writers are held. Capture exact retained and held receiver revisions from the private Core cut. Bind changes to the signed outcome and project them in Rust without an extra append. Check the predecessor on replay and conceal physical evidence in SDK replies. Resolve native receiver revisions and observations against the signed offer in Rust. Require the original physical port and generation. Cross the physical port and stream revision under SQL tracing. Keep the original endpoint revision for a Session lease that ends between admission and execution. Test authorized departure and subsequent withdrawal for both the primary and the remote. Fence the original private peer by exact retained origin, sender role, physical presence and credential dependencies after the cut. An unrelated waiting metadata writer must not invalidate the selected private route. Record both pre-cut revisions from the exact issued plan and both post-cut revisions from the same Core commit without requiring another live controller. Verify private proof on all stopped responses and ensure no internal fields escape to SDK callers. Pin the held native receiver’s original credential, identity, enrollment and delegation issuer with its signing key, endpoint and device. Check native substitutions and SIP dependency isolation. Use the sealed name index before inspecting historical connection or descriptor rows. SQL traces cover receipt projection as well as departure and crossed receiver checks. Validate the submitted SIP set against the signed public and private Session roster in Rust. Check omitted live phones, retirement, wrong runtime and zero SQL on a mounted Session. Engage the signed Session before the replacement and preserve its predecessor revision on repeated switches. Assert immediate route withdrawal after the original authority is revoked. Drive the role and departure countertest through the authorized Session controller on the current revision. When Core metadata blocks a native offer, wake on the exact controller release. A Store refusal uses the existing Store notice. Cancellation and the original absolute deadline take priority. The retry performs no transport or negotiation effect. Store the SIP dial identity and device cut as distinct private attempts. Settle both in a single addressed append. Replay the exact movement in Session order. Refuse crossed, missing or reordered attempts. Require the WebRTC adapter to confirm the same physical generation after Start. Preserve the reserved stream pair and refuse an early cut. Invalidate obsolete observations before submitting a committed cut. Replay the Session journal before reconnect workers start and preserve the first startup error. Compare live and restored topology after a real telephone transfer. Check both effects after interruption, one operation on retry and no legacy operation, effect or outcome writes. Require a movement scope, transport and base revision before a mounted replacement can reserve the original. Validate the conversation binding in Rust. Restore pending operations and effects from the journal fold with zero extra statements when no other writer allocated keys. Rebind the installed directory across restart. Verify that invalid history cannot issue close-outs, both SIP witnesses recover as unknown, and a failed second recovery batch rolls back the entire job. Retire only the committed predecessor participant and epoch during live projection and replay. Wake deferred lifecycle work at the required topology revision and preserve unrelated live channels. Refuse a mounted replacement without its source before private receipt dispatch. With or without a Session key, rejection leaves the journal unchanged and the original available for a valid request. If a later movement projects before a committed Ready receipt can fold, apply the cut to the same predecessor while publishing the receipt. Test the inverted callback order against journal order and retain unrelated media. Provision signed identities on a mounted writer before planting historical malformed input. Reopen with the actual history reader to check that neither damaged operation produces a delivery. Pre-arm the publication signal before capturing a stopped private route. Retry the same cursor on authority-busy only after a journal event and within the original cutoff. Keep the signed SDK refresh on the same connection and deadline. Wait for a journal notification only after read-only authority unavailability. Surface all other errors and missing states. Expose the existing journal publication notification to test-support readers. It grants no authority and never overrides the normal SDK or Store checks. Require the history read to accept its original cursor and cover the entire event window. A resync or a truncated page cannot prove there were no deliveries.",
-    "remaining": "The selected device and cancellation paths passed. Check each additional transport, failed consultation, delayed acknowledgement and release in the full profile matrix. The incumbent must remain connected until duplex is confirmed.",
+    "edits": "The typed v3 selector checks consultation, return and handoff commands and private phase effects. Replacement and handoff workers wait on metadata releases, commits, adapter retirement, duplex evidence and original cutoffs. Incumbent retirement follows confirmed cutover. SIP prompt timing follows the preparation audio cadence. The cancellation case withholds duplex confirmation and checks that late readiness cannot displace the incumbent. All ten selected server connection replacements and four native Mac checks passed. A signed move proved cancellation cannot transfer the incumbent to a late candidate. SIP fixture setup provisions its route owner and observes the original subject 39 child through commit notifications. Controller visibility now requires a confirmed effect in the original Session and the exact signed membership epoch. The controller-withdrawal check observes a fixed 300 ms tail after signaling, enough for ten 20 ms frames plus the allowed 100 ms gap. It checks silence at both ends as well as between frames. Linked transfer traces M17 through M21 cover readiness and failed cuts. A metadata release wakes the waiting turn. A detached or superseded candidate cannot consume a stale cut. The Session writer is installed before recovery attempts to settle a replacement. Browser audio and video readiness wait on decoder output, route changes and retirement with one deadline. Browser status watches the original operation before sending a read. The live server cases cover acceptance and replay while the retained device is still active. Private admission checks candidate and held remote occupancy in the mounted Rust indexes. The historical owner is classified at bootstrap. The successive-interruption oracle now authenticates the signed journal at the named checkpoints. The reader waits for publication events and a deadline. Private continuation evidence binds signed attempts, both partner epochs and the single physical cut. The test fixture observes the actual owner pause. Consultation status now registers for an addressed wake before reading the original. The physical handoff directory rules out ordinary moves by Session and runtime under the publication lock. Imported handoff epochs stay occupied. An index hit supplies no permission. The WebRTC transport publishes each state edge after its flags change. Admission and replacement listen for the original transport and authority lifetime. Replacement checks include exact post-departure rollback and the retained SIP directions through a confirmed switch. The three earlier standalone coordinator failures are listed separately. Native retirement observes physical absence first and waits on the exact writer release, original lease or shutdown deadline. Signed crash tests start the public audio pair before a private consultation and verify the canonical JSON digest from the committed journal. Movement replay requires confirmed setup before attempting a switch. The two cleanup tests now hold a live sibling reader across writer refusal and retry against the mounted authority and ledger. RTEST-1051 moved to the installed telephone test with physical reader stamps, induced acknowledgement loss and a real loopback SIP peer. Scene activation joins the effect-free admission then waits for the specific refusing Store or media lock under the original deadline. Exercise the installed replacement stop handler with a retained sibling reader at the finish boundary. Record one Prepare and one Discard for the original candidate, an unchanged incumbent through rollback and one departure after release. Use generation, Session and Connection indexes for occupied handoffs. Keep uncertain cuts exclusive and check current physical media plus the exact private floor and predecessor. Recheck the original duplex cut on a Core delivery or decode event and use the installed media deadline. Keep the SIP projection fence through the answer. Reject stale detach probes and preserve the live private speaker identity. Hold the authenticated private partner and remote through the cut. On loss after confirmed movement, require target retirement and a scoped stopped receipt. No Ready event or speculative second movement is allowed. Use one unlisted operation and the checked participant scopes throughout the private leg admission. Subsequent intervals still require fresh authorization. Retain the private video evidence for validation. Strip internal video fields from normal movement results on initial submission, Get and replay. Only authorized operation.get may return named video fields above the result. A stopped move advertises no active bridge. Fence public as well as private handoffs through owner publication. Require the exact RTC driver and binding join for a stopped target, withhold receiver release and verify original retirement and the video seal on cold replay. Check the stopped physical stream list against native cursor IDs and reserved preview and public streams. Get and replay both require the internal seal and never project its live fields after a stop. After the YAML revocation fence, retain a completed stopped outcome only when the original physical cut and target retirement are both witnessed. Discard a failed staged projection by its record ID. Keep the staged target until the next custodian accepts it. Retire the old source on the admitted worker after a committed cut. A receiver drain waits for the owner grant and checks the exact generation. Submit a signed public target through the server and revoke it after the physical cut both before and after installation. Check the original stopped record and retained peer across restart. When End retires the exact issued candidate before Core answers, validate the admitted successor and slot before consuming the pending answer once. Refuse stale targets and duplicate joins. A SIP result already in flight can close only its exact issued plan after End or candidate withdrawal. The normal Start gate still requires the original live generation. Arm the live event subscription and check its acknowledgement before closing the last remote route. Retain independent checks of catch-up after departure. Observe signed public offers from their subject 13 journal entries and the exact Core lease at successful issue. Keep decoded audio moving through client startup and compare fresh and historical routes. Record target setup and binding refusals on the private control path without packet logging. Trace the typed attempt and authority release that can resume it. Record target setup and binding refusals on the private control path without packet logging. Retain admitted Write proof during private read contention. Capture Store and Core Session release before commit and give cancellation priority when both wake. Retain the original signed envelope through local stream selection refusals. Check every Ready recipient and projection exactly once and keep private identifiers out of other recipients’ events. Match the issued lease before resuming its own Connection reservation. A second operation still conflicts. The physical reader remains fenced across a contended activation. Arm the target departure signal before stopping the adapter. Require roster absence on that original Session before sealing a stopped result, under the original deadline. Classify resource preparation failures from the broker outcome, operation cancellation and deadline. A dropped command cannot turn an incompatible profile into cancellation or disclose an activation. Advance membership from the confirmed movement fact once. Restore it between the same surrounding journal entries, keeping the actor and original initiator separate. Reusing the previous revision for a role change must fail. Inject precommit failure at the shared Session batch writer. Verify that neither a failed device release nor its rolled-back sequence leaks into the resident view. Recover a current-boot cut and subsequent role change from a single ordered reader. A retired slot stays fenced until its own recorded finish and cannot revive media on reactivation. Keep the signed selection and original deadline on a busy source capture. Await a recorded release before one fresh read. Release the packet reservation before notifying contenders. No SQL, enrollment or adapter effect runs on a refused reservation. Assert the availability decision as well as cancellation. Only unreadable authority can wait for a holder, commit or real expiry. Definite withdrawal retires the connection immediately. Keep a read-only status grant across one published cut or reconnect grace change only when the exact membership, audience and authority are unchanged. Cancel, replay and target commands retain their original fences. Record the point of lost delivery without logging credentials. Fence the pre-cut packet path against loss of the original private consultation or held remote. Confirm withdrawal invalidates the existing private epoch before readiness. Replay the committed cut from the joined Session revision before closing and purging. A deliberately crossed revision must refuse startup. Confirm the retained original over both signed and HTTP routes. Keep an ordinary route enrollment from replacing the private selection during preparation. Check again inside the Session turn for a competing activation. Verify that both exact directed generations survive the pending move while the held remote stays outside the private audience. Require three correlated Setup and Prepared pairs followed by one irreversible Issue and its unique terminal Finish. Check the same subject, original, generation, operation and delivery epoch. Missing or crossed records fail. Report the exact restart boundary and the failing recovery check when the integrated telephone rehearsal cannot reopen its installation. Return to the original held remote through the current private primary. Bind the checked Rust selection once under admission, including the signed parent, generation, audience and membership. Reject the retired device and a different held connection before the valid return. Use the production Start observation guard in the queued-departure test. Keep route loss immediately visible and order both real disconnects before the terminal append without changing the production path. Replace the 20 ms move watcher with exact physical loss signals, allocation and Core retirement events, shutdown and the original deadline. Preserve confirmation before retirement. Read the signed consultation, applied pair, previous return and consumed handoff directly from the Rust owner. Verify the authorized partner through quiet before reversing the paused audio probe. Coordinate fresh and retained return observations in one metadata step. Preserve the first confirmed result even if carry or shutdown interrupts retirement. Resolve signed return custody, readiness, uncertainty, recording and retirement through the Rust private execution index. Exercise original versus successor identity, cancellation, crossed proof and zero SQL lookup before and after recording. Require an actual route-loss subscription alongside preparation in connector capability checks. Keep pending publication fenced if an interruption occurs after participant commit. Only definitive terminal cleanup may reclaim the candidate once the cut could have occurred. Select the exact Session roster from signed native preparation and lifetime state. Imported Session IDs retain the historical check. Verify zero SQL for live, retired and foreign ports. Keep the latest verified private slot until return or Session end. Permit a missing device only with exact signed retirement and unchanged membership and endpoint revision. Refuse a vanished owner with no retirement or a crossed physical binding. Verify the original cleanup refusal and signed lease recovery against Rust authority and journal state. Exercise return after a real signed successor publication and test the historical trigger independently. Check the exact session, consultation and full signed private successor tuple directly in Rust for a retired primary. A lost weak handle or crossed generation cannot establish departure. Keep current endpoint revocation effective. Send audio on the original peer sample clock, skipping missed slots without changing the decoder. Observe the paused direction while admission and SQL writers are held. Capture exact retained and held receiver revisions from the private Core cut. Bind changes to the signed outcome and project them in Rust without an extra append. Check the predecessor on replay and conceal physical evidence in SDK replies. Resolve native receiver revisions and observations against the signed offer in Rust. Require the original physical port and generation. Cross the physical port and stream revision under SQL tracing. Keep the original endpoint revision for a Session lease that ends between admission and execution. Test authorized departure and subsequent withdrawal for both the primary and the remote. Fence the original private peer by exact retained origin, sender role, physical presence and credential dependencies after the cut. An unrelated waiting metadata writer must not invalidate the selected private route. Record both pre-cut revisions from the exact issued plan and both post-cut revisions from the same Core commit without requiring another live controller. Verify private proof on all stopped responses and ensure no internal fields escape to SDK callers. Pin the held native receiver’s original credential, identity, enrollment and delegation issuer with its signing key, endpoint and device. Check native substitutions and SIP dependency isolation. Use the sealed name index before inspecting historical connection or descriptor rows. SQL traces cover receipt projection as well as departure and crossed receiver checks. Validate the submitted SIP set against the signed public and private Session roster in Rust. Check omitted live phones, retirement, wrong runtime and zero SQL on a mounted Session. Engage the signed Session before the replacement and preserve its predecessor revision on repeated switches. Assert immediate route withdrawal after the original authority is revoked. Drive the role and departure countertest through the authorized Session controller on the current revision. When Core metadata blocks a native offer, wake on the exact controller release. A Store refusal uses the existing Store notice. Cancellation and the original absolute deadline take priority. The retry performs no transport or negotiation effect. Store the SIP dial identity and device cut as distinct private attempts. Settle both in a single addressed append. Replay the exact movement in Session order. Refuse crossed, missing or reordered attempts. Require the WebRTC adapter to confirm the same physical generation after Start. Preserve the reserved stream pair and refuse an early cut. Invalidate obsolete observations before submitting a committed cut. Replay the Session journal before reconnect workers start and preserve the first startup error. Compare live and restored topology after a real telephone transfer. Check both effects after interruption, one operation on retry and no legacy operation, effect or outcome writes. Require a movement scope, transport and base revision before a mounted replacement can reserve the original. Validate the conversation binding in Rust. Restore pending operations and effects from the journal fold with zero extra statements when no other writer allocated keys. Rebind the installed directory across restart. Verify that invalid history cannot issue close-outs, both SIP witnesses recover as unknown, and a failed second recovery batch rolls back the entire job. Retire only the committed predecessor participant and epoch during live projection and replay. Wake deferred lifecycle work at the required topology revision and preserve unrelated live channels. Refuse a mounted replacement without its source before private receipt dispatch. With or without a Session key, rejection leaves the journal unchanged and the original available for a valid request. If a later movement projects before a committed Ready receipt can fold, apply the cut to the same predecessor while publishing the receipt. Test the inverted callback order against journal order and retain unrelated media. Provision signed identities on a mounted writer before planting historical malformed input. Reopen with the actual history reader to check that neither damaged operation produces a delivery. Pre-arm the publication signal before capturing a stopped private route. Retry the same cursor on authority-busy only after a journal event and within the original cutoff. Keep the signed SDK refresh on the same connection and deadline. Wait for a journal notification only after read-only authority unavailability. Surface all other errors and missing states. Expose the existing journal publication notification to test-support readers. It grants no authority and never overrides the normal SDK or Store checks. Require the history read to accept its original cursor and cover the entire event window. A resync or a truncated page cannot prove there were no deliveries. The signed CO-R038 fixture now requires decoded incumbent audio while the target is privately ready and keeps both participants sending through the SDK result. EdDSA and ES256 met the 100 ms device transition bound in the local 118 run.",
+    "remaining": "Confirm signed WebRTC admission and receiver drain. Recheck moved telephone credential enrollment, revocation and private group handoff during recovery.",
     "sources": [
       "crates/connect-store/src/transitions/native_handoffs.rs",
       "crates/connect-service/src/canonical_handoff.rs",
@@ -2085,8 +2005,8 @@
       "crates/connect-durable/src/keys.rs",
       "crates/connect-durable/src/movement_ledger/history.rs"
     ],
-    "implementation": "checkhandoffs, browser_events, coordinator, sdk_events_fix, mounted_misses, originals_lookup, webrtc_wakes41, idle_review40, replacement42, occupancy43, public_loss47, revoked48, public_case48, busy49, crash49, private50, crash51, activation52, selection52, rollback53, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63",
-    "coding": "Verified",
+    "implementation": "checkhandoffs, browser_events, coordinator, sdk_events_fix, mounted_misses, originals_lookup, webrtc_wakes41, idle_review40, replacement42, occupancy43, public_loss47, revoked48, public_case48, busy49, crash49, private50, crash51, activation52, selection52, rollback53, peer54, operation54, projection56, lifecycle58, return_receipts, return_memory, held_return62, webrtc66, offer_wait63, independent_sdk118, pair_chart120",
+    "coding": "In review",
     "checks": [
       "RTEST-475",
       "RTEST-477",
@@ -2385,17 +2305,7 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-020": {
     "title": "Live authority",
@@ -2738,7 +2648,7 @@
       "crates/connect-store/src/transitions/private_execution/sip/tests.rs"
     ],
     "implementation": "coordinator, checkwrites, authority20, yaml_scope_check20, originals_lookup, tracker_audit37, idle_review40, occupancy43, terminal_wakes41, replacement42, revoked48, public_case48, busy49, crash51, private50, selection52, opening52, rollback53, operation54, projection56, lifecycle58, webrtc66",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-503",
       "RTEST-504",
@@ -2935,17 +2845,7 @@
       "RTEST-1304",
       "RTEST-1305"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-021": {
     "title": "Membership grants",
@@ -3004,7 +2904,7 @@
       "crates/connect-server/tests/gate6_events.rs"
     ],
     "implementation": "checkhandoffs, originals_lookup, coordinator, yaml_scope_check20, idle_review40, terminal_wakes41",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-484",
       "RTEST-525",
@@ -3045,17 +2945,7 @@
       "RTEST-420",
       "RTEST-406"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-022": {
     "title": "Message fanout",
@@ -3124,7 +3014,7 @@
       "crates/connect-store/src/events/movement_inbox_tests.rs"
     ],
     "implementation": "coordinator, checkhandoffs, installed_authority, originals_lookup, idle_review40, terminal_wakes41, occupancy43",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-489",
       "RTEST-526",
@@ -3162,17 +3052,7 @@
       "RTEST-309",
       "RTEST-1263"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-023": {
     "title": "Receipt privacy",
@@ -3215,7 +3095,7 @@
       "crates/connect-server/tests/gate6_events.rs"
     ],
     "implementation": "coordinator, checkhandoffs, originals_lookup, idle_review40, terminal_wakes41",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-485",
       "RTEST-486",
@@ -3249,17 +3129,7 @@
       "RTEST-1177",
       "RTEST-1178"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-024": {
     "title": "Artifact publication",
@@ -3275,7 +3145,7 @@
       "crates/connect-store/src/transitions/rows.rs"
     ],
     "implementation": "crosscheck, originals_lookup",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-490",
       "RTEST-491",
@@ -3296,17 +3166,7 @@
       "RTEST-956",
       "RTEST-1308"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-025": {
     "title": "Upload offsets",
@@ -3322,7 +3182,7 @@
       "crates/connect-store/src/transitions/rows.rs"
     ],
     "implementation": "crosscheck, originals_lookup",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-490",
       "RTEST-491",
@@ -3343,17 +3203,7 @@
       "RTEST-818",
       "RTEST-956"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-026": {
     "title": "Task and record control",
@@ -3420,7 +3270,7 @@
       "crates/connect-store/src/tasks/tests/fixture.rs"
     ],
     "implementation": "coordinator, crosscheck, checkhandoffs, mounted_misses, yaml_scope_check20, terminal_wakes41, occupancy43",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-492",
       "RTEST-493",
@@ -3498,17 +3348,7 @@
       "RTEST-1246",
       "RTEST-1248"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-027": {
     "title": "Provisioning",
@@ -3645,7 +3485,7 @@
       "crates/connect-store/src/peer_authority/credential_witness.rs"
     ],
     "implementation": "coordinator, checkwrites, checkhandoffs, identity27, mounted_misses, idle_review40",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-503",
       "RTEST-504",
@@ -3727,17 +3567,7 @@
       "RTEST-1165",
       "RTEST-1213"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-028": {
     "title": "Assistant and telephone release",
@@ -3863,7 +3693,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
     "implementation": "checkhandoffs, crosscheck, installed_authority, coordinator, originals_lookup, tracker_audit37, terminal_wakes41, busy49, crash51, lifecycle58, webrtc66, offer_wait63",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-479",
       "RTEST-480",
@@ -3999,17 +3829,7 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-029": {
     "title": "Recovery",
@@ -4328,7 +4148,7 @@
       "crates/connect-service/src/session_runtime/membership_journal/delivery/lifecycle/reconcile.rs"
     ],
     "implementation": "crosscheck, coordinator, sms29, originals_lookup, idle_review40, terminal_wakes41, webrtc_wakes41, occupancy43, public_loss47, revoked48, public_case48, crash49, busy49, crash51, private50, selection52, opening52, rollback53, operation54, lifecycle58, webrtc66, offer_wait63",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-544",
       "RTEST-513",
@@ -4565,17 +4385,7 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-030": {
     "title": "Decision races",
@@ -4617,7 +4427,7 @@
       "crates/connect-server/src/canonical.rs"
     ],
     "implementation": "checkhandoffs, yaml_scope_check20, coordinator, idle_review40, decision49, invitation52, crash51",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-509",
       "RTEST-720",
@@ -4651,17 +4461,7 @@
       "RTEST-1081",
       "RTEST-1289"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-034": {
     "title": "SDK qualification",
@@ -4950,7 +4750,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
     "implementation": "coordinator, checkhandoffs, checkwrites, yaml_scope_check20, tracker_audit37, idle_review40, terminal_wakes41, replacement42, occupancy43, public_loss47, revoked48, public_case48, decision49, busy49, private50, crash51, activation52, selection52, invitation52, peer54, operation54, projection56, lifecycle58, return_memory, return_receipts, webrtc66, offer_wait63",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-508",
       "RTEST-509",
@@ -5227,17 +5027,7 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-035": {
     "title": "Envelope bindings",
@@ -5263,7 +5053,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkhandoffs, coordinator, idle_review40, invitation52",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-789",
       "RTEST-790",
@@ -5288,17 +5078,7 @@
       "RTEST-1158",
       "RTEST-1159"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-036": {
     "title": "Library membership",
@@ -5397,7 +5177,7 @@
       "crates/connect-service/src/session_runtime/replace_recovery_batch_tests.rs"
     ],
     "implementation": "coordinator, checkwrites, yaml_scope_check20, idle_review40, decision49, opening52, crash51, operation54, lifecycle58, webrtc66, offer_wait63",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-481",
       "RTEST-482",
@@ -5508,17 +5288,7 @@
       "RTEST-1397",
       "RTEST-462"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-037": {
     "title": "Field coverage",
@@ -5602,7 +5372,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkhandoffs, coordinator, occupancy43, selection52, crash51",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-082",
       "RTEST-083",
@@ -5675,17 +5445,7 @@
       "RTEST-1302",
       "RTEST-1303"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-041": {
     "title": "Typed preparation",
@@ -5824,7 +5584,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkwrites, coordinator, browser_events, yaml_scope_check20, sdk_events_fix, originals_lookup, webrtc_wakes41, browser_reply47, public_loss47, revoked48, public_case48, private50, activation52, peer54, operation54, projection56, crash51, lifecycle58",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-476",
       "RTEST-512",
@@ -5923,17 +5683,7 @@
       "RTEST-1305",
       "RTEST-1306"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-049": {
     "title": "Restored decisions",
@@ -6005,7 +5755,7 @@
       "crates/connect-service/src/canonical_native.rs"
     ],
     "implementation": "checkhandoffs, coordinator, originals_lookup, crash49, busy49, crash51, selection52, operation54",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-508",
       "RTEST-945",
@@ -6041,17 +5791,7 @@
       "RTEST-1304",
       "RTEST-1305"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-050": {
     "title": "Capacity",
@@ -6082,7 +5822,7 @@
       "crates/connect-store/src/runtime_membership/bindings.rs"
     ],
     "implementation": "checkwrites, coordinator, yaml_scope_check20",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-505",
       "RTEST-506",
@@ -6112,17 +5852,7 @@
       "RTEST-1232",
       "RTEST-1248"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   },
   "ALIGN-052": {
     "title": "Mixed history",
@@ -6275,7 +6005,7 @@
       "crates/connect-server/src/canonical.rs"
     ],
     "implementation": "coordinator, checkwrites, crosscheck, checkhandoffs, originals_lookup, terminal_wakes41, occupancy43, opening52, crash51, private50, rollback53",
-    "coding": "Verified",
+    "coding": "In review",
     "checks": [
       "RTEST-513",
       "RTEST-544",
@@ -6322,16 +6052,6 @@
       "RTEST-1292",
       "RTEST-1293"
     ],
-    "next": null,
-    "verification": {
-      "reviewers": [
-        "independent_runtime71",
-        "independent_sdk71"
-      ],
-      "evidence": [
-        "docs/developer/connect-runtime-batch-reviews.html",
-        "docs/developer/connect-runtime-change-review.json"
-      ]
-    }
+    "next": "Verification"
   }
 }

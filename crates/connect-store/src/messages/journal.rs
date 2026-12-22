@@ -39,7 +39,8 @@ pub(crate) use reports::{older_page, report_allowed};
 #[cfg(test)]
 mod tests;
 pub(crate) use read::{
-    event, history, history_bounds, legacy_rank, preference, receipt_page, since_rank,
+    event, history, history_bounds, inbox_event, inbox_positions, legacy_rank, preference,
+    receipt_page, since_rank,
 };
 
 type Appearance = (String, u64);
@@ -177,6 +178,9 @@ struct State {
     deliveries: u64,
     originals: HashMap<(String, String), Arc<Change>>,
     public: BTreeMap<i64, Arc<Change>>,
+    // Per-recipient journal positions only. Bodies and audience epochs stay
+    // on the one signed change, both on live publication and at recovery.
+    addressed: HashMap<String, Vec<i64>>,
     messages: HashMap<String, (i64, Arc<Change>)>,
     // At installation the retired message writer has no further authority.
     // Imported bodies remain separate from locally signed commands.
@@ -218,6 +222,21 @@ fn canonical(operation: &Operation) -> Result<[u8; 32]> {
 impl crate::operations::application::ControlReceipt for Change {
     fn materialize(&self) -> Result<Saved> {
         self.saved()
+    }
+    fn causal_event(&self) -> Result<Option<String>> {
+        let Some(message) = self.message.as_deref() else {
+            return Ok(None);
+        };
+        if !self.publish || !self.recipients.contains(&self.actor) {
+            return Ok(None);
+        }
+        event_name(
+            self.cid()?,
+            message,
+            &self.actor.participant,
+            self.actor.epoch,
+        )
+        .map(Some)
     }
 }
 impl Change {
@@ -815,6 +834,12 @@ impl State {
         }
         if v.publish {
             self.deliveries += v.recipients.len() as u64;
+            for recipient in &v.recipients {
+                self.addressed
+                    .entry(recipient.identity.clone())
+                    .or_default()
+                    .push(seq);
+            }
             self.public.insert(seq, v.clone());
         }
         if v.native_record.is_none()

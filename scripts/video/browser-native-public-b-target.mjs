@@ -17,8 +17,23 @@ assert.ok(directory.startsWith(root+path.sep)||directory.startsWith(fixtureTemp+
 const actor=spec.actor;assert.equal(new URL(actor.url).protocol,'wss:');
 const algorithm=actor.server.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
 actor.server.jwk=await webcrypto.subtle.exportKey('jwk',await webcrypto.subtle.importKey('raw',Buffer.from(actor.server.publicRaw,'base64url'),algorithm,true,['verify']));delete actor.server.publicRaw;
-const emit=async(name,value)=>{const file=path.join(directory,name+'.pending');await fs.writeFile(file,JSON.stringify(value),{flag:'wx',mode:0o600});await fs.rename(file,path.join(directory,name+'.json'));};
-const read=async(name,until)=>{for(;;){try{return JSON.parse(await fs.readFile(path.join(directory,name+'.json'),'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;}assert.ok(performance.now()<until,'original owned IPC cutoff');await new Promise(r=>setTimeout(r,5));}};
+const emit=async(name,value)=>{const file=path.join(directory,name+'.pending');await fs.writeFile(file,JSON.stringify(value),{flag:'wx',mode:0o600});await fs.rename(file,path.join(directory,name+'.json'));process.stdout.write("!");};
+const read=async(name,until)=>{
+ // Arm the directory watch before checking for an atomic rename. Every
+ // checkpoint keeps the caller's original deadline, even on unrelated events.
+ const stop=new AbortController();
+ const deadline=setTimeout(()=>stop.abort(),Math.max(0,until-performance.now()));
+ const events=fs.watch(directory,{signal:stop.signal});
+ try {
+  for(;;) {
+   const changed=events.next();
+   void changed.catch(()=>{});
+   try {return JSON.parse(await fs.readFile(path.join(directory,name+'.json'),'utf8'));}
+   catch(error){if(error.code!=='ENOENT')throw error;}
+   assert.ok(!(await changed).done,'original owned IPC closed');
+  }
+ } finally {clearTimeout(deadline);stop.abort();await events.return();}
+};
 const assets=http.createServer(async(req,res)=>{try{assert.equal(req.method,'GET');const url=new URL(req.url,'http://127.0.0.1');let file;
  if(url.pathname==='/'){res.writeHead(200,{'Content-Type':'text/html'});res.end('<!doctype html><meta charset="utf-8"><title>Original mixed B target</title>');return;}
  if(url.pathname==='/observer.mjs')file=path.join(root,'scripts/lib/browser_matrix_rtc_observation.mjs');
@@ -75,11 +90,12 @@ try{
   assert.equal(released.operation_id,spec.operationId);
  });
  await page.exposeFunction('mixedWithholdingEnded',()=>emit('release-withholding-ended.ack',{operation_id:spec.operationId}));
+ await page.exposeFunction('mixedAllocated',target=>emit('allocated',{target}));
  await page.exposeFunction('mixedRoot',async()=>{const value=await read('original-root',performance.now()+30000);assert.equal(value.operation_id,spec.operationId);const remainingMs=Math.floor(value.expires_at_ms-Date.now());assert.ok(remainingMs>0&&remainingMs<=8000);return {...value,remainingMs};});
  await page.exposeFunction('mixedCheckpoint',async(name,value,remainingMs)=>{
   const firstCompletion=['public-rendered-before-terminal','exact-revocation'];
   if(spec.failTerminalWrite)firstCompletion.push('terminal-write-media');
-  assert.ok(['before-public-ready','public-rendered','sdp-held','ready-reply-held'].includes(name)||(spec.holdFirstCompletion&&firstCompletion.includes(name))||(spec.holdDecoderTrack&&name==='private-decoder-held')||(spec.loseTargetAfterPublication&&name==='target-lost'));
+  assert.ok((spec.interruptOverlap&&name==='drain-held')||['before-public-ready','public-rendered','sdp-held','ready-reply-held'].includes(name)||(spec.holdFirstCompletion&&firstCompletion.includes(name))||(spec.holdDecoderTrack&&name==='private-decoder-held')||(spec.loseTargetAfterPublication&&name==='target-lost'));
   assert.equal(value.operation_id,spec.operationId);assert.ok(remainingMs>0&&remainingMs<=8000);
   await emit(name,value);const ack=await read(name+'.ack',performance.now()+remainingMs);assert.equal(ack.operation_id,spec.operationId);return ack;
  });
@@ -117,6 +133,8 @@ try{
   let publicRelease,firstDisplayedRtp,lastDisplayedRtp,lastDestinationMeasurement,firstPublicVideoAt,firstAudibleAt;
   const nativeSocket=globalThis.WebSocket;
   let firstLostRelease,firstDeliveredRelease,lossRecorded,receiptLoss,queuedReceipts,earlyPublications=0;
+  let observePresentation,overlapNotice,serverStopping=false;
+  const firstPresentation=new Promise(resolve=>{observePresentation=resolve;});
   const overlapWire={offered:undefined,selected:undefined,published:[],presented:[]};
   let withholdReleases=Boolean(spec.withholdReleases),withheldProof;
   const releaseWire={sockets:0,matching_endpoint:0,messages:0,ready:0,release:0,operation:0,connection:0,target:0,first_verified:false,notices:[]};
@@ -164,8 +182,12 @@ try{
    const tx=NativePeer.prototype.addTransceiver.call(this,kind,init);
    decoderHold.connect(this,kind,tx,init.direction);return tx;
   };
-  if(spec.holdHandoffBoundaries)globalThis.RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
-    if(!isolation.sdp){
+  let allocated=false;
+  globalThis.RTCPeerConnection.prototype.setRemoteDescription=async function(...args){
+    if(!allocated&&this===peer&&args[0]?.type==='answer'){
+     allocated=true;await globalThis.mixedAllocated(peerId);
+    }
+    if(spec.holdHandoffBoundaries&&!isolation.sdp){
      check(this===peer&&args[0]?.type==='answer','original candidate SDP answer');
      await globalThis.mixedCheckpoint('sdp-held',{operation_id:spec.operationId,target:peerId},remaining());
      isolation.sdp={target:peerId,type:args[0].type};
@@ -194,7 +216,13 @@ try{
        firstDisplayedRtp??=timestamp;lastDisplayedRtp=timestamp;firstPublicVideoAt??=performance.now();
      }
      publicDraws++;}catch(e){failures.push(String(e.message));}}return nativeDraw.call(this,source,...args);};
-  const observe=frames=>{for(const frame of frames)if(frame.type==='operation.updated'&&frame.payload?.webrtc_public_video_phase)latest=structuredClone(frame.payload);};
+  // Keep the same public phase assertions. A refused or unphased Get
+  // must also be visible to the whitelisted failure diagnostic.
+  let latestReply;
+  const observe=frames=>{for(const frame of frames)if(frame.type==='operation.updated'){
+   if(frame.payload?.operation_id===spec.operationId)latestReply=frame.payload;
+   if(frame.payload?.webrtc_public_video_phase)latest=structuredClone(frame.payload);
+  }};
   function holdReadyReply(replied,marker,scope){
    if(!spec.holdHandoffBoundaries)return replied;
    return replied.then(async frames=>{
@@ -251,7 +279,7 @@ try{
      state:kind(read(snapshot,'state')),revision:Number.isSafeInteger(revision)?revision:null,
      problem:problem(read(snapshot,'problem')),phase:kind(read(phase,'phase'))}};
   }
-  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-native-public-b-target',operation_id:spec.operationId,at,negotiations,...(decoderHold?{decoder_hold:decoderHold.observed()}:{}),...(spec.dropFirstRelease?{release_wire:releaseWire}:{}),...(receiptLoss?{receiver_ack_wire:receiptLoss.observed()}:{}),render_origins:[...pcmOrigins].map(([connection_id,value])=>({connection_id,...value})),audio_failures:pcmFailures,observation_failures:failures,audio_playback:audioPlayback,public_destination:lastDestinationMeasurement,operation_failure:nativeFailureDiagnostic(primary,latest),receivers:[{connection_id:peerId,audio_samples:audioSamples,video:videoFrames,changing:changingVideo,lastAudio,lastVideo}],phase:latest?{operation_id:latest.operation_id,record_id:latest.record_id,state:latest.state,phase:latest.webrtc_public_video_phase?.phase}:null,audio_diagnostics:observer?.report()??null});}catch{}};
+  const retainPcm=async stage=>{try{const at=performance.now();await globalThis.retainPublicPcmDiagnostics(stage,{format:'connect/owned-public-pcm-diagnostics/1',pcm_measurement:pcmLedger.report(),fixture:'browser-native-public-b-target',operation_id:spec.operationId,at,negotiations,...(decoderHold?{decoder_hold:decoderHold.observed()}:{}),...(spec.dropFirstRelease?{release_wire:releaseWire}:{}),...(receiptLoss?{receiver_ack_wire:receiptLoss.observed()}:{}),render_origins:[...pcmOrigins].map(([connection_id,value])=>({connection_id,...value})),audio_failures:pcmFailures,observation_failures:failures,audio_playback:audioPlayback,public_destination:lastDestinationMeasurement,operation_failure:nativeFailureDiagnostic(primary,latestReply??latest),receivers:[{connection_id:peerId,audio_samples:audioSamples,video:videoFrames,changing:changingVideo,lastAudio,lastVideo}],phase:latest?{operation_id:latest.operation_id,record_id:latest.record_id,state:latest.state,phase:latest.webrtc_public_video_phase?.phase}:null,audio_diagnostics:observer?.report()??null});}catch{}};
   try{
    const a=spec.actor,algorithm=a.signing.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
    const key=await crypto.subtle.importKey('jwk',a.signing.jwk,algorithm,false,['sign']),trust=await crypto.subtle.importKey('jwk',a.server.jwk,a.server.algorithm==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
@@ -347,7 +375,10 @@ try{
        if(typeof event.data!=='string')return;
        const frame=JSON.parse(event.data);
        if(frame.type==='auth.session')overlapWire.selected=frame.payload?.capabilities?.handoff_profiles;
-       if(frame.type==='handoff.published'&&frame.operation_id===spec.operationId)overlapWire.published.push({id:frame.id,at:performance.timeOrigin+performance.now(),publication_id:frame.payload?.publication_id});
+       if(frame.type==='handoff.published'&&frame.operation_id===spec.operationId){
+        overlapNotice??=frame;
+        overlapWire.published.push({id:frame.id,at:performance.timeOrigin+performance.now(),publication_id:frame.payload?.publication_id});
+       }
       });
      }
      send(data){
@@ -356,6 +387,7 @@ try{
        if(frame.type==='auth.hello')overlapWire.offered=frame.payload?.capabilities?.handoff_profiles;
        if(frame.type==='handoff.presented'&&frame.operation_id===spec.operationId){
         overlapWire.presented.push({id:frame.id,at:performance.timeOrigin+performance.now(),payload:frame.payload,withheld:!!spec.withholdPresented});
+        observePresentation(frame);
         if(spec.withholdPresented)return;
        }
       }
@@ -531,6 +563,26 @@ try{
     renderer=await rendering;
     if(spec.receiverOverlap){
      await checkTerminal();
+     if(spec.interruptOverlap){
+      const {verifyEnvelope}=await import('/sdk/uctp_signing.js');
+      const publicJwk={...a.signing.jwk,key_ops:['verify']};delete publicJwk.d;
+      const verifyKey=await crypto.subtle.importKey('jwk',publicJwk,enrollment.signing.key.algorithm,false,['verify']);
+      const frame=await firstPresentation;
+      await verifyEnvelope(overlapNotice,enrollment.server);
+      await verifyEnvelope(frame,{...enrollment.server,...enrollment.signing,key:verifyKey});
+      const {remaining_ms,...notice}=overlapNotice.payload;
+      const {presented_track_ids,...presented}=frame.payload;
+      check(spec.withholdPresented&&remaining_ms>0&&canonicalJson(notice)===canonicalJson(presented),'exact signed original presentation withheld');
+      check(overlapWire.presented.length===1&&presented_track_ids.length===1,'one takeover naming the frozen track');
+      check(frame.connid===prepared.connection.id&&frame.connid===overlapNotice.connid,'same original recipient');
+      check(overlapWire.selected?.includes('connect/receiver-overlap/2'),'negotiated bounded receive drain');
+      const interrupt=await globalThis.mixedCheckpoint('drain-held',{operation_id:spec.operationId,
+       target:frame.connid,source:input.source,record_id:latest.webrtc_public_video_phase.operation_record_id,
+       publication_id:notice.publication_id,presented:frame.payload},remaining());
+      check(interrupt.interruption===spec.interruptOverlap,'observed the original interruption');
+      serverStopping=interrupt.interruption==='Shutdown';
+      return {passed:true,interruption:interrupt.interruption,receiver_overlap:overlapWire};
+     }
     }else if(spec.withholdReleases){
      await withheldProof;
      check(!withholdReleases,'controlled SQL exclusion ended before any allowed delivery');
@@ -550,12 +602,18 @@ try{
       await globalThis.mixedAckLossMedia({operation_id:spec.operationId,record_id:held.record_id,target:prepared.connection.id,
        frames:videoFrames-before.frames,audio_samples:audioSamples-before.samples,source_hz:audible.source_hz,
        selected_video_marker:spec.expectedVideoLuma,publications:earlyPublications});
-      while(!receiptLoss.ready()){remaining();await pause();}
+      await receiptLoss.retry;
+
      }
-     if(queuedReceipts){while(!queuedReceipts.ready()){remaining();await pause();}}
+     if(queuedReceipts)await queuedReceipts.queued;
      const heldAck=queuedReceipts?await queuedReceipts.first():undefined;
      const ackRecovery=receiptLoss?{...await receiptLoss.proof(),
       negotiated:await receiptLoss.verifyOriginalReceiver({phase:latest.webrtc_public_video_phase,track:warmed.track,release:publicRelease})}:undefined;
+     if(ackRecovery) {
+      // The same WSS carries the signed receipt before this status request.
+      await operation.status(opts());
+      check(client.transport.physicalEpoch===originalEpoch,'same signed acknowledgment peer');
+     }
      const projection=await globalThis.mixedCheckpoint('public-rendered-before-terminal',{
       operation_id:spec.operationId,record_id:held.record_id,target:prepared.connection.id,source:input.source,
       operation_wait_pending:!operationSettled,preparation_completion_pending:!preparationSettled,private_preview_was_public:false,
@@ -658,7 +716,7 @@ try{
    return {passed:true,...report};
   }catch(error){primary=error;await retainPcm('failure');throw error;}
   finally{
-   if(spec.dropFirstRelease||spec.dropReceiverAck||spec.revokePendingAck)globalThis.WebSocket=nativeSocket;
+   if(spec.dropFirstRelease||spec.dropReceiverAck||spec.revokePendingAck||spec.receiverOverlap)globalThis.WebSocket=nativeSocket;
    if(timer)clearInterval(timer);
    try{capture?.close();}catch(e){failures.push(String(e.message));}
    try{renderer?.close();}catch(e){failures.push(String(e.message));}
@@ -670,7 +728,7 @@ try{
      // The exact observed physical owner can surface its credential/transport
      // closure on finished. Unrelated media or cleanup errors still fail.
      const credentialClosure=(cause==='refused'&&[401,403].includes(causal?.problem?.code))||['authentication','unauthorized','forbidden'].includes(cause);
-     const expected=(targetLost&&['transport','transport-uncertain','closed','cancelled'].includes(error.kind))||revocationVerified&&((credentialClosure&&error.kind==='authentication')||
+     const expected=((targetLost||serverStopping)&&['transport','transport-uncertain','closed','cancelled'].includes(error.kind))||revocationVerified&&((credentialClosure&&error.kind==='authentication')||
       (cause==='cancelled'&&error.kind==='cancelled')||
       (['transport','transport-uncertain','closed'].includes(cause)&&error.kind==='transport-uncertain'));
      if(!expected)failures.push(String(error.message));
@@ -680,7 +738,7 @@ try{
    await retainPcm('closed');
    if(oscillator){try{oscillator.stop();oscillator.disconnect();}catch(e){failures.push(String(e.message));}}
    if(audio){try{await audio.close();}catch(e){failures.push(String(e.message));}}
-   if(client){try{await client.close({timeoutMs:8000});}catch(e){if(!targetLost)failures.push(String(e.message));}}
+   if(client){try{await client.close({timeoutMs:8000});}catch(e){if(!targetLost&&!(serverStopping&&['transport','transport-uncertain','closed','cancelled'].includes(e.kind)))failures.push(String(e.message));}}
    if(decoderHold){decoderHold.close();globalThis.WebSocket=nativeSocket;}
    BrowserClient.prototype.requestReplacementContinuation=continuation;BrowserRtcConnection.beginReplacement=begin;globalThis.RTCPeerConnection=NativePeer;HTMLVideoElement.prototype.requestVideoFrameCallback=nativeFrame;CanvasRenderingContext2D.prototype.drawImage=nativeDraw;
    decoded.clear();warmed=undefined;latest=undefined;frozenPublicMarker=undefined;publicMarkerGate=undefined;previousTexture=undefined;if(measurement){measurement.width=0;measurement.height=0;}if(publicCanvas){publicCanvas.width=0;publicCanvas.height=0;}if(!primary)check(peer?.connectionState==='closed'&&failures.length===0,'same native target closed after all local owners');
@@ -689,4 +747,4 @@ try{
 }catch(error){failed=error;throw error;}
 finally{if(stun){const stats=await stun.close();await emit('owned-stun',stats);}
  const cleanup=await closeOwnedBrowser({browser,context,assets,protocol:engine==='firefox'?'bidi':'cdp'});if(!failed&&cleanup.failures.length)throw new AggregateError(cleanup.failures.map(x=>Error(x.phase+': '+x.name)));}
-process.stdout.write(JSON.stringify(result)+'\n');
+await emit('browser-result',result);

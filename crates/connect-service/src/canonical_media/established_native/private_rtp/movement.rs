@@ -22,6 +22,69 @@ impl ProjectionEpoch for PrivateGroup {
     }
 }
 
+// A consultant's immutable offer still names its private audience after a
+// handoff. Only the sealed, published replacement routes can prove that the
+// exact physical pair has become public. An absent group alone proves nothing.
+fn public_audio_cut(receiver: &Connection, sender: &Connection) -> Result<Arc<CutVisibility>> {
+    let incoming = receiver
+        .established_quic
+        .as_ref()
+        .ok_or_else(Error::forbidden)?;
+    let outgoing = sender
+        .established_quic
+        .as_ref()
+        .ok_or_else(Error::forbidden)?;
+    let id = ConnectionId::from_string(sender.origin.runtime_connection_id());
+    let routes = incoming.routes.snapshot().map_err(|_| Error::forbidden())?;
+    let ports = routes
+        .selected_receive
+        .get(&id)
+        .ok_or_else(Error::forbidden)?;
+    let now = chrono::Utc::now();
+    let mut published = None;
+    for route in ports.values().flatten() {
+        let epoch = &route.lease.epoch;
+        let Some(cut) = epoch.cut.as_ref() else {
+            continue;
+        };
+        if !epoch.current()
+            || route.lease.expires_at <= now
+            || !Arc::ptr_eq(&epoch.target, &incoming.alive)
+            || !same_source_lifetime(epoch.source.as_ref(), Some(&outgoing.alive))
+        {
+            continue;
+        }
+        let RtpRouteSelection::Receive(edges) = route.selection.as_ref() else {
+            continue;
+        };
+        if !edges.iter().any(|edge| {
+            edge.source.connection == id
+                && edge.target.connection.as_str() == receiver.origin.runtime_connection_id()
+                && edge.source.binding.connection_generation == sender.origin.generation()
+                && edge.target.binding.connection_generation == receiver.origin.generation()
+                && edge.source.binding.negotiated.requested.medium == Medium::Audio
+                && edge.target.binding.negotiated.requested.medium == Medium::Audio
+                && !edge.source.is_retired()
+                && !edge.target.is_retired()
+        }) {
+            continue;
+        }
+        let packet = route.authority.admit()?;
+        if !packet
+            .source
+            .as_ref()
+            .is_some_and(|origin| Arc::ptr_eq(origin, &sender.origin))
+            || published
+                .as_ref()
+                .is_some_and(|prior| !Arc::ptr_eq(prior, cut))
+        {
+            return Err(Error::forbidden());
+        }
+        published = Some(cut.clone());
+    }
+    published.ok_or_else(Error::forbidden)
+}
+
 impl PrivateMove {
     pub(in crate::canonical_media) fn current(&self) -> bool {
         self.group.projection_current()
@@ -55,6 +118,54 @@ impl PrivateMove {
         }
     }
 
+    fn require_public(runtime: &Runtime, source: &Connection, retained: &Connection) -> Result<()> {
+        for member in [source, retained] {
+            let id = ConnectionId::from_string(member.origin.runtime_connection_id());
+            if runtime.media.in_private_audio(&id) {
+                return Err(Error::forbidden());
+            }
+        }
+        Ok(())
+    }
+
+    // The original offer can predate the consultation. A public handoff
+    // always requires both current directions of the same physical cut.
+    pub(in crate::canonical_media) fn public_handoff(
+        runtime: &Runtime,
+        source: &Connection,
+        retained: &Connection,
+    ) -> Result<()> {
+        Self::require_public(runtime, source, retained)?;
+        if !Arc::ptr_eq(
+            &public_audio_cut(source, retained)?,
+            &public_audio_cut(retained, source)?,
+        ) {
+            return Err(Error::forbidden());
+        }
+        Ok(())
+    }
+
+    // Check the same physical pair at admission and preparation. Return
+    // true only when a published handoff supersedes an original private leg.
+    pub(in crate::canonical_media) fn public_pair(
+        runtime: &Runtime,
+        source: &Connection,
+        retained: &Connection,
+        supported: bool,
+    ) -> Result<bool> {
+        if source.original_view.private_consultation.is_none()
+            && retained.original_view.private_consultation.is_none()
+        {
+            Self::require_public(runtime, source, retained)?;
+            return Ok(false);
+        }
+        if !supported {
+            return Err(Error::forbidden());
+        }
+        Self::public_handoff(runtime, source, retained)?;
+        Ok(true)
+    }
+
     pub(in crate::canonical_media) fn capture(
         runtime: &Runtime,
         slot: SlotRef,
@@ -74,13 +185,7 @@ impl PrivateMove {
                 .cloned()
         };
         let Some(group) = selected(&old) else {
-            if runtime.media.in_private_audio(&old)
-                || runtime.media.in_private_audio(&peer)
-                || source.original_view.private_consultation.is_some()
-                || retained.original_view.private_consultation.is_some()
-            {
-                return Err(Error::forbidden());
-            }
+            Self::public_pair(runtime, source, retained, supported)?;
             return Ok(None);
         };
         if !supported

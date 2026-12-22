@@ -191,11 +191,7 @@ impl Runtime {
         }
         let entry = receipt.current(intent)?;
         let id = ConnectionId::from_string(entry.origin.runtime_connection_id());
-        let (slot, generation) = entry
-            .owner_attachment
-            .get()
-            .copied()
-            .ok_or_else(Error::forbidden)?;
+        let (slot, generation) = entry.session_attachment().ok_or_else(Error::forbidden)?;
         let attachment = connect_session_runtime::ConnectionId::new(id.as_str())
             .map_err(|_| Error::forbidden())?;
         let owner = self.session_owner.get().ok_or_else(Error::forbidden)?;

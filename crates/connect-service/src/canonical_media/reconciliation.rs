@@ -515,7 +515,7 @@ impl MediaAuthorityLease for Held {
         &self.owner
     }
     fn stages_selected_rtp(&self) -> bool {
-        self.grant.connection.has_ordinary_established_rtp()
+        self.grant.connection.stages_control_rtp()
     }
 
     fn stage_selected_rtp(

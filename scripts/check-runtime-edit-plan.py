@@ -1212,7 +1212,7 @@ def self_test(data):
     def missing_log(d):
         runs = d['changes']['runs']
         for run in runs.values():
-            if 'log_sha256' in run:
+            if run.get('log_sha256'):
                 del run['log_sha256']
                 return
         # With no receipts at all, introduce an unsupported success.

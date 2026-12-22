@@ -119,13 +119,27 @@ impl Store {
             &origin,
             crate::connection_control::private_consultation::Purpose::Presence,
         )?;
-        let context: String = c.query_row(
-            "SELECT r.context_selection_json FROM issued_native_returns r
-             JOIN consultation_candidate_bindings b ON b.operation_record_id=r.consultation_record_id
-             WHERE r.operation_record_id=?1 AND b.candidate_kind='sip' AND b.connection_id=?2",
-            params![returning.record_id(),origin.connection_id()], |r|r.get(0),
-        ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
-        let context: Value = serde_json::from_str(&context).map_err(|_| Error::storage())?;
+        let context: Value = match crate::transitions::private_execution::issued_return(c, returning.record_id())? {
+            Some(issued) => {
+                if issued.target.source != returning.consultation_record_id()
+                    || issued.candidate != origin.connection_id()
+                    || issued.runtime != self.runtime_epoch()
+                    || binding["source_kind"] != "private-initial-sip"
+                {
+                    return Err(Error::forbidden());
+                }
+                serde_json::from_str(&issued.target.context)
+            }
+            None => {
+                let context: String = c.query_row(
+                    "SELECT r.context_selection_json FROM issued_native_returns r
+                     JOIN consultation_candidate_bindings b ON b.operation_record_id=r.consultation_record_id
+                     WHERE r.operation_record_id=?1 AND b.candidate_kind='sip' AND b.connection_id=?2",
+                    params![returning.record_id(),origin.connection_id()], |r|r.get(0),
+                ).optional().map_err(|_| Error::storage())?.ok_or_else(Error::forbidden)?;
+                serde_json::from_str(&context)
+            }
+        }.map_err(|_| Error::storage())?;
         if origin.source().parent.record_id() != returning.consultation_record_id()
             || origin.source().conversation_id != returning.request().conversation_id
             || origin.source().session_id != returning.request().session_id
@@ -469,13 +483,16 @@ pub(super) fn remember(
         .lock()
         .map_err(|_| Error::storage())?;
     if !origins.contains_key(origin.connection_id()) && origins.len() >= store.limits.connections {
-        let mut q = c.prepare("SELECT id FROM current_native_connections WHERE observed_runtime_id=?1 AND generation=1 AND state IN ('ready','active')").map_err(|_| Error::storage())?;
-        let live = q
-            .query_map([store.runtime_epoch()], |r| r.get::<_, String>(0))
-            .map_err(|_| Error::storage())?
-            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
-            .map_err(|_| Error::storage())?;
-        origins.retain(|id, _| live.contains(id));
+        if !sip::retain_ready_origins(c, &mut origins)? {
+            // An unmounted installation has only its original physical rows.
+            let mut q = c.prepare("SELECT id FROM current_native_connections WHERE observed_runtime_id=?1 AND generation=1 AND state IN ('ready','active')").map_err(|_| Error::storage())?;
+            let live = q
+                .query_map([store.runtime_epoch()], |r| r.get::<_, String>(0))
+                .map_err(|_| Error::storage())?
+                .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
+                .map_err(|_| Error::storage())?;
+            origins.retain(|id, _| live.contains(id));
+        }
         if origins.len() >= store.limits.connections {
             return Err(Error::new(
                 "capacity-exceeded",

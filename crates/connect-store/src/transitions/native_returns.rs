@@ -132,7 +132,7 @@ impl Store {
 }
 
 pub(crate) struct Target {
-    mounted_native: bool,
+    mounted: bool,
     pub source: String,
     pub owner: String,
     pub conversation: String,
@@ -144,8 +144,8 @@ pub(crate) struct Target {
     pub audience: serde_json::Value,
 }
 impl Target {
-    pub(super) fn mounted_native(&self) -> bool {
-        self.mounted_native
+    pub(super) fn mounted(&self) -> bool {
+        self.mounted
     }
 }
 
@@ -171,7 +171,7 @@ pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Targ
         audience,
         runtime,
         restored,
-        mounted_native,
+        mounted,
     ) = if let Some(parent) = control::parent(c, record)? {
         let p = parent.progress;
         let pair = links::applied_lifetime(c, record, false)?.ok_or_else(missing_pair)?;
@@ -181,6 +181,33 @@ pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Targ
             || parent.admission.connection.as_ref() != Some(&pair.primary)
         {
             return Err(Error::forbidden());
+        }
+        if !pair.native {
+            // A private SIP consultant is a separate, accepted call. Its
+            // signed physical child must match even after a known End.
+            use super::private_execution::sip::{captured, Captured};
+            let selected: serde_json::Value =
+                serde_json::from_str(&pair.selection).map_err(|_| Error::storage())?;
+            let ports = selected["private"]
+                .as_array()
+                .filter(|p| p.len() == 2)
+                .ok_or_else(Error::forbidden)?;
+            let phone = ports
+                .iter()
+                .find(|p| p["connection_id"] == pair.candidate)
+                .ok_or_else(Error::forbidden)?;
+            if phone["consultation_record_id"] != record
+                || phone["source_kind"] != "private-initial-sip"
+                || !ports
+                    .iter()
+                    .any(|v| v["connection_id"] == pair.primary && v["source_kind"].is_null())
+                || !matches!(
+                    captured(c, phone, Some(&pair.runtime), Some(&p.session))?,
+                    Some(Captured::Live { .. } | Captured::Retired)
+                )
+            {
+                return Err(Error::forbidden());
+            }
         }
         (
             p.issuer,
@@ -192,9 +219,14 @@ pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Targ
             pair.audience,
             pair.runtime,
             pair.restored,
-            pair.native,
+            true,
         )
     } else {
+        if crate::operations::application::history::installed(c)?
+            .is_some_and(|names| !names.prior_record(record))
+        {
+            return Err(missing_pair());
+        }
         let saved:Option<(String,String,String,String,String,String,String,String,Option<i64>)>=c.query_row(
         "SELECT o.owner_id,o.conversation_id,o.session_id,l.primary_connection_id,l.connection_id,n.selection_json,l.audience_json,n.runtime_epoch,v.restored_at
          FROM issued_native_consultations n JOIN consultation_candidate_bindings l ON l.operation_record_id=n.operation_record_id
@@ -244,7 +276,7 @@ pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Targ
     // The resolver replaces precisely one slot in the immutable selection.
     // Only a completed consultation may move. A return on the unchanged
     // primary may recover an applied pair even before decoding completed.
-    if mounted_native && resolved.primary != primary {
+    if mounted && resolved.primary != primary {
         let confirmed = links::applied_lifetime(c, record, true)?.ok_or_else(Error::forbidden)?;
         if confirmed.restored
             || confirmed.selection != selection
@@ -264,7 +296,7 @@ pub(crate) fn target(c: &Connection, store: &Store, record: &str) -> Result<Targ
         .ok_or_else(Error::storage)?
         .into();
     Ok(Target {
-        mounted_native,
+        mounted,
         source: record.into(),
         owner,
         conversation,

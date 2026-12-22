@@ -683,7 +683,7 @@ pub(crate) fn validate(c: &Connection) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 impl crate::Store {
     /// Seed an existing room for restart tests that claim the journal only
     /// after importing membership. Live room creation always requires its owner.

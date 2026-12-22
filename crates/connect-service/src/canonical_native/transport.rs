@@ -77,9 +77,9 @@ impl Transport {
         deadline: Instant,
     ) -> Result<Option<Self>> {
         let view = &entry.original_view;
-        if view.private_consultation.is_some() || view.handoff_preparation {
-            // Their private floor and publication are owned by the
-            // consultation and handoff commands.
+        if matches!(lease, Attempt::Private(_)) {
+            // Only an unmounted preparation has no Session transport owner.
+            // A mounted isolated slot still needs its own activation fence.
             return Ok(None);
         }
         let (slot, generation) = entry.session_attachment().ok_or_else(Error::forbidden)?;

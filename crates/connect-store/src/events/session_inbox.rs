@@ -19,8 +19,7 @@ pub(super) const DELIVERY_QUERY: &str = concat!(
 pub(super) fn events(
     c: &Connection,
     actor: &Actor,
-    cid: &str,
-    epoch: u64,
+    member: &MemberView,
     after: i64,
     maximum: i64,
     size: usize,
@@ -34,12 +33,9 @@ pub(super) fn events(
         .get()
         .and_then(std::sync::Weak::upgrade)
         .ok_or_else(Error::storage)?;
+    let cid = member.conversation_id.as_str();
     if !media.snapshot_ready(cid) {
         return Err(admission::changed());
-    }
-    let member = audience::member(c, &actor.identity_id, cid, true)?;
-    if member.membership_epoch != epoch {
-        return Err(Error::forbidden());
     }
     let (principal, room, tenant) = crate::events::delivery_address(c, &actor.identity_id, cid)?;
     let mut q = c
@@ -49,7 +45,7 @@ pub(super) fn events(
         .query(params![
             principal,
             room,
-            epoch,
+            member.membership_epoch,
             tenant,
             after,
             maximum,
@@ -62,7 +58,7 @@ pub(super) fn events(
     let mut result = Vec::new();
     let mut bytes = 0;
     while let Some(row) = rows.next().map_err(|_| Error::storage())? {
-        let Some(projection) = project(c, media.as_ref(), actor, &member, row)? else {
+        let Some(projection) = project(c, media.as_ref(), actor, member, row)? else {
             continue;
         };
         bytes += serde_json::to_vec(&projection.event)

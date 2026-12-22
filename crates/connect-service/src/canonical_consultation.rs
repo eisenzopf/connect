@@ -29,7 +29,15 @@ pub(crate) struct AppliedAudience {
     source_expires_at: i64,
     session_owner: Option<Arc<session_owner::Enrollment>>,
     pub original_receivers: std::collections::BTreeSet<String>,
+    pub retirements: ReceiverRetirements,
 }
+
+/// Only the original worker can signal that its physical release has
+/// settled. Keep neither its media reader nor its credentials alive.
+pub(crate) type ReceiverRetirements = Vec<(
+    String,
+    crate::back_reference::BackRef<crate::canonical_media::PhysicalRetirement>,
+)>;
 fn denied<T>(_: T) -> Error {
     Error::forbidden()
 }
@@ -452,12 +460,22 @@ impl Runtime {
             read: AudienceRead::Consult(Arc::new(read), private_seal),
             cancel: self.stop.child_token(),
         };
-        let original_receivers = plan
-            .audience()
-            .request()
-            .receivers
+        let receivers = &plan.audience().request().receivers;
+        let original_receivers = receivers.keys().map(|id| id.as_str().to_owned()).collect();
+        // A peer can depart as soon as the private graph is published.
+        // Capture its exact transport before crossing that boundary.
+        let retirements = receivers
             .keys()
-            .map(|id| id.as_str().to_owned())
+            .filter_map(|id| {
+                let entry = self.media.entry(id).ok()?;
+                // Replacement owners have their own settlement path.
+                entry.origin.runtime_successor_current().is_none().then(|| {
+                    (
+                        id.as_str().to_owned(),
+                        Arc::downgrade(&entry.physical_retirement).into(),
+                    )
+                })
+            })
             .collect();
         let applied = self
             .core
@@ -503,6 +521,7 @@ impl Runtime {
                     handle: handle.clone(),
                     receipt: receipt.clone(),
                     original_receivers,
+                    retirements,
                     source_expires_at: origin.request().expires_at,
                     session_owner,
                     confirmation_carried: false,
@@ -598,7 +617,7 @@ impl Runtime {
             Media::AlreadyRestored => Some("already-restored"),
         };
         let enrollment = session_owner.as_ref().filter(|_| failure.is_none());
-        let installing = enrollment.and_then(|owner| owner.begin());
+        let mut installing = enrollment.and_then(|owner| owner.begin());
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let mut events = MovementWait::new(&self.media.store);
         loop {
@@ -633,16 +652,20 @@ impl Runtime {
             })
             .await
             .inspect_err(|error| {
+                if let Some(attempt) = installing.as_mut() {
+                    attempt.failed_after_completion(error);
+                }
                 tracing::debug!(target: "connect_service::canonical_consultation",
                     original = %record, phase = "promote-confirmed-rtp", code = %error.code,
                     "Could not renew the decoded consultation's private RTP routes");
             })?;
-            if let (Some(enrollment), Some(installing)) = (enrollment, installing) {
+            if let (Some(enrollment), Some(mut installing)) = (enrollment, installing) {
                 retry_metadata(&self.media.store, &self.stop, || {
                     self.install_consultation_owner(session.as_str(), record, enrollment)
                 })
                 .await
                 .inspect_err(|error| {
+                    installing.failed_after_completion(error);
                     tracing::debug!(target: "connect_service::canonical_consultation",
                         original = %record, phase = "install-session-owner", code = %error.code,
                         "Could not transfer the decoded native consultation to its Session owner");

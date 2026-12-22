@@ -4,7 +4,16 @@
 use super::{owner_move::NativeMove, owner_turn::Outcome, *};
 use crate::session_runtime::{replace::ProjectionResult, replace_wiring::ServiceReplacer};
 use connect_session_runtime::{CutOutcome, CutPlan};
+use rvoip_core::orchestrator::participant_control::ManagedCutPostCompletion;
 use std::sync::atomic::Ordering;
+
+type Settlement = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+struct PublishedMove {
+    root: Arc<NativeMove>,
+    draining: Option<ManagedCutPostCompletion>,
+    settlement: Option<Settlement>,
+}
 
 struct Completion {
     owner: Arc<ServiceReplacer>,
@@ -44,9 +53,9 @@ impl Drop for Completion {
 
 impl Completion {
     // Return custody only for a known physical move. Dropping this
-    // invocation releases both projection guards before the original
-    // control worker proceeds with the old source's physical End.
-    async fn run(mut self) -> Option<Arc<NativeMove>> {
+    // invocation releases the incumbent's projection guard. Only the
+    // exact successor registration may stay pinned during settlement.
+    async fn run(mut self) -> Option<PublishedMove> {
         let root = &self.root;
         let Ok(prepared) = root.prepare_cut(&self.plan).await else {
             tracing::warn!(stage = "private-preparation", "Replacement cut refused");
@@ -76,14 +85,24 @@ impl Completion {
         {
             return None;
         }
+        #[cfg(feature = "test-support")]
+        if runtime
+            .media
+            .check_replacement_adoption_fault_for_test(&accepted.record_id)
+            .is_err()
+        {
+            // The exact attempt is issued, but Core has never received it.
+            // Drop must settle it as unpublished and release preparation.
+            return None;
+        }
         self.possible = true;
         let outcome = prepared
             .commit(&self.plan, &successor.entry, &accepted.record_id, &external)
             .await;
-        let published = match outcome {
-            Ok(Outcome::Moved(moved)) => moved,
-            Ok(Outcome::Uncertain) => return None,
-            Ok(Outcome::Unpublished) => {
+        let (published, draining) = match outcome {
+            Ok((Outcome::Moved(moved), draining)) => (moved, draining),
+            Ok((Outcome::Uncertain, _)) => return None,
+            Ok((Outcome::Unpublished, _)) => {
                 self.possible = false;
                 return None;
             }
@@ -94,6 +113,27 @@ impl Completion {
             }
         };
 
+        let moved = |settlement| {
+            Some(PublishedMove {
+                root: root.clone(),
+                draining,
+                settlement,
+            })
+        };
+        if let Some(overlap) = root.video.as_ref().and_then(|v| v.overlap()) {
+            if !self
+                .owner
+                .owner()
+                .bind_video_drain(root.slot, attempt, overlap.until)
+            {
+                runtime.retirement_failed.store(true, Ordering::Release);
+                runtime.stop.cancel();
+                self.owner
+                    .unobserved_publication(root.slot, &self.plan, &successor.id);
+                self.answered = true;
+                return moved(None);
+            }
+        }
         // Capture the physical result before any delayed projection. No
         // later absence can reconstruct this witness or justify a retry.
         let observed = root.observation(&published, &successor.entry.origin);
@@ -118,7 +158,7 @@ impl Completion {
         let Ok(mut physical) = observed else {
             unobserved("observation");
             self.answered = true;
-            return Some(root.clone());
+            return moved(None);
         };
         // Hold the same incarnation for public and private successors. The
         // custodian can still deny packets, close the driver and report its
@@ -138,30 +178,78 @@ impl Completion {
                     &runtime.stop,
                 )
                 .await;
-            let result = self.owner.publish_while_current(
-                root.slot,
-                attempt,
-                physical.to_string(),
-                || successor.custody_current(root),
-                |session| successor.project(self.owner.owner(), root, session, &published),
-            );
+            let receipt = physical.to_string();
+            let (answer, confirmed) = tokio::sync::oneshot::channel();
+            let result = successor
+                .publish_installed(root, &runtime.media, answer, |pin| {
+                    self.owner.publish_installed(
+                        root.slot,
+                        attempt,
+                        receipt,
+                        Some(pin),
+                        || successor.custody_current(root),
+                        |session| successor.project(self.owner.owner(), root, session, &published),
+                    )
+                })
+                .await;
             match result {
                 ProjectionResult::Sealed => {
-                    // The immutable release was captured with the physical
-                    // cut. Deliver it only after the target wins the owner
-                    // fence. A stopped projection is never renderable.
+                    // CO-R046: the physical switch and current owner fence
+                    // authorize release even when the terminal writer is busy.
                     if let Some(video) = root.video.as_ref().filter(|v| v.requires_public()) {
                         if video.publish_release(root, &external.id).is_err() {
                             runtime.retirement_failed.store(true, Ordering::Release);
                         }
                     }
+                    let owner = self.owner.clone();
+                    let original = attempt.original.clone();
+                    let movement = root.clone();
+                    let settlement: Settlement = Box::pin(async move {
+                        // Keep exactly this incarnation registered for the
+                        // answer. A late refusal after the preparation deadline
+                        // still has to resolve this original durable attempt.
+                        let _custody = target_guard;
+                        let root = &movement;
+                        tokio::select! {
+                            biased;
+                            answer = confirmed => if !matches!(answer, Ok(false)) { return; },
+                            _ = runtime.stop.cancelled() => return,
+                        }
+                        let stopped = successor
+                            .stopped_after_loss(&runtime, root, &published, true, true)
+                            .await;
+                        let generation = successor
+                            .entry
+                            .session_attachment()
+                            .map(|(_, g)| g)
+                            .unwrap_or(0);
+                        let historical = stopped.then(|| {
+                            physical["activation_state"] = "stopped".into();
+                            physical["readiness"] = serde_json::Value::Null;
+                            physical["retired_connection_ids"] = serde_json::json!([
+                                root.source.origin.connection_id(),
+                                successor.entry.origin.connection_id()
+                            ]);
+                            physical.to_string()
+                        });
+                        if !owner.settle_unpublished_target(
+                            root.slot,
+                            &original,
+                            &accepted,
+                            &successor.id,
+                            generation,
+                            historical,
+                        ) {
+                            runtime.retirement_failed.store(true, Ordering::Release);
+                        }
+                    });
                     self.answered = true;
-                    return Some(root.clone());
+                    return moved(Some(settlement));
                 }
-                ProjectionResult::Unobserved => {
+                ProjectionResult::Unobserved | ProjectionResult::AppliedWithoutSeal => {
                     unobserved("projection");
                     self.answered = true;
-                    return Some(root.clone());
+                    return moved(None);
                 }
                 // The owner's cut is still in flight. Settle exactly the
                 // captured observation only after confirmed physical absence.
@@ -170,12 +258,12 @@ impl Completion {
         }
 
         if !successor
-            .stopped_after_loss(&runtime, root, &published, installed)
+            .stopped_after_loss(&runtime, root, &published, installed, false)
             .await
         {
             unobserved("installation");
             self.answered = true;
-            return Some(root.clone());
+            return moved(None);
         }
         physical["activation_state"] = "stopped".into();
         physical["readiness"] = serde_json::Value::Null;
@@ -204,7 +292,7 @@ impl Completion {
             unobserved("retirement");
         }
         self.answered = true;
-        Some(root.clone())
+        moved(None)
     }
 }
 
@@ -219,10 +307,49 @@ impl NativeMove {
         };
         if let Ok(runtime) = self.current() {
             // A rejected submission drops the same completion guard.
+            let host = runtime.clone();
+            let attempt = task.plan.attempt.clone();
+            let run: std::pin::Pin<
+                Box<dyn std::future::Future<Output = Option<PublishedMove>> + Send>,
+            > = Box::pin(task.run());
             if let Err(error) = runtime.spawn_native_control(async move {
-                if let Some(published) = task.run().await {
+                let Some(PublishedMove {
+                    root: published,
+                    draining,
+                    settlement,
+                }) = run.await
+                else {
+                    return;
+                };
+                // A signed takeover can end the drain before terminal SQL.
+                // Both jobs remain under this original control worker.
+                let cleanup = async move {
+                    if let Some(completion) = draining {
+                        let overlap = published.video.as_ref().and_then(|v| v.overlap());
+                        if let Some(overlap) = &overlap {
+                            overlap.wait(&host.stop, &published).await;
+                        }
+                        // Record the exact end before a slower audience cleanup
+                        // can let an unrelated deadline overtake a signed takeover.
+                        if let (Some(owner), Some(reason), Some((track, _))) = (
+                            host.session_owner.get(),
+                            overlap.and_then(|o| o.ended()),
+                            published.video_overlap(),
+                        ) {
+                            owner.finish_video_drain(published.slot, &attempt, reason, track);
+                        }
+                        if completion.wait().await.is_err() {
+                            host.retirement_failed.store(true, Ordering::Release);
+                            host.stop.cancel();
+                        }
+                    }
                     published.retire_source().await;
-                }
+                };
+                tokio::join!(cleanup, async move {
+                    if let Some(answer) = settlement {
+                        answer.await;
+                    }
+                });
             }) {
                 tracing::warn!(code = %error.code, "Native replacement worker refused");
             }

@@ -47,6 +47,59 @@ struct Route {
     work: Option<crate::TaskObservationBinding>,
     requires_activity: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
+/// A registered live source has no SQLite rows. The connection supplies the
+/// installation binding used by the Rust directories. An imported private
+/// floor, a standalone adapter or captured provider memory can still require
+/// row-backed custody, so preserve its original snapshot across validation.
+enum ObservationRead<'a> {
+    Resident(&'a Connection),
+    Historical(rusqlite::Transaction<'a>),
+}
+impl<'a> ObservationRead<'a> {
+    fn begin<'r>(
+        c: &'a mut Connection,
+        routes: impl IntoIterator<Item = &'r Route>,
+    ) -> Result<Self> {
+        if crate::operations::application::installed(c).is_some() {
+            let mut resident = true;
+            for route in routes {
+                if route.memory.is_some()
+                    || route.work.is_some()
+                    || !crate::transitions::private_execution::floor::mounted(c, &route.connection)?
+                    || (route.source.is_none()
+                        && crate::connection_control::preparation::get(c, &route.connection)?
+                            .is_none())
+                {
+                    resident = false;
+                    break;
+                }
+            }
+            if resident {
+                return Ok(Self::Resident(c));
+            }
+        }
+        c.transaction_with_behavior(TransactionBehavior::Immediate)
+            .map(Self::Historical)
+            .map_err(|_| Error::storage())
+    }
+
+    fn finish(self) -> Result<()> {
+        match self {
+            Self::Resident(_) => Ok(()),
+            Self::Historical(tx) => tx.commit().map_err(|_| Error::storage()),
+        }
+    }
+}
+impl std::ops::Deref for ObservationRead<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        match self {
+            Self::Resident(c) => c,
+            Self::Historical(tx) => tx,
+        }
+    }
+}
+
 struct Stored {
     sequence: i64,
     source: String,
@@ -600,20 +653,23 @@ impl Store {
             return Err(Error::forbidden());
         }
         let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| Error::storage())?;
         let mut buffer = self
             .events
             .observations
             .lock()
             .map_err(|_| Error::storage())?;
-        buffer.expire();
         let route = buffer
             .routes
             .get(&source.key)
             .cloned()
             .ok_or_else(Error::forbidden)?;
+        let tx = ObservationRead::begin(&mut c, [&route])?;
+        let owner = crate::authority_facts::active_owner(&tx);
+        let sources = owner
+            .as_ref()
+            .map(|o| o.memberships.event_read())
+            .transpose()?;
+        buffer.expire();
         if !self.authority_covers(&held, &memory::scopes(self, &tx, &route)?)
             || !route_current(&tx, &route, self)?
         {
@@ -634,6 +690,10 @@ impl Store {
                     "Provider event ID was reused with changed observation",
                 ));
             }
+            if let Some(sources) = sources {
+                sources.verify()?;
+            }
+            tx.finish()?;
             return Ok(old.value.observation_id.clone());
         }
         if buffer.sequence == i64::MAX {
@@ -667,7 +727,10 @@ impl Store {
             .map_err(|_| Error::storage())?
             .len();
         // Publish no buffer/cursor mutation if the validating snapshot fails.
-        tx.commit().map_err(|_| Error::storage())?;
+        if let Some(sources) = sources {
+            sources.verify()?;
+        }
+        tx.finish()?;
         buffer.sequence = sequence;
         buffer.bytes += bytes;
         buffer.entries.push_back(Stored {
@@ -702,24 +765,36 @@ impl Store {
         if query.wait_ms > 30_000 {
             return Err(invalid());
         }
-        let held = self.stable_authority_with(
-            interval,
-            &crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT),
-            || {
+        // Discover once, releasing the connection and buffer before any
+        // wait. A caller's existing interval must never reenter admission.
+        let held = if let Some(held) = interval {
+            held.clone()
+        } else {
+            let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
+            let scopes = {
                 let c = self.connection()?;
-                self.observation_page_scopes(&c, credential, cid, sid)
-            },
-        )?;
+                self.observation_page_scopes(&c, credential, cid, sid)?
+            };
+            self.acquire_authority(&scopes, &wait)?
+        };
         let mut c = self.connection()?;
-        let tx = c
-            .transaction_with_behavior(TransactionBehavior::Immediate)
+        let mut buffer = self
+            .events
+            .observations
+            .lock()
             .map_err(|_| Error::storage())?;
-        if !self.authority_covers(
-            &held,
-            &self.observation_page_scopes(&tx, credential, cid, sid)?,
-        ) {
-            return Err(crate::events::admission::changed());
-        }
+        let tx = ObservationRead::begin(
+            &mut c,
+            buffer
+                .routes
+                .values()
+                .filter(|r| r.cid == cid && r.sid == sid),
+        )?;
+        let owner = crate::authority_facts::active_owner(&tx);
+        let sources = owner
+            .as_ref()
+            .map(|o| o.memberships.event_read())
+            .transpose()?;
         let actor = actor_from_connection(&tx, credential)?;
         let epoch = authorize(&tx, &actor, cid, "session.observation")?;
         actor.require("session_get")?;
@@ -730,16 +805,40 @@ impl Store {
             connect_protocol::membership::ContentKind::Session,
             sid,
         )?;
+        // Check the exact sources about to be returned, under the same
+        // buffer lock. A route installed since discovery cannot extend the
+        // reader's original grant, even if that route is now visible.
+        let mut selected = memory::reader_scopes(&tx, &actor, cid)?;
+        let mut routes = vec![];
+        let mut allowed = std::collections::HashSet::new();
+        for (key, route) in &buffer.routes {
+            if reader(&tx, &actor, route, cid, sid, epoch)? && route_current(&tx, route, self)? {
+                memory::extend_route_scopes(self, &tx, route, &mut selected)?;
+                allowed.insert(key.clone());
+                routes.push(ObservationRoute {
+                    work: route.work.as_ref().map(|w| w.descriptor().clone()),
+                    correlation_id: route.correlation.clone(),
+                    participant_id: route.pid.clone(),
+                    connection_id: route.connection.clone(),
+                    generation: route.generation,
+                    source: route.provider.clone(),
+                    capabilities: route.capabilities.clone(),
+                });
+            }
+        }
+        if !self.authority_covers(&held, &crate::AuthorityScope::merged(&selected)?) {
+            return Err(if interval.is_some() {
+                Error::forbidden()
+            } else {
+                crate::events::admission::changed()
+            });
+        }
         let size = limit(self, query.limit)?.min(EVENT_QUEUE_LIMIT);
-        let mut buffer = self
-            .events
-            .observations
-            .lock()
-            .map_err(|_| Error::storage())?;
         buffer.expire();
+        let tokens = cursor::EventKey::new(&tx);
         let mut gap = false;
         let mut after = if let Some(value) = query.after {
-            let token: Token = cursor::open(&tx, &value)?;
+            let token: Token = tokens.open(&value)?;
             if token.purpose != "observations"
                 || token.identity != actor.identity_id
                 || token.cid != cid
@@ -762,22 +861,6 @@ impl Store {
         } else {
             buffer.floor
         };
-        let mut routes = vec![];
-        let mut allowed = std::collections::HashSet::new();
-        for (key, route) in &buffer.routes {
-            if reader(&tx, &actor, route, cid, sid, epoch)? && route_current(&tx, route, self)? {
-                allowed.insert(key.clone());
-                routes.push(ObservationRoute {
-                    work: route.work.as_ref().map(|w| w.descriptor().clone()),
-                    correlation_id: route.correlation.clone(),
-                    participant_id: route.pid.clone(),
-                    connection_id: route.connection.clone(),
-                    generation: route.generation,
-                    source: route.provider.clone(),
-                    capabilities: route.capabilities.clone(),
-                });
-            }
-        }
         let visible_floor = allowed
             .iter()
             .filter_map(|source| buffer.source_floors.get(source))
@@ -813,19 +896,16 @@ impl Store {
             through = buffer.sequence;
         }
         let expires_at = actor.expires_at.min(crate::now() + TTL);
-        let token = cursor::seal(
-            &tx,
-            &Token {
-                purpose: "observations".into(),
-                identity: actor.identity_id.clone(),
-                cid: cid.into(),
-                sid: sid.into(),
-                epoch,
-                runtime: self.link_epoch.clone(),
-                sequence: through,
-                expires_at,
-            },
-        )?;
+        let token = tokens.seal(&Token {
+            purpose: "observations".into(),
+            identity: actor.identity_id.clone(),
+            cid: cid.into(),
+            sid: sid.into(),
+            epoch,
+            runtime: self.link_epoch.clone(),
+            sequence: through,
+            expires_at,
+        })?;
         let result = ObservationPage {
             conversation_id: cid.into(),
             session_id: sid.into(),
@@ -847,7 +927,10 @@ impl Store {
             ));
         }
         current(&tx, &actor)?;
-        tx.commit().map_err(|_| Error::storage())?;
+        if let Some(sources) = sources {
+            sources.verify()?;
+        }
+        tx.finish()?;
         Ok(result)
     }
 }

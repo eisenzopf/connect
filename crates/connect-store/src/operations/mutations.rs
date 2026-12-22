@@ -21,20 +21,10 @@ pub(super) fn apply(
         Operation::SessionControl { .. } | Operation::SessionDecision { .. } => {
             Err(invalid("Session commands require the installation runtime"))
         }
-        Operation::ContactPairingStart {
-            peer_identity_id,
-            expires_at,
-            ..
-        } => crate::contacts::start(c, actor, peer_identity_id, *expires_at),
-        Operation::ContactPairingComplete {
-            pairing_id,
-            challenge,
-            ..
-        } => crate::contacts::complete(c, actor, pairing_id, challenge),
-        Operation::ContactPairingRevoke { pairing_id, .. } => {
-            crate::contacts::revoke(c, actor, pairing_id)
-        }
-        Operation::SipDial { .. }
+        Operation::ContactPairingStart { .. }
+        | Operation::ContactPairingComplete { .. }
+        | Operation::ContactPairingRevoke { .. }
+        | Operation::SipDial { .. }
         | Operation::SipEnd { .. }
         | Operation::CallStart { .. }
         | Operation::CallEnd { .. } => Err(connect_protocol::Error::storage()),

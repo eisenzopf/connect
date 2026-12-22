@@ -113,7 +113,16 @@ async fn only_confirmed_current_descriptors_can_reach_another_signed_device() {
         prior = Some((id, payload));
     }
     let (id, payload) = prior.unwrap();
+    // A queued write must lose authority on retirement even if the Store's
+    // command connection is unavailable for the entire interval.
+    let _busy = f.store.connection().unwrap();
+    let read = delivery(&id, &payload).unwrap();
+    assert!(read.current());
+    assert!(origin.session_descriptor_candidate(listener.origin()));
+    assert!(!origin.session_descriptor_candidate(origin));
     listener.retire();
+    assert!(!origin.session_descriptor_candidate(listener.origin()));
+    assert!(!read.current());
     assert!(delivery(&id, &payload).is_err());
     issuer.retire();
     assert_eq!(

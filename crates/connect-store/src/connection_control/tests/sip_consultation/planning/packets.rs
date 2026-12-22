@@ -1,6 +1,5 @@
 //! Controlled packet authority; these tests do not send physical RTP.
 use super::*;
-use crate::changed_rows::Changed as _;
 
 impl Scene {
     pub(super) fn packets(&self) -> Result<crate::InitialTelephoneMediaRead> {
@@ -60,12 +59,7 @@ fn private_sip_packets_survive_ended_controller_only_after_sealing() {
     let s = Scene::with_controller(Some("packet-lifetime"));
     let receipt = s.captured();
     assert!(s.packets().unwrap().current());
-    s.change_fixture()
-        .execute(
-            "UPDATE credentials SET revoked=1 WHERE id=?1",
-            [&s.root.credential],
-        )
-        .changed();
+    s.f.revoke_key(&s.root.credential);
     assert!(s.packets().is_err());
     s.f.store
         .complete_native_consultation(&receipt)
@@ -85,57 +79,20 @@ fn private_sip_packets_require_current_media_rights_and_physical_authority() {
     for fault in 0..12 {
         let s = sealed();
         assert!(s.packets().unwrap().current());
-        let (sql, key) = match fault {
-            0 => (
-                "UPDATE credentials SET operations='[]' WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            1 => (
-                "UPDATE credentials SET operations='[]' WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            2 => (
-                "UPDATE credentials SET operations='[]' WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            3 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.endpoint_credential_id.as_str(),
-            ),
-            4 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.policy.route_credential_id.as_str(),
-            ),
-            5 => (
-                "UPDATE credentials SET recipients='[]' WHERE id=?1",
-                s.f.keys[0].as_str(),
-            ),
-            6 => (
-                "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-            7 => (
-                "UPDATE connections SET observed_runtime_id='foreign' WHERE id=?1",
-                s.phone.connection_id(),
-            ),
-            8 => (
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                s.policy.endpoint_id.as_str(),
-            ),
-            9 => (
-                "UPDATE devices SET revoked=1 WHERE id=?1",
-                "private-sip-device",
-            ),
-            10 => (
-                "UPDATE participants SET active=0 WHERE participant_id=?1",
-                s.f.pids[2].as_str(),
-            ),
-            _ => (
-                "UPDATE credentials SET revoked=1 WHERE id=?1",
-                s.f.keys[1].as_str(),
-            ),
-        };
-        s.change_fixture().execute(sql, [key]).unwrap();
+        match fault {
+            0 => s.f.set_operations(&s.f.keys[0], &[]),
+            1 => s.f.set_operations(&s.policy.endpoint_credential_id, &[]),
+            2 => s.f.set_operations(&s.policy.route_credential_id, &[]),
+            3 => s.restrict(&s.policy.endpoint_credential_id, false),
+            4 => s.restrict(&s.policy.route_credential_id, false),
+            5 => s.restrict(&s.f.keys[0], false),
+            6 => s.invalidate_phone("generation"),
+            7 => s.invalidate_phone("runtime"),
+            8 => faults::endpoint(&s.f, &s.policy),
+            9 => s.revoke_device(),
+            10 => faults::remove(&s.f, 2),
+            _ => s.f.revoke_key(&s.f.keys[1]),
+        }
         assert!(s.packets().is_err(), "fault {fault}");
         assert!(s.packet_pair(0).is_err(), "pair fault {fault}");
     }
@@ -187,13 +144,15 @@ fn captured_private_sip_io_requires_live_ai_provider_before_and_after_sealing() 
     s.grant_signal_permissions();
     let receipt = s.captured();
     assert!(s.packets().unwrap().current());
-    let c = s.change_fixture();
-    c.execute(
-        "UPDATE participants SET kind='ai' WHERE participant_id=?1",
-        [&s.f.pids[2]],
-    )
-    .changed();
-    drop(c);
+    let set_kind = |kind| {
+        let _writer = s.f.controlled_conversation_writer(2);
+        s.f.store
+            .require_runtime_owner()
+            .unwrap()
+            .memberships
+            .phone_kind_for_test("session", &s.f.pids[2], kind);
+    };
+    set_kind(IdentityKind::Ai);
     assert!(s.packets().is_err());
     assert!(s
         .signal(0, crate::TelephoneSignalDirection::FromTelephone)
@@ -206,22 +165,12 @@ fn captured_private_sip_io_requires_live_ai_provider_before_and_after_sealing() 
         .complete_native_consultation(&receipt)
         .unwrap()
         .is_none());
-    s.change_fixture()
-        .execute(
-            "UPDATE participants SET kind='human' WHERE participant_id=?1",
-            [&s.f.pids[2]],
-        )
-        .changed();
+    set_kind(IdentityKind::Human);
     s.f.store
         .complete_native_consultation(&receipt)
         .unwrap()
         .unwrap();
-    s.change_fixture()
-        .execute(
-            "UPDATE participants SET kind='ai' WHERE participant_id=?1",
-            [&s.f.pids[2]],
-        )
-        .changed();
+    set_kind(IdentityKind::Ai);
     assert!(s.packets().is_err());
     assert!(s
         .signal(0, crate::TelephoneSignalDirection::FromTelephone)

@@ -539,3 +539,69 @@ fn new_owner_in_same_process_and_restored_copy_require_fresh_connection_observat
         .unwrap();
     assert_eq!(row, ("interrupted".into(), 5, None));
 }
+
+#[test]
+fn mounted_prior_slots_honor_fence_unknown_rollback_and_retirement_without_sql() {
+    use crate::connection_control::occupied_connections;
+    use crate::transitions::private_execution::sip::session_unknown;
+    thread_local! {
+        static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let f = Fixture::new(2);
+    f.change(0..1)
+        .execute(
+            "UPDATE connections SET state='unknown' WHERE id='epoch-connection-0000'",
+            [],
+        )
+        .unwrap();
+    // Startup fences the second connection. The unresolved first one must
+    // still charge capacity and block only its own Session.
+    let f = f.reopen();
+    let writer = crate::artifacts::bind_test_writer(&f.store, &[&f.identity, &f.peer]);
+    let check = |store: &Store, unknown: bool| {
+        let mut c = store.connection().unwrap();
+        STATEMENTS.set(0);
+        c.trace(Some(|_| STATEMENTS.set(STATEMENTS.get() + 1)));
+        assert_eq!(occupied_connections(&c).unwrap(), usize::from(unknown));
+        // Public initial telephone reservations charge the interrupted
+        // sibling until explicit retirement. Ordinary admission does not.
+        assert_eq!(
+            crate::transitions::native_command::initial_telephone_slots(&c).unwrap(),
+            1 + usize::from(unknown)
+        );
+        assert_eq!(session_unknown(&c, "epoch-session-0000").unwrap(), unknown);
+        assert!(!session_unknown(&c, "epoch-session-0001").unwrap());
+        assert!(!session_unknown(&c, "absent").unwrap());
+        c.trace(None);
+        assert_eq!(STATEMENTS.get(), 0);
+    };
+    check(&f.store, true);
+    let retire = "UPDATE connections SET state='retired' WHERE id='epoch-connection-0000'";
+    {
+        let mut c = f.change(0..1);
+        let tx = c.transaction().unwrap();
+        let mark = f.store.authority_writer_boundary.operation_mark().unwrap();
+        tx.execute_batch("SAVEPOINT prior_slot").unwrap();
+        assert_eq!(tx.execute(retire, []).unwrap(), 1);
+        assert_eq!(occupied_connections(&tx).unwrap(), 0);
+        assert!(!session_unknown(&tx, "epoch-session-0000").unwrap());
+        tx.execute_batch("ROLLBACK TO prior_slot; RELEASE prior_slot")
+            .unwrap();
+        f.store
+            .authority_writer_boundary
+            .restore_operations(mark)
+            .unwrap();
+        assert_eq!(occupied_connections(&tx).unwrap(), 1);
+        assert!(session_unknown(&tx, "epoch-session-0000").unwrap());
+        assert_eq!(tx.execute(retire, []).unwrap(), 1);
+        assert_eq!(occupied_connections(&tx).unwrap(), 0);
+        tx.rollback().unwrap();
+    }
+    check(&f.store, true);
+    assert_eq!(f.change(0..1).execute(retire, []).unwrap(), 1);
+    check(&f.store, false);
+    drop(writer);
+    let f = f.reopen();
+    let _writer = crate::artifacts::bind_test_writer(&f.store, &[]);
+    check(&f.store, false);
+}

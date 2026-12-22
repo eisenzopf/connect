@@ -18,8 +18,8 @@ pub(crate) fn invitation(c: &Connection, connection: &str) -> Result<Option<(Str
         .map(|(origin, leg)| (origin.id.clone(), leg.clone())))
 }
 
-/// Unscoped access cannot see private history. A SIP reservation owns a
-/// Connection immediately, a native one only after successful preparation.
+/// Unscoped access cannot see private history. A committed registration
+/// survives restoration and retirement. A pending reservation grants nothing.
 pub(crate) fn requires_context(c: &Connection, session: &str) -> Result<Option<bool>> {
     let Some(owner) = crate::authority_facts::active_owner(c) else {
         return Ok(None);
@@ -28,21 +28,51 @@ pub(crate) fn requires_context(c: &Connection, session: &str) -> Result<Option<b
         return Ok(None);
     };
     crate::authority_facts::used_process_state();
-    let phone = writer
-        .private_executions
-        .0
-        .read()
-        .map_err(err)?
-        .links
-        .phones
-        .has_session(session);
-    let private = phone
+    let registered = {
+        let state = writer.private_executions.0.read().map_err(err)?;
+        state.links.phones.has_session(session) || state.links.native_sessions.contains(session)
+    };
+    let private = registered
         || writer.sdp.preparations.private_session(session)?
         || writer.originals.routing.physical.private_session(session)?;
     if !owner.current() {
         return Err(Error::forbidden());
     }
     Ok(Some(private))
+}
+
+/// The initializer needs only the kind of the original reservation. Never
+/// copy the offer, lend an unrelated participant's link or infer a kind
+/// from a live public connection. A discarded link remains registered.
+pub(in crate::transitions) fn target_kind(
+    c: &Connection,
+    parent: &Parent,
+    participant: &str,
+    epoch: u64,
+) -> Result<Option<String>> {
+    let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let state = writer.private_executions.0.read().map_err(err)?;
+    crate::authority_facts::used_process_state();
+    if !owner.current() || parent.progress.command != "session.consult" {
+        return Err(Error::forbidden());
+    }
+    let Some((origin, issued, leg)) = state.links.binding(&parent.progress.record) else {
+        return Ok(None);
+    };
+    if *origin != control_origin(parent)
+        || issued != parent.admission.runtime
+        || Some(&leg.primary) != parent.admission.connection.as_ref()
+        || leg.participant != participant
+        || leg.epoch != epoch
+    {
+        return Err(Error::forbidden());
+    }
+    match (leg.offer.is_some(), leg.sip_policy.is_some()) {
+        (true, false) => Ok(Some("native".into())),
+        (false, true) => Ok(Some("sip".into())),
+        _ => Err(Error::forbidden()),
+    }
 }
 
 /// A missing candidate for a mounted parent is a negative match, never
@@ -206,6 +236,65 @@ pub(crate) fn consumed(c: &Connection, session: &str, runtime: &str, record: &st
     })
 }
 
+fn checked_registration(
+    state: &State,
+    record: &str,
+    runtime: &str,
+) -> Result<(String, Registration)> {
+    let (origin, issued, leg) = state.links.binding(record).ok_or_else(Error::forbidden)?;
+    let attempt = state.attempt(record);
+    let returned = state
+        .returning
+        .get(record)
+        .and_then(|id| state.attempt(id))
+        .is_some_and(|a| a.applied.is_some());
+    if issued != runtime
+        || origin.id != record
+        || origin.restore
+        || attempt.is_some_and(|a| a.origin != *origin || a.runtime != issued)
+        || returned
+        || state.providers.get(record).is_some_and(|p| p.unavailable())
+    {
+        return Err(Error::forbidden());
+    }
+    Ok((
+        origin.session.clone(),
+        Registration {
+            candidate: leg.clone(),
+            digest: origin.hash.clone(),
+            active: attempt.filter(|a| a.started).and_then(|a| a.plan.clone()),
+            applied: attempt.is_some_and(|a| a.applied.is_some()),
+        },
+    ))
+}
+
+/// The connection name alone selects the candidate. A supplied marker cannot
+/// bypass a reservation, choose another original or borrow a SIP slot.
+pub(crate) fn session_invitation(
+    owner: &InstallationOwnership,
+    runtime: &str,
+    connection: &str,
+) -> Result<Option<(String, Registration)>> {
+    let writer = owner.session_writer.get().ok_or_else(Error::forbidden)?;
+    let (record, session, registration) = {
+        let state = writer.private_executions.0.read().map_err(err)?;
+        let Some((origin, _)) = state.links.issued_candidate(connection) else {
+            return Ok(None);
+        };
+        let (session, registration) = checked_registration(&state, &origin.id, runtime)?;
+        if registration.candidate.connection != connection || registration.candidate.offer.is_none()
+        {
+            return Err(Error::forbidden());
+        }
+        (origin.id.clone(), session, registration)
+    };
+    occupancy::require_unconsumed(owner, runtime, &session, &record)?;
+    if !owner.current() {
+        return Err(Error::forbidden());
+    }
+    Ok(Some((record, registration)))
+}
+
 pub(crate) fn registration(
     c: &Connection,
     record: &str,
@@ -223,37 +312,14 @@ pub(crate) fn registration(
     }
     let (session, registration) = {
         let state = writer.private_executions.0.read().map_err(err)?;
-        let Some((origin, issued, leg)) = state.links.binding(record) else {
+        if state.links.binding(record).is_none() {
             drop(state);
             if native_control::admission(c, record)?.is_some() {
                 return Err(Error::forbidden());
             }
             return Ok(None);
         };
-        let attempt = state.attempt(record);
-        let returned = state
-            .returning
-            .get(record)
-            .and_then(|id| state.attempt(id))
-            .is_some_and(|a| a.applied.is_some());
-        if issued != runtime
-            || origin.id != record
-            || origin.restore
-            || attempt.is_some_and(|a| a.origin != *origin || a.runtime != issued)
-            || returned
-            || state.providers.get(record).is_some_and(|p| p.unavailable())
-        {
-            return Err(Error::forbidden());
-        }
-        (
-            origin.session.clone(),
-            Registration {
-                candidate: leg.clone(),
-                digest: origin.hash.clone(),
-                active: attempt.filter(|a| a.started).and_then(|a| a.plan.clone()),
-                applied: attempt.is_some_and(|a| a.applied.is_some()),
-            },
-        )
+        checked_registration(&state, record, runtime)?
     };
     // Never hold the private execution lock when consulting the handoff owner.
     require_unconsumed(c, &session, runtime, record)?;

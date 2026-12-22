@@ -15,6 +15,8 @@ STEM = 'connect-runtime-batch-reviews'
 # Approved historical assignments. New regression cases must never
 # be credited retroactively to reviewers of an earlier build.
 HISTORICAL_ASSIGNMENTS = {
+    "independent_runtime71": "57142dfbff1c792140ac94a7cbbf87fa837486589e53bf5455dd3b0fa5f3198e",
+    "independent_sdk71": "57142dfbff1c792140ac94a7cbbf87fa837486589e53bf5455dd3b0fa5f3198e",
     "independent_runtime70": "57142dfbff1c792140ac94a7cbbf87fa837486589e53bf5455dd3b0fa5f3198e",
     "independent_sdk70": "86efbbaa1c4144b56717c3853a735e3310e638c6e68348149988258619aba2cd",
     "independent_sdk54": "1d3f05bf6429744b15416bad5028225d48b1526d79aed62d760b125c97076017",
@@ -48,6 +50,7 @@ def render():
     with (DOC / 'connect-top-down-validation.csv').open(newline='') as source:
         index = {row['code']: row for row in csv.DictReader(source)}
     rounds = [
+        ('independent_runtime118', 'independent_sdk118'),
         ('independent_runtime71', 'independent_sdk71'),
         ('independent_runtime70', 'independent_sdk70'),
         ('independent_runtime57', 'independent_sdk57'),

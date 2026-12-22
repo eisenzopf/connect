@@ -528,20 +528,23 @@ async fn append(
         .await;
     match done {
         Ok(done) => Ok(done.cost),
-        Err(Storage::Storage | Storage::Closed) => {
-            // Only exact immutable evidence can resolve a lost acknowledgement.
-            db.read(move |read| {
-                let Phase::Immediate { mutation_id, .. } = &expected.phase else {
-                    return Err(Storage::Storage);
-                };
-                match read.session_original(expected.tenant_k, expected.actor_k, mutation_id)? {
-                    Some(found) if found.fact == *expected => Ok(()),
-                    Some(_) => Err(Storage::Conflict("crossed cancellation receipt")),
-                    None => Err(Storage::Busy),
-                }
+        Err(Storage::Storage) => {
+            // write_retained keeps the actual commit receipt even if its wake
+            // is lost. Without it, only a proven absence permits another try.
+            // A name by itself never licenses sending a cancellation.
+            let absent = db
+                .read(move |read| {
+                    let Phase::Immediate { mutation_id, .. } = &expected.phase else {
+                        return Err(Storage::Storage);
+                    };
+                    read.session_mutation_absent(expected.tenant_k, expected.actor_k, mutation_id)
+                })
+                .await?;
+            Err(if absent.value {
+                Storage::Busy
+            } else {
+                Storage::Storage
             })
-            .await
-            .map(|done| done.cost)
         }
         Err(e) => Err(e),
     }

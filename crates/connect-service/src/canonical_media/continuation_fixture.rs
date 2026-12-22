@@ -188,6 +188,28 @@ pub struct ReplacementProjectionPause {
     pause: Arc<Pause>,
 }
 impl ReplacementProjectionPause {
+    /// Inspect the installed candidate's own publisher and its queued epoch.
+    /// The returned probe retains no Connection, Registry reader or Writer.
+    pub fn check_independent_sip_publisher(
+        &self,
+        record: &str,
+        retired: &str,
+    ) -> Box<dyn Fn() -> bool + Send + Sync> {
+        let entry = self.pause.successor.get().unwrap().upgrade().unwrap();
+        assert_eq!(entry.origin.offer_record_id(), record);
+        entry
+            .routes
+            .check_independent_sip_publisher(&ConnectionId::from_string(retired))
+    }
+
+    pub fn retained_sip_evidence(&self, record: &str) -> Option<serde_json::Value> {
+        let entry = self.pause.successor.get()?.upgrade()?;
+        if entry.origin.offer_record_id() != record {
+            return None;
+        }
+        entry.routes.retained_sip_evidence()
+    }
+
     /// Return the exact incoming and outgoing directions of the staged
     /// physical pair. Never look up the current programme by participant.
     pub fn sip_readers(&self, retained: &str) -> Option<(bool, bool)> {

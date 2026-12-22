@@ -248,11 +248,11 @@ impl Policy {
         let sid = SessionId::from_string(connection.origin.session_id().to_owned());
         for source in selected {
             let stages_source = match sources.get(&source) {
-                Some(StreamSource::Native(entry, _)) => entry.has_ordinary_established_rtp(),
+                Some(StreamSource::Native(entry, _)) => entry.stages_control_rtp(),
                 Some(StreamSource::Initial(leg, _)) => leg.uses_installed_rtp(),
                 _ => false,
             };
-            if stages_source && connection.has_ordinary_established_rtp() {
+            if stages_source && connection.stages_control_rtp() {
                 // stage_command_rtp binds the selected pair under the fresh
                 // held command. Enrolling the incumbent would use old Ports.
                 continue;

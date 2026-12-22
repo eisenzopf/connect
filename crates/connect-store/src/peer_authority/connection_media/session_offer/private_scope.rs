@@ -5,6 +5,73 @@ use super::*;
 use crate::media_authorization::established::Key;
 use std::collections::BTreeSet;
 
+impl NativeMediaOrigin {
+    /// Planning only. An unrelated sibling (even one of the same Participant)
+    /// cannot borrow the registration or the controller's execution grant.
+    pub(crate) fn session_consultation_candidate(
+        &self,
+        store: &Store,
+        parent: &crate::NativeConsultationOrigin,
+    ) -> Result<Option<bool>> {
+        use crate::connection_control::private_consultation::session::current_parent;
+        use crate::transitions::private_execution::links::media;
+
+        let Some(active) = self.session_active() else {
+            return Ok(None);
+        };
+        let owner = current_owner(store, self)?;
+        if !parent.owner.ptr_eq(&self.owner) || parent.runtime != store.runtime_epoch() {
+            return Err(Error::forbidden());
+        }
+        if active.view.private_consultation.as_deref() != Some(parent.record_id()) {
+            return Ok(Some(false));
+        }
+        let (issued, _, _, pin) = current_parent(
+            store,
+            parent.record_id(),
+            &parent.digest,
+            &parent.credential,
+            &self.intent,
+        )?;
+        if issued.progress.operation != parent.request().operation_id
+            || issued.admission.connection != parent.request().connection_id
+            || !issued
+                .admission
+                .members
+                .get(self.participant_id())
+                .is_some_and(|(id, epoch)| {
+                    id == &active.actor.identity_id && *epoch == self.membership_epoch()
+                })
+        {
+            return Err(Error::forbidden());
+        }
+        let (record, registration) =
+            media::session_invitation(&owner, store.runtime_epoch(), self.connection_id())?
+                .ok_or_else(Error::forbidden)?;
+        let leg = &registration.candidate;
+        if record != parent.record_id()
+            || registration.digest != parent.digest
+            || leg.credential != parent.credential
+            || Some(&leg.primary) != parent.request().connection_id.as_ref()
+            || leg.participant != self.participant_id()
+            || leg.epoch != self.membership_epoch()
+            || leg.endpoint != self.endpoint_id
+            || leg.revision != active.endpoint.revision
+            || leg.device != self.binding.device.id
+            || leg.sip_policy.is_some()
+            || !owner
+                .session_offers
+                .lookup(self.session_id(), self.connection_id())?
+                .is_some_and(|now| Arc::ptr_eq(&self.metadata, &now.metadata))
+            || !active.data_ready()
+            || !pin.current_in(store)
+        {
+            return Err(Error::forbidden());
+        }
+        Ok(Some(true))
+    }
+}
+
 fn slot(origin: &NativeMediaOrigin) -> std::borrow::Cow<'_, [String]> {
     match origin.session_active() {
         Some(active) => active.slot.as_ref().into(),
@@ -20,8 +87,68 @@ pub(in crate::peer_authority::connection_media) fn require_private_scope(
 ) -> Result<()> {
     crate::authority_facts::used_process_state();
     let (to, from) = (slot(target), slot(source));
-    for (private, other) in [(&to, &from), (&from, &to)] {
-        let partner = crate::transitions::private_execution::floor::partner(owner, private)?;
+    let cut = if let (Some(to_active), Some(from_active)) =
+        (target.session_active(), source.session_active())
+    {
+        let cut = crate::runtime_membership::topology::attempts::occupancy::session_pair(
+            owner,
+            target.session_id(),
+            &to,
+            &from,
+            |receiving, selected| {
+                let (origin, lineage) = if receiving {
+                    (target, &to)
+                } else {
+                    (source, &from)
+                };
+                let Some(id) = selected["connection_id"].as_str() else {
+                    return false;
+                };
+                if selected["participant_id"] != origin.participant_id()
+                    || selected["membership_epoch"] != origin.membership_epoch()
+                {
+                    return false;
+                }
+                if id != origin.connection_id() {
+                    // Only a confirmed physical successor can inherit a slot.
+                    return lineage.iter().any(|previous| previous == id)
+                        && selected["generation"]
+                            .as_u64()
+                            .is_some_and(|g| g < origin.generation());
+                }
+                selected["runtime_connection_id"] == origin.runtime_connection_id()
+                    && selected["generation"] == origin.generation()
+                    && selected["endpoint_id"] == origin.endpoint_id
+                    && selected["device_id"] == origin.binding.device.id
+                    && selected["key_id"] == origin.binding.key_id
+                    && (origin.credential_epoch > 0
+                        || origin
+                            .binding
+                            .credentials
+                            .last()
+                            .is_some_and(|id| selected["credential_id"] == *id))
+            },
+        )?;
+        if cut.is_none()
+            && (to_active.view.handoff_preparation || from_active.view.handoff_preparation)
+        {
+            return Err(Error::forbidden());
+        }
+        cut.and_then(|pair| pair.consultation)
+    } else {
+        None
+    };
+    for (origin, private, other) in [(target, &to, &from), (source, &from, &to)] {
+        let marker = origin
+            .session_active()
+            .and_then(|a| a.view.private_consultation.as_deref())
+            .map(|record| (record, origin));
+        let partner = crate::transitions::private_execution::floor::partner(
+            owner,
+            private,
+            marker,
+            cut.as_deref(),
+        )?;
         if partner.is_some_and(|id| !other.contains(&id)) {
             return Err(Error::forbidden());
         }

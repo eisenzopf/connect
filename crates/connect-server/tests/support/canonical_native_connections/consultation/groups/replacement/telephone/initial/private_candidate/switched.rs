@@ -1,10 +1,12 @@
 //! Actual original SIP candidate, its distinct public sibling and fresh return.
-use super::super::super::received::privacy::{settled, signal};
+use super::super::super::received::privacy::{settled, settled_with_tail, signal};
 use super::super::super::received::{send_info, send_rfc};
 use super::*;
 use rvoip_uctp::v2::Scope as WireScope;
 #[path = "return_tail.rs"]
 mod return_tail;
+#[path = "signed.rs"]
+mod signed;
 
 pub(super) async fn exercise(
     f: &Fixture,
@@ -18,11 +20,7 @@ pub(super) async fn exercise(
     public_dialog: Option<Dialog>,
     pending_signal: bool,
 ) {
-    let db = rusqlite::Connection::open_with_flags(
-        &f.config.database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .unwrap();
+    let db = LiveCalls::new(f);
     let cid = observed["conversation_id"].as_str().unwrap().to_owned();
     let record = observed["record"].as_str().unwrap().to_owned();
     let child = observed["child"].as_str().unwrap().to_owned();
@@ -39,18 +37,18 @@ pub(super) async fn exercise(
         .unwrap(),
         "human"
     );
-    let until = tokio::time::Instant::now() + Duration::from_secs(8);
-    let selected: Value = loop {
-        let value: Option<String> = db.query_row("SELECT selection_json FROM native_consultation_attempts WHERE operation_record_id=?1 AND applied_json IS NOT NULL", [&record], |r|r.get(0)).optional().unwrap();
-        if let Some(value) = value {
-            break serde_json::from_str(&value).unwrap();
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "original SIP candidate audience was not applied"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let selected = operation_watch::checkpoint(
+        f,
+        &command.operation_id,
+        tokio::time::Instant::now() + Duration::from_secs(8),
+        || signed::applied(f, &command.operation_id, &record, false),
+    )
+    .await;
+    let expires = signed::private_call(f, &observed, false);
+    let pair = selected["private"].as_array().unwrap();
+    assert_eq!(pair.len(), 2);
+    assert!(pair.iter().any(|p| p["connection_id"] == clients[0].id));
+    assert_eq!(selected["remote"]["connection_id"], clients[1].id);
     let selected_phone = selected["private"]
         .as_array()
         .unwrap()
@@ -106,6 +104,11 @@ pub(super) async fn exercise(
         "native private input reached public SIP sibling"
     );
     let completed = wait_state(f, controller_key, &command.operation_id, true).await;
+    assert_eq!(completed.record_id, record);
+    assert_eq!(
+        signed::applied(f, &command.operation_id, &record, true).unwrap(),
+        selected
+    );
     assert_eq!(completed.effects.len(), 1);
     assert_eq!(completed.effects[0].attempt, 1);
     assert_eq!(
@@ -146,6 +149,7 @@ pub(super) async fn exercise(
         );
         assert_eq!(frame.original()["payload"]["digits"], "5");
         let status = settled(
+            f,
             &mut source_status,
             frame.scope(WireScope::Operation).unwrap(),
             &cid,
@@ -192,17 +196,7 @@ pub(super) async fn exercise(
         )
         .await
         .unwrap();
-    let until = tokio::time::Instant::now() + Duration::from_secs(4);
-    loop {
-        if peer.info.lock().unwrap().len() == info_before + 1 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < until,
-            "native primary INFO did not reach private SIP candidate"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    peer.wait_info_after(info_before).await;
     let info = String::from_utf8(peer.info.lock().unwrap().last().unwrap().clone()).unwrap();
     assert!(info.contains("Signal=9"));
     assert_eq!(
@@ -217,6 +211,7 @@ pub(super) async fn exercise(
     cfg.credential = clients[1].config.as_ref().unwrap().credential.clone();
     let mut primary_status = CanonicalHttpClient::open(cfg).await.unwrap();
     let sent = settled(
+        f,
         &mut primary_status,
         "primary-to-original-private-sip-candidate",
         &cid,
@@ -242,13 +237,6 @@ pub(super) async fn exercise(
         matches!(controller.transition(command.clone()).await, Err(connect_client::ClientError::Application(ref e)) if e.code == "unauthorized" || e.code == "forbidden"),
         "revoked controller still replayed consultation"
     );
-    let expires: i64 = db
-        .query_row(
-            "SELECT expires_at FROM operations WHERE record_id=?1",
-            [&child],
-            |r| r.get(0),
-        )
-        .unwrap();
     let remaining = (expires + 1 - chrono::Utc::now().timestamp()).max(0);
     assert!(remaining <= 31, "fixture admission deadline is not bounded");
     if remaining > 0 {
@@ -350,6 +338,7 @@ pub(super) async fn exercise(
     };
     returning.transition(return_command.clone()).await.unwrap();
     let returned = wait_state(f, &key.id, &return_command.operation_id, true).await;
+    let return_id = return_command.operation_id.clone();
     assert_eq!(
         returned.result.as_ref().unwrap()["retired_connection_ids"],
         json!([phone])
@@ -360,8 +349,12 @@ pub(super) async fn exercise(
         returning.transition(return_command).await.unwrap().result,
         returned.result
     );
-    assert!(db.query_row("SELECT a.retired_at IS NOT NULL AND c.state='retired' FROM initial_telephone_answers a JOIN operations o ON o.record_id=a.operation_record_id JOIN connections c ON c.id=o.connection_id WHERE o.record_id=?1",[&child],|r|r.get::<_,bool>(0)).unwrap());
-    assert!(db.query_row("SELECT a.retired_at IS NULL AND c.state IN ('ready','active') FROM initial_telephone_answers a JOIN operations o ON o.record_id=a.operation_record_id JOIN connections c ON c.id=o.connection_id WHERE c.id=?1",[&public],|r|r.get::<_,bool>(0)).unwrap());
+    signed::restored(f, &return_id, &returned.record_id, &record, &selected);
+    assert_eq!(signed::private_call(f, &observed, true), expires);
+    // Also compare the live owner after replay. The original public call
+    // must remain usable and the exact private candidate must be retired.
+    assert!(db.query_row("SELECT a.retired_at IS NOT NULL AND c.state='retired' FROM issued_initial_telephone_answers a JOIN private_execution_operations o ON o.record_id=a.operation_record_id JOIN current_native_connections c ON c.id=o.connection_id WHERE o.record_id=?1",[&child],|r|r.get::<_,bool>(0)).unwrap());
+    assert!(db.query_row("SELECT a.retired_at IS NULL AND c.state IN ('ready','active') FROM issued_initial_telephone_answers a JOIN private_execution_operations o ON o.record_id=a.operation_record_id JOIN current_native_connections c ON c.id=o.connection_id WHERE c.id=?1",[&public],|r|r.get::<_,bool>(0)).unwrap());
     if let Some(pending) = pending {
         observed["pending_return"] = return_tail::finish(
             f,
@@ -410,6 +403,7 @@ pub(super) async fn exercise(
     for (frame, status) in frames.iter().zip(&statuses) {
         assert_eq!(
             &settled(
+                f,
                 &mut source_status,
                 frame["operation_id"].as_str().unwrap(),
                 &cid
@@ -436,6 +430,7 @@ pub(super) async fn exercise(
             .unwrap();
         assert_eq!(frame.scope(WireScope::Connection), Some(p.id.as_str()));
         let status = settled(
+            f,
             &mut source_status,
             frame.scope(WireScope::Operation).unwrap(),
             &cid,

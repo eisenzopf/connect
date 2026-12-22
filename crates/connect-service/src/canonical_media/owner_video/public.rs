@@ -177,6 +177,20 @@ impl Video {
         invoke(root, warm.start()).await?;
         invoke(root, warm.request_initial_picture()).await?;
         root.current()?;
+        // A bridge reader needs both the cut and the first complete frame.
+        // The latter may already be recorded or may need the recovery picture.
+        let mut awaiting_floor = self.bridge.is_some();
+        if !awaiting_floor {
+            root.video_progress("cut-bound");
+        }
+        let floor = async {
+            self.bridge
+                .as_ref()
+                .ok_or_else(Error::forbidden)?
+                .wait_first_post_cut()
+                .await
+        };
+        tokio::pin!(floor);
         let mut recovery = warm.recovery_picture_at();
         loop {
             let notified = self.public.signal.notified();
@@ -187,6 +201,11 @@ impl Video {
             }
             tokio::select! {
                 _=notified=>{}
+                result = &mut floor, if awaiting_floor => {
+                    result?;
+                    awaiting_floor = false;
+                    root.video_progress("cut-bound-floor");
+                }
                 _=tokio::time::sleep_until(recovery.unwrap_or(root.deadline)),if recovery.is_some()=>{
                     recovery=None;
                     invoke(root,warm.request_recovery_picture()).await?;

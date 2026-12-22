@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct NativeQuicBindings {
     ordinary: AtomicBool,
+    post_cut_video: bool,
     alive: Arc<AtomicBool>,
     routes: Published<Routes>,
     replacement_cut: ArcSwapOption<CutVisibility>,
@@ -708,9 +709,28 @@ impl NativeQuicBindings {
         })
     }
 
+    pub(super) fn for_post_cut_video(view: &PeerConnectionProjection) -> Option<Self> {
+        if !matches!(
+            view.endpoint_transport,
+            EndpointTransport::Quic | EndpointTransport::Webtransport
+        ) || !established_view(view)
+        {
+            return None;
+        }
+        Some(Self {
+            post_cut_video: true,
+            ..Self::new(false)
+        })
+    }
+
+    fn accepts_selection(&self, medium: Medium) -> bool {
+        self.is_ordinary() || (self.post_cut_video && medium == Medium::Video)
+    }
+
     fn new(ordinary: bool) -> Self {
         Self {
             ordinary: AtomicBool::new(ordinary),
+            post_cut_video: false,
             alive: Arc::new(AtomicBool::new(true)),
             routes: Default::default(),
             replacement_cut: ArcSwapOption::empty(),
@@ -720,7 +740,10 @@ impl NativeQuicBindings {
     pub(super) fn credential_successor(&self) -> Self {
         // Service publishes this successor only alongside its privately
         // staged selected routes and the exact Core credential witness.
-        Self::new(self.is_ordinary())
+        Self {
+            post_cut_video: self.post_cut_video,
+            ..Self::new(self.is_ordinary())
+        }
     }
 
     pub(super) fn is_ordinary(&self) -> bool {
@@ -1250,7 +1273,11 @@ impl Connection {
             ),
         >,
     ) -> connect_protocol::Result<Option<StagedOrdinaryRtp>> {
-        let Some(target) = self.established_quic.as_ref().filter(|s| s.is_ordinary()) else {
+        let Some(target) = self
+            .established_quic
+            .as_ref()
+            .filter(|s| s.is_ordinary() || s.post_cut_video)
+        else {
             return Ok(None);
         };
         let mut staged = StagedOrdinaryRtp {
@@ -1259,6 +1286,9 @@ impl Connection {
             committed: false,
         };
         for publisher in publishers {
+            if !target.accepts_selection(publisher.binding.negotiated.requested.medium) {
+                continue;
+            }
             let selection = RtpRouteSelection::Publish(vec![publisher.clone()]);
             staged.inserted.extend(target.install_selected(
                 store,
@@ -1269,10 +1299,19 @@ impl Connection {
             )?);
         }
         for (source, read, edge) in sources {
-            let Some(state) = source.established_quic.as_ref().filter(|s| s.is_ordinary()) else {
+            let medium = edge.target.binding.negotiated.requested.medium;
+            if !target.accepts_selection(medium) {
+                continue;
+            }
+            let Some(state) = source
+                .established_quic
+                .as_ref()
+                .filter(|s| s.accepts_selection(medium))
+            else {
                 continue;
             };
-            if edge.source.connection.as_str() != source.origin.runtime_connection_id()
+            if edge.source.binding.negotiated.requested.medium != medium
+                || edge.source.connection.as_str() != source.origin.runtime_connection_id()
                 || edge.source.binding.connection_generation != source.origin.generation()
             {
                 return Err(connect_protocol::Error::forbidden());
@@ -1299,6 +1338,12 @@ impl Connection {
         } else {
             Ok(false)
         }
+    }
+
+    pub(super) fn stages_control_rtp(&self) -> bool {
+        self.established_quic
+            .as_ref()
+            .is_some_and(|s| s.is_ordinary() || s.post_cut_video)
     }
 
     pub(crate) fn has_ordinary_established_rtp(&self) -> bool {
@@ -1362,6 +1407,7 @@ impl Policy {
         scope: &MediaScope<'_>,
         transport: Transport,
         binding: &ReadyMediaBinding,
+        camera_owner: Option<&Arc<Connection>>,
     ) -> Option<ControlResult<Arc<dyn MediaAuthorityLease + Sync>>> {
         let source = match scope.purpose {
             MediaPurpose::Publish => None,
@@ -1398,10 +1444,16 @@ impl Policy {
                 provisional.as_ref()?
             }
         };
-        let established = target
-            .established_quic
-            .as_ref()
-            .filter(|route| route.is_ordinary())?;
+        let medium = binding.negotiated.requested.medium;
+        let established = target.established_quic.as_ref()?;
+        if camera_owner.is_some_and(|owner| !Arc::ptr_eq(owner, target))
+            || (established.post_cut_video && camera_owner.is_none())
+        {
+            return Some(Err(StreamControlError::Authority));
+        }
+        if !established.accepts_selection(medium) {
+            return None;
+        }
         let source_origin = if let Some(source) = source {
             let provisional;
             let selected;
@@ -1432,10 +1484,15 @@ impl Policy {
                     entry
                 }
             };
-            source_entry
-                .established_quic
-                .as_ref()
-                .filter(|route| route.is_ordinary())?;
+            let sender = source_entry.established_quic.as_ref()?;
+            if sender.post_cut_video && camera_owner.is_none()
+                || camera_owner.is_some() && sender.post_cut_video == established.post_cut_video
+            {
+                return Some(Err(StreamControlError::Authority));
+            }
+            if !sender.accepts_selection(medium) {
+                return None;
+            }
             Some(source_entry.origin.clone())
         } else {
             None

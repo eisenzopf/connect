@@ -99,7 +99,7 @@ impl Ledger {
                 }
             }
             change => {
-                let mut original = prior.before.clone().ok_or(BAD)?;
+                let mut original = prior.before.as_deref().cloned().ok_or(BAD)?;
                 let state = original.device.as_mut().ok_or(BAD)?;
                 let row = &mut original.row;
                 let original_seq = original.seq;
@@ -337,7 +337,7 @@ impl Ledger {
             self.names.insert(name(row), op);
         }
         next.last = seq;
-        self.by_key.insert(op, next);
+        self.by_key.insert(op, std::sync::Arc::new(next));
         Ok(prior)
     }
 }

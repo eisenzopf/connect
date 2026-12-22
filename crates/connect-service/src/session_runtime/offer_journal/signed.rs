@@ -15,8 +15,6 @@ impl Admission {
         if tenant <= 0
             || principal <= 0
             || session.conversation_k <= 0
-            || view.private_consultation.is_some()
-            || view.handoff_preparation
             || wire.offer.get("replacement_preparation").is_some()
             || view.connection.participant_id != actor.participant_id
             || view.connection.membership_epoch != actor.membership_epoch

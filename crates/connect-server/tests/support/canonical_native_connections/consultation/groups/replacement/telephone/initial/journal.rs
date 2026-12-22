@@ -109,6 +109,7 @@ impl Admission {
         let source = &start["action"]["prepare"];
         let connection = source["public"]["connection"].as_str().unwrap();
         let record = source["record"].as_str().unwrap();
+        let mut allocation = None;
         let mut accepted = false;
         let mut observed = false;
         let mut ready = None;
@@ -121,6 +122,14 @@ impl Admission {
                 Some("failed" | "unknown" | "cancelled" | "interrupted")
             ));
             let action = &row["action"];
+            if let Some(ids) = action["allocated"].as_array() {
+                assert_eq!(ids.len(), 2);
+                assert!(allocation.is_none() && !observed);
+                allocation = Some((
+                    ids[0].as_str().unwrap().to_owned(),
+                    ids[1].as_str().unwrap().to_owned(),
+                ));
+            }
             if action["observe"].is_object() {
                 assert!(!observed);
                 assert!(action["observe"]["topology"].is_u64());
@@ -144,7 +153,12 @@ impl Admission {
                 for key in ["connection_id", "membership_epoch", "participant_id"] {
                     assert_eq!(connected[key], details[key]);
                 }
+                let (runtime, call) = allocation.take().expect("SIP answer without allocation");
+                assert!(!runtime.is_empty() && !call.is_empty());
                 ready = Some(Connected {
+                    connection: connection.to_owned(),
+                    runtime,
+                    call,
                     participant: details["participant_id"].as_str().unwrap().to_owned(),
                     epoch: details["membership_epoch"].as_u64().unwrap(),
                     retired: false,
@@ -181,7 +195,11 @@ impl Admission {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Connected {
+    pub(super) connection: String,
+    pub(super) runtime: String,
+    pub(super) call: String,
     pub(super) participant: String,
     pub(super) epoch: u64,
     pub(super) retired: bool,

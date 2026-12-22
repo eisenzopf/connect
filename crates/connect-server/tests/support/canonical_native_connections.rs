@@ -2577,11 +2577,15 @@ async fn native_video_selection_case(
     );
     let mut target = CanonicalClient::open(f.client.clone()).await.unwrap();
     let mut source = CanonicalClient::open(source_config.clone()).await.unwrap();
-    let cid = session_with_media(
+    let capabilities = json!({"audio":["g.711-mu"],"video":["vp8"]});
+    let cid = session_with_peer(
         &f,
         &mut target,
+        Some(&mut source),
+        "native",
         "voice+video",
-        json!({"audio":["g.711-mu"],"video":["vp8"]}),
+        capabilities.clone(),
+        capabilities,
     )
     .await;
     let target_answer=negotiate_av(&mut target,&cid,"video-target-offer","video-target",json!([{"id":"monitor-audio","kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}])).await;
@@ -2691,27 +2695,27 @@ async fn native_video_selection_case(
         .await
         .unwrap();
     assert_eq!(clients[1].receive_control().await.unwrap().kind(), "error");
-    let credential = f
-        .server
-        .store
-        .authenticate(&f.client.credential)
-        .unwrap()
-        .credential_id;
-    let preparing = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "select-camera".into(),
-            },
-        )
+    // Session-owned stream controls have one journal record and no legacy
+    // effects row. A refused confirmation cannot advance that record.
+    let mut http = CanonicalHttpClient::open(canonical_http_config(&f))
+        .await
+        .unwrap();
+    let read_scope = CommandScope {
+        operation_id: None,
+        expected_revision: None,
+        ..scope.clone()
+    };
+    let preparing = http
+        .operation_get("select-camera", read_scope.clone())
+        .await
         .unwrap();
     assert_eq!(
         preparing.state,
-        connect_protocol::transitions::OperationState::Preparing
+        rvoip_uctp::v2::payloads::OperationState::Preparing
     );
-    assert_eq!(preparing.effects.len(), 1);
+    assert_eq!(preparing.expected_revision, Some(2));
+    assert!(preparing.result.is_none());
+    let original = preparing.record_id.as_ref().unwrap().as_str();
     // The invalid signed confirmation cannot commit new resources or disturb
     // already authorized audio while the same negotiation remains pending.
     if !_joint {
@@ -2731,17 +2735,20 @@ async fn native_video_selection_case(
     assert_eq!(completed.kind(), "operation.updated");
     assert_eq!(completed.original()["payload"]["state"], "completed");
     assert_eq!(clients[1].receive_control().await.unwrap().kind(), "ack");
-    let after = f
-        .server
-        .store
-        .execute_operation_action(
-            &credential,
-            connect_protocol::transitions::OperationAction::Get {
-                operation_id: "select-camera".into(),
-            },
-        )
+    assert_eq!(completed.original()["payload"]["record_id"], original);
+    let after = http
+        .operation_get("select-camera", read_scope)
+        .await
         .unwrap();
-    assert_eq!(after.effects[0].id, preparing.effects[0].id);
+    assert_eq!(after.record_id, preparing.record_id);
+    assert_eq!(after.operation_id, preparing.operation_id);
+    assert_eq!(after.command_type, preparing.command_type);
+    assert_eq!(after.expected_revision, preparing.expected_revision);
+    assert_eq!(
+        after.state,
+        rvoip_uctp::v2::payloads::OperationState::Completed
+    );
+    assert!(after.revision > preparing.revision);
     assert_eq!(after.result.as_ref().unwrap()["resources_changed"], true);
     assert_eq!(after.result.as_ref().unwrap()["stream_revision"], 3);
     let target_handle = callback.original()["payload"]["substrate_setup"]["streams"]

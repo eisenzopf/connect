@@ -68,6 +68,7 @@ pub(super) async fn exercise(
         .unwrap()
         .unwrap();
     let baseline_status = settled(
+        f,
         &mut source_status,
         baseline.scope(WireScope::Operation).unwrap(),
         cid,
@@ -178,6 +179,7 @@ pub(super) async fn exercise(
         assert_eq!(frame.original()["payload"]["source"], source);
         assert_eq!(frame.original()["payload"]["digits"], "5");
         let status = settled(
+            f,
             &mut source_status,
             frame.scope(WireScope::Operation).unwrap(),
             cid,
@@ -240,8 +242,13 @@ pub(super) async fn exercise(
     let mut native_cfg = canonical_http_config(f);
     native_cfg.credential = peers[1].config.as_ref().unwrap().credential.clone();
     let mut native_http = CanonicalHttpClient::open(native_cfg).await.unwrap();
-    let private_native_status =
-        settled(&mut native_http, "private-consultant-to-sip-primary", cid).await;
+    let private_native_status = settled(
+        f,
+        &mut native_http,
+        "private-consultant-to-sip-primary",
+        cid,
+    )
+    .await;
     assert_eq!(private_native_status["state"], "completed");
     assert_eq!(
         private_native_status["result"]["recipients"]
@@ -321,6 +328,7 @@ pub(super) async fn exercise(
         .iter()
         .all(|p| p["operation_id"] != restored.original()["operation_id"]));
     let restored_status = settled(
+        f,
         &mut source_status,
         restored.scope(WireScope::Operation).unwrap(),
         cid,
@@ -329,7 +337,10 @@ pub(super) async fn exercise(
     assert_eq!(restored_status["state"], "completed");
     for (frame, status) in private_frames.iter().zip(&private_statuses) {
         let operation = frame["operation_id"].as_str().unwrap();
-        assert_eq!(&settled(&mut source_status, operation, cid).await, status);
+        assert_eq!(
+            &settled(f, &mut source_status, operation, cid).await,
+            status
+        );
     }
     let source_operation_count: u64 = db
         .query_row(

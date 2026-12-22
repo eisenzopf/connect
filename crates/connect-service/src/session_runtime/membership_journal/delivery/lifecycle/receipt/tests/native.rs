@@ -62,6 +62,61 @@ async fn page(w: &Writer, after: i64, limit: usize) -> Vec<Entry> {
         .value
 }
 
+#[test]
+fn ready_before_first_packet_retires_only_on_exact_disconnect_and_never_replays_as_live() {
+    let index = DeliveryIndex::default();
+    index.prepare();
+    let events = index.events.get().unwrap();
+    events.restore("call", Live::default());
+    let runtime = ConnectionId::new("exact").unwrap();
+    let target = replacement::Ready {
+        connection: "target".into(),
+        generation: 2,
+    };
+    index.project_cut(
+        "call",
+        "old",
+        "pid1",
+        8,
+        5,
+        Some((target.clone(), Some((runtime.clone(), 7)))),
+    );
+    for (id, generation) in [("other", 7), ("exact", 6)] {
+        index.disconnected("call", &ConnectionId::new(id).unwrap(), generation);
+        let queue = events.lock();
+        let live = &queue.sessions["call"];
+        assert!(live.lineage_changes(&[]).is_empty());
+        assert!(live.flows.is_empty() && live.joined.is_empty() && !live.started);
+    }
+    index.disconnected("call", &runtime, 7);
+    let mut queue = events.lock();
+    let live = queue.sessions.get_mut("call").unwrap();
+    let retirement = live.lineage_changes(&[]);
+    assert_eq!(
+        retirement,
+        vec![Lineage {
+            connection_id: "target".into(),
+            participant_id: "pid1".into(),
+            membership_epoch: 8,
+            generation: 2,
+            replaces: Some("old".into()),
+            state: "retired".into(),
+        }]
+    );
+    // Restart between Finish and disconnect must reconstruct the same loss
+    // without a second Ready or a fabricated Session media witness.
+    let mut restored = Live::default();
+    restored.ready_successor("old", "pid1", 8, target, None);
+    assert_eq!(restored.lineage_changes(&[]), retirement);
+    assert!(restored.awaiting_flow.is_empty() && restored.flows.is_empty());
+    for current in [live, &mut restored] {
+        current
+            .lineage
+            .insert("target".into(), retirement[0].clone());
+        assert!(current.lineage_changes(&[]).is_empty());
+    }
+}
+
 #[tokio::test]
 async fn physical_cut_invalidates_only_the_previous_session_snapshot_before_settlement() {
     let tmp = tempfile::tempdir().unwrap();
@@ -105,8 +160,10 @@ async fn physical_cut_invalidates_only_the_previous_session_snapshot_before_sett
         .insert("projection".into(), Live::default());
     {
         let _pending = PendingLineage::register(state, "projection").unwrap();
-        w.delivery.project_cut("projection", "other", "pid1", 2, 2);
-        w.delivery.project_cut("projection", "old", "pid1", 1, 2);
+        w.delivery
+            .project_cut("projection", "other", "pid1", 2, 2, None);
+        w.delivery
+            .project_cut("projection", "old", "pid1", 1, 2, None);
         let mut queue = state.lock();
         let live = queue.sessions.get_mut("projection").unwrap();
         earlier.fold(live).unwrap();

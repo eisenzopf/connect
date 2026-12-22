@@ -136,6 +136,31 @@ async fn only_the_matching_failed_preparation_releases_the_parked_observation() 
 }
 
 #[tokio::test(start_paused = true)]
+async fn recording_a_child_at_the_known_revision_wakes_only_its_connection() {
+    let owner = Pending::new();
+    let (wait, mut other) = {
+        let mut cache = owner.cache.lock().unwrap();
+        let entry = exact(&mut cache, &owner.owner).unwrap().unwrap();
+        entry.observe_revision(StreamRevision::try_from(owner.out.stream_revision).unwrap());
+        let wait = entry.routing_waiters.arm();
+        let sibling = exact(&mut cache, &owner.other).unwrap().unwrap();
+        (wait, Box::pin(sibling.routing_waiters.arm()))
+    };
+    assert!(owner.observe().is_none());
+    tokio::time::timeout(Duration::ZERO, wait).await.unwrap();
+    owner.change(|entry| {
+        assert_eq!(entry.known_revision.get(), owner.out.stream_revision);
+        let hint = entry.reconciliation.as_ref().unwrap();
+        assert_eq!(hint.key, owner.owner);
+        assert_eq!(hint.phase, NativeReconciliationPhase::Recorded);
+    });
+    assert!(other
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending());
+}
+
+#[tokio::test(start_paused = true)]
 async fn refusal_rechecks_the_child_and_does_not_overwrite_a_later_revision() {
     let owner = Pending::new();
     owner.authorizing();

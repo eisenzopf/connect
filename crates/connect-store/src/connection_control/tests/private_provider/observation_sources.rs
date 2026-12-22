@@ -39,6 +39,9 @@ fn page(f: &Fixture, n: usize) -> ObservationPage {
 #[test]
 fn captured_private_source_keeps_exact_pair_and_closes_without_retiring_native_metadata() {
     let (f, sources, candidate, origin, _, endpoint) = fixture();
+    // Exercise source custody at a single policy instant. The adjacent
+    // clock-expiry test advances this clock while the delivery is live.
+    let _clock = crate::test_clock::Clock::at(crate::now());
     let context = prepared(&f, &sources, &candidate, &origin, &endpoint);
     let applied = Arc::new(delivered(&f, &context));
     let native = established(&f, &sources, &candidate, &origin);

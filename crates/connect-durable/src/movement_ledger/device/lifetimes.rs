@@ -14,6 +14,7 @@ pub(super) struct Index {
 
 pub(in crate::movement_ledger) struct Observation {
     seq: i64,
+    release: Option<OpKey>,
     owner: PrincipalKey,
     room: i64,
     seed: Arc<Seed>,
@@ -54,12 +55,20 @@ impl Observation {
         }
         Ok(Self {
             seq,
+            // The fold requires a prior committed Ready for precisely this
+            // branch. Failure, Unknown and restart projections cannot prove it.
+            release: (generation == 2 && revision == 2 && row.state == OperationState::Succeeded)
+                .then_some(row.op),
             owner: row.owner,
             room: row.journal.ok_or(BAD)?,
             seed: seed.clone(),
             generation,
             revision,
         })
+    }
+
+    pub(super) fn release(&self) -> Option<(&str, OpKey)> {
+        self.release.map(|op| (self.seed.connection.as_str(), op))
     }
 
     fn retired(&self, who: &Recipient, cid: &str, previous: i64) -> Option<RetiredOffer> {
@@ -183,6 +192,7 @@ fn skipped_ready_page_keeps_the_older_addressed_release_and_its_cut() {
         };
         names.publish(Publication::Lifetime(Observation {
             seq,
+            release: None,
             owner: PrincipalKey::new(tenant, 1),
             room: 5,
             seed: Arc::new(seed),

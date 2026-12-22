@@ -82,25 +82,26 @@ impl Policy {
         self: &Arc<Self>,
         core: &rvoip_core::Orchestrator,
         authorized: Arc<AuthorizedEnvelope>,
-        plan: NativeSubscriptionPlan,
+        plan: impl FnMut() -> Result<NativeSubscriptionPlan>,
         control: &PreparedControl,
         deadline: tokio::time::Instant,
         resumed: Option<(Arc<ResourceActivationAuthority>, &RuntimeOffer)>,
         stops: [&CancellationToken; 3],
-    ) -> Result<Arc<StreamInvocation>> {
+    ) -> Result<(NativeSubscriptionPlan, Arc<StreamInvocation>)> {
         let id = ConnectionId::from_string(control.origin().runtime_connection_id());
-        let (invocation, sources) = capture::sources(deadline, stops, || {
-            let invocation = self.prepared_invocation(
-                authorized.clone(),
-                Plan::Subscriptions(plan.clone()),
-                control,
-                deadline,
-                resumed.clone(),
-            )?;
-            let sources = self.validate_session_selection(core, &id, &invocation)?;
-            Ok((invocation, sources))
-        })
-        .await?;
+        let (plan, (invocation, sources)) =
+            capture::planned_sources(deadline, stops, plan, |plan| {
+                let invocation = self.prepared_invocation(
+                    authorized.clone(),
+                    Plan::Subscriptions(plan.clone()),
+                    control,
+                    deadline,
+                    resumed.clone(),
+                )?;
+                let sources = self.validate_session_selection(core, &id, &invocation)?;
+                Ok((invocation, sources))
+            })
+            .await?;
         self.enroll_subscription_sources(
             core,
             &id,
@@ -111,7 +112,7 @@ impl Policy {
         )?;
         capture::current(deadline, stops)?;
         invocation.current().map_err(|_| Error::forbidden())?;
-        Ok(invocation)
+        Ok((plan, invocation))
     }
 
     pub(crate) fn codec_invocation(

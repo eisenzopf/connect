@@ -112,21 +112,64 @@ impl State {
         jobs: Vec<WriteRun>,
         guarded: Option<&rusqlite::Connection>,
     ) {
-        debug_assert!(guarded.is_none() || jobs.len() == 1);
+        self.run_started(jobs, guarded, None)
+    }
+
+    pub(super) fn publish_one(
+        &mut self,
+        run: WriteRun,
+        pin: impl FnOnce(&mut dyn FnMut()),
+    ) -> Result<()> {
+        let writes = self.published.writes.clone();
+        let turn = writes.begin_turn();
+        let begin = meter::snapshot();
+        if self.fenced || Self::execute(&self.connection, "BEGIN IMMEDIATE").is_err() {
+            return Err(Error::Storage);
+        }
+        let mut prepared = Some((run, turn));
+        pin(&mut || {
+            // The pin controls when the one job runs, never its verdict.
+            if let Some((run, turn)) = prepared.take() {
+                self.run_started(vec![run], None, Some((begin, turn)));
+            }
+        });
+        if prepared.is_none() {
+            return Ok(());
+        }
+        if !Self::rollback_proven(&self.connection, false) {
+            self.fenced = true;
+            return Err(Error::Storage);
+        }
+        Err(Error::Forbidden("installed resource withdrawn"))
+    }
+
+    fn run_started(
+        &mut self,
+        jobs: Vec<WriteRun>,
+        guarded: Option<&rusqlite::Connection>,
+        mut started: Option<(Cost, super::WriterTurn<'_>)>,
+    ) {
+        debug_assert!((guarded.is_none() && started.is_none()) || jobs.len() == 1);
         let lone = jobs.len() == 1;
         let mut jobs = jobs.into_iter().peekable();
         while jobs.peek().is_some() {
             let db = guarded.unwrap_or(&self.connection);
             // Guard every exit, including failed admission, rollback, and a
             // lost commit acknowledgment. This is separate from commit progress.
-            let turn = self.published.writes.begin_turn();
-            let begin_at = meter::snapshot();
-            if self.fenced || Self::execute(db, "BEGIN IMMEDIATE").is_err() {
-                for run in jobs {
-                    Self::fail_unrun(run);
+            let (begin_at, turn) = match started.take() {
+                Some(owned) => owned,
+                None => {
+                    let turn = self.published.writes.begin_turn();
+                    let begin_at = meter::snapshot();
+                    if self.fenced || Self::execute(db, "BEGIN IMMEDIATE").is_err() {
+                        for run in jobs {
+                            Self::fail_unrun(run);
+                        }
+                        return;
+                    }
+                    (begin_at, turn)
                 }
-                return;
-            }
+            };
             // BEGIN IMMEDIATE is the ordering boundary for both writers.
             // Adopt only committed names. No history scan on movement.
             if self
@@ -347,7 +390,7 @@ impl State {
                         &session_runs,
                         db,
                         &mut self.live.originals.pending,
-                        || {
+                        |operations| {
                             Self::execute(db, "COMMIT")?;
                             #[cfg(test)]
                             if tests::LOSE_COMMIT_ACK.replace(false) {
@@ -355,6 +398,7 @@ impl State {
                             }
                             // Publish only after the outer COMMIT, while
                             // readers and writers still share the head lock.
+                            operations.apply(&self.live.moves, &undo_all);
                             self.published.devices.committed(&mut undo_all);
                             Ok(())
                         },
@@ -604,6 +648,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resource_pin_wraps_the_only_commit_and_refusal_leaves_no_receipt() {
+        let d = writer();
+        let writes = d.write_progress();
+        let initial = writes.generation();
+        let refused = d
+            .write_published(
+                |_| {},
+                |_| -> crate::Result<()> {
+                    panic!("a refused pin cannot enter the transaction body")
+                },
+            )
+            .await;
+        assert!(matches!(refused, Err(Error::Forbidden(_))));
+        assert_eq!(writes.generation(), initial);
+        let rolled_back = d
+            .write_published(
+                |commit| commit(),
+                |tx| {
+                    tx.provision_tenant("withdrawn")?;
+                    Err::<(), _>(Error::Conflict("publication rollback"))
+                },
+            )
+            .await;
+        assert!(matches!(rolled_back, Err(Error::Conflict(_))));
+        assert_eq!(writes.generation(), initial);
+        let held = writes.clone();
+        let receipt = d
+            .write_published(
+                move |commit| {
+                    assert_eq!(held.generation(), initial);
+                    commit();
+                    // Progress is the worker's actual post-COMMIT event.
+                    assert_eq!(held.generation(), initial + 1);
+                    commit();
+                },
+                |tx| tx.provision_tenant("selected"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.value.get(), 1);
+        assert_eq!(receipt.group, 1);
+        assert_eq!(writes.generation(), initial + 1);
+        d.close();
+    }
+
+    #[tokio::test]
     async fn failed_rollback_is_indeterminate_for_lone_and_grouped_observers() {
         for grouped in [false, true] {
             let d = writer();
@@ -833,6 +923,10 @@ mod tests {
             db.expired_replacement(owner, &held.operation_id),
             Err(Error::Closed)
         ));
+        assert!(matches!(
+            db.committed_session_operation(owner, &held.operation_id),
+            Err(Error::Closed)
+        ));
         db.close();
         let reopened = Durable::open(
             &path,
@@ -842,6 +936,10 @@ mod tests {
             },
         )
         .unwrap();
+        assert!(matches!(
+            reopened.committed_session_operation(owner, &held.operation_id),
+            Ok(crate::movement_ledger::SessionLookup::Absent)
+        ));
         let witness = reopened
             .expired_replacement(owner, &held.operation_id)
             .unwrap()

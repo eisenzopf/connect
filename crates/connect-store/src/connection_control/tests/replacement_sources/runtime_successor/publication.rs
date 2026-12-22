@@ -25,12 +25,6 @@ pub(super) async fn confirm_private(
         .confirm_runtime_successor(draft.commit().await)
         .unwrap();
     assert_eq!(origin.runtime_successor_current(), Some(true));
-    // Keep the prior physical owner until activation has been confirmed.
-    if s.source.runtime_successor_current().is_some() {
-        s.source.retire_runtime_successor();
-    } else {
-        s.f.retire_offer(&s.source);
-    }
     origin
 }
 

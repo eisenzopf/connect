@@ -132,7 +132,7 @@ impl Ledger {
             return Err(INVALID);
         }
         for op in ops {
-            let original = self.by_key.get_mut(&op).ok_or(INVALID)?;
+            let original = Arc::make_mut(self.by_key.get_mut(&op).ok_or(INVALID)?);
             let witness = retired_scope(original)?;
             let row = &mut original.row;
             let key = name(row);
@@ -212,7 +212,8 @@ impl Tx<'_> {
                         row.digest,
                         retired_scope(original)?,
                     )?;
-                    let row = &mut self.live.moves.by_key.get_mut(&op).ok_or(INVALID)?.row;
+                    let row =
+                        &mut Arc::make_mut(self.live.moves.by_key.get_mut(&op).ok_or(INVALID)?).row;
                     self.undo.push(Undo::JournalExpiry(op, row.outcome.take()));
                     self.live.moves.retention.expired.insert(op);
                     self.tenant_purged(tenant, 1);

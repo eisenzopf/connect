@@ -614,6 +614,28 @@ impl Directory {
         Ok(tenant)
     }
 
+    /// Counterexamples for a current physical reader. Only the mounted
+    /// observation changes, never the grant issuer or the durable receipt.
+    #[cfg(test)]
+    pub(crate) fn restrict_for_test(c: &Connection, credential: &str, expire: bool) {
+        let owner = crate::authority_facts::active_owner(c).unwrap();
+        let binding = owner.session_writer.get().unwrap();
+        let mut active = binding.direct.0.write().unwrap();
+        let address = active.ids[credential];
+        let grant = active.grants.get_mut(&address).unwrap();
+        assert_eq!(grant.credential, credential);
+        assert!(grant.until > now());
+        if expire {
+            let cutoff = now();
+            let prior = std::mem::replace(&mut grant.until, cutoff);
+            assert!(active.expires.get_mut(&prior).unwrap().remove(&address));
+            active.expires.entry(cutoff).or_default().insert(address);
+        } else {
+            assert!(!grant.recipients.is_empty());
+            grant.recipients.clear();
+        }
+    }
+
     fn current_grant<T>(
         c: &Connection,
         credential: &str,
@@ -651,6 +673,8 @@ impl Directory {
         let Some(binding) = owner.session_writer.get() else {
             return Ok(None);
         };
+        #[cfg(test)]
+        SIGNED_BINDING_READS.set(SIGNED_BINDING_READS.get() + 1);
         let active = binding.direct.0.read().map_err(err)?;
         let address = active.ids.get(credential).ok_or_else(Error::unauthorized)?;
         let grant = active.grants.get(address).ok_or_else(Error::storage)?;
@@ -779,4 +803,11 @@ impl Directory {
         }
         issued.ok_or_else(Error::unauthorized)
     }
+}
+
+// Count exact mounted credential lookups, including denied bindings. A
+// SQLite trace alone cannot detect a missing or duplicate Rust recheck.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SIGNED_BINDING_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

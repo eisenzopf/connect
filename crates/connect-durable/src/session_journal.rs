@@ -774,12 +774,34 @@ b.original_seq > ? OR (
            AND NOT EXISTS (SELECT 1 FROM b s WHERE s.attempt_seq=a.seq AND s.kind=5 AND s.seq<=b.seq)))
  )";
 
-fn execute(c: &Connection, sql: &str, args: impl Params, expected: usize) -> Result<()> {
+fn execute(
+    c: &Connection,
+    sql: &str,
+    args: impl Params,
+    expected: usize,
+    #[cfg(feature = "test-support")] facts: &[Encoded<'_>],
+) -> Result<()> {
     let changed = c
         .prepare_cached(sql)
         .map_err(storage)?
         .execute(args)
         .map_err(|e| {
+            // Only an unambiguous failed movement fact may wake the
+            // post-publication fixture. Never trace SQL or the sealed body.
+            #[cfg(feature = "test-support")]
+            if let ([row], rusqlite::Error::SqliteFailure(code, _)) = (facts, &e) {
+                if row.fact.subject_kind == SUBJECT_MOVEMENT && row.terminal {
+                    if let Some(attempt) = row.attempt {
+                        tracing::debug!(
+                            target: "connect_durable::movement_terminal_sql",
+                            original_seq = row.original,
+                            attempt_seq = attempt,
+                            sqlite_extended_code = code.extended_code,
+                            "Movement terminal append failed"
+                        );
+                    }
+                }
+            }
             if check::is_unique_violation(&e) {
                 Error::Conflict("duplicate Session fact")
             } else {
@@ -1217,7 +1239,14 @@ pub(crate) fn append(
         .skip(usize::from(implicit_key))
         .chain(mounted_anchor.as_ref().map(|n| n as &dyn ToSql))
         .chain(linked.then_some(&high as &dyn ToSql));
-    execute(sqlite, &sql, params_from_iter(fields), rows.len())?;
+    execute(
+        sqlite,
+        &sql,
+        params_from_iter(fields),
+        rows.len(),
+        #[cfg(feature = "test-support")]
+        &rows,
+    )?;
     if implicit_key && sqlite.last_insert_rowid() != rows[0].seq {
         return Err(Error::Storage);
     }
@@ -1234,7 +1263,14 @@ pub(crate) fn append(
                 ]
             })
         });
-        execute(sqlite, &sql, params_from_iter(fields), deliveries)?;
+        execute(
+            sqlite,
+            &sql,
+            params_from_iter(fields),
+            deliveries,
+            #[cfg(feature = "test-support")]
+            &[],
+        )?;
     }
     Ok((rows.iter().map(|row| row.seq).collect(), bytes))
 }
@@ -1347,6 +1383,27 @@ fn page(after: i64, limit: usize) -> Result<()> {
 }
 
 impl Reads<'_> {
+    /// A proven absence on the ordered writer allows retry after a rollback.
+    /// Presence alone can never establish the contents of a receipt. A fenced
+    /// installation must first be restored from its journal.
+    pub fn session_mutation_absent(
+        &self,
+        tenant_k: i64,
+        actor_k: i64,
+        mutation_id: &str,
+    ) -> Result<bool> {
+        mutation(mutation_id)?;
+        if tenant_k <= 0 || actor_k <= 0 {
+            return Err(Error::Invalid("Session mutation namespace"));
+        }
+        let originals = self.originals.ok_or(Error::Closed)?;
+        Ok(!originals.occupied(crate::originals::Name::new(
+            tenant_k,
+            actor_k,
+            mutation_id.as_bytes(),
+        )))
+    }
+
     /// The first authenticated operation, with the digest needed to compare
     /// a retry. Reading it is not permission to disclose a receipt.
     pub fn session_original(
@@ -1437,6 +1494,8 @@ impl Reads<'_> {
     /// Cold activation only. Lifecycle rows are keyed by Session but replacement
     /// settlements are keyed by operation. Read both in journal order from the
     /// membership replay snapshot, including settlements since this boot.
+    /// A paired SIP Unknown can carry a physical cut. The typed reader
+    /// distinguishes that finish from a dial answer or unresolved attempt.
     pub fn session_observations(
         &self,
         tenant_k: i64,
@@ -1451,7 +1510,7 @@ impl Reads<'_> {
         }
         self.session_page(
             "WHERE f.tenant_k=?1 AND f.conversation_k=?2 AND f.session_k=?3 AND f.seq>?4
-             AND (f.subject_kind=?5 OR (f.subject_kind=?6 AND f.kind=5 AND f.terminal=1))
+             AND (f.subject_kind=?5 OR (f.subject_kind=?6 AND ((f.kind=5 AND f.terminal=1) OR f.kind=6)))
              ORDER BY f.seq LIMIT ?7",
             params![
                 tenant_k,

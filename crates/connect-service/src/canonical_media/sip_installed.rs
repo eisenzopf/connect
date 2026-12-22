@@ -11,6 +11,8 @@ use rvoip_core::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 mod credential_refresh;
+mod retained;
+pub(super) use retained::{Retained, RetainedProgramme};
 
 type Admit = ControlResult<Arc<dyn MediaAuthorityLease + Sync>>;
 type Route = Arc<Installed>;
@@ -38,6 +40,9 @@ struct Lease {
 }
 struct Epoch {
     authority: SipEstablishedPacketEpoch,
+    // Retained only for an authenticated SIP publisher. A packet lease
+    // can never exercise the underlying leg's control permission.
+    publisher_control: bool,
     source_may_publish: bool,
     target_port: SelectedRtpPort,
     source_port: Option<SelectedRtpPort>,
@@ -227,6 +232,37 @@ pub(crate) enum Direction {
     OutOfSip,
 }
 
+impl Direction {
+    // Move the leg's existing grant out of its packet view. A paired
+    // native receiver cannot contribute authority for the SIP publisher.
+    fn packet_owner(self, mut owner: MediaOwner) -> (MediaOwner, bool) {
+        let control = std::mem::take(&mut owner.may_control);
+        (owner, self == Self::Publish && control)
+    }
+}
+
+#[test]
+fn retained_sip_publisher_control_never_grants_packet_control_or_uses_a_receiver_grant() {
+    use rvoip_core::ids::{ConversationId, SessionId};
+    let mut phone = crate::canonical_media::test_owner::owner(
+        "line",
+        &ConversationId::from_string("room"),
+        &SessionId::from_string("call"),
+        &ConnectionId::from_string("phone"),
+    );
+    let (packet, granted) = Direction::Publish.packet_owner(phone.clone());
+    assert!(granted && !packet.may_control);
+    for direction in [Direction::OutOfSip, Direction::IntoSip] {
+        let (packet, granted) = direction.packet_owner(phone.clone());
+        assert!(!granted && !packet.may_control);
+    }
+    phone.may_control = false;
+    for direction in [Direction::Publish, Direction::IntoSip] {
+        let (packet, granted) = direction.packet_owner(phone.clone());
+        assert!(!granted && !packet.may_control);
+    }
+}
+
 impl<'a> Requested<'a> {
     pub(crate) fn publish(port: &'a SelectedRtpPort) -> Self {
         Self {
@@ -290,7 +326,9 @@ impl<'a> Requested<'a> {
         {
             return Err(connect_protocol::Error::forbidden());
         }
-        phone.may_control = false;
+        if self.direction != Direction::Publish {
+            phone.may_control = false;
+        }
         match (self.direction, self.native, read) {
             (Direction::Publish, None, None) => Ok(Sides {
                 target: phone,
@@ -605,8 +643,9 @@ impl Installed {
         let expires = chrono::DateTime::from_timestamp(permit.expires_at(), 0)
             .ok_or_else(connect_protocol::Error::forbidden)?;
         let sides = permit.admit()?;
+        let (packet, publisher_control) = request.direction.packet_owner(sides.target.clone());
         let lease = Arc::new(Lease {
-            owner: sides.target.clone(),
+            owner: packet,
             principal: if request.direction == Direction::OutOfSip {
                 request
                     .native
@@ -619,6 +658,7 @@ impl Installed {
             expires,
             epoch: Arc::new(Epoch {
                 authority: permit.packet_epoch(),
+                publisher_control,
                 source_may_publish: sides.source_may_publish,
                 target_port: request.target.clone(),
                 source_port: request.source.cloned(),

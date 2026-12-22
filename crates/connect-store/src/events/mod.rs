@@ -408,15 +408,7 @@ impl Store {
         };
         let actor = read_actor()?;
         let tokens = cursor::EventKey::new(&tx);
-        let admission::Prepared {
-            participant,
-            epoch,
-            size,
-            maximum,
-            after,
-            lease,
-            needs_resync,
-        } = admission::prepare(
+        let plan = admission::prepare(
             &tx,
             &actor,
             cid,
@@ -425,14 +417,19 @@ impl Store {
             &tokens,
             peer.map(|(command, _)| command),
         )?;
-        let (result, pending, scopes) = if after.is_none() || needs_resync {
+        let epoch = plan.member.membership_epoch;
+        let maximum = plan.maximum;
+        let needs_resync = plan.needs_resync;
+        let lease = &plan.lease;
+        let (result, pending, scopes) = if plan.after.is_none() || needs_resync {
             actor.require("conversation.get")?;
             let (captured, scopes) = snapshots::read_sources(&tx, &actor, cid, maximum.end)?;
             if !self.authority_covers(held, &scopes) {
                 return Err(admission::changed());
             }
-            let (snapshot, pending) =
-                snapshots::create_captured(&tx, &actor, cid, epoch, size, self, captured, &tokens)?;
+            let (snapshot, pending) = snapshots::create_captured(
+                &tx, &actor, cid, epoch, plan.size, self, captured, &tokens,
+            )?;
             (
                 EventPage {
                     conversation_id: cid.into(),
@@ -442,7 +439,7 @@ impl Store {
                     lease: if needs_resync {
                         None
                     } else {
-                        Some(tokens.seal(&lease)?)
+                        Some(tokens.seal(lease)?)
                     },
                     expires_at: (!needs_resync).then_some(lease.expires_at),
                     resync_required: needs_resync,
@@ -452,16 +449,7 @@ impl Store {
                 scopes,
             )
         } else {
-            let (events, through, has_more) = journal::page(
-                &tx,
-                &actor,
-                cid,
-                &lease,
-                after.ok_or_else(invalid)?,
-                maximum,
-                size,
-                &tokens,
-            )?;
+            let (events, through, has_more) = journal::page(&tx, &actor, cid, &plan, &tokens)?;
             let scopes = admission::event_projection_scopes(&tx, &actor, cid, &events)?;
             if !self.authority_covers(held, &scopes) {
                 return Err(admission::changed());
@@ -475,7 +463,7 @@ impl Store {
                         .collect(),
                     cursor: position(&tokens, &actor, cid, epoch, &lease.ceiling, through)?,
                     has_more,
-                    lease: Some(tokens.seal(&lease)?),
+                    lease: Some(tokens.seal(lease)?),
                     expires_at: Some(lease.expires_at),
                     resync_required: false,
                     snapshot: None,
@@ -498,7 +486,7 @@ impl Store {
         // peer, live Session generation and time can. Reauthorize without
         // regenerating ciphertext or substituting a different page.
         let fresh = read_actor()?;
-        check_page_actor(&tx, cid, &actor, &fresh, &participant, epoch)?;
+        check_page_actor(&tx, cid, &actor, &fresh, &plan.member.participant_id, epoch)?;
         if !self.authority_covers(held, &scopes) {
             return Err(admission::changed());
         }

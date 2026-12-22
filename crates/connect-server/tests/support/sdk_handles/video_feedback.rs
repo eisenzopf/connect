@@ -215,13 +215,40 @@ async fn signed_sdk_video_feedback_encodes_fresh_frames_after_reselection_and_re
         .await
         .unwrap();
 }
-async fn exercise() {
+#[cfg(feature = "test-support")]
+#[path = "bulk_progress.rs"]
+mod bulk_progress;
+
+async fn start_feedback(
+    av: bool,
+) -> (
+    Fixture,
+    Client,
+    Client,
+    sdk::Conversation,
+    sdk::Connection,
+    sdk::Connection,
+) {
+    let media = if av {
+        vec!["audio".into(), "video".into()]
+    } else {
+        vec!["video".into()]
+    };
+    let offer = |name: &str, direction: Direction| {
+        let mut streams = offered(name, direction.clone());
+        if av {
+            streams.rest.push(sdk::OfferedStream {
+                id: format!("{name}-audio").parse().unwrap(),
+                kind: Medium::Audio,
+                direction,
+                codecs: single("g.711-mu".into()),
+            });
+        }
+        streams
+    };
     let f = Fixture::with_native_end_scope("EdDSA", 12).await;
-    super::super::canonical_native_connections::ready_endpoint_with_capabilities(
-        &f,
-        vec!["video".into()],
-    )
-    .await;
+    super::super::canonical_native_connections::ready_endpoint_with_capabilities(&f, media.clone())
+        .await;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope.operations.extend([
         "stream.subscribe".into(),
@@ -232,7 +259,7 @@ async fn exercise() {
         &f,
         &f.peer.identity_id,
         195,
-        vec!["video".into()],
+        media.clone(),
         scope,
     );
     let publisher = Client::connect_configured(configured(f.client.clone()))
@@ -262,12 +289,20 @@ async fn exercise() {
         .find(|p| p.identity_id.as_str() == f.peer.identity_id)
         .unwrap()
         .id;
-    let caps = json!({"video":["vp8"]});
+    let caps = if av {
+        json!({"video":["vp8"], "audio":["g.711-mu"]})
+    } else {
+        json!({"video":["vp8"]})
+    };
     let session = room
         .invite(
             "native-session".parse().unwrap(),
             vec![recipient],
-            sdk::SessionMedium::Video,
+            if av {
+                sdk::SessionMedium::VoiceVideo
+            } else {
+                sdk::SessionMedium::Video
+            },
             "signed feedback".into(),
             caps.clone(),
             mutation("feedback-invite"),
@@ -295,7 +330,7 @@ async fn exercise() {
     let source = session
         .offer_connection(
             "feedback-source".parse().unwrap(),
-            offered("feedback-camera", Direction::Sendonly),
+            offer("feedback-camera", Direction::Sendonly),
             mutation("feedback-source-offer"),
         )
         .await
@@ -307,7 +342,7 @@ async fn exercise() {
     let target = target_session
         .offer_connection(
             "feedback-target".parse().unwrap(),
-            offered("feedback-monitor", Direction::Recvonly),
+            offer("feedback-monitor", Direction::Recvonly),
             mutation("feedback-target-offer"),
         )
         .await
@@ -334,6 +369,11 @@ async fn exercise() {
             .len(),
         1
     );
+    (f, publisher, subscriber, room, source, target)
+}
+
+async fn exercise() {
+    let (f, publisher, subscriber, _room, source, target) = start_feedback(false).await;
     let id: sdk::StreamId = "feedback-camera".parse().unwrap();
     let selected = target
         .subscribe(

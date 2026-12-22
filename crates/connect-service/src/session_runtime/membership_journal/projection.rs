@@ -238,23 +238,35 @@ impl Views {
         admission: &Admission,
         request: &Request,
     ) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Refusal> {
-        // An additional invitation needs the revision left by the pending
-        // decision. Only an opening invitation has no prior decision to join.
-        match request.action {
-            Action::Invite { .. } if !admission.initial => {}
-            Action::Accept { .. }
-            | Action::Reject { .. }
-            | Action::Cancel { .. }
-            | Action::End { .. } => {}
-            _ => return Ok(None),
+        // Only an opening invitation has no prior decision to join. A Role,
+        // Leave or codec update must not consume an issued cut's revision.
+        if admission.initial && matches!(request.action, Action::Invite { .. }) {
+            return Ok(None);
         }
-        let key = (admission.directory.tenant_k, admission.session_k);
+        if request.conversation_id != admission.directory.conversation.as_str() {
+            return Err(Refusal::WrongScope);
+        }
+        self.session_turn(
+            &admission.directory,
+            admission.session_k,
+            &request.session_id,
+        )
+    }
+
+    pub(super) fn session_turn(
+        &self,
+        directory: &Directory,
+        session_k: i64,
+        sid: &str,
+    ) -> Result<Option<Arc<tokio::sync::Mutex<()>>>, Refusal> {
+        let key = (directory.tenant_k, session_k);
         let state = self.state.read().map_err(|_| Refusal::Unavailable)?;
         let Some(live) = state.sessions.get(&key) else {
             return Ok(None);
         };
-        if live.session.id != request.session_id
-            || live.session.conversation_id != request.conversation_id
+        if live.session.id != sid
+            || live.session.conversation_id != directory.conversation.as_str()
+            || live.conversation_k != directory.conversation_k
         {
             return Err(Refusal::WrongScope);
         }

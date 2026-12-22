@@ -59,7 +59,7 @@ use session_offer::{
     require_private_scope,
 };
 pub(crate) use session_offer::{
-    connection_participant, held_connection, held_port_ended, held_port_live,
+    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
 };
 pub use session_offer::{
     ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,
@@ -1073,7 +1073,7 @@ impl Store {
         origin: &NativeMediaOrigin,
     ) -> Result<(PeerConnectionProjection, Vec<AuthorityScope>, i64)> {
         if let NativeMediaAdmission::Session(active) = &origin.attempt {
-            if !active.current() {
+            if !active.exact_credential_current() {
                 crate::authority_facts::used_process_state();
                 signal_owner(self, origin)?;
                 let (projection, mut scopes, expiry) = active.signal_facts()?;
@@ -1268,7 +1268,7 @@ impl Store {
         origin: &NativeMediaOrigin,
     ) -> Result<crate::Actor> {
         if let NativeMediaAdmission::Session(active) = &origin.attempt {
-            if !active.current() {
+            if !active.exact_credential_current() {
                 signal_owner(self, origin)?;
                 let original = active.actor();
                 let mut actor = crate::identity::actor_from_connection(c, &original.credential_id)?;
@@ -1302,7 +1302,14 @@ impl Store {
             {
                 return Err(Error::forbidden());
             }
-            return Ok(active.actor().clone());
+            let mut actor = active.actor().clone();
+            if !active.exact_credential_current() {
+                // A retained media route can never supply a current signal grant.
+                actor.scope.operations.retain(|operation| {
+                    !matches!(operation.as_str(), "dtmf.send" | "dtmf.receive")
+                });
+            }
+            return Ok(actor);
         }
         credential_refresh::require_epoch(self, c, origin)?;
         crate::identity::actor_from_connection(
@@ -1512,13 +1519,20 @@ impl Store {
     ) -> Result<NativeMediaRead> {
         #[cfg(feature = "test-support")]
         crate::packet_policy_probe::note_projection();
+        // A Session owns both ends of a runtime pair. A missing or unpublished
+        // peer cannot borrow a standalone Store admission by changing readers.
+        let session_owned = |origin: &NativeMediaOrigin| {
+            matches!(
+                origin.attempt,
+                NativeMediaAdmission::Session(_) | NativeMediaAdmission::Runtime(_)
+            )
+        };
+        if session_owned(target) || source.is_some_and(session_owned) {
+            return self.session_media_read(target, source, held);
+        }
         current_owner(self, target)?;
         if let Some(source) = source {
             current_owner(self, source)?;
-        }
-        if target.session_active().is_some() && source.is_none_or(|s| s.session_active().is_some())
-        {
-            return self.session_media_read(target, source, held);
         }
         let derive = |c: &Connection| {
             #[cfg(test)]

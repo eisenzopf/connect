@@ -82,6 +82,7 @@ def scan():
     non_journal = {
         (rust('R/membership/conversation'), 'invalid.append'),
         (rust('D/transition_capacity'), 'budget.append'),
+        (rust('authority_writer_boundary'), 'self.confirmed.append'),  # BTreeSet of withdrawal keys
         (rust('D/movement_ledger'), 'fact.append_bytes'),
         (rust('D/session_journal'), 'fact.append_bytes'),
         (rust('S/session_runtime/membership_journal/recovery'), 'repair.append_bytes'),
@@ -145,6 +146,7 @@ def scan():
 
 # Callback identities and responsibilities. An unclassified registration is a failure.
 HOOKS = {
+    'connect_prior_slot_v1': (1, 'Reflect an imported connection state change or deletion in the mounted slot directory, including rollback.'),
     'connect_occupancy_v1': (1, 'Account for outstanding events and receipts, including rollback.'),
     'connect_topology_at_v1': (34, 'Read the confirmed topology time for this installation.'),
     'connect_topology_state_v1': (34, 'Resolve the settled operation state.'),
@@ -719,7 +721,7 @@ def retired_writers(tables):
                        'native_dtmf_established_gateways','native_dtmf_sources'}
     retired_media = {'native_private_lifetimes','native_webrtc_ice_operations','native_webrtc_ice_state',
                      'native_connection_flow_facts','native_replacement_media_steps'}
-    retired_contacts = {'incoming_contact_receipts','incoming_contact_resources','incoming_contact_holds',
+    retired_contacts = {'contact_pairings','incoming_contact_receipts','incoming_contact_resources','incoming_contact_holds',
                         'incoming_contact_deliveries','incoming_contact_audit','incoming_contact_rejections'}
     retired_voice = {'voice_ingress','connector_voice_observations','provider_voice_ingress'}
     retired_admissions = {'media_end_intents', 'media_start_admissions', 'vapi_session_setups'}
@@ -851,7 +853,7 @@ def validate(data):
         (3, 'append_in', 'append_transition_journal'),
         (3, 'uncertain', 'append_transition_journal'),
         (3, 'write', 'insert_batch'),
-        (4, 'run_group', 'flush_moves'),
+        (4, 'run_started', 'flush_moves'),
         (11, 'begin_setup', 'stage_move'),
         (11, 'settle_setup', 'stage_move'),
         (27, 'directory_change', 'stage_directory_fact'),
@@ -1099,7 +1101,7 @@ def main():
                        remove_call('append_transition_journal', 'append_in'),
                        remove_call('append_transition_journal', 'uncertain'),
                        remove_call('stage_directory_fact', 'directory_change'),
-                       remove_call('flush_moves', 'run_group'),
+                       remove_call('flush_moves', 'run_started'),
                        remove_call('stage_move', 'device_public'),
                        remove_call('stage_move', 'receipt_event'),
                        lambda d:d['history'][0]['groups'].append('WR-999')]:

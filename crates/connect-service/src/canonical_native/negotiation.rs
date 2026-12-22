@@ -263,7 +263,14 @@ impl Runtime {
         let private = current.target().private_consultation.clone();
         let handoff_preparation = current.target().handoff_preparation;
         let isolated = private.is_some() || handoff_preparation;
-        let admission_operation = lease.admission_id();
+        // For an isolated leg Core and the participant policy bind admission
+        // and muted preparation to this exact issued record. Both public and
+        // isolated offers can now be owned by the same Session lease.
+        let admission_operation = if isolated {
+            entry.origin.offer_record_id()
+        } else {
+            lease.operation_id()
+        };
         if let Attempt::Session(operation) = lease {
             operation.committing()?;
         }
@@ -344,7 +351,10 @@ impl Runtime {
             match result {
                 Ok(receipt)=>{observed=Some(receipt);break},
                 Err(rvoip_core::orchestrator::participant_control::ParticipantControlError::Transition(rvoip_core::participant_transitions::ParticipantTransitionError::Conflict))=>continue,
-                Err(error)=>return Err(denied(error)),
+                Err(error)=>{
+                    tracing::debug!(?error,isolated,"Native participant admission refused");
+                    return Err(denied(error));
+                },
             }
         }
         let admitted = observed

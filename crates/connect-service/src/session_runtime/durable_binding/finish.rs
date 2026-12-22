@@ -9,6 +9,16 @@ impl DurableBinding {
         outcome: &Finish,
         journal: &[JournalNote],
     ) -> Result<super::super::durable_sink::Finished, DurableError> {
+        self.commit_pinned_finish(accepted, outcome, journal, None)
+    }
+
+    pub(super) fn commit_pinned_finish(
+        &self,
+        accepted: &AcceptedRef,
+        outcome: &Finish,
+        journal: &[JournalNote],
+        pin: Option<super::super::durable_sink::PublicationPin>,
+    ) -> Result<super::super::durable_sink::Finished, DurableError> {
         if journal
             .iter()
             .any(|note| note.recipient != accepted.key.owner)
@@ -37,7 +47,7 @@ impl DurableBinding {
         let writer = self.journal.clone();
         // Held across the job: the Store sees the append once it settled.
         let mut open = current.lock().unwrap_or_else(|p| p.into_inner());
-        let (handle, effects) = open.for_finish(self, accepted)?;
+        let (handle, effects) = open.for_finish(self, accepted, outcome)?;
         let confirmation = open.confirmation(outcome);
         let handoff = confirmation.clone();
         let unit = self.journal.unit()?;
@@ -50,7 +60,8 @@ impl DurableBinding {
             .filter(|p| p.covers(&record_id));
         #[cfg(feature = "test-support")]
         let check = probe.clone().filter(|p| p.inject_refusal());
-        let written = self.write(move |tx| {
+        let append = move |tx: &mut durable::Tx<'_>| {
+            let withdrawn_cut = written == Finish::UnknownAfterCut;
             let finished = finish_in(tx, &handle, !effects.is_empty(), written)?;
             for effect in effects {
                 match finished.state {
@@ -66,15 +77,13 @@ impl DurableBinding {
                     _ => return Err(durable::Error::Invalid("expected a terminal outcome")),
                 }
             }
-            let view = record_of(&finished, &key, &record_id)?;
+            let mut view = record_of(&finished, &key, &record_id)?;
+            if withdrawn_cut {
+                view.outcome = Some(Finish::UnknownAfterCut);
+            }
             let entries = entries_of(&finished, &view, &conversation, &notes)?;
             // The entries commit with the finish, or neither does.
             writer.append_in(tx, &entries)?;
-            #[cfg(feature = "test-support")]
-            if let Some(probe) = check {
-                assert_eq!(view.state, DurableState::Failed);
-                probe.writer_check()?;
-            }
             // The writer checks the exact effect and the unmodified terminal
             // result. Telephone and synthetic no-submit fixtures have no
             // eligible native physical origin.
@@ -95,8 +104,29 @@ impl DurableBinding {
                 *slot.lock().map_err(|_| durable::Error::Storage)? =
                     Some(tx.successor_publication(&handle, finished)?);
             }
+            #[cfg(feature = "test-support")]
+            if let Some(probe) = check {
+                // Fault after staging the actual candidate publication as
+                // well as all journal entries. Neither can escape rollback.
+                if probe.installed() {
+                    assert_eq!(view.state, DurableState::Completed);
+                } else {
+                    assert_eq!(view.state, DurableState::Failed);
+                }
+                probe.writer_check()?;
+            }
             Ok(view)
-        });
+        };
+        let written = if let Some(pin) = pin {
+            self.runtime
+                .block_on(
+                    self.durable
+                        .write_published(move |commit| pin.publish(commit), append),
+                )
+                .map(|done| self.charge(done))
+        } else {
+            self.write(append)
+        };
         drop(unit);
         #[cfg(feature = "test-support")]
         if let Some(probe) = &probe {
@@ -109,7 +139,7 @@ impl DurableBinding {
         // Lose only the reply, after the real atomic commit. The original
         // handle and its confirmation remain available to the ordered retry.
         #[cfg(feature = "test-support")]
-        if written.is_ok()
+        if matches!(&written, Ok(view) if view.state == DurableState::Completed)
             && self
                 .sip_readers
                 .lock()
@@ -122,6 +152,16 @@ impl DurableBinding {
         let view = match written {
             Ok(view) => view,
             Err(durable::Error::Conflict(_)) => self.finished_answer(accepted, outcome)?,
+            // A prior commit may have lost its acknowledgement before the
+            // physical target retired. Only the identical terminal answer
+            // can resolve that uncertainty. No activation is reconstructed.
+            Err(durable::Error::Forbidden("installed resource withdrawn")) => {
+                match self.finished_answer(accepted, outcome) {
+                    Ok(record) => record,
+                    Err(DurableError::NotOpen) => return Err(DurableError::Refused),
+                    Err(error) => return Err(error),
+                }
+            }
             // Keep the handle for a retry after a failed write.
             Err(other) => return Err(error(other)),
         };

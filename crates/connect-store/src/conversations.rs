@@ -189,6 +189,69 @@ impl Store {
             None
         };
         let mut connection = self.connection()?;
+        if matches!(
+            operation,
+            Operation::Resolve { .. }
+                | Operation::History { .. }
+                | Operation::Inbox { .. }
+                | Operation::ContactState { .. }
+        ) && self.has_session_journal()
+        {
+            // An inbox spans rooms. Contact state also reads the peer's
+            // credential. Fence both against changes through disclosure.
+            let spans_owners = matches!(
+                operation,
+                Operation::Inbox { .. } | Operation::ContactState { .. }
+            );
+            let window = if spans_owners {
+                crate::authority_facts::MountedRead::begin(&connection)?
+            } else {
+                None
+            };
+            if !spans_owners || window.is_some() {
+                let actor = actor_from_connection(&connection, credential_id)?;
+                let room = match operation {
+                    Operation::History {
+                        conversation_id, ..
+                    } => Some(conversation_id.as_str()),
+                    _ => None,
+                };
+                let _guard = self.directory_read(&connection, &actor, room, held)?;
+                if let Operation::ContactState { peer_identity_id } = operation {
+                    actor.require(operation.required_scope())?;
+                    let view = crate::contacts::state(&connection, &actor, peer_identity_id)?;
+                    crate::operations::current_reader(
+                        &connection,
+                        &actor,
+                        operation.required_scope(),
+                    )?;
+                    if peer.is_some_and(|proof| !proof.current()) {
+                        return Err(Error::forbidden());
+                    }
+                    let view = window.ok_or_else(Error::storage)?.finish(view)?;
+                    let at = crate::now();
+                    if at >= actor.expires_at {
+                        return Err(Error::forbidden());
+                    }
+                    return Ok(Outcome::Contact(view.disclose(at)));
+                }
+                let read = crate::operations::execute(
+                    &connection,
+                    &actor,
+                    operation,
+                    runtime,
+                    self,
+                    None,
+                )?;
+                if peer.is_some_and(|proof| !proof.current()) {
+                    return Err(Error::forbidden());
+                }
+                return match window {
+                    Some(window) => window.finish(read.outcome?),
+                    None => read.outcome,
+                };
+            }
+        }
         if let Some(authority) = &_authority {
             connection.bind_available_mutation_authority(self, authority)?;
         }

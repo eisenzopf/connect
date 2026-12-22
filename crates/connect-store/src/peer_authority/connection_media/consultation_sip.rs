@@ -1,6 +1,7 @@
 //! Typed original public and private SIP incarnations. Metadata snapshots never
 //! grant IO, public readiness, or a substitute native signing identity.
 use super::*;
+use crate::transitions::private_execution::sip::{captured, Captured};
 use crate::{InitialTelephoneMediaOrigin, InitialTelephoneMediaRead};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,6 +84,11 @@ impl Store {
     ) -> Result<bool> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        if !matches!(snapshot, SipSnapshot::EstablishedSip { .. }) {
+            if let Some(call) = captured(c, binding, None, None)? {
+                return Ok(call != Captured::Mismatch);
+            }
+        }
         let text = |key: &str| binding[key].as_str().ok_or_else(Error::storage);
         match snapshot {
             SipSnapshot::InitialSip { .. } => c.query_row(
@@ -122,6 +128,11 @@ impl Store {
     ) -> Result<bool> {
         let snapshot: SipSnapshot =
             serde_json::from_value(binding.clone()).map_err(|_| Error::storage())?;
+        if !matches!(snapshot, SipSnapshot::EstablishedSip { .. }) {
+            if let Some(call) = captured(c, binding, Some(runtime), None)? {
+                return Ok(call == Captured::Retired);
+            }
+        }
         let text = |key: &str| binding[key].as_str().ok_or_else(Error::storage);
         let generation = binding["generation"].as_u64().ok_or_else(Error::storage)?;
         let epoch = binding["membership_epoch"]
@@ -450,7 +461,16 @@ pub(super) fn validate_revisions(
     plan: &serde_json::Value,
 ) -> Result<()> {
     for source in sources {
-        let current:u64=crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?;
+        let current = match source {
+            SipAudienceOrigin::Initial(phone) => {
+                crate::transitions::private_execution::sip::receiver_revision(c, phone)?
+            }
+            SipAudienceOrigin::Established(_) => None,
+        };
+        let current: u64 = match current {
+            Some(revision) => revision,
+            None => crate::authority_facts::one(c, "SELECT connect_observed_stream_v1(id,generation,observed_runtime_id,json_extract(readiness_json,'$.stream_revision')) FROM current_native_connections WHERE id=?1 AND generation=?2", params![source.connection_id(),source.generation()], |r|r.get(0))?,
+        };
         if plan["expected_receiver_revisions"][source.runtime_connection_id()].as_u64()
             != Some(current)
         {

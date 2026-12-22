@@ -52,12 +52,16 @@ impl Key {
         Self::new("native-physical-credential", id, None)
     }
 
+    pub(crate) fn native_media_credential(id: &str) -> Self {
+        Self::new("native-media-credential", id, None)
+    }
+
     pub(crate) fn affected_native_physical(&self) -> Option<Self> {
         (self.relation == "credential").then(|| Self::native_physical_credential(&self.id))
     }
 
-    /// Preserve ordinary invalidation for every command, packet and media
-    /// dependency. Only the two named physical pins can survive a reduction.
+    /// Preserve ordinary invalidation for every command. A direct listener
+    /// may retain custody and a signal-only edit can also keep media.
     /// A second, broader loss in the same transaction always wins.
     pub(crate) fn normalize_credentials(
         changes: &mut BTreeSet<Self>,
@@ -67,13 +71,23 @@ impl Key {
                 k.relation == "credential"
                     && matches!(
                         k.subject.as_deref(),
-                        Some("dtmf-only" | "dtmf-and-native" | "native-operations")
+                        Some(
+                            "dtmf-only"
+                                | "dtmf-and-native"
+                                | "native-operations"
+                                | "native-signals"
+                        )
                     )
             })
             .collect::<Vec<_>>();
         let (mut sip, mut native) = (BTreeSet::new(), BTreeSet::new());
         for mut key in markers {
             let marker = key.subject.take();
+            // The media witness also holds the physical pin. A wider edit
+            // that leaves the listener in place must still end media.
+            if marker.as_deref() == Some("native-operations") {
+                changes.insert(Self::native_media_credential(&key.id));
+            }
             if !changes.insert(key.clone()) {
                 sip.remove(&key);
                 native.remove(&key);
@@ -84,7 +98,7 @@ impl Key {
             }
             if matches!(
                 marker.as_deref(),
-                Some("native-operations" | "dtmf-and-native")
+                Some("native-operations" | "dtmf-and-native" | "native-signals")
             ) {
                 native.insert(key);
             }

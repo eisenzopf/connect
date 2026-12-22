@@ -142,7 +142,7 @@ impl Presence {
             .then(|| pending.get_or_insert_with(Generation::default).clone())
     }
 
-    fn settle(&self, withdrawals: &mut Withdrawals) {
+    pub(super) fn settle(&self, withdrawals: &mut Withdrawals) {
         self.suspended.store(false, Ordering::Release);
         if let Some(event) = self.media_changed.get() {
             event.notify(usize::MAX);
@@ -170,7 +170,7 @@ impl Presence {
 
     /// The controlled subscription race narrows a live appearance. Preserve
     /// its physical grant and invalidate all work under the old acceptance.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn narrow_for_test(
         &self,
         accepted: Arc<serde_json::Value>,
@@ -238,9 +238,14 @@ impl Session {
         }
     }
 
-    /// The directory writer runs this only after the exact ticket settled.
+    /// A conversation movement holds the handoff until its exact writer settles.
     /// Installation happens before the old physical lifetime is continued.
-    pub(super) fn transfer_presence(&self, next: Option<&Session>, withdrawals: &mut Withdrawals) {
+    pub(super) fn transfer_presence(
+        &self,
+        next: Option<&Session>,
+        defer_resume: bool,
+        withdrawals: &mut Withdrawals,
+    ) {
         if self
             .closing_hosts
             .load(std::sync::atomic::Ordering::Acquire)
@@ -338,7 +343,9 @@ impl Session {
                 narrowed: old.narrowed.clone(),
             }));
             drop(next);
-            shared.settle(withdrawals);
+            if !defer_resume {
+                shared.settle(withdrawals);
+            }
         }
     }
 }

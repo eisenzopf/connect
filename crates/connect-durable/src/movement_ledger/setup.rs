@@ -42,6 +42,8 @@ pub(super) enum SetupState {
     // terminal batch contains both answers when the cut was issued.
     Dial(EffectKey),
     DialAnswer(EffectState, i64),
+    // A proved topology change with an unresolved SIP operation.
+    WithdrawnCut,
 }
 
 impl Original {
@@ -147,7 +149,7 @@ impl Tx<'_> {
             .moves
             .by_key
             .get(&op)
-            .and_then(Original::pending)
+            .and_then(|original| original.pending())
             .ok_or(Error::Storage)?;
         Ok(Ticket {
             writer: self.keys.writer,
@@ -215,7 +217,7 @@ impl Reads<'_> {
     pub fn movement_setup_pending(&self, op: OpKey) -> bool {
         self.moves
             .and_then(|l| l.by_key.get(&op))
-            .and_then(Original::pending)
+            .and_then(|original| original.pending())
             .is_some()
     }
 }

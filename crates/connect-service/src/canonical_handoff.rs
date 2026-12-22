@@ -790,7 +790,27 @@ impl Runtime {
                 cleanup,
             } => {
                 if let Some(shadow) = &owner_shadow {
-                    shadow.settle(true);
+                    if let Some(transfer) = outcome.media.participant_handoff.as_ref().filter(|t| {
+                        t.session == sid
+                            && t.admitted.as_str() == followed_pair.1
+                            && (t.outgoing_role.is_some()
+                                || t.retired.iter().any(|id| id.as_str() == followed_pair.0))
+                    }) {
+                        shadow.settle_handoff([
+                            (
+                                transfer.outgoing.as_str(),
+                                transfer.outgoing_epoch,
+                                transfer.outgoing_role.as_ref().map(role),
+                            ),
+                            (
+                                transfer.incoming.as_str(),
+                                transfer.incoming_epoch,
+                                Some(role(&transfer.incoming_role)),
+                            ),
+                        ]);
+                    } else {
+                        shadow.settle(true);
+                    }
                     shadow.hold_for_record(record.as_str());
                 }
                 (attempt, outcome, handle, observed, cleanup)

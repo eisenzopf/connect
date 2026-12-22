@@ -202,3 +202,102 @@ fn owner_issued_observation_route_refuses_a_stale_membership_epoch() {
     f.readmit_member(member);
     refused(&f, &credential, &connection, &source);
 }
+
+#[test]
+fn owner_observation_publish_and_pages_use_no_sql_and_honor_revocation() {
+    use std::cell::Cell;
+    thread_local! {
+        static STATEMENTS: Cell<usize> = const { Cell::new(0) };
+        static STEPS: Cell<usize> = const { Cell::new(0) };
+    }
+    fn measured(store: &Store, call: impl FnOnce()) {
+        STATEMENTS.set(0);
+        STEPS.set(0);
+        {
+            let mut c = store.connection().unwrap();
+            c.trace(Some(|_| STATEMENTS.set(STATEMENTS.get() + 1)));
+            c.progress_handler(
+                1,
+                Some(|| {
+                    STEPS.set(STEPS.get() + 1);
+                    false
+                }),
+            );
+        }
+        call();
+        let mut c = store.connection().unwrap();
+        c.progress_handler(0, None::<fn() -> bool>);
+        c.trace(None);
+        assert_eq!((STATEMENTS.get(), STEPS.get()), (0, 0));
+    }
+    let (f, publisher, _, source) = live();
+    let page = |after| {
+        f.store
+            .session_observations(
+                &f.keys[1],
+                &f.cid,
+                "session",
+                ObservationQuery {
+                    after,
+                    limit: Some(1),
+                    wait_ms: 0,
+                },
+            )
+            .unwrap()
+    };
+    measured(&f.store, || {
+        let id = publish(&f, &source, "second").unwrap();
+        assert_eq!(id, publish(&f, &source, "second").unwrap());
+        let first = page(None);
+        assert!(first.has_more && !first.resync_required);
+        assert_eq!(first.routes.len(), 1);
+        assert_ne!(first.observations[0].observation_id, id);
+        let second = page(Some(first.cursor));
+        assert_eq!(second.observations[0].observation_id, id);
+        assert!(!second.has_more && !second.resync_required);
+        let hidden = f
+            .store
+            .session_observations(&f.keys[2], &f.cid, "session", ObservationQuery::default())
+            .unwrap();
+        assert!(hidden.routes.is_empty() && hidden.observations.is_empty());
+    });
+    f.revoke_key(&publisher);
+    measured(&f.store, || {
+        assert_eq!(
+            publish(&f, &source, "second").unwrap_err().code,
+            "forbidden"
+        );
+        let withdrawn = page(None);
+        assert!(withdrawn.routes.is_empty() && withdrawn.observations.is_empty());
+    });
+}
+
+impl Store {
+    /// Supply a mounted, completed native offer to the event-reader tests.
+    /// Keep the real offer and observer leases alive for the whole cursor run.
+    pub(crate) fn observation_fixture_for_test() -> (
+        Self,
+        tempfile::TempDir,
+        crate::connection_control::TaskSessionHost,
+        Vec<String>,
+        String,
+        String,
+        impl Sized,
+    ) {
+        let mut f = Fixture::new();
+        let connection = f.observed_route(0, "observed");
+        f.observed_route(1, "listener");
+        // Like the event fixture, the publisher is the room owner's operator.
+        // Revoking that grant remains independent of the native offer signer.
+        f.keys[0] = f.admin;
+        (
+            f.store,
+            f._dir,
+            f._session_host.unwrap(),
+            f.keys,
+            f.cid,
+            connection,
+            (f.offers, f.packet_scope),
+        )
+    }
+}

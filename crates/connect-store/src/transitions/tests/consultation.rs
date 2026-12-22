@@ -103,3 +103,111 @@ fn retirement_with_a_completed_registration_never_restores_the_retained_route() 
     );
     f.assert_consultation("retired-bob", None);
 }
+
+// Trace the exact admission connection. Include transaction controls, trigger
+// programs and failed lookups. The callback never retains SQL arguments.
+fn without_sql(c: &mut Connection, check: impl FnOnce(&Connection)) {
+    thread_local! {
+        static STATEMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    c.trace(Some(|_| STATEMENTS.set(STATEMENTS.get() + 1)));
+    c.progress_handler(
+        1,
+        Some(|| {
+            STEPS.set(STEPS.get() + 1);
+            false
+        }),
+    );
+    STATEMENTS.set(0);
+    STEPS.set(0);
+    let start = std::time::Instant::now();
+    check(c);
+    let elapsed = start.elapsed();
+    c.trace(None);
+    c.progress_handler(0, None::<fn() -> bool>);
+    let observed = (STATEMENTS.get(), STEPS.get());
+    eprintln!(
+        "mounted authority statements={} vm_progress={} elapsed={elapsed:?}",
+        observed.0, observed.1
+    );
+    assert_eq!(observed, (0, 0));
+}
+
+#[test]
+fn mounted_missing_connections_and_private_original_refuse_without_sql() {
+    let f = Fixture::new();
+    let mut c = f.store.connection().unwrap();
+    let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
+    // Establish the actor, directory, live primary and retained grant before
+    // changing only the physical name or the Return's original.
+    let mut request = f.request("check-admission");
+    request.connection_id = Some("conn-alice".into());
+    let actual = authority::admission(&c, &actor, &request, &f.store).unwrap();
+    assert_eq!(actual.connections.get("conn-bob"), Some(&1));
+    assert_eq!(actual.connections.get("conn-alice"), Some(&1));
+    without_sql(&mut c, |c| {
+        let check = |r: &TransitionRequest, expected: &str| {
+            let result = authority::admission(c, &actor, r, &f.store);
+            assert!(result.is_err_and(|e| e.code == expected));
+        };
+        let mut missing = request.clone();
+        missing.connection_id = Some("missing-primary".into());
+        check(&missing, "forbidden");
+        let mut missing = request.clone();
+        let TransitionIntent::Consult {
+            retained_connid, ..
+        } = &mut missing.intent
+        else {
+            panic!()
+        };
+        *retained_connid = "missing-remote".into();
+        assert!(!authority::retained_ready(c, retained_connid, "ready", &f.store).unwrap());
+        check(&missing, "forbidden");
+        request.intent = TransitionIntent::Replace {
+            endpoint_id: None,
+            candidate_connid: Some("missing-candidate".into()),
+            retained_connid: "conn-bob".into(),
+            video: None,
+        };
+        check(&request, "forbidden");
+        request.intent = TransitionIntent::ConsultReturn {
+            consultation_record_id: "missing-private-original".into(),
+            retained_connid: "conn-bob".into(),
+        };
+        check(&request, "reconciliation-required");
+    });
+}
+
+#[test]
+fn mounted_substituted_admission_and_decision_refuse_without_sql() {
+    let f = Fixture::new();
+    let original = f.admit("consult");
+    let decision = f
+        .store
+        .execute_operation_action(
+            &f.keys[0],
+            OperationAction::Cancel {
+                operation_id: "cancel-consult".into(),
+                target_operation_id: "consult".into(),
+                reason: None,
+            },
+        )
+        .unwrap();
+    let mut c = f.store.connection().unwrap();
+    let actor = actor_from_connection(&c, &f.keys[0]).unwrap();
+    let mut target = rows::by_record(&c, &original.record_id).unwrap();
+    let mut link = rows::by_record(&c, &decision.record_id).unwrap();
+    without_sql(&mut c, |c| {
+        assert_eq!(
+            authority::read_step(c, &actor, &link).unwrap().as_deref(),
+            Some(original.record_id.as_str())
+        );
+        assert_eq!(authority::read_step(c, &actor, &target).unwrap(), None);
+        target.record.record_id = "absent-original".into();
+        link.record.record_id = "absent-decision".into();
+        assert!(authority::read_step(c, &actor, &target).is_err_and(|e| e.code == "forbidden"));
+        assert!(authority::read_step(c, &actor, &link).is_err_and(|e| e.code == "forbidden"));
+        assert!(authority::local_result(c, &actor, &link).is_err_and(|e| e.code == "forbidden"));
+    });
+}

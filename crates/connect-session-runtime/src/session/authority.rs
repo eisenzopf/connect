@@ -127,7 +127,7 @@ impl Session {
                 _ => {}
             }
         }
-        effects.extend(self.fence_participant(participant, withdrawal));
+        effects.extend(self.fence_participant(participant, withdrawal, None));
         effects
     }
 
@@ -135,6 +135,7 @@ impl Session {
         &mut self,
         participant: &ParticipantId,
         withdrawal: Withdrawal,
+        published_sender: Option<&ConnectionId>,
     ) -> Vec<Effect> {
         let connections: Vec<ConnectionId> = self
             .attachments
@@ -159,7 +160,9 @@ impl Session {
             if withdrawal.send() {
                 let g = self.generation();
                 if let Some(a) = self.attachments.get_mut(c) {
-                    if a.sends {
+                    // An in-flight withdrawal already closed the logical
+                    // gate. The adapter also needs the new physical generation.
+                    if a.sends || published_sender == Some(c) {
                         senders.push(c.clone());
                     }
                     a.sends = false;

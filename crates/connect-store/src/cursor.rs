@@ -166,7 +166,13 @@ impl<'c> EventKey<'c> {
         serde_json::from_slice(&data[4..4 + length]).map_err(|_| invalid())
     }
 }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static EVENT_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn event_key(c: &rusqlite::Connection) -> Result<ring::aead::LessSafeKey> {
+    #[cfg(test)]
+    EVENT_KEYS.set(EVENT_KEYS.get() + 1);
     let (_, secret) = crate::authority_facts::installation(c)?;
     let mut mac =
         Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| Error::storage())?;

@@ -39,6 +39,37 @@ use rvoip_sip_core::{
 };
 use std::sync::{Arc, Mutex};
 use tokio::net::UdpSocket;
+/// Read one replacement's sealed checkpoints. The signed result and real
+/// packet observations are checked separately from this independent audit.
+fn movement(db: &rusqlite::Connection, operation: &str) -> Vec<Value> {
+    let mut q = db
+        .prepare(
+            "SELECT f.body FROM durable_journal_facts root
+          JOIN durable_journal_facts f ON f.subject_kind=root.subject_kind
+             AND f.subject_k=root.subject_k AND f.tenant_k=root.tenant_k
+          WHERE root.subject_kind=12 AND root.mutation_id=?1 ORDER BY f.seq",
+        )
+        .unwrap();
+    let rows = q
+        .query_map([operation], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap();
+    rows.map(|row| {
+        let mut envelope: Value = serde_json::from_slice(&row.unwrap()).unwrap();
+        assert_eq!(envelope["proof"].as_array().unwrap().len(), 32);
+        envelope["change"].take()
+    })
+    .collect()
+}
+
+fn submitting_move(db: &rusqlite::Connection, call: &str) -> bool {
+    let steps = movement(db, "production-telephone-replacement");
+    matches!(steps.as_slice(), [root, dial]
+        if root["Admit"]["authority"]["source_connection_id"] == "codec-target"
+            && root["Admit"]["authority"]["retained_connection_id"] == "codec-source"
+            && dial["Dial"]["call_id"] == call
+            && dial["Dial"]["effect"].as_i64().is_some_and(|n| n > 0))
+}
+
 #[derive(Clone)]
 struct Dialog {
     remote: std::net::SocketAddr,
@@ -58,6 +89,7 @@ struct PeerSip {
     address: std::net::SocketAddr,
     calls: Arc<Mutex<Vec<String>>>,
     methods: Arc<Mutex<Vec<Method>>>,
+    method_seen: Arc<tokio::sync::Notify>,
     info: Arc<Mutex<Vec<Vec<u8>>>>,
     info_responses: tokio::sync::watch::Receiver<Vec<(u32, String)>>,
     reject_info: Arc<std::sync::atomic::AtomicBool>,
@@ -96,6 +128,8 @@ impl PeerSip {
         let recorded = ledger.clone();
         let captured = calls.clone();
         let seen = methods.clone();
+        let method_seen = Arc::new(tokio::sync::Notify::new());
+        let changed = method_seen.clone();
         let reject_refresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let reject = reject_refresh.clone();
         let task = tokio::spawn(async move {
@@ -125,6 +159,7 @@ impl PeerSip {
                     }
                 };
                 seen.lock().unwrap().push(request.method());
+                changed.notify_one();
                 let mut response = match request.method() {
                     Method::Invite => {
                         let path = recorded
@@ -137,11 +172,9 @@ impl PeerSip {
                             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                         )
                         .unwrap();
-                        let durable: bool = db.query_row(
-                            "SELECT EXISTS(SELECT 1 FROM native_replacement_steps s JOIN operation_effects e ON e.id=s.effect_id WHERE s.phase='start' AND s.started=1 AND e.state='submitting' AND e.attempt=1 AND e.correlation_key=?1 AND EXISTS(SELECT 1 FROM native_replacement_steps a JOIN operation_effects ae ON ae.id=a.effect_id WHERE a.operation_record_id=s.operation_record_id AND a.phase='allocate' AND ae.state='confirmed' AND json_extract(a.observation_json,'$.call_reference.value')=?1))",
-                            [request.call_id().unwrap().value()], |r|r.get(0),
-                        ).unwrap();
-                        let durable = durable
+                        // Only this operation's committed Dial may emit the
+                        // initial INVITE, never a cut or a settled predecessor.
+                        let durable = submitting_move(&db, &request.call_id().unwrap().value())
                             || initial::journal::submitting(
                                 &db,
                                 &request.call_id().unwrap().value(),
@@ -203,6 +236,9 @@ impl PeerSip {
                         let admitted: bool = db.query_row(signal_evidence!("SELECT EXISTS(SELECT 1 FROM sent_targets g JOIN signals o ON o.record_id=g.operation_record_id WHERE g.target_kind IN ('sip-initial','sip-established') AND json_extract(g.target_json,'$.call_tag')=?1 AND g.attempted=1 AND g.frame_id IS NOT NULL AND g.disposition IS NULL AND o.state='preparing' AND g.channel='sip-info')"),[signal_binding_tag!(established.call_id)],|r|r.get(0)).unwrap();
                         assert!(admitted, "SIP INFO preceded exact durable signal admission");
                         info_seen.lock().unwrap().push(data[..n].to_vec());
+                        // method_seen can fire before durable target verification.
+                        // Wake INFO observers again once the packet is recorded.
+                        changed.notify_waiters();
                         rvoip_sip_dialog::transaction::utils::response_builders::create_response(
                             &request,
                             if info_rejected.load(std::sync::atomic::Ordering::Acquire) {
@@ -302,6 +338,7 @@ impl PeerSip {
             address,
             calls,
             methods,
+            method_seen,
             info,
             info_responses,
             reject_info,
@@ -383,6 +420,31 @@ impl PeerSip {
         packet.extend_from_slice(&0x19374621u32.to_be_bytes());
         packet.extend_from_slice(samples);
         self.media.send_to(&packet, target).await.unwrap();
+    }
+    async fn wait_info_after(&self, before: usize) {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let changed = self.method_seen.notified();
+                let count = self.info.lock().unwrap().len();
+                if count > before {
+                    assert_eq!(count, before + 1, "duplicate SIP INFO");
+                    return;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .expect("private SIP INFO missing");
+    }
+
+    async fn wait_method(&self, method: Method) {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while !self.methods.lock().unwrap().contains(&method) {
+                self.method_seen.notified().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("missing SIP {method:?}"));
     }
     fn unique(&self) -> usize {
         self.calls
@@ -483,6 +545,17 @@ async fn first_sip_programme_packets(peer: &PeerSip, native: &mut Peer) {
 
 #[cfg(feature = "test-support")]
 async fn first_sip_markers(peer: &PeerSip, native: &mut Peer, to_native: usize, to_sip: usize) {
+    first_sip_markers_from(peer, native, audio_probe_ssrc(0), to_native, to_sip).await;
+}
+
+#[cfg(feature = "test-support")]
+async fn first_sip_markers_from(
+    peer: &PeerSip,
+    native: &mut Peer,
+    native_ssrc: u32,
+    to_native: usize,
+    to_sip: usize,
+) {
     use super::super::super::super::cleanup::pcmu_marker;
     use rvoip_uctp::substrate::{pack_rtp_datagram, RtpDatagram, RtpMediaPayload};
 
@@ -530,7 +603,7 @@ async fn first_sip_markers(peer: &PeerSip, native: &mut Peer, to_native: usize, 
                     payload_type: 0,
                     sequence_number: native.sequence as u16,
                     timestamp: (native.clock.elapsed().as_micros() * 8 / 1000) as u32,
-                    ssrc: 0x4736_8000,
+                    ssrc: native_ssrc,
                 },
             })
             .unwrap();
@@ -681,6 +754,7 @@ enum Stop {
     CredentialProgramme,
     ProgrammePcma,
     RevokedProgrammePcma,
+    RevokedRosterPcma,
     EarlyPrivateProgramme,
     ProjectionRecovery,
     ProjectionRevocation,
@@ -755,6 +829,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         Stop::AnsweredPcma
         | Stop::ProgrammePcma
         | Stop::RevokedProgrammePcma
+        | Stop::RevokedRosterPcma
         | Stop::ProjectionRecovery
         | Stop::ProjectionRevocation => Some(8),
         _ => None,
@@ -855,6 +930,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                         | Stop::CredentialProgramme
                         | Stop::ProgrammePcma
                         | Stop::RevokedProgrammePcma
+                        | Stop::RevokedRosterPcma
                         | Stop::ProjectionRecovery
                         | Stop::ProjectionRevocation
                         | Stop::Voicemail
@@ -1001,6 +1077,12 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         roles::sibling(&f, &cid, &mut peers).await;
     }
     probe(&mut peers, 0, &[1], "telephone-before-callback").await;
+    // ORCH-SESSION-START precedes ORCH-REPLACE. A signed negotiation or
+    // hearing the retained source alone cannot prove both parties are active.
+    if peers.len() == 2 {
+        probe(&mut peers, 1, &[0], "telephone-before-callback-return").await;
+        session_activation::observed(&f, &cid, &["codec-source", "codec-target"], "active").await;
+    }
     if matches!(stop, Stop::StreamControl) {
         let participant = peers[1].participant.clone();
         let expected = stream_revision(&f, "codec-source");
@@ -1042,8 +1124,47 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         payload_extensions: Default::default(),
     };
     #[cfg(feature = "test-support")]
-    let mut credential_programme = matches!(stop, Stop::CredentialProgramme)
-        .then(|| credential_programme::Prepared::new(&f, retained_config.as_ref().unwrap()));
+    if matches!(
+        stop,
+        Stop::ProgrammePcmu
+            | Stop::ProgrammePcma
+            | Stop::RevokedProgrammePcma
+            | Stop::RevokedRosterPcma
+            | Stop::CredentialProgramme
+    ) {
+        let credential = retained_config
+            .as_ref()
+            .map(|cfg| credential_programme::Prepared::new(&f, cfg));
+        let restart = programme_playout::run(
+            &f,
+            &peer,
+            &mut peers,
+            answered.unwrap(),
+            &mut controller,
+            &command,
+            &controller_key.id,
+            &route_key.id,
+            &stop,
+            credential,
+        )
+        .await;
+        drop(peers);
+        drop(controller);
+        f.server.shutdown().await.unwrap();
+        adapter.as_ref().unwrap().drain().await.unwrap();
+        coordinator
+            .as_ref()
+            .unwrap()
+            .shutdown_gracefully(Some(Duration::from_secs(3)))
+            .await
+            .unwrap();
+        if let Some(proof) = restart {
+            proof
+                .reopen(f.config, &command, &controller_key, &peer)
+                .await;
+        }
+        return;
+    }
     // Keep a real request socket unread until the actual callback proves
     // admission; then discard that physical reply and recover the logical ID.
     let unread_reply = if matches!(stop, Stop::LostReply) {
@@ -1059,21 +1180,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             )
             .await;
         } else {
-            let accepted = controller.transition(command.clone()).await.unwrap();
-            if let Some(proof) = &mut credential_programme {
-                assert_eq!(
-                    accepted.operation_id.as_str(),
-                    command.operation_id.as_str()
-                );
-                let record = accepted
-                    .record_id
-                    .as_ref()
-                    .map(|id| id.as_str())
-                    .expect("original signed SIP programme record");
-                // The private DTMF confirmation has not been sent. Arm the
-                // physical cut marker with the original accepted record now.
-                proof.arm(&f, record);
-            }
+            controller.transition(command.clone()).await.unwrap();
         }
         #[cfg(not(feature = "test-support"))]
         controller.transition(command.clone()).await.unwrap();
@@ -1371,24 +1478,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         };
         let projection_hold = matches!(stop, Stop::ProjectionRecovery | Stop::ProjectionRevocation)
             .then(|| projection_recovery::hold_original(&f, &command.operation_id));
-        if matches!(
-            stop,
-            Stop::ProgrammePcmu | Stop::ProgrammePcma | Stop::RevokedProgrammePcma
-        ) {
-            #[cfg(feature = "test-support")]
-            programme_playout::exercise(
-                &f,
-                &db,
-                &peer,
-                &mut peers,
-                payload,
-                &command.operation_id,
-                &controller_key.id,
-                &route_key.id,
-                matches!(stop, Stop::RevokedProgrammePcma),
-            )
-            .await;
-        } else {
+        {
             // Actual decoded input establishes the live private IO incarnation.
             tokio::join!(peer.rtp(payload), async {
                 private_input_isolation(&mut peers).await;
@@ -1446,12 +1536,6 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
                     );
                 }
             });
-        }
-        #[cfg(feature = "test-support")]
-        if let Some(proof) = &credential_programme {
-            proof
-                .while_unenrolled(&f, &db, &peer, &mut peers[0], &command)
-                .await;
         }
         #[cfg(feature = "test-support")]
         if let Some(held_ack) = held_ack {
@@ -1574,12 +1658,6 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
             .unwrap();
         let candidate = rvoip_core::ids::ConnectionId::from_string(candidate);
         peers[1].live = false;
-        #[cfg(feature = "test-support")]
-        if let Some(proof) = &credential_programme {
-            proof
-                .after_settlement(&f, &db, &peer, &mut peers[0], &command, &done.record_id)
-                .await;
-        }
         #[cfg(feature = "test-support")]
         let registration = if matches!(stop, Stop::AnsweredPcmu) {
             Some(hold_sip_registration(&f, candidate.as_str().to_owned()).await)
@@ -2011,6 +2089,7 @@ async fn telephone_case_profile(stop: Stop, configured: bool, algorithm: &str) {
         | Stop::CredentialProgramme
         | Stop::ProgrammePcma
         | Stop::RevokedProgrammePcma
+        | Stop::RevokedRosterPcma
         | Stop::ProjectionRecovery
         | Stop::ProjectionRevocation
         | Stop::Voicemail

@@ -344,12 +344,21 @@ fn capture_signal_named(
     };
     wire.operation_id = operation.into();
     let proof = f.admit(request);
+    capture_signal_with_peer(f, request, registrations, &proof)
+}
+
+pub(super) fn capture_signal_with_peer(
+    f: &Fixture,
+    request: &PeerAuthorityRequest,
+    registrations: &[crate::SessionOfferLease; 2],
+    proof: &crate::PeerAuthorityGuard,
+) -> (crate::NativeStreamLease, crate::NativeDtmfBatch) {
     assert!(f
         .store
-        .session_signal_record(&f.keys[0], &proof)
+        .session_signal_record(&f.keys[0], proof)
         .unwrap()
         .is_none());
-    let lease = f.store.prepare_session_signal(&f.keys[0], &proof).unwrap();
+    let lease = f.store.prepare_session_signal(&f.keys[0], proof).unwrap();
     let source = registrations[0].origin();
     let selected = f
         .store
@@ -360,7 +369,7 @@ fn capture_signal_named(
                 origin: registrations[1].origin().clone(),
                 registration_id: "original-recipient".into(),
             }],
-            &proof,
+            proof,
         )
         .unwrap();
     assert_eq!(selected.len(), 1);
@@ -370,7 +379,7 @@ fn capture_signal_named(
             &lease,
             source.clone(),
             selected,
-            &proof,
+            proof,
             connect_protocol::native_dtmf::SourceObservation {
                 envelope_id: "signed-signal".into(),
                 received_at: chrono::Utc::now(),
@@ -381,7 +390,6 @@ fn capture_signal_named(
             },
         )
         .unwrap();
-    drop(proof);
     (lease, batch)
 }
 

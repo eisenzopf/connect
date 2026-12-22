@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::Scope;
+use crate::{identity::direct::SIGNED_BINDING_READS, Scope};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use connect_protocol::membership::{MembershipAction, MembershipRequest};
 use connect_protocol::{messages::*, provisioning::*, Limits, Operation, Outcome};
@@ -122,15 +122,6 @@ impl Fixture {
         self.store
             .admit_peer_authority(request, &AuthorityWait::new(Duration::from_secs(1)))
     }
-    fn identity_fixture_writer(
-        &self,
-        identity: &str,
-    ) -> crate::installation_ownership::ConnectionGuard<'_> {
-        let scope = AuthorityScope::identity(identity, AuthorityMode::Write).unwrap();
-        let writer = self.store.try_acquire_authority(&[scope]).unwrap();
-        self.store.connection_with_authority(&writer).unwrap()
-    }
-
     fn send(&self, proof: &PeerAuthorityGuard, id: &str) -> Result<Outcome> {
         self.store.send_message_as_with_peer(
             &self.user,
@@ -235,8 +226,9 @@ fn signed_binding_reads_one_current_row_per_credential_and_honors_revocation() {
     let mut connection = f.store.connection().unwrap();
     connection.trace(Some(count));
     READS.set(0);
+    SIGNED_BINDING_READS.set(0);
     let (metadata, key, _, expires_at) = checked(&f.store, &connection, &request).unwrap();
-    assert_eq!(READS.get(), 1);
+    assert_eq!((SIGNED_BINDING_READS.get(), READS.get()), (1, 0));
     assert_eq!(metadata.actor.credential_id, f.user);
     assert_eq!(key.identity_id, f.identity);
     assert_eq!(key.device_id, request.device.id);
@@ -247,11 +239,12 @@ fn signed_binding_reads_one_current_row_per_credential_and_honors_revocation() {
     let mut second = request.clone();
     second.credentials.push(f.admin.clone());
     READS.set(0);
+    SIGNED_BINDING_READS.set(0);
     assert_eq!(
         checked(&f.store, &connection, &second).err().unwrap().code,
         "forbidden"
     );
-    assert_eq!(READS.get(), 2);
+    assert_eq!((SIGNED_BINDING_READS.get(), READS.get()), (2, 0));
     connection.trace(None);
     drop(connection);
 
@@ -314,6 +307,41 @@ fn peer_admission_requires_exact_current_device_key_credential_algorithm_and_res
         "forbidden"
     );
 }
+#[test]
+fn signed_history_reuses_its_room_guard_and_one_fresh_binding_without_sql() {
+    thread_local! {
+        static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn count(_: &str) {
+        STATEMENTS.set(STATEMENTS.get() + 1);
+    }
+    let f = Fixture::with_scope(300, Scope::operator());
+    let _host = f.store.session_host_for_test();
+    let mut request = f.request.clone();
+    request.command = PeerCommand::Data {
+        conversation_id: f.cid.clone(),
+        command: PeerDataCommand::MessageHistory,
+    };
+    let mut history = f.admit(&request).unwrap();
+    // Public metadata is not the admitted credential.
+    history.metadata.actor.identity_id = "wrong-recipient".into();
+    f.store.connection().unwrap().trace(Some(count));
+    STATEMENTS.set(0);
+    SIGNED_BINDING_READS.set(0);
+    let read = |proof: &PeerAuthorityGuard| {
+        f.store
+            .message_history_with_peer(&f.user, &f.cid, &HistoryQuery::default(), Some(proof))
+    };
+    assert!(
+        matches!(read(&history).unwrap(), Outcome::History { messages, .. } if messages.is_empty())
+    );
+    assert_eq!((SIGNED_BINDING_READS.get(), STATEMENTS.get()), (1, 0));
+    assert!(history.limit_expiry(crate::now()).is_err());
+    assert_eq!(read(&history).unwrap_err().code, "forbidden");
+    assert_eq!(STATEMENTS.get(), 0);
+    f.store.connection().unwrap().trace(None);
+}
+
 #[test]
 fn peer_sql_rejects_foreign_root_wrong_credential_command_and_conversation_without_mutation() {
     let f = Fixture::new(300);
@@ -1242,6 +1270,7 @@ fn send_reply(f: &Fixture) {
 #[test]
 fn subscription_source_growth_retries_same_cursor_without_upgrading_old_guard() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let bob = departed_reply_source(&f);
     let mut command = subscription(&f, 30);
     let mut request = f.request.clone();
@@ -1307,12 +1336,7 @@ fn subscription_source_growth_retries_same_cursor_without_upgrading_old_guard() 
 
 fn delegated_subscription(f: &Fixture) -> (PeerAuthorityRequest, PeerSubscriptionCommand) {
     f.store.load_runtime_memberships().unwrap();
-    f.identity_fixture_writer(&f.identity)
-        .execute(
-            "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
-            [&f.admin],
-        )
-        .unwrap();
+    f.bind_admin();
     let mut command = subscription(f, 30);
     let first = f
         .store
@@ -1334,6 +1358,7 @@ fn delegated_subscription_keeps_the_earlier_credentials_departed_source_fenced()
     let mut narrow_scope = Scope::collaboration(vec!["*".into()]);
     narrow_scope.operations.retain(|op| op != "operation.get");
     let f = Fixture::with_scope(300, narrow_scope);
+    let _host = f.store.session_host_for_test();
     let bob = departed_reply_source(&f);
     let (request, command) = delegated_subscription(&f);
     let old = f.admit(&request).unwrap();
@@ -1381,11 +1406,15 @@ fn delegated_page_checks_each_binding_once_and_projects_only_the_other_credentia
         let (bindings, pages) = COUNTS.get();
         COUNTS.set((
             bindings + usize::from(sql.contains("LEFT JOIN issued_signing_bindings b")),
-            pages + usize::from(sql.contains("FROM visible_journal WHERE recipient=")),
+            pages
+                + usize::from(
+                    sql.contains("FROM durable_journal_deliveries d INDEXED BY journal_inbox"),
+                ),
         ));
     }
     // Distinct signed credentials with equal ceilings can both read this prefix.
     let f = Fixture::with_scope(300, Scope::operator());
+    let _host = f.store.session_host_for_test();
     let (request, command) = delegated_subscription(&f);
     f.store
         .execute(
@@ -1402,18 +1431,20 @@ fn delegated_page_checks_each_binding_once_and_projects_only_the_other_credentia
     c.trace(Some(trace));
     let tx = c.transaction().unwrap();
     COUNTS.set((0, 0));
+    SIGNED_BINDING_READS.set(0);
     let actor = f
         .store
         .subscription_page_actor(&tx, &proof, &f.user, &command)
         .unwrap();
     assert_eq!(actor.credential_id, f.user);
-    assert_eq!(COUNTS.get(), (2, 1));
+    assert_eq!((SIGNED_BINDING_READS.get(), COUNTS.get()), (2, (0, 1)));
     // Outside the page executor both projections are required.
     COUNTS.set((0, 0));
+    SIGNED_BINDING_READS.set(0);
     f.store
         .require_peer_subscription(&tx, &proof, &f.user, &command)
         .unwrap();
-    assert_eq!(COUNTS.get(), (2, 2));
+    assert_eq!((SIGNED_BINDING_READS.get(), COUNTS.get()), (2, (0, 2)));
     drop(tx);
     c.trace(None);
     drop(c);
@@ -1440,6 +1471,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
         }
     }
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
         limit: Some(1),
@@ -1458,6 +1490,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
         .unwrap()
         .trace(Some(trace));
     COUNTS.set((0, 0));
+    SIGNED_BINDING_READS.set(0);
     let before = crate::events::snapshot_capture_count();
     let page = f
         .store
@@ -1465,7 +1498,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
         .unwrap();
     let reads = COUNTS.get();
     f.store.snapshot_reader.take(None).unwrap().trace(None);
-    assert_eq!(reads, (2, 0));
+    assert_eq!((SIGNED_BINDING_READS.get(), reads), (2, (0, 0)));
     assert_eq!(crate::events::snapshot_capture_count() - before, 1);
     assert!(page.has_more && page.next.is_some());
 }
@@ -1473,6 +1506,7 @@ fn signed_snapshot_uses_the_two_current_signed_bindings_for_one_capture() {
 #[test]
 fn signed_subscription_refuses_a_changed_resync_without_advancing_its_cursor() {
     let (f, original) = runtime_replacement::setup();
+    let _host = f.store.session_host_for_test();
     let mut command = subscription(&f, 30);
     command.conversation_id = original.conversation.clone();
     let mut request = f.request.clone();
@@ -1541,6 +1575,7 @@ fn signed_subscription_refuses_a_changed_resync_without_advancing_its_cursor() {
 #[test]
 fn signed_session_update_lease_does_not_revive_after_a_same_epoch_rejoin() {
     let (f, original) = runtime_replacement::setup();
+    let _host = f.store.session_host_for_test();
     let mut command = subscription(&f, 30);
     command.conversation_id = original.conversation.clone();
     let mut request = f.request.clone();
@@ -1600,6 +1635,7 @@ mod session_decisions;
 #[test]
 fn single_credential_snapshot_checks_current_projection_without_duplicate_source_captures() {
     let f = Fixture::new(300);
+    let _host = f.store.session_host_for_test();
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
         limit: Some(100),
@@ -1626,12 +1662,8 @@ fn single_credential_snapshot_checks_current_projection_without_duplicate_source
 #[test]
 fn multi_credential_snapshot_keeps_each_credentials_projection_revalidation() {
     let f = Fixture::new(300);
-    f.identity_fixture_writer(&f.identity)
-        .execute(
-            "INSERT INTO credential_signing_keys(credential_id,key_id) VALUES(?1,'key')",
-            [&f.admin],
-        )
-        .unwrap();
+    let _host = f.store.session_host_for_test();
+    f.bind_admin();
     let query = connect_protocol::events::SnapshotQuery {
         page: None,
         limit: Some(100),
@@ -2221,6 +2253,7 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
 
     for resume in [false, true] {
         let f = Fixture::new(300);
+        let _host = f.store.session_host_for_test();
         let mut request = f.request.clone();
         request.command = if resume {
             let mut command = subscription(&f, 30);
@@ -2265,6 +2298,7 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
         let before = crate::events::snapshot_capture_count();
         f.store.connection().unwrap().trace(Some(trace));
         READS.set(0);
+        SIGNED_BINDING_READS.set(0);
         let refused = crate::authority_fences::with_waited_lock_probe(
             move || {
                 store
@@ -2275,7 +2309,11 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
         );
         f.store.connection().unwrap().trace(None);
         assert_eq!(refused.unwrap_err(), crate::events::admission::changed());
-        assert_eq!(READS.get(), 2, "discovery and one signed recheck");
+        assert_eq!(
+            (SIGNED_BINDING_READS.get(), READS.get()),
+            (2, 0),
+            "discovery and one signed recheck"
+        );
         assert_eq!(crate::events::snapshot_capture_count(), before);
 
         let fresh = f.admit(&request).unwrap();
@@ -2308,6 +2346,7 @@ fn signed_page_admission_refuses_new_sources_until_the_same_request_is_resubmitt
 #[test]
 fn delegated_live_resumes_only_with_the_delivering_credentials_lease() {
     let f = Fixture::with_scope(300, Scope::operator());
+    let _host = f.store.session_host_for_test();
     let (request, command) = delegated_subscription(&f);
     let other = f
         .store
@@ -2351,4 +2390,99 @@ fn delegated_live_resumes_only_with_the_delivering_credentials_lease() {
         .read_peer_subscription(&continuation, &AuthorityWait::new(Duration::from_secs(1)))
         .unwrap();
     assert!(!empty.terminal && empty.page.events.is_empty());
+}
+
+impl Fixture {
+    /// Binding the second credential must publish the same key through the
+    /// live provisioning writer. A historical row cannot grant authority.
+    fn bind_admin(&self) {
+        let tenant = self
+            .store
+            .credential_metadata(&self.user)
+            .unwrap()
+            .tenant_id;
+        let key = self
+            .store
+            .resolve_peer_signing_key(&self.user, &tenant, "key", "EdDSA")
+            .unwrap();
+        let grant = ProvisioningCommand::SigningKey {
+            operation_id: "bind-administrator".into(),
+            identity_id: key.identity_id,
+            credential_id: self.admin.clone(),
+            device_id: key.device_id,
+            key_id: "key".into(),
+            algorithm: key.algorithm,
+            public_key: URL_SAFE_NO_PAD.encode(key.public_key),
+            not_before: key.not_before,
+            expires_at: key.expires_at,
+            expected_revision: Some(0),
+        };
+        let result = self.store.execute_provisioning(&self.admin, grant).unwrap();
+        assert!(matches!(
+            result,
+            ProvisioningOutcome::SigningKey {
+                revision: 1,
+                revoked: false,
+                ..
+            }
+        ));
+        assert!(self
+            .store
+            .resolve_peer_signing_key(&self.admin, &tenant, "key", "EdDSA")
+            .is_ok());
+    }
+}
+
+#[test]
+fn installed_peer_device_inspection_refuses_unknown_and_revoked_claims_without_sql() {
+    thread_local! {
+        static STATEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let f = Fixture::new(300);
+    let inspect = |credential: &str, device: &PeerDeviceClaim| {
+        f.store
+            .connection()
+            .unwrap()
+            .trace(Some(|_| STATEMENTS.set(STATEMENTS.get() + 1)));
+        STATEMENTS.set(0);
+        let result = f.store.inspect_peer_device(credential, device);
+        f.store.connection().unwrap().trace(None);
+        assert_eq!(STATEMENTS.get(), 0);
+        result
+    };
+    let device = &f.request.device;
+    let valid = inspect(&f.user, device).unwrap();
+    assert_eq!(valid.actor.identity_id, f.identity);
+    assert_eq!(valid.actor.credential_id, f.user);
+    for field in 0..3 {
+        let mut wrong = device.clone();
+        match field {
+            0 => wrong.id = "missing-device".into(),
+            1 => wrong.kind = "other".into(),
+            _ => wrong.platform = "other".into(),
+        }
+        assert!(inspect(&f.user, &wrong).is_err_and(|e| e.code == "forbidden"));
+    }
+    let foreign = f.store.create_identity("another").unwrap().id;
+    let sibling = f
+        .store
+        .issue(&foreign, Scope::operator(), crate::now() + 300)
+        .unwrap();
+    assert!(inspect(&sibling.id, device).is_err_and(|e| e.code == "forbidden"));
+    f.store
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::RevokeDevice {
+                operation_id: "withdraw-device".into(),
+                device_id: device.id.clone(),
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    assert!(inspect(&f.user, device).is_err());
+    assert!(f.admit(&f.request).is_err());
+    f.store
+        .revoke(&f.store.revalidate(&f.admin).unwrap(), &sibling.id)
+        .unwrap();
+    assert!(inspect(&sibling.id, device).is_err_and(|e| e.code == "unauthorized"));
 }

@@ -15,7 +15,7 @@ use std::{
 
 mod journal;
 mod policy;
-pub(crate) use journal::{commit, stage_availability, Change};
+pub(crate) use journal::{commit, stage_availability, stage_pairing, Change};
 pub(crate) use policy::{Control, SmsChange};
 
 fn err<T>(_: T) -> Error {
@@ -57,6 +57,7 @@ struct State {
     bindings: HashMap<String, Binding>,
     manifests: HashMap<String, connect_connector_api::manifest::Manifest>,
     availability: HashMap<String, Availability>,
+    pairings: crate::contacts::Directory,
     receipts: HashMap<(String, String), crate::operations::receipts::Saved>,
     sms: policy::Policy,
 }
@@ -212,6 +213,16 @@ impl Directory {
             .availability
             .get(id)
             .cloned())
+    }
+    pub(crate) fn pairing(&self, id: &str) -> Result<crate::contacts::Record> {
+        self.state.read().map_err(err)?.pairings.record(id)
+    }
+    pub(crate) fn latest_pairing(
+        &self,
+        owner: &str,
+        peer: &str,
+    ) -> Result<Option<crate::contacts::Record>> {
+        self.state.read().map_err(err)?.pairings.latest(owner, peer)
     }
     pub(crate) fn receipt(
         &self,

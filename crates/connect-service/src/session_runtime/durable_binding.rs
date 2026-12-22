@@ -239,7 +239,7 @@ impl DurableBinding {
         accepted: &AcceptedRef,
         outcome: &Finish,
     ) -> Result<DurableRecord, DurableError> {
-        let (row, pending_setup) = self
+        let (row, pending_setup, withdrawn_cut) = self
             .read_with_setup(&accepted.key)?
             .ok_or(DurableError::NotOpen)?;
         // The first send advances the row exactly once. Further attempts
@@ -250,12 +250,17 @@ impl DurableBinding {
             Some(2) => true,
             _ => return Err(DurableError::NotOpen),
         };
-        let stored = record_of(&row, &accepted.key, &self.record_id(row.op)).map_err(error)?;
+        let mut stored = record_of(&row, &accepted.key, &self.record_id(row.op)).map_err(error)?;
+        if withdrawn_cut {
+            stored.outcome = Some(Finish::UnknownAfterCut);
+        }
         // A committed setup attempt with no confirmation precedes the
         // device cut. Its journal owner converts a negative answer to
         // Unknown without advancing through Committing. Only this exact
         // original's pending attempt can supply that proof.
-        let normalized = if pending_setup && !begun && !matches!(outcome, Finish::Completed { .. })
+        let normalized = if pending_setup
+            && !begun
+            && !matches!(outcome, Finish::Completed { .. } | Finish::UnknownAfterCut)
         {
             Some(Finish::Unknown)
         } else {
@@ -277,20 +282,39 @@ impl DurableBinding {
         key: &OperationKey,
     ) -> Result<Option<durable::OperationRecord>, DurableError> {
         self.read_with_setup(key)
-            .map(|found| found.map(|(row, _)| row))
+            .map(|found| found.map(|(row, _, _)| row))
     }
 
     fn read_with_setup(
         &self,
         key: &OperationKey,
-    ) -> Result<Option<(durable::OperationRecord, bool)>, DurableError> {
-        let (owner, operation) = (owner_key(key), key.operation.clone());
+    ) -> Result<Option<(durable::OperationRecord, bool, bool)>, DurableError> {
+        use durable::movement_ledger::SessionLookup;
+        let owner = owner_key(key);
+        match self
+            .durable
+            .committed_session_operation(owner, key.operation.as_bytes())
+            .map_err(error)?
+        {
+            SessionLookup::Absent => return Ok(None),
+            SessionLookup::Found {
+                row,
+                pending_setup,
+                withdrawn_cut,
+            } => return Ok(Some((row, pending_setup, withdrawn_cut))),
+            SessionLookup::OtherOwner => {}
+        }
+        // Only an exact name outside the Session ledger can enter its
+        // separate reader. A miss never probes a physical table.
+        let operation = key.operation.clone();
         self.runtime
             .block_on(self.durable.read(move |r| {
                 Ok(r.operation(owner, operation.as_bytes())?.map(|row| {
                     let pending = row.state == durable::OperationState::Unknown
                         && r.movement_setup_pending(row.op);
-                    (row, pending)
+                    let withdrawn = row.state == durable::OperationState::Unknown
+                        && r.movement_withdrawn_cut(row.op);
+                    (row, pending, withdrawn)
                 }))
             }))
             .map(|done| self.charge(done))
@@ -380,6 +404,16 @@ impl DurableSink for DurableBinding {
     ) -> Result<DurableRecord, DurableError> {
         self.commit_finish(accepted, outcome, journal)
             .map(|(record, _)| record)
+    }
+
+    fn finish_installed(
+        &self,
+        accepted: &AcceptedRef,
+        outcome: &Finish,
+        journal: &[JournalNote],
+        pin: super::durable_sink::PublicationPin,
+    ) -> Result<super::durable_sink::Finished, DurableError> {
+        self.commit_pinned_finish(accepted, outcome, journal, Some(pin))
     }
 
     fn finish_published(

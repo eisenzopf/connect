@@ -297,20 +297,9 @@ impl<S: DurableSink, M: ReplaceMedia> ReplaceCarriers<S, M> {
         let context = ReplaceContext::of(&scope, endpoint);
         let (source, retained, target_generation) = match &held.scope.native {
             Some(plan) => {
-                plan.current().map_err(|_| Refusal::forbidden())?;
-                (
-                    plan.source.project_replacement_leg(
-                        &scope.source,
-                        deadline,
-                        plan.private_consultation(),
-                    )?,
-                    plan.retained.project_replacement_leg(
-                        &scope.retained,
-                        deadline,
-                        plan.private_consultation(),
-                    )?,
-                    view.connection.generation,
-                )
+                let (source, retained) =
+                    plan.project_incumbents(&scope.source, &scope.retained, deadline)?;
+                (source, retained, view.connection.generation)
             }
             #[cfg(test)]
             None => (

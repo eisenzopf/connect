@@ -179,41 +179,75 @@ async fn enroll_kind_with_scope(
     let invitation_capabilities = session
         .capabilities_offer
         .expect("invited Session has an offer");
-    owner
-        .session_command(Request {
-            operation_id: format!("invite-{name}"),
-            conversation_id: cid.into(),
-            session_id: "native-session".into(),
-            by_participant: None,
-            expected_revision: Some(revision(f)),
-            action: Action::Invite {
-                participants: vec![participant.participant_id.clone()],
-                medium: "voice".into(),
-                intent,
-                capabilities: invitation_capabilities.clone(),
-            },
-        })
+    // Correlate both signed deliveries with this invitation before further
+    // commands can read a pending acceptance as their own control response.
+    use sha2::{Digest, Sha256};
+    let invitation = Request {
+        operation_id: format!("invite-{name}"),
+        conversation_id: cid.into(),
+        session_id: "native-session".into(),
+        by_participant: None,
+        expected_revision: Some(revision(f)),
+        action: Action::Invite {
+            participants: vec![participant.participant_id.clone()],
+            medium: "voice".into(),
+            intent,
+            capabilities: invitation_capabilities.clone(),
+        },
+    };
+    // One bounded exchange. Neither a queued invitation on a different
+    // endpoint nor a previous participant's reply can extend its deadline.
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let sent = tokio::time::timeout_at(until, signed_invite(owner, &invitation))
         .await
+        .unwrap_or_else(|_| panic!("missing signed invitation receipt for {name}"));
+    let incoming = tokio::time::timeout_at(until, client.receive_session_invitation())
+        .await
+        .unwrap_or_else(|_| panic!("missing directed invitation for {name}"))
         .unwrap();
-    client
-        .session_command(Request {
+    let wire = incoming.original();
+    assert_eq!(wire["cid"], cid);
+    assert_eq!(wire["sid"], invitation.session_id);
+    let digest = Sha256::digest(sent.record.as_bytes());
+    assert_eq!(
+        wire["operation_id"],
+        format!("sinv_{}", hex::encode(&digest[..16]))
+    );
+    assert_eq!(wire["payload"]["to"], json!([participant.participant_id]));
+    assert_eq!(
+        wire["payload"]["capabilities_offer"],
+        invitation_capabilities
+    );
+    tokio::time::timeout_at(
+        until,
+        client.session_command(Request {
             operation_id: format!("accept-{name}"),
             conversation_id: cid.into(),
             session_id: "native-session".into(),
             by_participant: None,
             expected_revision: Some(revision(f)),
             action: Action::Accept {
-                capabilities: invitation_capabilities,
+                capabilities: invitation_capabilities.clone(),
             },
-        })
-        .await
-        .unwrap();
+        }),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("missing acceptance receipt for {name}"))
+    .unwrap();
+    tokio::time::timeout_at(
+        until,
+        acceptance_relay(
+            owner,
+            &invitation,
+            &participant.participant_id,
+            &invitation_capabilities,
+            vec![sent.request],
+        ),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("missing acceptance relay for {name}"));
     let h = if public_media {
-        let op = format!("offer-{name}");
-        let answer = negotiate_media(&mut client, cid, &op, name,
-            json!([{"id":format!("{name}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),capabilities()).await;
-        wait_native_operation(f, &config.credential, cid, &op).await;
-        handle(&answer)
+        offer_public_audio(f, &mut client, cid, name, &config.credential).await
     } else {
         0
     };
@@ -235,6 +269,19 @@ async fn enroll_kind_with_scope(
         live: true,
     }
 }
+async fn offer_public_audio(
+    f: &Fixture,
+    client: &mut CanonicalClient,
+    cid: &str,
+    name: &str,
+    credential: &str,
+) -> u16 {
+    let op = format!("offer-{name}");
+    let answer = negotiate_media(client, cid, &op, name,
+            json!([{"id":format!("{name}-voice"),"kind":"audio","direction":"sendrecv","codec_preferences":["g.711-mu"]}]),capabilities()).await;
+    wait_native_operation(f, credential, cid, &op).await;
+    handle(&answer)
+}
 async fn select(f: &Fixture, peers: &mut [Peer], cid: &str, target: usize, source: usize) {
     let source = peers[source].participant.clone();
     let id = peers[target].id.clone();
@@ -250,7 +297,7 @@ async fn select(f: &Fixture, peers: &mut [Peer], cid: &str, target: usize, sourc
     .await;
 }
 #[path = "groups/operation_watch.rs"]
-mod operation_watch;
+pub(super) mod operation_watch;
 use operation_watch::{status, wait_state};
 
 // A running call continues real authenticated input while its independent
@@ -744,7 +791,7 @@ mod credential_refresh;
 
 async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_private: bool) {
     let codecs::Running {
-        f,
+        mut f,
         mut clients,
         cid,
         sh,
@@ -795,14 +842,28 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
             th,
         ),
     ];
-    for (index, name, public) in [
-        (201, "groups-candidate-a", false),
-        (202, "groups-primary-b", true),
-        (203, "groups-remote-b", true),
-        (204, "groups-candidate-b", false),
+    // A signed receiver can select only members in its captured offer
+    // audience. Both ends of B must accept before either offer is admitted.
+    for (index, name) in [
+        (201, "groups-candidate-a"),
+        (202, "groups-primary-b"),
+        (203, "groups-remote-b"),
+        (204, "groups-candidate-b"),
     ] {
-        let peer = enroll(&f, &mut peers[PA].client, &cid, name, index, public).await;
+        let peer = enroll(&f, &mut peers[PA].client, &cid, name, index, false).await;
         peers.push(peer);
+    }
+    for (index, id) in [(PB, "groups-primary-b"), (RB, "groups-remote-b")] {
+        let peer = &mut peers[index];
+        peer.id = id.into();
+        peer.handle = offer_public_audio(
+            &f,
+            &mut peer.client,
+            &cid,
+            id,
+            &peer.config.as_ref().unwrap().credential,
+        )
+        .await;
     }
     select(&f, &mut peers, &cid, PB, RB).await;
     select(&f, &mut peers, &cid, RB, PB).await;
@@ -831,14 +892,13 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         matches!(error,connect_client::ClientError::Application(ref e) if e.code=="conflict"),
         "{error:?}"
     );
-    let n: u64 = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM operations WHERE operation_id='overlapping-held-remote'",
+    let n: u64 = f.server.store.with_committed_sql_reader_for_test(|db| {
+        db.query_row(
+            "SELECT COUNT(*) FROM private_execution_operations WHERE operation_id='overlapping-held-remote'",
             [],
             |r| r.get(0),
-        )
-        .unwrap();
+        ).unwrap()
+    }).unwrap();
     assert_eq!(n, 0);
     let b = begin(&f, &mut peers, &cid, "disjoint-consult-b", PB, RB, CB).await;
     for (source, target, name) in [
@@ -880,9 +940,9 @@ async fn disjoint_private_consultations(revoke_second_candidate: bool, refresh_p
         .await;
     }
     if refresh_private {
-        credential_refresh::rotate(&f, &mut peers, PA).await;
-        credential_refresh::rotate(&f, &mut peers, CA).await;
-        credential_refresh::rotate(&f, &mut peers, CB).await;
+        credential_refresh::rotate(&mut f, &mut peers, PA).await;
+        credential_refresh::rotate(&mut f, &mut peers, CA).await;
+        credential_refresh::rotate(&mut f, &mut peers, CB).await;
         for (source, receiver, name) in [
             (PA, CA, "credential-refreshed-private-a"),
             (CA, PA, "credential-refreshed-private-a-reverse"),

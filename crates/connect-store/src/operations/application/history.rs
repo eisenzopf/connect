@@ -3,8 +3,10 @@
 //! and current authority. A miss cannot supply a new reservation.
 use super::*;
 
+mod effects;
+
 struct HistoricalName {
-    record: Box<str>,
+    record: Arc<str>,
     control: bool,
 }
 
@@ -14,6 +16,7 @@ struct Issuer {
 }
 
 pub(crate) struct Names {
+    effects: effects::Names,
     issuers: HashMap<Box<str>, Issuer>,
     private: std::collections::HashSet<String>,
     connections: ConnectionNames,
@@ -24,7 +27,6 @@ pub(crate) struct Names {
 // media owner may still fence readiness or retire a physical generation.
 // It may never create a new SQL name behind the installed journal writer.
 fn seal_connection_names(c: &Connection) -> Result<()> {
-    use rusqlite::OptionalExtension;
     for (table, column) in [
         ("connections", "id"),
         ("native_replacements", "candidate_connection_id"),
@@ -38,18 +40,29 @@ fn seal_connection_names(c: &Connection) -> Result<()> {
         ] {
             let name = format!("retired_{table}_{suffix}_v1");
             let ddl = format!("CREATE TRIGGER {name} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'connection names have moved to the journal'); END");
-            let current:Option<String> = c.query_row(
-                "SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=?1 AND tbl_name=?2",
-                rusqlite::params![name,table],|r|r.get(0)).optional().map_err(|_|Error::storage())?;
-            match current {
-                None => c.execute_batch(&ddl).map_err(|_| Error::storage())?,
-                Some(prior) if prior == ddl => {}
-                _ => return Err(Error::storage()),
-            }
+            require_guard(c, table, &name, &ddl)?;
         }
     }
     Ok(())
 }
+
+fn require_guard(c: &Connection, table: &str, name: &str, ddl: &str) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let current: Option<String> = c
+        .query_row(
+            "SELECT sql FROM main.sqlite_schema WHERE type='trigger' AND name=?1 AND tbl_name=?2",
+            rusqlite::params![name, table],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| Error::storage())?;
+    match current {
+        None => c.execute_batch(ddl).map_err(|_| Error::storage()),
+        Some(prior) if prior == ddl => Ok(()),
+        _ => Err(Error::storage()),
+    }
+}
+
 // Only main.connections can own a standalone native lifetime. A reserved
 // replacement name without a Connection cannot supply an installed port.
 // connection_owner_immutable seals the session of each historical id, and
@@ -91,9 +104,14 @@ impl Names {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|_| Error::storage())?;
         seal_connection_names(&tx)?;
+        effects::seal(&tx)?;
         let names = Self::restore(&tx, limit)?;
         tx.commit().map_err(|_| Error::storage())?;
         Ok(names)
+    }
+
+    pub(crate) fn consultation_effect_available(&self, record: &str, effect: &str) -> bool {
+        self.effects.available(record, effect)
     }
 
     pub(crate) fn prior_handoffs(&self, runtime: &str) -> bool {
@@ -102,6 +120,16 @@ impl Names {
 
     pub(crate) fn prior_connection(&self, id: &str) -> bool {
         self.connections.ids.contains(id)
+    }
+
+    /// Route a record-only lookup. The original reader still proves its
+    /// type, issuer, lifetime and current permissions before use.
+    pub(crate) fn prior_record(&self, record: &str) -> bool {
+        self.effects.contains_record(record)
+    }
+
+    pub(crate) fn has_prior_connections(&self) -> bool {
+        !self.connections.sessions.is_empty()
     }
 
     pub(crate) fn prior_session_connections(&self, session: &str) -> bool {
@@ -120,6 +148,7 @@ impl Names {
         ).map_err(storage)?;
         let mut rows = q.query([]).map_err(storage)?;
         let mut names = HashMap::new();
+        let mut records = std::collections::HashSet::new();
         let mut remaining = limit;
         while let Some(row) = rows.next().map_err(storage)? {
             remaining = remaining.checked_sub(1).ok_or_else(Error::storage)?;
@@ -140,7 +169,8 @@ impl Names {
                 record: field(3)?.into(),
                 control: row.get(4).map_err(storage)?,
             };
-            if issuer.tenant.as_ref() != tenant
+            if !records.insert(Arc::clone(&name.record))
+                || issuer.tenant.as_ref() != tenant
                 || issuer.operations.insert(field(2)?.into(), name).is_some()
             {
                 return Err(Error::storage());
@@ -157,6 +187,7 @@ impl Names {
             rusqlite::params![], |r|r.get::<_,String>(0))?.into_iter().collect();
         Ok(Self {
             issuers: names,
+            effects: effects::Names::restore(c, records, limit)?,
             connections: historical_connections(c)?,
             handoff_epochs: crate::authority_facts::all(
                 c,
@@ -213,9 +244,12 @@ fn mounted_application_misses_never_query_physical_operation_names() {
         .issue(&owner, crate::Scope::operator(), crate::now() + 3600)
         .unwrap();
     let actor = store.authenticate(&key.token).unwrap();
-    let old = Operation::ContactPairingRevoke {
+    // An authorized name collision is distinct from an absent pairing.
+    // Use a real permitted peer so current resource checks can reach conflict.
+    let old = Operation::ContactPairingStart {
         request_id: "historical-request".into(),
-        pairing_id: "absent".into(),
+        peer_identity_id: other.clone(),
+        expires_at: crate::now() + 300,
     };
     let id = old.request_id().unwrap();
     let digest = "0".repeat(64);
@@ -247,6 +281,8 @@ fn mounted_application_misses_never_query_physical_operation_names() {
             Some(record.as_str())
         );
         assert_eq!(names.record("other-tenant", &owner, id), None);
+        assert!(names.prior_record(&record));
+        assert!(!names.prior_record("fresh-record"));
         assert_eq!(names.control(&other, id), None);
         let restored = receipts::receipt(&c, &owner, id).unwrap().unwrap();
         assert_eq!(restored.digest, digest);

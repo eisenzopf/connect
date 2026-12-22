@@ -16,7 +16,9 @@ mod control_origin;
 mod credential;
 mod flow;
 mod held;
-pub(crate) use held::{connection_participant, held_connection, held_port_ended, held_port_live};
+pub(crate) use held::{
+    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+};
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
 pub(super) use private_scope::{attach_private_keys, require_private_scope};
@@ -55,6 +57,9 @@ pub(super) struct Active {
     credential_epoch: u64,
     credential_phase: AtomicU8,
     admission: crate::runtime_membership::Generation,
+    // The consultation controller can veto a pending negotiation. Once the
+    // slot is confirmed the current pair or handoff authorizes media.
+    pending_controller: Option<RuntimeCredentialWitness>,
     stream_revision: std::sync::atomic::AtomicU64,
     catalog: arc_swap::ArcSwapOption<catalog::Current>,
     control: std::sync::Mutex<control_slot::ControlState>,
@@ -97,7 +102,20 @@ impl Active {
         (&self.scopes, self.credentials.deadline())
     }
     pub(super) fn current(&self) -> bool {
+        self.valid(self.media_credential())
+    }
+    pub(super) fn exact_credential_current(&self) -> bool {
         self.valid(&self.credentials)
+    }
+    fn media_credential(&self) -> &RuntimeCredentialWitness {
+        if self.phase.load(Ordering::Acquire) == READY
+            && self.credential_phase.load(Ordering::Acquire) == READY
+        {
+            if let Some(media) = self.signed.as_ref().and_then(|s| s.media.as_ref()) {
+                return media;
+            }
+        }
+        &self.credentials
     }
     // A pending negotiation is always fenced by its whole admission. Only a
     // published, directly signed listener has a separate physical lifetime.
@@ -118,7 +136,14 @@ impl Active {
             && self.generation.current()
             && !self.endpoint.withdrawn()
             && match self.phase.load(Ordering::Acquire) {
-                PENDING => self.admission.current() && crate::now() < self.until,
+                PENDING => {
+                    self.admission.current()
+                        && crate::now() < self.until
+                        && self
+                            .pending_controller
+                            .as_ref()
+                            .is_none_or(RuntimeCredentialWitness::current)
+                }
                 READY => true,
                 _ => false,
             }
@@ -271,6 +296,7 @@ impl SessionOfferLease {
             .as_deref()
             .and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
             .ok_or_else(Error::storage)?;
+        require_private_readiness(self.active.view.private_consultation.as_deref(), &details)?;
         let streams: Vec<String> =
             serde_json::from_value(details["streams"].clone()).map_err(|_| Error::storage())?;
         let stream_revision = details["stream_revision"]
@@ -278,6 +304,14 @@ impl SessionOfferLease {
             .filter(|v| *v > 0)
             .ok_or_else(Error::storage)?;
         let owner = self.origin.owner.upgrade().ok_or_else(Error::forbidden)?;
+        if let Some(parent) = self.active.view.private_consultation.as_deref() {
+            crate::transitions::private_execution::candidate::bind(
+                &owner,
+                parent,
+                &self.origin,
+                self.op,
+            )?;
+        }
         owner.session_offers.publish(&self.origin, None, || {
             if !self.current() {
                 return Err(Error::forbidden());
@@ -383,6 +417,7 @@ impl Store {
             credential_epoch: 0,
             credential_phase: AtomicU8::new(READY),
             admission: plan.generation.clone(),
+            pending_controller: plan.controller.clone(),
             stream_revision: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
@@ -455,4 +490,42 @@ impl NativeMediaOrigin {
             _ => true,
         }
     }
+}
+
+/// Bind the actual confirmed outcome to the registered private offer
+/// before publishing READY. The held lifetime then proves this exact mute
+/// without retaining or rereading the journal payload at completion.
+fn require_private_readiness(parent: Option<&str>, details: &serde_json::Value) -> Result<()> {
+    match (parent, details.get("private_consultation")) {
+        (None, None) => Ok(()),
+        (Some(parent), Some(receipt))
+            if details.get("handoff_preparation").is_none()
+                && receipt.as_object().is_some_and(|fields| fields.len() == 3)
+                && receipt["profile"] == "connect-private-audio-v1"
+                && receipt["operation_record_id"] == parent
+                && receipt["prepared_muted"] == true =>
+        {
+            Ok(())
+        }
+        _ => Err(Error::forbidden()),
+    }
+}
+
+#[test]
+fn private_publication_requires_the_exact_muted_parent_before_completion() {
+    use serde_json::json;
+    let valid = json!({"private_consultation": {
+        "profile":"connect-private-audio-v1", "operation_record_id":"consult", "prepared_muted":true
+    }});
+    let check = |v: &serde_json::Value| require_private_readiness(Some("consult"), v);
+    assert!(check(&valid).is_ok());
+    assert!(require_private_readiness(None, &valid).is_err());
+    assert!(check(&json!({})).is_err());
+    assert!(require_private_readiness(Some("other"), &valid).is_err());
+    let mut invalid = valid.clone();
+    invalid["private_consultation"]["prepared_muted"] = false.into();
+    assert!(check(&invalid).is_err());
+    let mut invalid = valid;
+    invalid["handoff_preparation"] = json!({"prepared_muted": true});
+    assert!(check(&invalid).is_err());
 }

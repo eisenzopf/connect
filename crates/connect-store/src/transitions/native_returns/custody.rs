@@ -145,30 +145,30 @@ fn bound(
     c: &Connection,
     store: &Store,
     lease: &NativeConsultationReturnLease,
-) -> Result<rows::Saved> {
+) -> Result<(rows::Saved, bool)> {
     let origin = &lease.selection.origin;
     let (_, row, issued) = origin.require_issued(store, c)?;
-    let matches = match issued {
-        Some(a) => a.matches(&lease.attempt, &lease.effect, &lease.hash, &origin.runtime)
+    let started = match issued {
+        Some(a) => (a.matches(&lease.attempt, &lease.effect, &lease.hash, &origin.runtime)
             && a.plan.as_ref().is_some_and(|p|
                 p.plan == lease.plan && p.selection == lease.selection_json && p.until == lease.expires_at)
             && row.worker.as_ref() == Some(&lease.attempt)
-            && row.lease_until == Some(lease.expires_at),
+            && row.lease_until == Some(lease.expires_at)).then_some(a.started),
         None => c.query_row(
-            "SELECT EXISTS(SELECT 1 FROM issued_native_returns n
+            "SELECT n.started FROM issued_native_returns n
              JOIN private_execution_operations o ON o.record_id=n.operation_record_id
              JOIN issued_consultation_effects e ON e.id=n.effect_id AND e.operation_record_id=o.record_id
              WHERE n.operation_record_id=?1 AND n.attempt_id=?2 AND n.runtime_epoch=?3 AND n.credential_id=?4
              AND n.effect_id=?5 AND n.plan_json=?6 AND n.selection_json=?7 AND n.plan_digest=?8
-             AND o.lease_owner=?2 AND o.lease_expires_at=?9)",
+             AND o.lease_owner=?2 AND o.lease_expires_at=?9",
             params![origin.record,lease.attempt,origin.runtime,origin.credential,lease.effect,lease.plan,lease.selection_json,lease.hash,lease.expires_at],
             |r|r.get(0),
-        ).map_err(|_|Error::storage())?,
+        ).optional().map_err(|_|Error::storage())?,
     };
-    if !matches || crate::now() >= lease.expires_at {
+    if crate::now() >= lease.expires_at {
         return Err(Error::forbidden());
     }
-    Ok(row)
+    Ok((row, started.ok_or_else(Error::forbidden)?))
 }
 fn event(c: &Connection, row: &rows::Saved, store: &Store) -> Result<()> {
     if !crate::conversations::capacity(c, 1, 0, store)? {
@@ -268,6 +268,37 @@ impl Store {
         }
         crate::AuthorityScope::merged(&scopes)
     }
+    /// A live receiver can keep publishing readers. If the control owner
+    /// allows a drain, give up SQL before reserving writer admission. This
+    /// excludes new readers while the original readers finish. Never wait
+    /// on SQL under that reservation. The caller rechecks the full footprint
+    /// in its transaction before it can stage any effect.
+    fn return_writer_authority<'a>(
+        &'a self,
+        c: crate::installation_ownership::ConnectionGuard<'a>,
+        scopes: &[crate::AuthorityScope],
+        drain: impl FnOnce() -> Option<crate::AuthorityWait>,
+    ) -> Result<(
+        Arc<crate::AuthorityGuardSet>,
+        crate::installation_ownership::ConnectionGuard<'a>,
+    )> {
+        match self.try_acquire_authority(scopes) {
+            Ok(held) => Ok((held, c)),
+            Err(error) if error.code == "authority-busy" => {
+                drop(c);
+                let Some(wait) = drain() else {
+                    return Err(error);
+                };
+                tracing::debug!(target: "connect_store::native_return::admission",
+                    stage="return-drain", "Waiting for current return readers outside SQL");
+                let held = self.acquire_authority(scopes, &wait)?;
+                wait.check()?;
+                Ok((held, self.try_connection()?))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn native_return_recording_sql<'a>(
         &'a self,
         record: &str,
@@ -280,13 +311,13 @@ impl Store {
         // announce/try exact Writes immediately. Never park a Writer on SQL.
         let c = self.try_connection_with_wait(&wait)?;
         let scopes = self.native_return_mutation_scopes(&c, record, false)?;
-        let held = self.try_acquire_authority(&scopes)?;
-        if !self.authority_covers(
-            &held,
-            &self.native_return_mutation_scopes(&c, record, false)?,
-        ) {
-            return Err(Error::forbidden());
-        }
+        let (held, c) = self.return_writer_authority(c, &scopes, || {
+            Some(crate::AuthorityWait::new(
+                crate::authority_fences::DEFAULT_WAIT,
+            ))
+        })?;
+        // Both recording callers recheck the complete footprint inside their
+        // transaction before staging the single historical observation.
         c.bind_available_mutation_authority(self, &held)?;
         Ok((held, c))
     }
@@ -328,6 +359,7 @@ impl Store {
         control_wait: Option<&crate::AuthorityWait>,
     ) -> Result<NativeConsultationReturnPreparation> {
         let original_until = read.expires_at();
+        let drain = read.drain_readers;
         let selection = read.into_selection()?;
         let (hash, encoded) = digest(&plan)?;
         let selected = crate::provisioning::canonical_json(&selection.snapshot())?;
@@ -338,7 +370,7 @@ impl Store {
         // Couple only immediate admissions, then validate every current fact
         // again in the transaction. The service retries fresh planning reads;
         // no reservation or physical execution has happened on refusal.
-        let mut c = match match control_wait {
+        let c = match match control_wait {
             Some(wait) => self.try_connection_with_wait(wait),
             None => self.try_connection(),
         } {
@@ -353,10 +385,12 @@ impl Store {
         if let Some(wait) = control_wait {
             wait.check()?;
         }
-        let held = match self.try_acquire_authority(&needed) {
-            Ok(held) => held,
+        let (held, mut c) = match self
+            .return_writer_authority(c, &needed, || control_wait.filter(|_| drain).cloned())
+        {
+            Ok(guards) => guards,
             Err(error) if error.code == "authority-busy" => {
-                return_begin_refused("prepare-file-immediate", &error);
+                return_begin_refused("prepare-writer", &error);
                 return Ok(NativeConsultationReturnPreparation::Deferred(error));
             }
             Err(error) => return Err(error),
@@ -385,6 +419,17 @@ impl Store {
         selection.validate_plan(&tx, &plan)?;
         let origin = &selection.origin;
         let row = rows::by_record(&tx, &origin.record)?;
+        // An existing reservation can outlive this control admission. Reuse
+        // must obey the same original cutoff as creating the reservation.
+        let check_admission = || -> Result<()> {
+            if let Some(wait) = control_wait {
+                wait.check()?;
+            }
+            if crate::now() >= original_until {
+                return Err(Error::forbidden());
+            }
+            Ok(())
+        };
         let existing = match execution::issued_return(&tx, &origin.record)? {
             Some(a) => a.plan.map(|p| (p.attempt.clone(), p.effect.clone(), p.plan.clone(),
                 p.selection.clone(), p.digest.clone(), a.started, a.runtime, a.credential, p.until)),
@@ -424,6 +469,7 @@ impl Store {
             {
                 return Ok(NativeConsultationReturnPreparation::NoWork);
             }
+            check_admission()?;
             tx.commit().map_err(|_| Error::storage())?;
             return Ok(NativeConsultationReturnPreparation::Reserved(
                 NativeConsultationReturnLease {
@@ -443,12 +489,7 @@ impl Store {
         {
             return Err(conflict());
         }
-        if let Some(wait) = control_wait {
-            wait.check()?;
-        }
-        if crate::now() >= original_until {
-            return Err(Error::forbidden());
-        }
+        check_admission()?;
         let attempt = format!("nra_{}", uuid::Uuid::new_v4());
         let effect = format!("nre_{}", uuid::Uuid::new_v4());
         let expires = (crate::now() + 60).min(origin.request.expires_at);
@@ -569,6 +610,7 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        let drain = read.drain_readers;
         let (selection, routing, until) = read.into_mutation_selection(self)?;
         let (held, mut c) = if let Some(wait) = control_wait {
             let wait = wait.bounded(std::time::Duration::from_secs(
@@ -581,14 +623,15 @@ impl Store {
                 error
             })?;
             wait.check()?;
-            let held = match self.try_acquire_authority(&routing) {
-                Ok(held) => held,
-                Err(error) if error.code == "authority-busy" => {
-                    return_begin_refused("control-begin-file-immediate", &error);
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
+            let (held, c) =
+                match self.return_writer_authority(c, &routing, || drain.then(|| wait.clone())) {
+                    Ok(guards) => guards,
+                    Err(error) if error.code == "authority-busy" => {
+                        return_begin_refused("control-begin-writer", &error);
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                };
             wait.check()?;
             (held, c)
         } else {
@@ -640,7 +683,15 @@ impl Store {
         // Construct the exact held control view BEFORE marking the original
         // effect started. No post-reservation fresh Read can lose custody.
         let read = self.native_return_read_in(&tx, selection, held, until)?;
-        let row = bound(&tx, self, &lease)?;
+        let (row, started) = bound(&tx, self, &lease)?;
+        // The same lease can be read for reconciliation. Only its first
+        // Begin may advance the ledger or authorize a physical restoration.
+        if started {
+            return Err(Error::new(
+                "reconciliation-required",
+                "The original native return attempt was already issued",
+            ));
+        }
         lease.selection.validate_plan(&tx, &lease.plan()?)?;
         if row.record.state != OperationState::Preparing {
             return Err(conflict());
@@ -817,7 +868,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let wait = crate::AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
-        let mut c = self.try_connection_with_wait(&wait)?;
+        let c = self.try_connection_with_wait(&wait)?;
         let completion_scopes = |c: &Connection| -> Result<Vec<crate::AuthorityScope>> {
             let row = rows::by_record(&c, &receipt.record)?;
             let mut scopes = admission::row_scopes(&row)?;
@@ -855,7 +906,11 @@ impl Store {
             crate::AuthorityScope::merged(&scopes)
         };
         let scopes = completion_scopes(&c)?;
-        let held = self.try_acquire_authority(&scopes)?;
+        let (held, mut c) = self.return_writer_authority(c, &scopes, || {
+            Some(crate::AuthorityWait::new(
+                crate::authority_fences::DEFAULT_WAIT,
+            ))
+        })?;
         c.bind_available_mutation_authority(self, &held)?;
         let tx = c
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -916,6 +971,10 @@ impl Store {
             .ok_or_else(Error::storage)?;
         let retired = if original_candidate.get("source_kind").is_some() {
             Store::recorded_sip_departure(&tx, original_candidate, &receipt.runtime)?
+        } else if let Some(released) =
+            execution::candidate::released(&owner, &parent, &receipt.runtime, original_candidate)?
+        {
+            released
         } else if let Some(media) = native_command::capture(&tx, &candidate)? {
             // A retirement publishes generation N+1. The offer retains N
             // and its original physical runtime. Require both records, not
@@ -979,8 +1038,11 @@ impl Store {
                         )),
                         None => currently_authorized = false,
                     }
-                } else {
+                } else if Store::recorded_sip_departure(&tx, port, &receipt.runtime)? {
                     retired.push(id.into());
+                } else {
+                    // Uncertainty or a missing grant is never proof of End.
+                    return Ok(None);
                 }
                 continue;
             }
@@ -999,6 +1061,7 @@ impl Store {
                         .ok_or_else(Error::storage)?,
                 ),
             )?;
+            let mut mounted = true;
             let live: bool = if let Some(live) = held {
                 live
             } else if let Some(state) =
@@ -1006,10 +1069,32 @@ impl Store {
             {
                 matches!(state, native_command::CapturedPort::Live)
             } else {
+                mounted = false;
                 tx.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN current_native_offers m ON m.connection_id=v.id JOIN current_native_lifetimes l ON l.connection_id=v.id AND l.generation=v.generation AND l.runtime_epoch=v.observed_runtime_id AND l.retired=0 WHERE v.id=?1 AND v.generation=?2 AND v.participant_id=?3 AND v.membership_epoch=?4 AND v.observed_runtime_id=?5 AND m.runtime_connection_id=?6 AND v.state IN ('ready','active'))",params![id,port["generation"].as_u64().ok_or_else(Error::storage)?,port["participant_id"].as_str().ok_or_else(Error::storage)?,port["membership_epoch"].as_u64().ok_or_else(Error::storage)?,receipt.runtime,port["runtime_connection_id"].as_str().ok_or_else(Error::storage)?],|r|r.get(0)).map_err(|_|Error::storage())?
             };
             if live {
-                let credential = port["credential_id"].as_str().ok_or_else(Error::storage)?;
+                // A successful refresh may have retired the captured signer. Check
+                // the same live port under its current signer; never fall back to
+                // the previous signer when that owner no longer authorizes it.
+                let signer;
+                let credential = if mounted {
+                    match self.current_return_signer(&tx, &request, port, held.is_some()) {
+                        Ok((_, current, expiry)) if expiry > crate::now() => {
+                            signer = current;
+                            signer.as_str()
+                        }
+                        Err(e) if !matches!(e.code.as_str(), "forbidden" | "unauthorized") => {
+                            return Err(e)
+                        }
+                        _ => {
+                            currently_authorized = false;
+                            retained.push(id.into());
+                            continue;
+                        }
+                    }
+                } else {
+                    port["credential_id"].as_str().ok_or_else(Error::storage)?
+                };
                 let actor = crate::identity::actor_from_connection(&tx, credential);
                 let endpoint = port["endpoint_id"].as_str().ok_or_else(Error::storage)?;
                 let device = port["device_id"].as_str().ok_or_else(Error::storage)?;

@@ -34,9 +34,9 @@ pub(super) fn read(
         Operation::ParticipantRoute { request } => Outcome::ParticipantRoute(
             crate::participant_routes::resolve(c, actor, request.clone(), runtime, store)?,
         ),
-        Operation::ContactState { peer_identity_id } => {
-            Outcome::Contact(crate::contacts::state(c, actor, peer_identity_id)?)
-        }
+        Operation::ContactState { peer_identity_id } => Outcome::Contact(
+            crate::contacts::state(c, actor, peer_identity_id)?.disclose(crate::now()),
+        ),
         Operation::Capabilities {
             address,
             conversation_id,

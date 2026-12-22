@@ -48,8 +48,30 @@ impl RuntimeCredentialWitness {
         if !keys.remove(&Key::new("credential", &actor.credential_id, None)) {
             return Err(Error::forbidden());
         }
+        // Resident offers also pin the signed operation list. Keeping that
+        // command pin on the listener would turn an operation-only reduction
+        // into a physical disconnect. Each signal direction must reauthorize
+        // against the current operation list, independently of media.
+        keys.remove(&Key::new("signed-credential", &actor.credential_id, None));
         keys.insert(Key::native_physical_credential(&actor.credential_id));
         Sources(keys).pin(owner, self.until)
+    }
+
+    /// Narrower than physical custody. The caller supplies the direct
+    /// listener witness, which keeps every issuer, endpoint and expiry pin.
+    pub(super) fn native_media(
+        &self,
+        owner: &Arc<InstallationOwnership>,
+        actor: &crate::Actor,
+    ) -> Result<Self> {
+        let mut keys: BTreeSet<_> = self.dependencies().cloned().collect();
+        if !keys.contains(&Key::native_physical_credential(&actor.credential_id)) {
+            return Err(Error::forbidden());
+        }
+        keys.insert(Key::native_media_credential(&actor.credential_id));
+        Sources(keys)
+            .pin(owner, self.until)?
+            .ok_or_else(Error::forbidden)
     }
 
     /// Two admissions for the same credential still have distinct pins.

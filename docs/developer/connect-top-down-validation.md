@@ -132,3 +132,9 @@ python3 -B scripts/check-top-down-validation.py --self-test
 The function index checks the writer inventory before indexing. Use the same Python environment for both scripts and review changed writer ownership in the [writer inventory](connect-writer-inventory.html).
 
 The syntax index covers the reviewed references, including the shared SDK and server routes. It records enclosing definitions and calls at the cited lines. It does not infer runtime dispatch from matching names. Implementation steps, document pointers and shared scope remain separate from executable behavior. The strict check follows the ledger and rejects unqualified work.
+
+## Runtime workstreams
+
+The [runtime evidence page](connect-runtime-workstreams.html) joins the 14 migration workstreams to the 27 transactions and the original 254 outstanding checks. A listed transaction must have a reviewed path through a selected RTEST. The [supplemental register](connect-runtime-supplemental.json) tracks additional tests without renumbering older evidence.
+
+Run `python3 scripts/check-runtime-workstreams.py` after regenerating the master and top-down index. Use `--log-dir` with the local proof directory to verify exact Cargo binaries, module paths, results, runner lists and log fingerprints. `--write` regenerates the linked report after review. Raw logs stay outside the repository.

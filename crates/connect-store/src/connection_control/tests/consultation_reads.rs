@@ -85,6 +85,13 @@ pub(super) fn fixture_with_deadline(
     TransitionCommand,
     NativeConsultationOrigin,
 ) {
+    grant_consultation_scopes(&mut f, observe);
+    let sources = (0..ready_count).map(|i| ready(&f, i)).collect::<Vec<_>>();
+    let (command, origin) = admit_consultation(&f, &sources, ttl);
+    (f, sources, command, origin)
+}
+
+pub(super) fn grant_consultation_scopes(f: &mut Fixture, observe: bool) {
     for index in 0..3 {
         let identity = f.store.revalidate(&f.keys[index]).unwrap().identity_id;
         let mut scope = Scope::collaboration(vec!["*".into()]);
@@ -106,7 +113,13 @@ pub(super) fn fixture_with_deadline(
             .unwrap()
             .id;
     }
-    let sources = (0..ready_count).map(|i| ready(&f, i)).collect::<Vec<_>>();
+}
+
+pub(super) fn admit_consultation(
+    f: &Fixture,
+    sources: &[Arc<NativeMediaOrigin>],
+    ttl: Option<i64>,
+) -> (TransitionCommand, NativeConsultationOrigin) {
     let command = TransitionCommand {
         payload_extensions: Default::default(),
         operation_id: "native-consultation".into(),
@@ -133,7 +146,7 @@ pub(super) fn fixture_with_deadline(
         .store
         .native_consultation_origin(&f.keys[0], command.clone())
         .unwrap();
-    (f, sources, command, origin)
+    (command, origin)
 }
 #[test]
 fn native_consultation_planning_binds_complete_private_set_and_current_original_sources_without_effects(

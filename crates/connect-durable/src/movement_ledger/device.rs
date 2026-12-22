@@ -234,12 +234,12 @@ pub fn is_admission(entry: &Entry) -> Result<bool> {
     }
 }
 
-/// Shared with the transitional writer only for negative admission. The
-/// writer publishes a claim before COMMIT while the installation still
-/// owns the Connection scope. A proven rollback removes that claim.
+/// A reserved name is an admission veto only. Its value stays empty until
+/// a committed release of the original successful offer. A proven rollback
+/// removes a new claim and never publishes a pending retirement.
 #[derive(Default)]
 pub(crate) struct Names(
-    std::sync::RwLock<std::collections::HashSet<String>>,
+    std::sync::RwLock<HashMap<String, Option<OpKey>>>,
     std::sync::RwLock<HashMap<String, Admission>>,
     lifetimes::Index,
 );
@@ -278,7 +278,15 @@ impl Names {
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(value.event.event_id.clone(), value);
             }
-            Publication::Lifetime(value) => self.2.publish(value),
+            Publication::Lifetime(value) => {
+                if let Some((name, op)) = value.release() {
+                    let mut names = self.0.write().unwrap_or_else(|e| e.into_inner());
+                    if let Some(slot) = names.get_mut(name) {
+                        *slot = Some(op);
+                    }
+                }
+                self.2.publish(value);
+            }
         }
     }
     pub(crate) fn committed(&self, undo: &mut [crate::worker::Undo]) {
@@ -310,13 +318,17 @@ impl Names {
 }
 impl Names {
     pub(crate) fn contains(&self, id: &str) -> Result<bool> {
-        Ok(self.0.read().map_err(|_| Error::Storage)?.contains(id))
+        Ok(self.0.read().map_err(|_| Error::Storage)?.contains_key(id))
+    }
+    pub(crate) fn released(&self, id: &str, op: OpKey) -> Result<bool> {
+        Ok(self.0.read().map_err(|_| Error::Storage)?.get(id) == Some(&Some(op)))
     }
     fn reserve(&self, id: &str) -> Result<()> {
         let mut names = self.0.write().map_err(|_| Error::Storage)?;
-        if !names.insert(id.to_owned()) {
+        let std::collections::hash_map::Entry::Vacant(slot) = names.entry(id.to_owned()) else {
             return Err(Error::Conflict("public connection name already in use"));
-        }
+        };
+        slot.insert(None);
         Ok(())
     }
     pub(super) fn undo(&self, id: &str) {

@@ -261,7 +261,29 @@ pub(crate) fn capture(
         }));
     }
     // Record late observations without reviving a retired or superseded
-    // receiver. Only imported names and SIP lifetimes need the historical view.
+    // receiver. Only imported names and legacy lifetimes need the adapter.
+    if source == 1 {
+        use crate::transitions::private_execution::sip::{captured, Captured};
+        if let Some(call) = captured(c, binding, Some(epoch), Some(session))? {
+            let Captured::Live { revision: base } = call else {
+                return Ok(None);
+            };
+            let current = latest(c, id)?.filter(|p| p.covers(generation, epoch, base));
+            if current.as_ref().map_or(base, |p| p.revision) != previous {
+                return Ok(None);
+            }
+            return Ok(Some(Shift {
+                connection: id.into(),
+                receiver: receiver.into(),
+                generation,
+                base,
+                previous,
+                revision,
+                gates: gates.to_vec(),
+                routed_from: current.and_then(|p| p.routed_from),
+            }));
+        }
+    }
     if source == 0
         && crate::operations::application::history::installed(c)?
             .is_some_and(|names| !names.prior_connection(id))

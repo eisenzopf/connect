@@ -1,11 +1,10 @@
 //! Actual-observer-shaped metadata hints; no SIP/Core runtime qualification.
 use super::*;
-use crate::changed_rows::Changed as _;
 
 #[test]
 fn sip_ready_hint_tracks_original_connected_generation_runtime_and_captured_retirement() {
     for fault in ["runtime", "generation", "retirement"] {
-        let (f, root, _, initial, media, observed, signal) = consent();
+        let (f, root, _, _, media, observed, signal) = consent();
         assert!(!f
             .store
             .native_consultation_has_ready_leg(&f.keys[0], root.record_id())
@@ -29,22 +28,7 @@ fn sip_ready_hint_tracks_original_connected_generation_runtime_and_captured_reti
         );
         assert_eq!(counts(&f), before);
         match fault {
-            "runtime" => {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE connections SET observed_runtime_id='other-runtime' WHERE id=?1",
-                        [initial.connection_id()],
-                    )
-                    .changed();
-            }
-            "generation" => {
-                f.change_fixture()
-                    .execute(
-                        "UPDATE connections SET generation=generation+1 WHERE id=?1",
-                        [initial.connection_id()],
-                    )
-                    .changed();
-            }
+            "runtime" | "generation" => invalidate(&f.store, root.record_id(), fault),
             _ => f
                 .store
                 .settle_initial_telephone_cleanup(&signal, &ControlledAbsent(true))
@@ -81,9 +65,7 @@ fn sip_ready_hint_needs_current_named_consult_authority_and_owns_no_idle_reader(
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())
         .unwrap());
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .changed();
+    faults::revoke(&f, &f.keys[0]);
     assert!(f
         .store
         .native_consultation_has_ready_leg(&f.keys[0], root.record_id())

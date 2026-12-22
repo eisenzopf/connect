@@ -101,6 +101,7 @@ pub(super) async fn exercise(
         .unwrap()
         .unwrap();
     let baseline_status = settled(
+        f,
         &mut status,
         baseline.scope(WireScope::Operation).unwrap(),
         cid,
@@ -289,6 +290,7 @@ pub(super) async fn exercise(
     );
     assert_eq!(recovered.original()["payload"]["source"], "rfc4733");
     let recovered_status = settled(
+        f,
         &mut status,
         recovered.scope(WireScope::Operation).unwrap(),
         cid,

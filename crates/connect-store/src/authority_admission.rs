@@ -393,3 +393,39 @@ pub(crate) fn with_primary_sql_wait_probe<T>(
     let _reset = Reset;
     call()
 }
+
+impl Store {
+    /// Use an existing peer or task guard without upgrading it. Cover only
+    /// their issuer and the requested room. A sibling appending an unrelated
+    /// journal unit cannot invalidate this result. No caller waits here while
+    /// holding the connection. The dispatcher still checks the credential at
+    /// disclosure, including expiry during a large page.
+    pub(crate) fn directory_read(
+        &self,
+        c: &Connection,
+        actor: &crate::Actor,
+        room: Option<&str>,
+        held: Option<&Arc<AuthorityGuardSet>>,
+    ) -> Result<Arc<AuthorityGuardSet>> {
+        let retain = |scopes: &[AuthorityScope]| match held {
+            Some(guard) if self.authority_covers(guard, scopes) => Ok(guard.clone()),
+            Some(_) => Err(Error::forbidden()),
+            None => self.try_acquire_authority(scopes),
+        };
+        let issuer = AuthorityScope::identity(&actor.identity_id, AuthorityMode::Read)?;
+        let Some(cid) = room else {
+            // Alias and target are read together under Directory's read lock.
+            return retain(&[issuer]);
+        };
+        crate::audience::member(c, &actor.identity_id, cid, true)?;
+        let scopes = conversation_scopes(c, cid, AuthorityMode::Read)?;
+        if !scopes.contains(&issuer) {
+            return Err(Error::forbidden());
+        }
+        let held = retain(&scopes)?;
+        if !self.authority_covers(&held, &conversation_scopes(c, cid, AuthorityMode::Read)?) {
+            return Err(crate::events::admission::changed());
+        }
+        Ok(held)
+    }
+}

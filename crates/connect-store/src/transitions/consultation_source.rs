@@ -115,6 +115,16 @@ impl NativeConsultationOrigin {
         Ok((actor, crate::AuthorityScope::merged(&scopes)?))
     }
 }
+/// For an installed original, the same physical evidence used at settlement
+/// accounts for provider submission, a private attempt and its SIP child.
+/// A pending allocation cannot be declared failed until cleanup is observed.
+fn initialization_outstanding(c: &Connection, record: &str, mounted: bool) -> Result<bool> {
+    if mounted {
+        return Ok(private_execution::physical(c, record)?.is_some_and(|state| state.spent));
+    }
+    rows::unsettled(c, record)
+}
+
 impl Store {
     /// Settle only an intention with no native audience attempt and no possible
     /// provider left outstanding. Actual provider termination must be captured
@@ -173,10 +183,11 @@ impl Store {
         {
             return Err(Error::forbidden());
         }
+        let mounted = super::native_control::admission(&tx, &origin.record)?.is_some();
         if row.record.state.terminal()
             || row.native_consultation
             || !row.record.effects.is_empty()
-            || rows::unsettled(&tx, &origin.record)?
+            || initialization_outstanding(&tx, &origin.record, mounted)?
         {
             return Ok(false);
         }
@@ -185,7 +196,7 @@ impl Store {
         } else {
             (OperationState::Failed, code)
         };
-        if super::native_control::admission(&tx, &origin.record)?.is_some() {
+        if mounted {
             let pending = super::native_control::settle(
                 self,
                 &tx,
@@ -228,13 +239,14 @@ impl Store {
         origin.require(self, &tx)?;
         let row = rows::by_record(&tx, origin.record_id())?;
         admission::require_row(self, &held, &row)?;
+        let mounted = super::native_control::admission(&tx, origin.record_id())?.is_some();
         if row.record.state != OperationState::Accepted
             || !row.record.effects.is_empty()
-            || rows::unsettled(&tx, origin.record_id())?
+            || initialization_outstanding(&tx, origin.record_id(), mounted)?
         {
             return Ok(false);
         }
-        if super::native_control::admission(&tx, &origin.record)?.is_some() {
+        if mounted {
             let actor = actor_from_connection(&tx, credential)?;
             let pending = super::native_control::settle(
                 self,

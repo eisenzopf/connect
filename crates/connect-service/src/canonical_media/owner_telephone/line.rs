@@ -140,7 +140,10 @@ impl Line {
         }
         Box::pin(self.end()).await;
     }
-    pub(crate) async fn end(&self) {
+    /// True only if Core joined adapter cleanup for this exact route and
+    /// the original attachment is now absent. Authority loss alone is not
+    /// an adapter acknowledgement.
+    pub(crate) async fn end(&self) -> bool {
         self.retire();
         if let (Some(owner), Some(&active)) = (self.session.upgrade(), self.active.get()) {
             if owner
@@ -168,16 +171,20 @@ impl Line {
                     .route_attached(&self.connection, self.generation)
             };
             if attached() {
-                let _ = host
+                let joined = host
                     .core
                     .end_connection(self.connection.clone(), EndReason::Normal)
-                    .await;
+                    .await
+                    .is_ok();
                 // An adapter acknowledgement cannot substitute for removal.
                 if attached() {
                     host.retirement_failed
                         .store(true, std::sync::atomic::Ordering::Release);
+                    return false;
                 }
+                return joined;
             }
         }
+        false
     }
 }

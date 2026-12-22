@@ -184,7 +184,7 @@ impl Ledger {
                 reserve,
                 expires_at,
             } => {
-                let mut current = prior.before.clone().ok_or(BAD)?;
+                let mut current = prior.before.as_deref().cloned().ok_or(BAD)?;
                 if current.device.is_some()
                     || current.last >= seq
                     || current.row.status()? != Status::Interrupted
@@ -223,7 +223,7 @@ impl Ledger {
                 current
             }
             change => {
-                let mut current = prior.before.clone().ok_or(BAD)?;
+                let mut current = prior.before.as_deref().cloned().ok_or(BAD)?;
                 let telephone = current.telephone();
                 let dial = current.dial();
                 let row = &mut current.row;
@@ -355,6 +355,7 @@ impl Ledger {
                         state,
                         code,
                         payload,
+                        withdrawn_cut,
                         projection,
                     } => {
                         check::payload(payload.as_deref(), check::MAX_OUTCOME, "movement outcome")?;
@@ -365,6 +366,16 @@ impl Ledger {
                                 && payload.as_ref().is_none_or(Vec::is_empty))
                         {
                             return Err(BAD);
+                        }
+                        if let Some(cut) = withdrawn_cut {
+                            if !telephone
+                                || state != OperationState::Unknown
+                                || payload.is_some()
+                                || current.active != Some(EffectKey(cut))
+                                || !matches!(current.setup, Some(SetupState::DialAnswer(..)))
+                            {
+                                return Err(BAD);
+                            }
                         }
                         if telephone {
                             // One terminal batch owns both observations. A torn,
@@ -381,7 +392,7 @@ impl Ledger {
                                         && current.active.is_some() => {}
                                 _ => return Err(BAD),
                             }
-                            current.setup = None;
+                            current.setup = withdrawn_cut.map(|_| SetupState::WithdrawnCut);
                         }
                         if let Some(key) = current.active {
                             let (attempt_seq, mut e) =
@@ -496,7 +507,7 @@ impl Ledger {
             self.names.insert(name(row), op);
         }
         next.last = seq;
-        self.by_key.insert(op, next);
+        self.by_key.insert(op, std::sync::Arc::new(next));
         Ok(prior)
     }
 }

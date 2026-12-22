@@ -1186,13 +1186,24 @@ impl Controller {
     }
     /// Reopen the original credential against this installation incarnation.
     pub async fn resume(host: &Host, token: String) -> Self {
+        Self::from_config(
+            host.http_config(&token),
+            &host.server().store,
+            host.owner.identity_id.clone(),
+        )
+        .await
+    }
+
+    pub async fn from_config(
+        config: ApplicationClientConfig,
+        store: &Arc<connect_store::Store>,
+        owner: String,
+    ) -> Self {
         Self {
-            http: CanonicalHttpClient::open(host.http_config(&token))
-                .await
-                .unwrap(),
-            token,
-            store: Arc::downgrade(&host.server().store),
-            owner: host.owner.identity_id.clone(),
+            token: config.credential.clone(),
+            http: CanonicalHttpClient::open(config).await.unwrap(),
+            store: Arc::downgrade(store),
+            owner,
         }
     }
     /// One public read after a preparation wake. The typed status alone
@@ -1209,7 +1220,10 @@ impl Controller {
             .request_value(
                 "operation.get",
                 json!({"operation_id":command.operation_id}),
-                source_scope(&command.conversation_id),
+                CommandScope {
+                    connection_id: command.connection_id.clone(),
+                    ..source_scope(&command.conversation_id)
+                },
             )
             .await
             .unwrap();
@@ -1243,7 +1257,10 @@ impl Controller {
         self.http
             .operation_get(
                 &command.operation_id,
-                source_scope(&command.conversation_id),
+                CommandScope {
+                    connection_id: command.connection_id.clone(),
+                    ..source_scope(&command.conversation_id)
+                },
             )
             .await
     }
@@ -1451,6 +1468,18 @@ impl Target {
             .await
             .unwrap();
         let readiness = self.client.native_replacement_readiness().unwrap();
+        // This fixture has a single 8 kHz mono PCMU decoder. Bind it to the
+        // verified callback rather than assuming any incoming audio is PCMU.
+        let audio = readiness.audio();
+        let stream = &callback.original()["payload"]["substrate_setup"]["streams"][0];
+        assert_eq!(stream["strm_id"], audio.stream_id);
+        assert_eq!(audio.stream_local_id, self.handle);
+        assert_eq!(audio.payload_type, 0);
+        let codec = &stream["codec"];
+        assert!(matches!(codec["name"].as_str(), Some("pcmu" | "g.711-mu")));
+        assert_eq!(codec["params"]["sample_rate"], 8000);
+        assert_eq!(codec["params"]["channels"], 1);
+        assert_eq!(codec["params"]["payload_type"], audio.payload_type);
         assert_eq!(
             readiness.target_generation(),
             readiness.source_generation() + 1
@@ -1481,10 +1510,10 @@ impl Target {
         let readiness = self.readiness.clone().expect("media phase begun");
         let audio_handle = readiness.audio().stream_local_id;
         let payload_type = readiness.audio().payload_type;
-        let mut samples = 0u64;
+        let mut decoder = audio::Successor::default();
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         let until = Instant::now() + Duration::from_secs(8);
-        while samples < 480 {
+        let samples = loop {
             assert!(
                 Instant::now() < until,
                 "private preparation audio never decoded"
@@ -1493,15 +1522,12 @@ impl Target {
                 _ = tick.tick() => { self.speak(payload_type).unwrap(); }
                 received = self.client.receive_native_media_datagram() => {
                     let bytes = received.unwrap();
-                    if let Some((stream, payload, _)) = pcmu_payload(&bytes) {
-                        if stream == audio_handle && payload.len() == 160 {
-                            let pcm = payload.iter().map(|b| mu_law(*b)).collect::<Vec<i16>>();
-                            samples += std::hint::black_box(pcm).len() as u64;
-                        }
+                    if let Some(samples) = decoder.receive(&bytes, audio_handle, payload_type) {
+                        break samples;
                     }
                 }
             }
-        }
+        };
         let ready = readiness.with_decoded(samples, None).unwrap();
         self.ready = Some(ready.clone());
         ready

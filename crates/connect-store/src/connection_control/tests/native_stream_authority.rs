@@ -11,7 +11,7 @@ mod flow_facts;
 mod media_clock;
 mod media_snapshot;
 mod private_scope;
-mod received_dtmf;
+pub(super) mod received_dtmf;
 pub(super) mod signal_fixture;
 pub(super) use signal_fixture::provision_keys;
 pub(crate) use signal_fixture::TaskSessionHost;

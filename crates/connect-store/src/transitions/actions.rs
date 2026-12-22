@@ -316,9 +316,9 @@ impl Store {
                 return Err(invalid());
             }
         }
-        let (authority, read_only_handoff) =
+        let (authority, access) =
             self.transition_operation_authority_mode(credential, target, &[scope], held, false)?;
-        let mut c = if read_only_handoff {
+        let mut c = if !matches!(access, admission::OperationAccess::Command) {
             match OperationSql::snapshot(self, None) {
                 Err(error) if error.code == "authority-busy" => {
                     OperationSql::Command(self.connection()?)
@@ -330,7 +330,40 @@ impl Store {
             command.bind_available_mutation_authority(self, &authority)?;
             OperationSql::Command(command)
         };
-        if read_only_handoff {
+        if let admission::OperationAccess::Opening(actor) = access {
+            // The admission actor and exact scopes travel together. Check the
+            // mounted original before disclosure without re-entering a writer.
+            let tenant = authority::tenant(&c, &actor)?;
+            let row = rows::find(&c, &tenant, &actor.identity_id, target)?
+                .ok_or_else(Error::forbidden)?;
+            if !admission::opening_receipt(&c, &row)? {
+                return Err(admission::native_recovery_busy());
+            }
+            if !self.authority_covers(
+                &authority,
+                &admission::owner_and_conversation_readers(&row)?,
+            ) {
+                return Err(Error::forbidden());
+            }
+            let result = rows::view(&c, &actor, row)?;
+            if let Some(projection) = projection.as_mut() {
+                let sources = peer::operation_source_scopes(&c, &actor, projection.claim, true)?;
+                if !self.authority_covers(&authority, &sources) {
+                    return Err(Error::forbidden());
+                }
+                *projection.snapshot = Some(native_replacements::project_operation_status(
+                    &c,
+                    result.clone(),
+                )?);
+            }
+            if let Some(peer) = peer {
+                self.require_peer_operation(&c, peer, credential, &action)?;
+            } else {
+                crate::operations::current_reader(&c, &actor, "operation.get")?;
+            }
+            return Ok(result);
+        }
+        if !matches!(access, admission::OperationAccess::Command) {
             return crate::authority_facts::steady(&c, |c| {
                 self.read_only_operation(
                     c,
@@ -517,6 +550,7 @@ impl Store {
             return Err(invalid());
         }
         let decision: bool = !installed_target
+            && crate::operations::application::get(&tx, &row.record.record_id)?.is_none()
             && tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM operation_decisions WHERE operation_record_id=?1)",

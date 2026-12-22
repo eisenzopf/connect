@@ -74,7 +74,11 @@ impl Uncertain {
 
 pub(crate) struct OperationMark {
     journal: connect_durable::JournalMark,
+    journal_owner_keys: BTreeSet<established::Key>,
+    journal_appended: bool,
+    established_changes: BTreeSet<established::Key>,
     occupancy: crate::session_control::ending::budget::occupancy::Delta,
+    physical: usize,
     operations: std::collections::BTreeMap<String, OperationStateChange>,
     progress: Progress,
 }
@@ -248,8 +252,12 @@ pub(super) fn push(committed: &mut Vec<StoreChange>, change: StoreChange) {
 impl State {
     /// SQLite does not run the transaction rollback hook for ROLLBACK TO.
     pub(crate) fn operation_mark(&self) -> Result<OperationMark> {
-        let slot = self.slot.lock().map_err(|_| Error::storage())?;
+        let mut slot = self.slot.lock().map_err(|_| Error::storage())?;
+        slot.journal_owner_changes.next_transaction();
         Ok(OperationMark {
+            journal_owner_keys: slot.journal_owner_changes.staged.clone(),
+            journal_appended: slot.journal_owner_changes.appended,
+            established_changes: slot.established_changes.clone(),
             journal: slot
                 .journal_order()
                 .map(|order| order.mark(slot.connection))
@@ -257,6 +265,7 @@ impl State {
                 .map_err(|_| Error::storage())?
                 .unwrap_or_default(),
             occupancy: slot.occupancy.pending,
+            physical: slot.occupancy.physical.len(),
             operations: slot.pending_changes.operations.clone(),
             progress: slot.pending_changes.progress.clone(),
         })
@@ -270,6 +279,10 @@ impl State {
                 .map_err(|_| Error::storage())?;
         }
         slot.restore_debit(mark.occupancy)?;
+        slot.restore_physical(mark.physical)?;
+        slot.journal_owner_changes.staged = mark.journal_owner_keys;
+        slot.journal_owner_changes.appended = mark.journal_appended;
+        slot.established_changes = mark.established_changes;
         slot.pending_changes.operations = mark.operations;
         slot.pending_changes.progress = mark.progress;
         Ok(())
@@ -348,8 +361,14 @@ impl State {
                 let native = action == rusqlite::hooks::Action::SQLITE_INSERT
                     && table == "native_stream_operations";
                 let historical = matches!(table, "operations" | "session_record_intents");
-                if records || native || historical {
+                let appended = action == rusqlite::hooks::Action::SQLITE_INSERT
+                    && table == "durable_journal_facts";
+                if records || native || historical || appended {
                     if let Ok(mut slot) = state.slot.lock() {
+                        if appended {
+                            slot.journal_owner_changes.next_transaction();
+                            slot.journal_owner_changes.appended = true;
+                        }
                         if historical {
                             if let Some(writer) =
                                 slot.owner.as_ref().and_then(|o| o.session_writer.get())
@@ -558,6 +577,30 @@ mod tests {
         state.register(&db).unwrap();
         install_store_change_triggers(&db).unwrap();
         db
+    }
+
+    #[test]
+    fn journal_owner_keys_survive_an_empty_later_rollback_after_append() {
+        let registry = crate::media_authorization::Registry::new(|_| Ok(()));
+        let state = State::new(&registry);
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE durable_journal_facts(seq INTEGER PRIMARY KEY)")
+            .unwrap();
+        state.register(&db).unwrap();
+        let key = established::Key::new("credential", "candidate", None);
+        for (end, expected) in [("ROLLBACK", false), ("COMMIT", true)] {
+            db.execute_batch("BEGIN IMMEDIATE; INSERT INTO durable_journal_facts DEFAULT VALUES")
+                .unwrap();
+            {
+                let mut slot = state.slot.lock().unwrap();
+                slot.established_changes.insert(key.clone());
+                slot.journal_owner_changes.staged.insert(key.clone());
+            }
+            db.execute_batch(end).unwrap();
+            db.execute_batch("BEGIN IMMEDIATE; ROLLBACK").unwrap();
+            let mut slot = state.slot.lock().unwrap();
+            assert_eq!(slot.journal_owner_changes.finish().contains(&key), expected);
+        }
     }
 
     #[test]

@@ -224,6 +224,16 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
             audience: Some(control.audience().clone()),
             ..original.clone()
         };
+        #[cfg(feature = "test-support")]
+        let resume = {
+            let _held = f.store.connection().unwrap();
+            f.store
+                .with_conversation_readers_held_for_test(|| {
+                    grant(&f, &request, Some(&subscription)).unwrap().unwrap()
+                })
+                .unwrap()
+        };
+        #[cfg(not(feature = "test-support"))]
         let resume = grant(&f, &request, Some(&subscription)).unwrap().unwrap();
         assert!(control
             .check_resumed(&f.store, &resume, &subscription)
@@ -345,6 +355,26 @@ async fn end_requires_the_original_active_route_then_replays_only_the_exact_inte
     let mut hidden = changed.clone();
     hidden.credentials = alternate.credentials.clone();
     hidden.key_id = alternate.key_id.clone();
+    #[cfg(feature = "test-support")]
+    {
+        let _held = f.store.connection().unwrap();
+        f.store
+            .with_conversation_readers_held_for_test(|| {
+                let receipt = grant(&f, &signed, Some(&original)).unwrap().unwrap();
+                assert_eq!(receipt.offer_record(), Some("end-only"));
+                assert!(f.store.prepare_session_control(&receipt).is_err());
+                drop(receipt);
+                assert!(
+                    matches!(grant(&f, &changed, Some(&original)), Err(e) if e.code == "conflict")
+                );
+                let rejected = refuse(&changed).unwrap();
+                assert!(rejected.current() && rejected.rejected_session_control());
+                assert!(rejected.offer_record().is_none());
+                drop(rejected);
+                assert!(refuse(&hidden).is_err_and(|e| e.code == "forbidden"));
+            })
+            .unwrap();
+    }
     assert!(
         refuse(&hidden).is_err(),
         "a narrowed audience cannot learn a conflict"

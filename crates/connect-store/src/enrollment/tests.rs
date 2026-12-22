@@ -559,7 +559,32 @@ fn rotation_reuses_exact_endpoint_and_old_retirement_preserves_the_new_binding()
         .unwrap()
         .is_some());
     assert_eq!(f.complete(&next), new);
-    assert_eq!(f.counts().2, 1);
+    let check = |f: &Fixture| {
+        assert_eq!(
+            f.counts().2,
+            0,
+            "rotation cannot recreate a legacy endpoint"
+        );
+        let c = f.store.connection().unwrap();
+        let index = crate::operations::application::installed(&c).unwrap();
+        let rows = index
+            .resources
+            .participant_endpoints(&f.request.identity_id, 2)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, next.endpoint_id);
+        assert_eq!(rows[0].device.spec.id, next.request.device.id);
+    };
+    check(&f);
+    drop(f.store);
+    f.store = Arc::new(
+        Store::open_owned_for_test(&f.dir.path().join("state.sqlite3"), Default::default())
+            .unwrap(),
+    );
+    check(&f);
+    assert!(offer_key(&f, old_id, &first.request.key_id, first.request.algorithm).is_err());
+    offer_key(&f, new_id, &next.request.key_id, next.request.algorithm).unwrap();
+    assert_eq!(f.complete(&next), new);
 }
 
 #[test]

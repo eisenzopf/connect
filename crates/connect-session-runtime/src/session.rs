@@ -443,8 +443,10 @@ impl Session {
         }
         let mut senders = self.senders();
         senders.remove(incumbent);
-        if self.may_send(successor) {
+        if m.issued_sender && self.may_send(successor) {
             senders.insert(successor.clone());
+        } else {
+            senders.remove(successor);
         }
         // As `publish` sets the incumbent's state: a drain or an observing
         // transfer keeps it receiving; otherwise it retires at the cut.

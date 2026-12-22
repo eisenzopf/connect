@@ -96,6 +96,8 @@ fn context(m: &Mounted, origin: &NativeConsultationReturnOrigin) -> (Value, Stri
 }
 
 fn assert_private(m: &Mounted, target: &NativeMediaOrigin) {
+    // An active private pair has no dependency on the Store connection.
+    let _occupied = m.f.store.connection().unwrap();
     for (a, b) in [
         (target, m.sources[1].as_ref()),
         (m.sources[1].as_ref(), target),
@@ -339,7 +341,7 @@ async fn installed_private_successor_return_keeps_public_pair_before_and_after_r
 
 #[tokio::test]
 async fn private_successor_return_trigger_accepts_only_exact_current_primary_substitution() {
-    let (m, parent) = private_scene();
+    let (m, parent) = mounted::signed_scene().await;
     let saved = history(&m, &parent);
     let (m, target) = complete(m, &parent).await;
     let (_, origin) = admitted_return(&m, &parent, &target);
@@ -435,7 +437,7 @@ async fn private_successor_return_trigger_accepts_only_exact_current_primary_sub
 
 #[tokio::test]
 async fn private_successor_return_uses_latest_generation_without_rewriting_original_context() {
-    let (m, parent) = private_scene();
+    let (m, parent) = mounted::signed_scene().await;
     let saved = history(&m, &parent);
     let (mut m, first) = complete(m, &parent).await;
     let first_id = first.connection_id().to_owned();

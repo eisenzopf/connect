@@ -189,7 +189,24 @@ async fn wire_replay(expire: bool, probe: Probe) {
             },
         )
         .unwrap();
-        let result = json!({"generation":2,"connection_id":"successor"}).to_string();
+        // The restart reader validates the completed movement against the
+        // original appearance and both legs before applying its topology.
+        // In the crossed case the receipt is internally consistent, so the
+        // failure must be the mismatch with the Session at this journal cut.
+        let scope = intent.authority.as_ref().unwrap();
+        let result = json!({
+            "activation_state": "ready",
+            "session_revision": expected + 1,
+            "generation": 2,
+            "connection_id": "successor",
+            "participant_id": scope.actor_participant_id,
+            "membership_epoch": scope.actor_epoch,
+            "replaces": scope.source_connection_id,
+            "admitted_connection_ids": ["successor"],
+            "retired_connection_ids": [scope.source_connection_id],
+            "retained_connection_ids": [scope.retained_connection_id]
+        })
+        .to_string();
         let note = JournalNote {
             recipient: intent.key.owner.clone(),
             kind: "operation_updated",
@@ -351,6 +368,13 @@ async fn wire_replay(expire: bool, probe: Probe) {
         assert_eq!(payload["record_id"], id);
         assert_eq!(payload["state"], "completed");
         assert_eq!(payload["result"]["generation"], 2);
+        assert_eq!(payload["result"]["session_revision"], base + 1);
+        assert_eq!(payload["result"]["replaces"], "old-connection");
+        assert_eq!(
+            payload["result"]["retained_connection_ids"],
+            json!(["conn-retained"])
+        );
+        assert_eq!(payload["result"]["activation_state"], "ready");
     }
     let via_peer = signed(&service, &world, credential, &checked).await;
     assert_eq!(&via_peer["payload"], payload);

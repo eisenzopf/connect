@@ -3,18 +3,97 @@
 use super::*;
 use connect_client::application::{ApplicationClient, ApplicationOperation};
 use connect_protocol::{events::*, tasks::*, Outcome};
-use connect_store::{AssistantProviderApplied, AssistantProviderContext, AssistantProviderCreated};
+use connect_store::{
+    AssistantProviderApplied, AssistantProviderContext, AssistantProviderCreated, Store,
+};
 use std::sync::Arc;
+#[derive(Default)]
+struct SourceChanges(tokio::sync::Notify);
+
+impl connect_store::StoreChangeSignal for SourceChanges {
+    fn changed(&self, change: &connect_store::StoreChange) {
+        use connect_store::StoreChange::*;
+        if matches!(
+            change,
+            PeerAuthority | SessionAuthority | SessionLifecycle | RecoverSessions
+        ) || matches!(change, SessionInput(id) if id == "native-session")
+        {
+            self.0.notify_one();
+        }
+    }
+}
+
+// A hint only permits a new authorized read. A coalesced notification
+// cannot move the original deadline or count as a successful publication.
+async fn with_source_changes<T>(
+    f: &Fixture,
+    context: &str,
+    transient: &[&str],
+    mut attempt: impl FnMut() -> connect_protocol::Result<T>,
+) -> T {
+    let changes = Arc::new(SourceChanges::default());
+    let signal: Arc<dyn connect_store::StoreChangeSignal> = changes.clone();
+    f.server.store.register_store_changes(&signal).unwrap();
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut last = false;
+    loop {
+        match attempt() {
+            Ok(value) => return value,
+            Err(e) if !last && transient.contains(&e.code.as_str()) => {
+                last = tokio::time::Instant::now() >= until
+                    || tokio::time::timeout_at(until, changes.0.notified())
+                        .await
+                        .is_err();
+            }
+            Err(e) => panic!("{context}: {}", e.code),
+        }
+    }
+}
+
 pub(super) struct Host {
     pub work: ObservationWork,
     publisher: String,
     captures: Vec<(
         AssistantProviderContext,
         Arc<AssistantProviderApplied>,
-        AssistantProviderCreated,
+        Arc<AssistantProviderCreated>,
         connect_service::ProviderObservationSource,
     )>,
 }
+
+// Match assistant_vapi's receipt admission. Only a refused lock or BEGIN
+// carries a release to wait for. Keep the exact provider receipt throughout.
+// An uncertain write or provider call must never be resubmitted.
+async fn receipt_admission<R: Send + Sync + 'static, T: Send + 'static>(
+    store: &Arc<Store>,
+    receipt: Arc<R>,
+    attempt: fn(&Store, &R) -> connect_protocol::Result<T>,
+) -> T {
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let store = store.clone();
+        let original = receipt.clone();
+        let (result, mut wake) = tokio::task::spawn_blocking(move || {
+            Store::assistant_attempt(|| attempt(&store, &original))
+        })
+        .await
+        .unwrap();
+        match result {
+            Ok(value) => return value,
+            Err(error) if error.code == "authority-busy" && wake.blocked() => {
+                assert!(
+                    tokio::time::timeout_at(until, wake.released())
+                        .await
+                        .is_ok()
+                        && tokio::time::Instant::now() < until,
+                    "provider receipt admission timed out: {error:?}"
+                );
+            }
+            Err(error) => panic!("provider receipt refused: {error:?}"),
+        }
+    }
+}
+
 async fn task(api: &mut ApplicationClient, command: TaskCommand) -> TaskOutcome {
     let op = ApplicationOperation::try_from(connect_protocol::Operation::Task {
         request: Box::new(TaskRequest::new(command)),
@@ -145,36 +224,46 @@ pub(super) async fn prepare(f: &Fixture, identity: &str, cid: &str, source: &str
             },
         )
         .unwrap();
-    let generation = rusqlite::Connection::open(&f.config.database)
-        .unwrap()
-        .query_row(
-            "SELECT generation FROM connections WHERE id=?1",
-            [source],
-            |r| r.get(0),
+    // Read the AI's own visible promoted connection. A historical preparation
+    // cannot supply the generation for the current assistant source.
+    let snapshot = f
+        .server
+        .store
+        .conversation_snapshot(
+            &publisher.id,
+            cid,
+            serde_json::from_value(json!({})).unwrap(),
         )
         .unwrap();
+    let generation = snapshot
+        .items
+        .into_iter()
+        .find_map(|item| match item {
+            SnapshotItem::Connection(connection)
+                if connection.session_id == "native-session"
+                    && connection.connection_id == source =>
+            {
+                Some(connection.generation)
+            }
+            _ => None,
+        })
+        .expect("promoted AI connection missing from current authorized snapshot");
     let mut captures = vec![];
     for index in 0..2 {
-        let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        let selected = loop {
-            match f.server.service.try_assistant_context_read(
-                &publisher.id,
-                source,
-                generation,
-                &endpoint_id,
-            ) {
-                Ok(read) => break read,
-                Err(e)
-                    if matches!(
-                        e.code.as_str(),
-                        "authority-busy" | "not-ready" | "storage-unavailable"
-                    ) && tokio::time::Instant::now() < until =>
-                {
-                    tokio::time::sleep(Duration::from_millis(20)).await
-                }
-                Err(e) => panic!("actual AI source: {}", e.code),
-            }
-        };
+        let selected = with_source_changes(
+            f,
+            "actual AI source",
+            &["authority-busy", "not-ready", "storage-unavailable"],
+            || {
+                f.server.service.try_assistant_context_read(
+                    &publisher.id,
+                    source,
+                    generation,
+                    &endpoint_id,
+                )
+            },
+        )
+        .await;
         let context = f
             .server
             .service
@@ -191,13 +280,17 @@ pub(super) async fn prepare(f: &Fixture, identity: &str, cid: &str, source: &str
             .begin_assistant_provider(context.clone(), read)
             .unwrap();
         drop(read);
-        let created = attempt
-            .created(format!("worker-provider-reference-{index}"))
-            .unwrap();
-        f.server
-            .store
-            .record_native_assistant_provider_created(&created)
-            .unwrap();
+        let created = Arc::new(
+            attempt
+                .created(format!("worker-provider-reference-{index}"))
+                .unwrap(),
+        );
+        receipt_admission(
+            &f.server.store,
+            created.clone(),
+            Store::record_native_assistant_provider_created,
+        )
+        .await;
         let read = f
             .server
             .service
@@ -216,10 +309,12 @@ pub(super) async fn prepare(f: &Fixture, identity: &str, cid: &str, source: &str
             .unwrap();
         drop(read);
         let applied = Arc::new(export.acknowledged(&json).unwrap());
-        f.server
-            .store
-            .record_native_assistant_delivered(&applied)
-            .unwrap();
+        receipt_admission(
+            &f.server.store,
+            applied.clone(),
+            Store::record_native_assistant_delivered,
+        )
+        .await;
         let captured = f
             .server
             .service
@@ -287,33 +382,26 @@ impl Host {
                         content,
                     },
                 };
-                let until = tokio::time::Instant::now() + Duration::from_secs(5);
-                loop {
-                    let result = f
-                        .server
-                        .service
-                        .try_assistant_memory_read(context, applied)
-                        .and_then(|read| {
-                            f.server.service.publish_assistant_observation(
-                                source,
-                                &read,
-                                &format!("worker-{index}-{sequence}"),
-                                draft.clone(),
-                            )
-                        });
-                    match result {
-                        Ok(_) => break,
-                        Err(e)
-                            if matches!(
-                                e.code.as_str(),
-                                "authority-busy" | "storage-unavailable"
-                            ) && tokio::time::Instant::now() < until =>
-                        {
-                            tokio::time::sleep(Duration::from_millis(20)).await
-                        }
-                        Err(e) => panic!("publish controlled provider data: {}", e.code),
-                    }
-                }
+                let operation = format!("worker-{index}-{sequence}");
+                with_source_changes(
+                    f,
+                    "publish controlled provider data",
+                    &["authority-busy", "storage-unavailable"],
+                    || {
+                        f.server
+                            .service
+                            .try_assistant_memory_read(context, applied)
+                            .and_then(|read| {
+                                f.server.service.publish_assistant_observation(
+                                    source,
+                                    &read,
+                                    &operation,
+                                    draft.clone(),
+                                )
+                            })
+                    },
+                )
+                .await;
             }
         }
     }
@@ -355,14 +443,85 @@ impl Host {
         };
         page
     }
-    pub fn close(self, f: &Fixture) {
-        for (_, _, created, source) in self.captures {
-            source.close();
-            let end = f.server.store.begin_native_assistant_end(&created).unwrap();
+    // The real Session end joins registered hosts before committing success.
+    // Keep both providers live until that callback owns their exact releases.
+    pub(super) fn release_on_end(
+        self,
+        f: &Fixture,
+        cid: &str,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        assert_eq!(self.captures.len(), 2);
+        assert_eq!(
             f.server
                 .store
-                .record_native_assistant_closed(&end.closed())
-                .unwrap();
+                .require_session_provider_releases(cid, "native-session")
+                .unwrap_err()
+                .code,
+            "reconciliation-required"
+        );
+        let (done, released) = tokio::sync::oneshot::channel();
+        let host = SessionRelease {
+            conversation: cid.into(),
+            store: f.server.store.clone(),
+            pending: std::sync::Mutex::new(Some((self, done))),
+        };
+        f.server
+            .service
+            .install_session_initializer("chain-providers", Arc::new(host))
+            .unwrap();
+        released
+    }
+
+    pub async fn close(self, store: &Arc<Store>) {
+        for (_, _, created, source) in self.captures {
+            source.close();
+            let end = receipt_admission(store, created, Store::begin_native_assistant_end).await;
+            receipt_admission(
+                store,
+                Arc::new(end.closed()),
+                Store::record_native_assistant_closed,
+            )
+            .await;
         }
+    }
+}
+
+struct SessionRelease {
+    conversation: String,
+    store: Arc<Store>,
+    pending: std::sync::Mutex<Option<(Host, tokio::sync::oneshot::Sender<()>)>>,
+}
+
+#[async_trait::async_trait]
+impl connect_service::SessionInitializer for SessionRelease {
+    async fn initialize(
+        &self,
+        _: connect_service::SessionInitialization,
+    ) -> connect_protocol::Result<()> {
+        Ok(())
+    }
+
+    async fn release_session(&self, cid: &str, sid: &str) -> connect_protocol::Result<()> {
+        if cid != self.conversation || sid != "native-session" {
+            return Ok(());
+        }
+        assert!(!self.store.session_hosts_open(cid, sid)?);
+        let (host, done) = self
+            .pending
+            .lock()
+            .unwrap()
+            .take()
+            .expect("duplicate provider release");
+        host.close(&self.store).await;
+        self.store.require_session_provider_releases(cid, sid)?;
+        done.send(()).expect("Session end lost its fixture owner");
+        Ok(())
+    }
+
+    fn cancel(&self) {}
+
+    async fn drain(&self) -> connect_protocol::Result<()> {
+        assert!(self.pending.lock().unwrap().is_none());
+        Ok(())
     }
 }

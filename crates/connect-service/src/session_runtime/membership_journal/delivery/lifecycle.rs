@@ -91,6 +91,10 @@ pub(super) struct Live {
     ended_event: Option<Hint>,
     appearances: BTreeMap<String, Hint>,
     lineage: BTreeMap<String, Lineage>,
+    // A Ready movement has its own durable lineage before the first new
+    // public packet. Keep only its original live registration until flow
+    // arrives or physical custody is lost. Never restore it after restart.
+    awaiting_flow: BTreeMap<String, (ConnectionId, u64)>,
     // A committed Ready receipt can still be awaiting its in-memory fold
     // when a later movement projects. Keep only those overlapping cuts.
     cuts_during_receipt: Option<Vec<(String, String, u64)>>,
@@ -116,8 +120,44 @@ impl Live {
                 && row.state == "ready"
             {
                 row.state = "retired".into();
+                self.awaiting_flow.remove(source);
             }
         }
+    }
+
+    fn ready_successor(
+        &mut self,
+        source: &str,
+        participant: &str,
+        epoch: u64,
+        target: replacement::Ready,
+        registration: Option<(ConnectionId, u64)>,
+    ) {
+        let id = target.connection;
+        if let Some((runtime, registered)) = registration {
+            self.public_connections
+                .insert(runtime.as_str().into(), id.clone());
+            if !self.flows.get(runtime.as_str()).is_some_and(|flow| {
+                flow.generation == registered
+                    && flow.physical == target.generation
+                    && flow.connection.connid == id
+                    && flow.connection.participant_id == participant
+                    && flow.epoch == epoch
+            }) {
+                self.awaiting_flow.insert(id.clone(), (runtime, registered));
+            }
+        }
+        self.lineage.insert(
+            id.clone(),
+            Lineage {
+                connection_id: id,
+                participant_id: participant.into(),
+                membership_epoch: epoch,
+                generation: target.generation,
+                replaces: Some(source.into()),
+                state: "ready".into(),
+            },
+        );
     }
 
     pub(super) fn remember(&mut self, event: &Published) {
@@ -165,6 +205,7 @@ impl Live {
         self.terminal = true;
         self.grace = None;
         self.public_connections.clear();
+        self.awaiting_flow.clear();
         self.flows.clear();
         self.joined.clear();
         self.departures.clear();
@@ -293,8 +334,24 @@ impl DeliveryIndex {
         if session.terminal {
             return;
         }
-        let replaces =
+        let mut replaces =
             replaces.and_then(|previous| session.public_connections.get(&previous).cloned());
+        if let Some((runtime, registered)) = session.awaiting_flow.get(origin.connection_id()) {
+            let Some(row) = session.lineage.get(origin.connection_id()) else {
+                return;
+            };
+            if runtime.as_str() != observation.runtime_connection_id
+                || *registered != generation
+                || row.generation != observation.generation
+                || row.participant_id != origin.participant_id()
+                || row.membership_epoch != origin.membership_epoch()
+                || (replaces.is_some() && replaces != row.replaces)
+            {
+                return;
+            }
+            replaces.clone_from(&row.replaces);
+            session.awaiting_flow.remove(origin.connection_id());
+        }
         session.public_connections.insert(
             observation.runtime_connection_id.clone(),
             origin.connection_id().into(),
@@ -330,6 +387,18 @@ impl DeliveryIndex {
         let Some(session) = q.sessions.get_mut(sid) else {
             return;
         };
+        if let Some(public) = session.public_connections.get(connection.as_str()) {
+            if session
+                .awaiting_flow
+                .get(public)
+                .is_some_and(|(runtime, registered)| {
+                    runtime == connection && *registered == generation
+                })
+            {
+                session.awaiting_flow.remove(public);
+                session.generation += 1;
+            }
+        }
         if session
             .flows
             .get(connection.as_str())
@@ -361,6 +430,7 @@ impl DeliveryIndex {
         participant: &str,
         epoch: u64,
         revision: u64,
+        successor: Option<(replacement::Ready, Option<(ConnectionId, u64)>)>,
     ) {
         let Some(events) = self.events.get() else {
             return;
@@ -372,6 +442,14 @@ impl DeliveryIndex {
         live.retire_predecessor(source, participant, epoch);
         if let Some(cuts) = &mut live.cuts_during_receipt {
             cuts.push((source.into(), participant.into(), epoch));
+        }
+        if let Some((target, registration)) = successor {
+            live.ready_successor(source, participant, epoch, target, registration);
+            // Invalidate a snapshot captured between topology projection and
+            // this fold. Physical retirement may already have signalled.
+            live.generation += 1;
+            queue.dirty(sid);
+            events.wake.notify_one();
         }
         queue.resume_topology(sid, revision, &events.wake);
     }
@@ -785,6 +863,43 @@ impl crate::Service {
     /// hint and reissue the same read under fresh authority and its original deadline.
     pub fn journal_change_for_test(&self) -> impl std::future::Future<Output = ()> + '_ {
         self.changed.notified()
+    }
+
+    /// A Conversation command may return before the Session owner joins its
+    /// withdrawal. Wait for the newly installed provisioning generation,
+    /// never for a refused operation.get to become readable.
+    pub async fn session_withdrawal_projected_for_test(
+        &self,
+        conversation: &str,
+        sid: &str,
+        removed: &str,
+        revision: u64,
+    ) -> Option<()> {
+        let runtime = self.canonical_runtime.get()?;
+        let writer = runtime.session_owner.get()?.membership.get()?;
+        loop {
+            let changed = self.journal_change_for_test();
+            let dir = writer.delivery.directory(sid)?;
+            let view = writer.views.session(sid)?;
+            if dir.propagation_failed.load(MemoryOrder::Acquire)
+                || dir.conversation.as_str() != conversation
+                || view.conversation_id != conversation
+            {
+                return None;
+            }
+            if view.topology_revision >= revision
+                && dir
+                    .provisioning
+                    .as_ref()
+                    .is_some_and(|p| p.current() && p.resolve(removed).is_err())
+            {
+                return Some(());
+            }
+            tokio::select! {
+                _ = changed => {},
+                _ = runtime.stop.cancelled() => return None,
+            }
+        }
     }
 
     /// Inspect one installed owner after the confirmed lineage covers every

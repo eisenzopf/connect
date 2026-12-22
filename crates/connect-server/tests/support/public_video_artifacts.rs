@@ -30,36 +30,6 @@ fn private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .and_then(|mut file| file.write_all(bytes))
         .map_err(|e| e.to_string())
 }
-// Private diagnostic metadata only. Never retain free-form problem messages.
-fn operation_problem(raw: Option<&str>) -> Value {
-    let Some(raw) = raw else {
-        return Value::Null;
-    };
-    if raw.len() > 4096 {
-        return json!({"present":true,"raw_bytes":raw.len(),"omitted":"over-bound"});
-    }
-    let Ok(problem) = serde_json::from_str::<Value>(raw) else {
-        return json!({"present":true,"raw_bytes":raw.len(),"omitted":"invalid-json"});
-    };
-    let token = |name: &str| {
-        problem[name]
-            .as_str()
-            .filter(|value| {
-                !value.is_empty()
-                    && value.len() <= 96
-                    && value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
-            })
-            .map(str::to_owned)
-    };
-    let code = problem["code"]
-        .as_u64()
-        .map(Value::from)
-        .or_else(|| token("code").map(Value::String));
-    json!({"present":true,"raw_bytes":raw.len(),"code":code,
-        "category":token("category"),"reason":token("reason"),"source":token("source")})
-}
 impl Capture {
     pub(super) fn new(root: &Path, source: PathBuf, database: PathBuf) -> Self {
         let destination =
@@ -178,56 +148,85 @@ impl Capture {
             connection
                 .execute_batch("BEGIN")
                 .map_err(|e| e.to_string())?;
-            let mut statement = connection.prepare("SELECT operation_record_id,phase,ordinal,phase_json FROM native_replacement_public_video_phases ORDER BY operation_record_id,ordinal LIMIT 65").map_err(|e| e.to_string())?;
+            // Only the final signed receiver phase survives restart. Setup
+            // signals and decoder observations belong to the live Session.
+            let mut statement = connection
+                .prepare(
+                    "SELECT a.mutation_id, a.body, t.body, coalesce(t.revision,a.revision),
+                    coalesce(t.seq,a.seq)
+                 FROM durable_journal_facts a
+                 LEFT JOIN durable_journal_facts t ON t.original_seq=a.seq AND t.terminal=1
+                 WHERE a.kind=2 AND a.subject_kind=12 AND a.seq=a.original_seq
+                 ORDER BY a.seq LIMIT 17",
+                )
+                .map_err(|e| e.to_string())?;
             let rows = statement
                 .query_map([], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, u64>(2)?,
-                        row.get::<_, String>(3)?,
+                        row.get::<_, Vec<u8>>(1)?,
+                        row.get::<_, Option<Vec<u8>>>(2)?,
+                        row.get::<_, u64>(3)?,
+                        row.get::<_, u64>(4)?,
                     ))
                 })
                 .map_err(|e| e.to_string())?;
             let mut phases = Vec::new();
-            for row in rows {
-                let (record, phase, ordinal, raw) = row.map_err(|e| e.to_string())?;
-                if phases.len() >= 64 || raw.len() > 16384 {
-                    return Err("bounded phase evidence".into());
-                }
-                let actual: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-                phases.push(json!({"operation_record_id":record,"phase":phase,"ordinal":ordinal,"value":actual}));
-            }
-            drop(statement);
-            let mut statement = connection.prepare("SELECT o.record_id,o.operation_id,o.state,o.revision,o.problem_json FROM operations o JOIN native_replacement_public_video_reservations r ON r.operation_record_id=o.record_id ORDER BY o.record_id LIMIT 17").map_err(|e| e.to_string())?;
-            let rows = statement
-                .query_map([], |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, u64>(3)?,
-                        row.get::<_, Option<String>>(4)?,
-                    ))
-                })
-                .map_err(|e| e.to_string())?;
             let mut operations = Vec::new();
-            for row in rows {
-                let (record, id, state, revision, problem) = row.map_err(|e| e.to_string())?;
-                if operations.len() >= 16 {
-                    return Err("bounded operation evidence".into());
+            for (index, row) in rows.enumerate() {
+                let (id, admission, terminal, revision, seq) = row.map_err(|e| e.to_string())?;
+                if index >= 16
+                    || admission.len() > 64 * 1024
+                    || terminal.as_ref().is_some_and(|x| x.len() > 2 * 1024 * 1024)
+                {
+                    return Err("bounded movement evidence".into());
                 }
+                let accepted: Value =
+                    serde_json::from_slice(&admission).map_err(|e| e.to_string())?;
+                if !accepted["change"]["Admit"]["authority"]["video"].is_object() {
+                    continue;
+                }
+                let Some(terminal) = terminal else {
+                    operations
+                        .push(json!({"operation_id":id,"state":"unfinished","revision":revision}));
+                    continue;
+                };
+                let terminal: Value =
+                    serde_json::from_slice(&terminal).map_err(|e| e.to_string())?;
+                let finish = &terminal["change"]["Finish"];
+                let projection: Value = serde_json::from_str(
+                    finish["projection"]["data_json"]
+                        .as_str()
+                        .ok_or("missing terminal projection")?,
+                )
+                .map_err(|e| e.to_string())?;
+                let record = projection["record_id"]
+                    .as_str()
+                    .ok_or("missing terminal record")?;
                 operations.push(
-                    json!({"record_id":record,"operation_id":id,"state":state,"revision":revision,
-                        "problem":operation_problem(problem.as_deref())}),
+                    json!({"record_id":record,"operation_id":id,"state":projection["state"],
+                    "revision":revision,"code":finish["code"]}),
                 );
+                if finish["payload"].is_null() {
+                    continue;
+                }
+                let payload: Vec<u8> =
+                    serde_json::from_value(finish["payload"].clone()).map_err(|e| e.to_string())?;
+                let result: Value = serde_json::from_slice(&payload).map_err(|e| e.to_string())?;
+                let actual = &result["webrtc_public_video_phase"];
+                if actual.is_object() {
+                    if actual["operation_record_id"] != record || actual["operation_id"] != id {
+                        return Err("crossed receiver phase".into());
+                    }
+                    phases.push(json!({"operation_record_id":record,"phase":actual["phase"],"seq":seq,"value":actual}));
+                }
             }
             drop(statement);
             connection
                 .execute_batch("ROLLBACK")
                 .map_err(|e| e.to_string())?;
             Ok(
-                json!({"profile":"connect/actual-public-video-ledger-snapshot/1","read_only":true,"phases":phases,"operations":operations}),
+                json!({"profile":"connect/actual-public-video-ledger-snapshot/2","read_only":true,"phases":phases,"operations":operations}),
             )
         })();
         match ledger {

@@ -28,7 +28,7 @@ fn candidate_for_actor(
     let signed = candidate_request(f, origin, name, actor);
     f.retained_offer(actor, &signed)
 }
-fn candidate_request(
+pub(super) fn candidate_request(
     f: &Fixture,
     origin: &crate::NativeConsultationOrigin,
     name: &str,
@@ -248,6 +248,28 @@ pub(super) fn unprepared_fixture(
     String,
 ) {
     let (f, sources, command, _) = consultation_reads::fixture_with_consultant(consultant, observe);
+    prepare_private_fixture(f, sources, command)
+}
+fn prepare_private_fixture(
+    f: Fixture,
+    sources: Vec<Arc<NativeMediaOrigin>>,
+    command: connect_protocol::transitions::TransitionCommand,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    Arc<NativeMediaOrigin>,
+    crate::NativeConsultationOrigin,
+    String,
+) {
+    let (origin, controller) = execution_controller(&f, command);
+    let candidate = candidate(&f, &origin);
+    (f, sources, candidate, origin, controller)
+}
+
+pub(super) fn execution_controller(
+    f: &Fixture,
+    command: connect_protocol::transitions::TransitionCommand,
+) -> (crate::NativeConsultationOrigin, String) {
     let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
     let mut scope = Scope::collaboration(vec!["*".into()]);
     scope
@@ -264,9 +286,9 @@ pub(super) fn unprepared_fixture(
         .store
         .native_consultation_origin(&controller, command)
         .unwrap();
-    let candidate = candidate(&f, &origin);
-    (f, sources, candidate, origin, controller)
+    (origin, controller)
 }
+
 /// Prepare, start and record the private audio. An AI consultant's provider
 /// context must be confirmed first; the Store refuses any other order.
 pub(super) fn establish<T>(
@@ -844,8 +866,18 @@ fn owner_transfer_fixture() -> (
     crate::NativeConsultationOrigin,
     Vec<Arc<NativeMediaOrigin>>,
 ) {
-    let ((f, sources, candidate, consultation, _, receipt), ()) =
-        capture_started_fixture_in(IdentityKind::Human, true, |_, _, _, _, _| {});
+    finish_first_consultation(established_owner_fixture())
+}
+
+fn finish_first_consultation(
+    (f, sources, candidate, consultation, _, receipt): EstablishedFixture,
+) -> (
+    Fixture,
+    Vec<Arc<NativeMediaOrigin>>,
+    Arc<NativeMediaOrigin>,
+    crate::NativeConsultationOrigin,
+    Vec<Arc<NativeMediaOrigin>>,
+) {
     f.store
         .record_native_consultation_decoded(&receipt)
         .unwrap();
@@ -906,6 +938,11 @@ fn owner_with_committed_consultation(
         OutgoingDisposition, RoleScope, TransitionCommand, TransitionIntent,
     };
     let (f, sources, candidate, consultation, chosen) = owner_transfer_fixture();
+    // ORCH-HANDOFF requires active engagement. Completing the consultation
+    // records its private cut only. Publish engagement through the same host
+    // that owns the accepted Session before freezing the three endpoints.
+    f.engage_session();
+    assert_eq!(f.runtime_session().session.state, "active");
     super::handoff_reads::add_policy(&f, 0);
     let second = secondaries.then(|| second_owner_primary(&f));
     f.store
@@ -989,6 +1026,33 @@ fn rust_session_owner_coordinated_commit_withdraws_reservation_before_physical_e
     assert!(!reservation.was_published());
 }
 
+// The mounted installation owns its endpoint revisions in the provisioning
+// journal. Re-verify the existing candidate through the second Store.
+fn revise_candidate(f: &Fixture, second: &crate::Store) {
+    let id = &f.endpoints[2];
+    let result = second
+        .execute_provisioning(
+            &f.admin,
+            ProvisioningCommand::VerifyEndpoint {
+                operation_id: "reverify-owner-candidate".into(),
+                endpoint_id: id.clone(),
+                expected_revision: 1,
+                evidence_ref: "renewed-endpoint-evidence".into(),
+            },
+        )
+        .unwrap();
+    let ProvisioningOutcome::Endpoint {
+        endpoint_id,
+        revision,
+        ..
+    } = result
+    else {
+        panic!("expected a verified endpoint");
+    };
+    assert_eq!(endpoint_id, *id);
+    assert_eq!(revision, 2);
+}
+
 #[test]
 fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cut() {
     let (f, second, reservation) = owner_with_committed_consultation(true);
@@ -1006,23 +1070,25 @@ fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cu
         &later.native_session_owner("session").unwrap(),
         reservation.owner()
     ));
-    {
-        let writer = f.controlled_conversation_writer(2);
-        let mut c = second.connection_with_authority(&writer).unwrap();
-        let tx = c.transaction().unwrap();
-        let changed = tx
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                [f.request(2, "closed-candidate").endpoint_id],
-            )
-            .unwrap();
-        assert_eq!(changed, 1);
-        assert!(
-            reservation.current(),
-            "an uncommitted write was visible publicly"
-        );
-        tx.commit().unwrap();
-    }
+    // Observe the real append on its way into SQLite. The old publication
+    // stays current up to the precommit fence and is closed before visibility.
+    let observed = Arc::new(std::sync::OnceLock::new());
+    let capture = observed.clone();
+    let pending = reservation.clone();
+    let boundary = second.authority_writer_boundary.clone();
+    second.connection().unwrap().commit_hook(Some(move || {
+        let before = pending.current();
+        let veto = boundary.before_commit();
+        let _ = capture.set((before, pending.current(), veto));
+        veto
+    }));
+    revise_candidate(&f, &second);
+    let boundary = second.authority_writer_boundary.clone();
+    second
+        .connection()
+        .unwrap()
+        .commit_hook(Some(move || boundary.before_commit()));
+    assert_eq!(observed.get(), Some(&(true, false, false)));
     assert!(
         !reservation.current(),
         "second Store writer bypassed owner generation"
@@ -1037,8 +1103,6 @@ fn rust_session_owner_preopened_second_writer_fences_endpoint_revision_before_cu
 fn rust_session_owner_changed_after_writer_release_never_activates_stale_capture() {
     let (f, sources, candidate, consultation, chosen) = owner_transfer_fixture();
     let second = second_owner_primary(&f);
-    let writer = f.controlled_conversation_writer(2);
-    let endpoint = f.request(2, "closed-candidate").endpoint_id;
     let result = f.store.install_native_session_owner_in(
         "session",
         consultation.record_id(),
@@ -1052,15 +1116,7 @@ fn rust_session_owner_changed_after_writer_release_never_activates_stale_capture
                 !pending.eligible(),
                 "pending authority became usable before activation"
             );
-            let c = second.connection_with_authority(&writer).unwrap();
-            assert_eq!(
-                c.execute(
-                    "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                    [endpoint]
-                )
-                .unwrap(),
-                1
-            );
+            revise_candidate(&f, &second);
         },
     );
     assert_eq!(result.unwrap_err().code, "forbidden");
@@ -1075,24 +1131,24 @@ fn rust_session_owner_restores_publication_after_a_vetoed_commit_and_savepoint_r
     let writer = f.controlled_conversation_writer(2);
     {
         let c = second.connection_with_authority(&writer).unwrap();
+        // A veto of an actual Durable append fences the installation.
+        // Stage its exact production dependency under a disposable SQL unit
+        // to test rollback without losing the installation for the next case.
+        c.execute_batch("CREATE TEMP TABLE owner_commit_probe(id INTEGER PRIMARY KEY); BEGIN IMMEDIATE; INSERT INTO owner_commit_probe DEFAULT VALUES;").unwrap();
         let boundary = second.authority_writer_boundary.clone();
+        boundary.stage_provisioning("endpoint", &endpoint).unwrap();
         let pending = reservation.clone();
+        let observed = Arc::new(std::sync::OnceLock::new());
+        let capture = observed.clone();
         c.commit_hook(Some(move || {
-            assert!(!boundary.before_commit());
-            assert!(
-                !pending.current(),
-                "publication remained open during precommit"
-            );
-            true // SQLite aborts and rolls this exact transaction back
+            let veto = boundary.before_commit();
+            let _ = capture.set((veto, pending.current()));
+            true
         }));
-        assert!(c
-            .execute(
-                "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-                [&endpoint]
-            )
-            .is_err());
+        assert!(c.execute_batch("COMMIT").is_err());
         let boundary = second.authority_writer_boundary.clone();
         c.commit_hook(Some(move || boundary.before_commit()));
+        assert_eq!(observed.get(), Some(&(false, false)));
     }
     assert!(
         reservation.current(),
@@ -1102,34 +1158,90 @@ fn rust_session_owner_restores_publication_after_a_vetoed_commit_and_savepoint_r
         let c = second.connection_with_authority(&writer).unwrap();
         c.execute_batch("BEGIN IMMEDIATE; SAVEPOINT tentative_endpoint")
             .unwrap();
+        // The savepoint protocol uses a transactional dependency token.
+        // Exercise the actual callbacks, including the proposed suspension,
+        // without creating a second copy of the endpoint directory.
+        let staged: i64 = c
+            .query_row(
+                "SELECT connect_store_established_route_change_v1('owner-endpoint',?1,NULL)",
+                [&endpoint],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(staged, 1);
         c.execute(
-            "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
+            "INSERT INTO temp.connect_owner_committed(token)
+             SELECT token FROM (SELECT connect_live_session_change_token_v1('owner-endpoint',?1,NULL) AS token)
+             WHERE token IS NOT NULL",
             [&endpoint],
-        )
-        .changed();
+        ).changed();
         c.execute_batch("ROLLBACK TO tentative_endpoint; RELEASE tentative_endpoint")
             .unwrap();
-        c.execute(
-            "UPDATE endpoints SET revision=revision WHERE id=?1",
-            [&endpoint],
-        )
-        .changed();
+        c.execute("INSERT INTO owner_commit_probe DEFAULT VALUES", [])
+            .changed();
         c.execute_batch("COMMIT").unwrap();
     }
     assert!(
         reservation.current(),
         "a rolled-back savepoint retired healthy media authority"
     );
-    {
-        let c = second.connection_with_authority(&writer).unwrap();
-        c.execute(
-            "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-            [&endpoint],
-        )
-        .changed();
-    }
+    drop(writer);
+    revise_candidate(&f, &second);
     assert!(
         !reservation.current(),
         "actual committed withdrawal was reopened"
     );
+}
+
+#[test]
+fn installed_private_offer_requires_the_registered_peer_and_exact_pair_while_store_is_occupied() {
+    let (f, _sources, _, original) = consultation_reads::fixture();
+    let request = candidate_request(&f, &original, "signed-private", 2);
+    let mut pair = [0, 2].map(|i| f.store.revalidate(&f.keys[i]).unwrap().identity_id);
+    pair.sort();
+    f.store.endpoint_directory().unwrap();
+    let _occupied = f.store.connection().unwrap();
+    let admit = |request: &crate::PeerAuthorityRequest| {
+        f.store.admit_session_offer_peer(
+            request,
+            &crate::AuthorityWait::new(std::time::Duration::from_secs(1)),
+        )
+    };
+    let proof = admit(&request).unwrap();
+    assert!(proof.admitted_session_offer());
+    let prepared = f.store.plan_session_offer(&f.keys[2], &proof).unwrap();
+    assert_eq!(prepared.audience().unwrap().recipients(), pair.as_slice());
+    assert_eq!(
+        prepared.view().private_consultation.as_deref(),
+        Some(original.record_id())
+    );
+    assert!(!prepared.view().handoff_preparation);
+    assert_eq!(prepared.view().endpoint_capabilities, ["audio"]);
+    drop(proof);
+    let mut another = f.enrolled_request(1, "signed-private");
+    another.command = request.command.clone();
+    assert!(admit(&another).is_err());
+    for tamper in ["strip", "parent", "coexist", "operation"] {
+        let mut changed = request.clone();
+        let crate::PeerCommand::NativeConnectionOffer(wire) = &mut changed.command else {
+            panic!()
+        };
+        match tamper {
+            "strip" => {
+                wire.offer
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("private_consultation");
+            }
+            "parent" => {
+                wire.offer["private_consultation"]["operation_record_id"] = "another".into()
+            }
+            "coexist" => {
+                wire.offer["handoff_preparation"] =
+                    json!({"profile":"connect-handoff-preparation-v1"})
+            }
+            _ => wire.operation_id.push('x'),
+        }
+        assert!(admit(&changed).is_err(), "{tamper}");
+    }
 }

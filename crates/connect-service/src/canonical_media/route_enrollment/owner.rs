@@ -62,7 +62,7 @@ impl Selection {
         let Ok(connection) = runtime.media.entry(id) else {
             return Ok(None);
         };
-        let Some(&(slot, generation)) = connection.owner_attachment.get() else {
+        let Some((slot, generation)) = connection.session_attachment() else {
             return Ok(None);
         };
         // A native port can remain ordinary for restoration while the

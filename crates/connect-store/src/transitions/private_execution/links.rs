@@ -129,6 +129,9 @@ pub(super) struct Directory {
     rows: HashMap<(String, &'static str), Arc<Step>>,
     names: HashSet<String>,
     candidates: HashMap<String, Arc<Step>>,
+    // A committed native reservation permanently restricts unscoped context.
+    // Replaying the same link restores the floor even after the port retired.
+    native_sessions: HashSet<String>,
     // Every consultation asked for on one connection, open or over.
     primaries: HashMap<String, Vec<Arc<Step>>>,
     pub(super) phones: sip::Slots,
@@ -138,6 +141,20 @@ pub(super) struct Directory {
     claimed: HashMap<String, String>,
 }
 impl Directory {
+    #[cfg(test)]
+    pub(super) fn publish_candidate_for_test(
+        &mut self,
+        origin: Origin,
+        runtime: String,
+        leg: Candidate,
+    ) {
+        self.publish(Arc::new(Step {
+            origin,
+            runtime,
+            at: 1,
+            link: Link::Candidate(leg),
+        }));
+    }
     fn reserve(&mut self, step: &Arc<Step>) -> Result<()> {
         let parent = &step.origin.id;
         if self.pending.contains_key(parent) || step.names().any(|id| self.claimed.contains_key(id))
@@ -185,8 +202,12 @@ impl Directory {
         Some(c)
     }
     /// The connection that a private candidate was admitted to speak with.
-    pub(super) fn primary_of(&self, candidate: &str) -> Option<&str> {
-        match &self.candidates.get(candidate)?.link {
+    pub(super) fn primary_of(&self, candidate: &str, consumed: Option<&str>) -> Option<&str> {
+        let step = self.candidates.get(candidate)?;
+        if consumed == Some(step.origin.id.as_str()) {
+            return None;
+        }
+        match &step.link {
             Link::Candidate(c) => Some(&c.primary),
             Link::Joined { .. } => None,
         }
@@ -328,6 +349,9 @@ impl Directory {
                     .push(s.clone());
                 // A private reservation is visible before the call starts.
                 // Keep this binding after discard so history shows retirement.
+                if c.offer.is_some() {
+                    self.native_sessions.insert(s.origin.session.clone());
+                }
                 if c.sip_policy.is_some() {
                     self.phones
                         .bind(&s.origin.session, &c.connection, &s.origin.id);
@@ -688,16 +712,78 @@ impl Drop for Pending {
         state.links.release(&self.step);
     }
 }
+/// Read only a published invite and acceptance for this exact original.
+/// The issuing thread's reservation is not an observed topology change.
+fn joined<T>(
+    owner: &InstallationOwnership,
+    parent: &Parent,
+    project: impl FnOnce(&str, &str, u64, u64) -> T,
+) -> Result<Option<T>> {
+    let index = owner
+        .private_executions
+        .get()
+        .ok_or_else(Error::forbidden)?;
+    let state = index.0.read().map_err(err)?;
+    crate::authority_facts::used_process_state();
+    if !owner.current() || parent.progress.command != "session.consult" {
+        return Err(Error::forbidden());
+    }
+    let Some(step) = state
+        .links
+        .rows
+        .get(&(parent.progress.record.clone(), "join"))
+    else {
+        return Ok(None);
+    };
+    let Link::Joined {
+        credential,
+        endpoint,
+        revision,
+        base,
+        effective,
+        ..
+    } = &step.link
+    else {
+        return Err(Error::forbidden());
+    };
+    if step.runtime != parent.admission.runtime
+        || step.origin != control_origin(parent)
+        || *base != parent.admission.expected
+        || base.checked_add(2) != Some(*effective)
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(Some(project(credential, endpoint, *revision, *effective)))
+}
+
+pub(crate) fn joined_revision(owner: &InstallationOwnership, parent: &Parent) -> Result<u64> {
+    Ok(joined(owner, parent, |_, _, _, effective| effective)?.unwrap_or(parent.admission.expected))
+}
+
+pub(in crate::transitions) fn joined_endpoint(
+    owner: &InstallationOwnership,
+    parent: &Parent,
+) -> Result<Option<(String, String, u64)>> {
+    joined(owner, parent, |credential, endpoint, revision, _| {
+        (credential.to_owned(), endpoint.to_owned(), revision)
+    })
+}
+
 pub(crate) fn stage(store: &Store, c: &Connection, id: &str, link: Link) -> Result<Pending> {
-    let owner = store.require_runtime_owner()?;
     let parent = native_control::parent(c, id)?.ok_or_else(Error::storage)?;
+    stage_mounted(store, &parent, link)
+}
+
+pub(crate) fn stage_mounted(store: &Store, parent: &Parent, link: Link) -> Result<Pending> {
+    let id = &parent.progress.record;
+    let owner = store.require_runtime_owner()?;
     let index = owner
         .private_executions
         .get()
         .cloned()
         .ok_or_else(Error::storage)?;
     let step = Step {
-        origin: control_origin(&parent),
+        origin: control_origin(parent),
         runtime: store.runtime_epoch().into(),
         at: crate::now(),
         link,
@@ -707,7 +793,7 @@ pub(crate) fn stage(store: &Store, c: &Connection, id: &str, link: Link) -> Resu
     if state.records.contains_key(id) {
         return Err(Error::forbidden());
     }
-    state.links.verify(&parent, &step)?;
+    state.links.verify(parent, &step)?;
     state.links.reserve(&step)?;
     drop(state);
     Ok(Pending {
@@ -922,4 +1008,22 @@ fn private_join_reservations_conflict_only_on_parent_or_child_identity() {
     assert!(directory.release(&b));
     assert!(directory.release(&a));
     assert!(directory.claimed.is_empty() && directory.pending.is_empty());
+}
+
+#[cfg(test)]
+pub(crate) fn refuse_reissue_for_test(store: &Store, id: &str) {
+    let owner = store.require_runtime_owner().unwrap();
+    let parent = native_control::session_parent(&owner, id).unwrap().unwrap();
+    let state = owner.private_executions.get().unwrap().0.read().unwrap();
+    let directory = &state.links;
+    let issued = &directory.rows[&(id.to_owned(), "candidate")];
+    assert!(directory.verify(&parent, issued).is_err());
+    let mut altered = (**issued).clone();
+    let Link::Candidate(leg) = &mut altered.link else {
+        panic!()
+    };
+    assert!(leg.sip_policy.is_some());
+    leg.connection = "a-second-reservation".into();
+    assert!(directory.verify(&parent, &altered).is_err());
+    assert!(directory.issued_candidate("a-second-reservation").is_none());
 }

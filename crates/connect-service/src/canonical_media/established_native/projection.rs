@@ -66,8 +66,8 @@ impl InstalledPair {
         target: &Connection,
         ports: SelectedRtpEdge,
     ) -> Option<Self> {
-        let &(from, source_generation) = source.owner_attachment.get()?;
-        let &(to, receiver_generation) = target.owner_attachment.get()?;
+        let (from, source_generation) = source.session_attachment()?;
+        let (to, receiver_generation) = target.session_attachment()?;
         if from != slot
             || to != slot
             || ports.source.connection.as_str() != source.origin.runtime_connection_id()

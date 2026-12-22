@@ -34,27 +34,47 @@ pub(super) fn page(
     c: &Connection,
     actor: &Actor,
     cid: &str,
-    lease: &Lease,
-    after: Through,
-    maximum: Window,
-    size: usize,
+    plan: &admission::Prepared,
     tokens: &cursor::EventKey<'_>,
 ) -> Result<(Vec<Projection>, Through, bool)> {
+    let member = &plan.member;
+    let lease = &plan.lease;
     let epoch = lease.epoch;
-    let mut legacy = ordinary(c, actor, cid, epoch, maximum, size)?
-        .into_iter()
-        .peekable();
-    let mut sessions = session_inbox::events(
+    if !member.active
+        || member.identity_id != actor.identity_id
+        || member.conversation_id != cid
+        || member.membership_epoch != epoch
+    {
+        return Err(Error::forbidden());
+    }
+    let after = plan.after.ok_or_else(invalid)?;
+    let maximum = plan.maximum;
+    let size = plan.size;
+    let sessions = session_inbox::events(
         c,
         actor,
-        cid,
-        epoch,
+        member,
         maximum.session_after,
         maximum.session_end,
         size,
-    )?
+    )?;
+    // A full page and its visible lookahead must both precede the next
+    // ordinary allocation. A hidden row or byte limit cannot supply that
+    // lookahead. Conflict slots are allocations, too.
+    let covered = match sessions.get(size) {
+        Some((rank, _)) if maximum.ordinary_after < maximum.ordinary_end => {
+            *rank < order::ordinary_rank(c, maximum.ordinary_after + 1)?
+        }
+        _ => false,
+    };
+    let mut legacy = if covered {
+        Vec::new()
+    } else {
+        ordinary(c, actor, cid, epoch, maximum, size)?
+    }
     .into_iter()
     .peekable();
+    let mut sessions = sessions.into_iter().peekable();
     let mut events = Vec::new();
     let mut bytes = 0;
     let mut through = after;

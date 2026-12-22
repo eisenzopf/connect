@@ -71,7 +71,7 @@ impl PhysicalRetirement {
 
 impl Connection {
     pub(crate) fn session_attachment(&self) -> Option<(connect_session_runtime::SlotRef, u64)> {
-        self.owner_attachment.get().copied()
+        self.owner_attachment.get().map(|a| a.snapshot())
     }
     pub(crate) fn lifetime_changes(
         &self,

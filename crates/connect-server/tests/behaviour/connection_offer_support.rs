@@ -299,7 +299,7 @@ enum Observation {
 }
 
 fn unavailable(error: &connect_client::ClientError) -> bool {
-    matches!(error, connect_client::ClientError::Application(e) if e.code == "storage-unavailable")
+    matches!(error, connect_client::ClientError::Application(e) if matches!(e.code.as_str(), "storage-unavailable" | "authority-busy"))
 }
 
 impl Expected<'_> {

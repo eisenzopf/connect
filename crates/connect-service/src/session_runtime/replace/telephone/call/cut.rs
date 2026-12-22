@@ -50,6 +50,36 @@ impl Call {
             _=tokio::time::sleep_until(root.deadline)=>return Err(Error::forbidden()),
             claim=observed=>claim.map_err(|_|Error::forbidden())?,
         };
+        let (sid, base) = {
+            let mut live = self.owner.carriers.lock();
+            let entry = live
+                .get_mut(&self.stamp.original)
+                .filter(|entry| self.stamp.matches(entry))
+                .ok_or_else(Error::forbidden)?;
+            (
+                entry.record.session.clone(),
+                entry
+                    .record
+                    .expected_revision
+                    .ok_or_else(Error::forbidden)?,
+            )
+        };
+        let writer = self
+            .owner
+            .owner()
+            .membership
+            .get()
+            .ok_or_else(Error::forbidden)?;
+        // Reserve the revision before recording the cut. Any refusal, abandoned
+        // worker or unproved outcome drops this local turn without a write.
+        let turn = tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => return Err(Error::forbidden()),
+            _ = cancel.cancelled() => return Err(Error::forbidden()),
+            _ = dialog.invalidated() => return Err(Error::forbidden()),
+            result = writer.replacement_turn(&sid, self.stamp.slot, base, root.deadline) =>
+                result.map_err(|_| Error::forbidden())?,
+        };
         let live = self.scene(Stage::Commit)?;
         self.leg
             .bind_cut(&live, &issued.plan.attempt)
@@ -83,6 +113,25 @@ impl Call {
         if matches!(&outcome, Err(_) | Ok(Outcome::Unpublished)) {
             issued.possible = false;
         }
-        Ok((issued, outcome?))
+        let outcome = outcome?;
+        if matches!(&outcome, Outcome::Moved(_)) {
+            // A revoked successor cannot undo this cut. Keep the exact turn
+            // through its correlated success or witnessed Unknown, including
+            // any delayed callback or retry of that same Finish.
+            let mut live = self.owner.carriers.lock();
+            let call = live
+                .get_mut(&self.stamp.original)
+                .filter(|entry| self.stamp.matches(entry))
+                .and_then(|entry| entry.telephone.as_mut())
+                .filter(|call| {
+                    call.running.as_ref() == Some(&self.stamp)
+                        && call.physical.is_none()
+                        && call.turn.is_none()
+                        && call.issued(&issued.plan.attempt)
+                })
+                .ok_or_else(Error::forbidden)?;
+            call.turn = Some(turn);
+        }
+        Ok((issued, outcome))
     }
 }

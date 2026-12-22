@@ -70,6 +70,47 @@ impl ServiceReplacer {
         }
         entry.scope.native.clone()
     }
+
+    /// No receipt changes for private decoder progress. Wake only the
+    /// readers of the same admitted attempt, after its fact is visible.
+    pub(crate) fn announce_video_progress(
+        &self,
+        plan: &crate::canonical_media::owner_move::NativeMove,
+        stage: &'static str,
+    ) {
+        let Some(handle) = plan.prepared.get() else {
+            return;
+        };
+        let accepted = {
+            let live = self.carriers.lock();
+            let Some((original, entry)) = live.target(&handle.intent().operation_id) else {
+                return;
+            };
+            if original != &plan.original
+                || entry.slot != plan.slot
+                || !entry.prepared
+                || !entry
+                    .scope
+                    .native
+                    .as_ref()
+                    .is_some_and(|p| std::ptr::eq(p.as_ref(), plan))
+                || plan.cancel.is_cancelled()
+                || handle.cancellation().is_cancelled()
+                || handle.is_committed()
+            {
+                return;
+            }
+            entry.accepted.clone()
+        };
+        if let Some(accepted) = accepted {
+            tracing::debug!(target: "connect_service::session_runtime::replacement",
+                stage, "Replacement video progress");
+            self.carriers.sink.announce_replacement(
+                &accepted,
+                connect_protocol::transitions::OperationState::Preparing,
+            );
+        }
+    }
 }
 
 #[derive(Default)]

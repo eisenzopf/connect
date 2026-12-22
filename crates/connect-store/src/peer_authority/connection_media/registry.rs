@@ -51,6 +51,9 @@ type Successors = Mutex<HashMap<String, Weak<NativeMediaOrigin>>>;
 pub(crate) struct Registry {
     hash: RandomState,
     lanes: [Lane; 64],
+    // Only Session-owned routes enter these lanes. Store preparation
+    // lifetimes and private telephone reservations have distinct owners.
+    occupied: std::sync::atomic::AtomicUsize,
     // Unscoped private-content lookups know only the published connection.
     // Never hold one of these locks while entering a Session lane.
     successors: [Successors; 64],
@@ -64,12 +67,17 @@ impl Default for Registry {
         Self {
             hash: RandomState::new(),
             lanes: std::array::from_fn(|_| Lane::default()),
+            occupied: std::sync::atomic::AtomicUsize::new(0),
             successors: std::array::from_fn(|_| Successors::default()),
             observations: std::array::from_fn(|_| Mutex::default()),
         }
     }
 }
 impl Registry {
+    pub(crate) fn occupied(&self) -> usize {
+        self.occupied.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn lane(&self, sid: &str) -> &Lane {
         &self.lanes[self.hash.hash_one(sid) as usize % self.lanes.len()]
     }
@@ -308,6 +316,8 @@ impl Registry {
         }
         let route = session.route(origin);
         session.members.insert(id.to_owned(), route);
+        self.occupied
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
@@ -327,6 +337,8 @@ impl Registry {
         if removed {
             old.invalidate(&std::mem::take(&mut session.generation));
             session.members.remove(name);
+            self.occupied
+                .fetch_sub(1, std::sync::atomic::Ordering::Release);
             if let NativeMediaAdmission::Runtime(runtime) = &origin.attempt {
                 if let Some(slot) = runtime
                     .private

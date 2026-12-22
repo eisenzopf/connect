@@ -28,6 +28,50 @@ fn join(f: &Fixture, origin: &NativeConsultationOrigin) -> connect_protocol::Res
     f.store
         .join_configured_native_consultant(origin, &f.keys[2], &f.endpoints[2])
 }
+
+#[test]
+fn signed_consultation_revision_uses_only_its_own_published_join_without_sql() {
+    use crate::runtime_membership::topology::attempts::control;
+    use crate::transitions::consultation_source::{admission_revision, effective_revision};
+
+    let (f, origin) = fixture();
+    let actor = f.store.revalidate(&f.keys[0]).unwrap();
+    let other = f.store.revalidate(&f.keys[1]).unwrap();
+    let original = origin.request();
+    let base = original.expected_revision;
+    let check = |expected| {
+        let mut c = f.store.connection().unwrap();
+        let mut row = control::row(&c, origin.record_id(), false)
+            .unwrap()
+            .unwrap();
+        thread_local! { static SQL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+        c.trace(Some(|_| SQL.set(SQL.get() + 1)));
+        SQL.set(0);
+        assert_eq!(effective_revision(&c, &row).unwrap(), expected);
+        let revision =
+            |who: &crate::Actor, request: &connect_protocol::transitions::TransitionRequest| {
+                admission_revision(&c, who, request, &f.store).unwrap()
+            };
+        assert_eq!(revision(&actor, original), expected);
+        assert_eq!(revision(&other, original), base);
+        let mut different = original.clone();
+        different.expires_at += 1;
+        assert_eq!(revision(&actor, &different), base);
+        different = original.clone();
+        different.operation_id.push_str("-other");
+        assert_eq!(revision(&actor, &different), base);
+        row.digest.push('0');
+        assert!(effective_revision(&c, &row).is_err());
+        c.trace(None);
+        assert_eq!(SQL.get(), 0, "signed join revision consulted SQLite");
+    };
+    check(base);
+    assert!(join(&f, &origin).unwrap());
+    check(base + 2);
+    assert!(!join(&f, &origin).unwrap());
+    check(base + 2);
+}
+
 #[test]
 fn configured_join_commits_two_current_receipts_once_and_absorbs_only_its_own_revision_delta() {
     let (f, origin) = fixture();

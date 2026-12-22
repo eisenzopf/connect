@@ -32,8 +32,7 @@ impl Session {
             fact_allowed_overlap: self.connection_authorized(m.request.variant.incumbent())
                 && self.connection_authorized(successor),
             fact_required_tracks_matches_event_ready_tracks: m.readiness.ready(),
-            fact_current_authority: self.may_send(successor)
-                && (m.request.successor_may_receive.is_empty() || self.may_receive(successor)),
+            fact_current_authority: self.move_authorized(&m.request),
             event_now: Some(self.now),
             fact_prepare_deadline: Some(m.request.deadline),
             ..GuardValues::default()
@@ -89,6 +88,7 @@ impl Session {
                 *disposition == Disposition::Observe
             }
         };
+        let audio_only = m.overlap.is_some();
         let may_receive = m.request.successor_may_receive.clone();
         let mut plan = CutPlan {
             attempt: CutAttempt {
@@ -120,12 +120,14 @@ impl Session {
                         plan.add_receivers.push(added);
                     }
                 }
-                if !keep_receive {
+                if !keep_receive || (audio_only && edge.track.as_str() != "audio") {
                     plan.remove.push(edge);
                 }
             }
         }
+        let issued_sender = self.may_send(&successor);
         let m = self.moves.get_mut(original).expect("checked above");
+        m.issued_sender = issued_sender;
         m.projected_cut = false;
         m.plan = Some(plan.clone());
         self.scheduled.push(DeadlineChange::Disarm(
@@ -286,7 +288,7 @@ impl Session {
                 let deferred = std::mem::take(&mut m.deferred);
                 let mut effects = self.cleanup_move(original, step);
                 for (participant, withdrawal, _) in deferred {
-                    effects.extend(self.fence_participant(&participant, withdrawal));
+                    effects.extend(self.fence_participant(&participant, withdrawal, None));
                 }
                 Ok(effects)
             }

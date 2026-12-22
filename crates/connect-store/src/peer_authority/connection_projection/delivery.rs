@@ -12,6 +12,7 @@ pub(super) struct Delivery {
     pub(super) memberships: Arc<[(String, u64)]>,
     generation: crate::runtime_membership::Generation,
     credentials: crate::RuntimeCredentialWitness,
+    controller: Option<crate::RuntimeCredentialWitness>,
     verified: std::sync::Weak<crate::VerifiedEndpoint>,
     reconnect_deadline: Option<i64>,
     endpoint: String,
@@ -33,6 +34,7 @@ impl Delivery {
             memberships: plan.memberships.clone(),
             generation: plan.generation.clone(),
             credentials: plan.credentials.clone(),
+            controller: plan.controller.clone(),
             verified: Arc::downgrade(&plan.endpoint),
             reconnect_deadline: plan.reconnect_deadline,
             endpoint: offer.view.connection.endpoint_id.clone(),
@@ -52,6 +54,10 @@ impl OfferAudience {
         if let Some(admission) = &self.delivery {
             return admission.generation.current()
                 && admission.credentials.current()
+                && admission
+                    .controller
+                    .as_ref()
+                    .is_none_or(crate::RuntimeCredentialWitness::current)
                 && admission.verified.upgrade().is_some_and(|e| !e.withdrawn())
                 && !admission
                     .reconnect_deadline

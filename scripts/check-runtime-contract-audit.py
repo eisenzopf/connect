@@ -155,12 +155,12 @@ def generate():
     tx = audit['transactions']
     exact(list(tx), [r[0] for r in source['tx']], 'transaction assessments')
     exact(list(audit['methods']), list(methods), 'SDK methods')
-    require(len(tx)==27 and len(methods)==28 and len(rules)==256, 'Review changed baseline')
+    require(len(tx)==27 and len(methods)==28 and len(rules)==265, 'Review changed baseline')
     require(all(r['implementation_qualified'] is False for r in methods.values()), 'Review SDK qualification')
     require(all(r['status'] in ('conflict','partial') for r in tx.values()), 'Review assessments')
     counts = Counter(r['status'] for r in tx.values())
     families = {f:key for key,_,fs,*_ in source['tx'] for f in fs.split()}
-    owners = {r['id']:families[r['family'].removeprefix('ORCH-')] for r in rules}
+    owners = {r['id']:source['ruleFlows'].get(r['id'], families[r['family'].removeprefix('ORCH-')]) for r in rules}
     chart_refs = defaultdict(set)
     for r in rules:
         for path in r['contract_paths']:
@@ -228,7 +228,8 @@ def generate():
             para('<b>SQLite path</b><br>'+escape(row['writes']))+'</div>')
         add(para('<b>Counter-test to run</b> &nbsp; '+escape(row['verify'])))
         add(para(refs(row['refs'])))
-        add(para('YAML v3 · '+(links(groups.split(),'family-') or 'Cross-cutting path without a separate chart family')))
+        selectors = [rid for rid, owner in source['ruleFlows'].items() if owner == key]
+        add(para('YAML v3 · '+(links(selectors,'rule-') or links(groups.split(),'family-') or 'Cross-cutting path without a separate chart family')))
         add('<details><summary>Target, requirements and proof IDs</summary>'+para(escape(goal+' '+budget))+
             para(' · '.join(req_ids))+para(' · '.join(cases))+'</details></article>')
     add('</section>')
@@ -258,15 +259,15 @@ def generate():
     add(para('<b>Complete commands cost more.</b> A native offer can update the operation and external effect, '
         'persist an outcome and append an event batch. Consultation and handoff combine a bounded movement append with other writes. '
         'The remaining Store journal also has a per-row validation trigger. The validation plan separates server observations from the isolated native movement writer. '+
-        refs(['crates/connect-durable/src/operations.rs:541','crates/connect-durable/src/external_effects.rs:220',
+        refs(['crates/connect-durable/src/operations.rs:546','crates/connect-durable/src/external_effects.rs:220',
               'crates/connect-store/src/transitions/native_handoffs.rs:664','crates/connect-store/migrations/148_connection_event_revision.sql:6'])))
     add(para('<b>Authority timing needs a race test.</b> One current-authority callback is evaluated after the provisional INSERTs. '
         'The membership shard lock and additional jobs in the same writer group can intervene before COMMIT. '
         'Route suspension and immediate withdrawal already protect important paths. Block the shard and revoke between the check and commit, then verify no stale publication. '+
         refs(['crates/connect-service/src/session_runtime/membership_journal/receipt.rs:179',
               'crates/connect-session-runtime/src/directory/membership.rs:134','crates/connect-durable/src/worker_receipt.rs:83',
-              'crates/connect-durable/src/worker_commit.rs:139','crates/connect-durable/src/worker_commit.rs:300',
-              'crates/connect-store/src/authority_writer_boundary/route_changes.rs:163'])))
+              'crates/connect-durable/src/worker_commit.rs:182','crates/connect-durable/src/worker_commit.rs:343',
+              'crates/connect-store/src/authority_writer_boundary/route_changes.rs:179'])))
     add('</section>')
     hits=scan(chart['events'])
     prior=read('orchestration/superseded-v2-rows.json')
@@ -291,7 +292,7 @@ def generate():
             event = r['on']
             label = ('Historical · ' if r['id'] in historical else '') + r['id'].split('/',1)[1]
             rows.append(('rule-'+r['id'],[ref('orchestration/connect.yaml:'+str(anchors[r['id']]),label)+para(escape(event))+
-                     escape(r['proof']), escape(state(r['from']))+para(escape(', '.join(r['guards']) or '—')),
+                     escape(r['proof'])+para(anchor(owners[r['id']])), escape(state(r['from']))+para(escape(', '.join(r['guards']) or '—')),
                      escape(state(r['assign']))+para(escape(', '.join(r['emit']) or '—')),
                      refs(r['contract_paths'])+para(refs(hits[event][:3]) or 'No literal match')]))
         add(table(['Rule / event / proof','Required state and guards','Assignment and emitted effects','Contract / symbol leads'],rows))
@@ -447,4 +448,4 @@ if __name__ == '__main__':
     if args.write:
         target.write_text(output)
     require(target.read_text()==output,'Audit is stale. Review findings and run with --write.')
-    print('21 actions, 28 SDK methods, 27 transactions, 256 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')
+    print('21 actions, 28 SDK methods, 27 transactions, 265 chart rows, 70 envelopes, 29 HTTP pairs and 170 artifacts. Source integrity only.')

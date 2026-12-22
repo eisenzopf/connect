@@ -151,7 +151,7 @@ def normalize(owner,name):
 def supplemental():
     return {
        'Conversation.receipts':('receipt',[(SDK+'application_reads.rs:74','OwnedReads::receipts'),
-           (SERVICE+'lib.rs:1329','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
+           (SERVICE+'lib.rs:1352','Service::execute'),(STORE+'operations/reads.rs:17','Operation::MessageReceipts'),
            (STORE+'recipient_receipts.rs:48','recipient_receipts::page')]),
        'AdministrativeClient.provision':('identity',[(CLIENT+'application/administration.rs:15','provision_with_cancel'),
            (SERVICE+'provisioning.rs:7','Service::execute_provisioning'),(STORE+'provisioning.rs:194','execute_provisioning_with_authority')]),
@@ -330,7 +330,7 @@ def graph():
             bound,flows,'Open' if w['gaps'] else ('Source' if bound else 'Boundary'),
             w['direction']+'. '+(w['notes']+' '+' '.join(w['gaps'])).rstrip()+'\n'+fields,refs+assertions)
     for row,number in zip(chart['transitions'],mapping['ruleLines'],strict=True):
-        flow=family[row['family'].removeprefix('ORCH-')]
+        flow=mapping['ruleFlows'].get(row['id'], family[row['family'].removeprefix('ORCH-')])
         match=[key for verb,key in by_wire.items() if row['on']==verb or row['on'].startswith(verb+':')]
         flows=[flow]
         if row['id'] in retired:
@@ -742,12 +742,12 @@ def graph():
                         record(filename+':'+str(pos+1),item['methods'])
                 break
     for t,ref,targets in [
-        ('durable_journal_facts',DURABLE+'session_journal.rs:1163',['invite','reply','change','handoff','consult','decision','offer','control','select','replace']),
-        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1226',['invite','reply','change','handoff','consult','offer','control','select','replace']),
+        ('durable_journal_facts',DURABLE+'session_journal.rs:1185',['invite','reply','change','handoff','consult','decision','offer','control','select','replace']),
+        ('durable_journal_deliveries',DURABLE+'session_journal.rs:1255',['invite','reply','change','handoff','consult','offer','control','select','replace']),
         # Inventory the unmounted writer as a boundary. The installed
         # transition sink writes to the two append sites above. Function
         # scans still expose any shared helper that mentions these tables.
-        ('durable_operations',DURABLE+'operations.rs:615',[]),
+        ('durable_operations',DURABLE+'operations.rs:620',[]),
         ('durable_operation_outcomes',DURABLE+'operations.rs:275',[]),
         ('durable_external_effects',DURABLE+'external_effects.rs:233',[]),
         ('journal',STORE+'journal_append.rs:86',['member','room','message','handoff','consult','offer','control','select','replace']),
@@ -900,7 +900,7 @@ def verify(rows):
                 node=node[int(token)] if isinstance(node,list) else node[token]
     counts=Counter(q['kind'] for q in rows.values())
     for kind,n in {'SDK declaration':295,'SDK method':28,'SDK type':285,'Wire':70,'SQL table':168,
-                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':237,'Historical rule':19,'Artifact':170,
+                   'Rust SDK':142,'Action':21,'Requirement':63,'YAML v3':246,'Historical rule':19,'Artifact':170,
                    'UCTP clause':207,'HTTP variant':100,'Transaction':27,'Contract section':170}.items():
         require(counts[kind]==n,f'Review {kind} count {counts[kind]} vs {n}')
     return counts
@@ -1298,6 +1298,17 @@ def verify_actions(expected, rows, mapping, journal, paths):
         resolved=(DOC/ref).resolve().relative_to(ROOT).as_posix()
         if re.fullmatch(r'L\d+',anchor):
             location(resolved+':'+anchor[1:])
+        elif ref=='validation/storage.html' and re.fullmatch(r'TX-[0-9]{3,}',anchor):
+            keys=read('docs/developer/connect-validation-ids.json')['TX']
+            pos=int(anchor[3:])-1
+            require(0<=pos<len(keys) and keys[pos] in rows and keys[pos][3:] in journal['flows'],
+                    'Unknown or retired plan transaction '+anchor)
+        elif ref=='validation/proof.html' and re.fullmatch(r'RTEST-[0-9]{3,}',anchor):
+            from runtime_validation_receipts import references
+            tests=references(read('docs/developer/connect-validation-ids.json'))
+            reviews=read('docs/developer/connect-runtime-change-review.json')['reviews']
+            bound={tuple(check) for item in reviews.values() for check in item['checks']}
+            require(tests.get(anchor) in bound, 'Unknown or retired plan regression '+anchor)
         elif ref=='validation/storage.html' and re.fullmatch(r'JRN-[0-9]{3,}',anchor):
             keys=read('docs/developer/connect-validation-ids.json')['JRN']
             pos=int(anchor[4:])-1

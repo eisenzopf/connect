@@ -12,6 +12,47 @@ pub(super) fn disposition(state: OperationState) -> EffectState {
     }
 }
 
+impl Tx<'_> {
+    /// Preserve the Session's physical witness inside this attempt's Unknown
+    /// finish. Both effects remain unresolved and no successor is granted.
+    pub fn close_withdrawn_telephone_cut(&mut self, handle: &Accepted) -> Result<OperationRecord> {
+        self.require_issuance(handle)?;
+        self.live.moves.require_current(handle)?;
+        let op = handle.op();
+        let current = self.live.moves.original(op).ok_or(Error::NotFound)?;
+        let cut = handle.device_signal.ok_or(BAD)?;
+        if handle.epoch != self.epoch
+            || handle.writer != self.keys.writer
+            || !current.telephone()
+            || current.dial().is_none()
+            || current.device_signal() != Some(cut)
+        {
+            return Err(BAD);
+        }
+        let row = self.close_operation(
+            op,
+            OperationState::Committing,
+            handle.revision(),
+            crate::Close::Unknown,
+        )?;
+        self.movement
+            .completed
+            .get_mut(&op)
+            .ok_or(BAD)?
+            .withdrawn_cut = Some(cut);
+        Ok(row)
+    }
+}
+
+impl Reads<'_> {
+    /// Distinguish an exact finish retry from a conflicting ordinary Unknown.
+    pub fn movement_withdrawn_cut(&self, op: OpKey) -> bool {
+        self.moves
+            .and_then(|ledger| ledger.original(op))
+            .is_some_and(|o| matches!(o.setup, Some(SetupState::WithdrawnCut)))
+    }
+}
+
 impl Original {
     pub(super) fn telephone(&self) -> bool {
         self.row
@@ -164,6 +205,7 @@ mod tests {
             state,
             code: None,
             payload: (state == OperationState::Succeeded).then(|| vec![1]),
+            withdrawn_cut: None,
             projection: Box::new(Projection {
                 event_id: "rt-record-3-0".into(),
                 kind: "operation_updated".into(),
@@ -295,6 +337,17 @@ mod tests {
                     .unwrap();
             }
             let final_fact = answer(&f, if cut { 3 } else { 2 }, OperationState::Unknown);
+            // A dial alone or a different effect cannot witness a topology change.
+            for effect in [5, 7] {
+                let mut crossed = finish(OperationState::Unknown);
+                let Change::Finish { withdrawn_cut, .. } = &mut crossed else {
+                    unreachable!()
+                };
+                *withdrawn_cut = Some(effect);
+                assert!(ledger
+                    .apply(if cut { 5 } else { 3 }, &final_fact, crossed, install)
+                    .is_err());
+            }
             ledger
                 .apply(
                     if cut { 5 } else { 3 },

@@ -33,6 +33,16 @@ impl Fixture {
             .unwrap();
     }
 
+    pub(in crate::connection_control::tests) async fn signed_consultation_offer(
+        &self,
+        idx: usize,
+        request: &crate::PeerAuthorityRequest,
+    ) -> crate::SessionOfferLease {
+        let writer = self.store.test_writer().unwrap();
+        let principal = self.durable_principal(&writer, idx).await;
+        activate_request(self, &writer, principal, idx, request).await
+    }
+
     /// A publisher may already have an enrolled peer key after a prior offer.
     pub(in crate::connection_control::tests) async fn activate_enrolled(
         &self,
@@ -62,15 +72,22 @@ async fn activate_request(
     let (handle, key) = issue(writer, principal, &plan, false).await;
     let signal = writer.claim_offer(&handle, key).unwrap();
     let lease = f.store.session_offer_lease(&plan, &proof, signal).unwrap();
+    // The private preparation includes the actual mute step before readiness.
+    let mut readiness = serde_json::json!({
+        "streams":["audio"], "participant_revision":1, "stream_revision":1,
+    });
+    if let Some(parent) = plan.view().private_consultation.as_deref() {
+        readiness["stream_revision"] = 2.into();
+        readiness["private_consultation"] = serde_json::json!({
+            "profile":"connect-private-audio-v1", "operation_record_id":parent,
+            "prepared_muted":true,
+        });
+    }
+    let payload = serde_json::to_vec(&readiness).unwrap();
     let result = writer
         .write_retained(move |tx| {
             tx.settle_effect(key, durable::Settlement::Confirmed, None)?;
-            tx.finish_kept(
-                &handle,
-                durable::Outcome::Succeeded(Some(
-                    br#"{"streams":["audio"],"participant_revision":1,"stream_revision":1}"#,
-                )),
-            )
+            tx.finish_kept(&handle, durable::Outcome::Succeeded(Some(&payload)))
         })
         .await
         .unwrap()

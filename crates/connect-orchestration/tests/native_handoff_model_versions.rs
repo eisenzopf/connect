@@ -19,6 +19,8 @@ const INITIAL_V3: &[u8] = include_bytes!("../../../orchestration/history/v3-init
 const PREPARATION_V3: &[u8] = include_bytes!("../../../orchestration/history/v3-preparation.yaml");
 const RECONCILIATION_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-reconciliation.yaml");
+const BEFORE_CONTACT_V3: &[u8] =
+    include_bytes!("../../../orchestration/history/v3-before-contact-pairing.yaml");
 const BEFORE_MEMBERSHIP_V3: &[u8] =
     include_bytes!("../../../orchestration/history/v3-before-membership.yaml");
 const ACTIVE: &[u8] = include_bytes!("../../../orchestration/connect.yaml");
@@ -186,6 +188,7 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
     let prior = sha(PREPARATION_V3);
     let reconciliation = sha(RECONCILIATION_V3);
     let membership_base = sha(BEFORE_MEMBERSHIP_V3);
+    let contact_base = sha(BEFORE_CONTACT_V3);
     assert_ne!(prior, three);
     assert_ne!(original_three, three);
     assert_ne!(one, two);
@@ -208,7 +211,8 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             (3, original_three.as_str()),
             (3, prior.as_str()),
             (3, reconciliation.as_str()),
-            (3, membership_base.as_str())
+            (3, membership_base.as_str()),
+            (3, contact_base.as_str()),
         ]
     );
     assert!(supports_native_handoff_recovery(1, &one));
@@ -228,7 +232,12 @@ fn supported_predecessor_preserves_the_reviewed_rules_and_effect_descriptors() {
             assert_superset(&preparation, &before, &BTreeSet::new());
             let previous: Value = serde_json::from_slice(BEFORE_MEMBERSHIP_V3).unwrap();
             assert_superset(&before, &previous, &BTreeSet::new());
-            assert_superset(&previous, &active, &BTreeSet::new());
+            let before_contact: Value = serde_json::from_slice(BEFORE_CONTACT_V3).unwrap();
+            assert_superset(&previous, &before_contact, &BTreeSet::new());
+            assert_superset(&before_contact, &active, &BTreeSet::new());
+            assert!(supports_native_handoff_recovery(3, &contact_base));
+            assert!(!supports_native_handoff_recovery(2, &contact_base));
+            assert!(catalog.predecessors(3, &contact_base).is_err());
             assert!(supports_native_handoff_recovery(3, &membership_base));
             assert!(!supports_native_handoff_recovery(2, &membership_base));
             assert!(catalog.predecessors(3, &membership_base).is_err());

@@ -14,6 +14,7 @@ pub struct NativeStopProbe {
     store: Weak<Store>,
     writer: Weak<d::Durable>,
     original: OnceLock<(String, String, String)>,
+    installed: OnceLock<String>,
     effects: Mutex<Vec<&'static str>>,
     discarded: CancellationToken,
     begun: CancellationToken,
@@ -39,6 +40,7 @@ impl crate::Service {
             store: Arc::downgrade(&self.store),
             writer: Arc::downgrade(&runtime.durable),
             original: Default::default(),
+            installed: Default::default(),
             effects: Default::default(),
             discarded: Default::default(),
             begun: Default::default(),
@@ -86,7 +88,8 @@ impl ServiceReplacer {
             return;
         };
         let Some(origin) = &live.origin else { return };
-        if origin.request.operation_id != probe.operation
+        if probe.installed.get().is_some()
+            || origin.request.operation_id != probe.operation
             || origin.request.conversation_id != probe.conversation
         {
             return;
@@ -127,9 +130,29 @@ impl ServiceReplacer {
 
 impl NativeStopProbe {
     pub(crate) fn covers(&self, record: &str) -> bool {
-        self.original
-            .get()
-            .is_some_and(|(issued, _, _)| issued == record)
+        self.installed.get().is_some_and(|id| id == record)
+            || self
+                .original
+                .get()
+                .is_some_and(|(issued, _, _)| issued == record)
+    }
+
+    // Called only after the actual Core cut and installed-owner pause.
+    // No pre-Core refusal or discard is involved in this case.
+    pub fn arm_installed_writer_refusal(&self, record: &str) {
+        assert!(self.original.get().is_none());
+        self.installed.set(record.to_owned()).unwrap();
+        self.arm_writer_refusal();
+    }
+
+    pub(crate) fn installed(&self) -> bool {
+        self.installed.get().is_some()
+    }
+
+    pub async fn installed_rollback(&self) {
+        assert!(self.installed());
+        self.rollback.cancelled().await;
+        assert!(!self.committed.is_cancelled());
     }
 
     pub fn arm_writer_refusal(&self) {

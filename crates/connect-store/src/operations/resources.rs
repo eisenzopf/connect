@@ -135,12 +135,15 @@ pub(crate) fn authorize(
             vec![actor.identity_id.clone(), peer_identity_id.clone()]
         }
         Operation::ContactPairingComplete { pairing_id, .. }
-        | Operation::ContactPairingRevoke { pairing_id, .. } => crate::contacts::authorize_pairing(
-            c,
-            actor,
-            pairing_id,
-            matches!(operation, Operation::ContactPairingComplete { .. }),
-        )?,
+        | Operation::ContactPairingRevoke { pairing_id, .. } => {
+            crate::contacts::authorize_pairing(
+                c,
+                actor,
+                pairing_id,
+                matches!(operation, Operation::ContactPairingComplete { .. }),
+            )?
+            .0
+        }
         Operation::Create { request, .. } => {
             crate::conversation_control::create_resources(c, actor, request, store)?
         }

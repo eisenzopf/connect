@@ -453,7 +453,7 @@ fn resolve_ready_until(
                 if link.connection != candidate || !link.native {
                     return Ok(None);
                 }
-                let (identity, kind, person_kind) = provider_participant(c, &link)?;
+                let (identity, kind, person_kind) = provider_participant(c, root, &link)?;
                 identity == delegate.identity_id && kind == IdentityKind::Ai && person_kind == "ai"
             } else {
                 c.query_row("SELECT EXISTS(SELECT 1 FROM current_native_connections v JOIN identities i ON i.id=v.identity_id
@@ -525,6 +525,7 @@ pub(crate) fn ready(
 /// AI label requires a provider, but a delivery needs both labels to agree.
 fn provider_participant(
     c: &Connection,
+    record: &str,
     link: &crate::transitions::private_execution::links::media::ProviderBinding,
 ) -> Result<(String, IdentityKind, String)> {
     let (identity, kind) = crate::runtime_membership::adapters::participant_kind(
@@ -538,19 +539,39 @@ fn provider_participant(
         return Err(Error::forbidden());
     }
     if link.native {
-        let bound = crate::connection_control::preparation::get(c, &link.connection)?
-            .ok_or_else(Error::forbidden)?;
         let owner = crate::authority_facts::active_owner(c).ok_or_else(Error::forbidden)?;
-        if bound.owner != identity
-            || bound.value.session_id != link.session
-            || bound.value.participant_id != link.participant
-            || bound.value.membership_epoch != link.epoch
-            || bound.value.endpoint_id != link.endpoint
-            || crate::runtime_membership::topology::withdrawn(
-                &owner,
-                &link.connection,
-                bound.value.generation,
-            )?
+        // A signed Session offer never installs a Store preparation. Verify
+        // the exact private grant here, including its parent, before using
+        // the participant kind to decide whether provider context is needed.
+        let generation = if let Some(held) =
+            crate::peer_authority::held_connection(c, &link.session, &link.connection)?
+        {
+            let active = held.origin();
+            if held.identity()? != identity
+                || held.private_parent()? != Some(record)
+                || held.endpoint() != link.endpoint
+                || active.participant_id() != link.participant
+                || active.membership_epoch() != link.epoch
+                || active.session_id() != link.session
+                || active.connection_id() != link.connection
+            {
+                return Err(Error::forbidden());
+            }
+            active.generation()
+        } else {
+            let bound = crate::connection_control::preparation::get(c, &link.connection)?
+                .ok_or_else(Error::forbidden)?;
+            if bound.owner != identity
+                || bound.value.session_id != link.session
+                || bound.value.participant_id != link.participant
+                || bound.value.membership_epoch != link.epoch
+                || bound.value.endpoint_id != link.endpoint
+            {
+                return Err(Error::forbidden());
+            }
+            bound.value.generation
+        };
+        if crate::runtime_membership::topology::withdrawn(&owner, &link.connection, generation)?
             || !owner.current()
         {
             return Err(Error::forbidden());
@@ -571,7 +592,7 @@ pub(crate) fn require_for_native(
     .is_some()
     {
         let link = provider_binding(c, root, store.runtime_epoch())?;
-        let (_, kind, person_kind) = provider_participant(c, &link)?;
+        let (_, kind, person_kind) = provider_participant(c, root, &link)?;
         (
             kind == IdentityKind::Ai || person_kind == "ai",
             link.audience,

@@ -43,10 +43,14 @@ mod audio;
 #[path = "../../connect-server/tests/support/native_pcmu_sequence.rs"]
 mod sequence;
 use audio::{Audio, Programme};
+#[path = "orchestration_qualification/conversation_journey.rs"]
+mod conversation_journey;
 #[path = "orchestration_qualification/handoff.rs"]
 mod handoff;
 #[path = "orchestration_qualification/planner.rs"]
 mod planner;
+#[path = "../../connect-server/tests/behaviour/replace_harness.rs"]
+mod replacement;
 #[path = "orchestration_qualification/setup.rs"]
 mod setup;
 #[path = "orchestration_qualification/sibling_sessions.rs"]
@@ -81,11 +85,16 @@ async fn co_r025_legacy_scene_planner_positive_control() {
 async fn co_r026_candidate_revocation_refuses_publication() {
     signed_handoff(Cohort::RevokeCandidate).await
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn co_r026_candidate_revocation_at_public_completion_refuses_publication() {
+    signed_handoff(Cohort::RevokeAtCompletion).await
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Cohort {
     Rust,
     Sqlite,
     RevokeCandidate,
+    RevokeAtCompletion,
 }
 async fn signed_handoff(cohort: Cohort) {
     let rust_owner = cohort != Cohort::Sqlite;
@@ -154,23 +163,32 @@ async fn signed_handoff(cohort: Cohort) {
         request: options(),
         extensions: Some(BTreeMap::from([("policy_ref".into(), json!(offer_record))])),
     };
-    if cohort == Cohort::RevokeCandidate {
+    let enrolled = if cohort == Cohort::RevokeCandidate {
         // This negative explicitly targets an already-installed authority. The
         // ordinary client in the positive cohort never waits for this internal fact.
-        let live = programme
-            .during(async {
-                tokio::time::timeout(Duration::from_secs(5), async {
-                    loop {
-                        if let Ok(live) = f.server.store.native_session_owner(SID) {
-                            return live;
-                        }
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                })
-                .await
-                .expect("candidate authority must have been installed before withdrawal")
-            })
-            .await;
+        let installed = programme
+            .during(tokio::time::timeout(
+                Duration::from_secs(5),
+                planners.installed(&original),
+            ))
+            .await
+            .expect("candidate authority must have been installed before withdrawal");
+        assert!(
+            installed,
+            "the original consultation did not transfer ownership"
+        );
+        let live = f.server.store.native_session_owner(SID).unwrap();
+        assert!(!live.published());
+        let before = live.routes();
+        assert!(before.contains(&(CONNECTIONS[1].to_owned(), private.to_owned())));
+        assert!(!before.contains(&(CONNECTIONS[0].to_owned(), private.to_owned())));
+        Some((live, before))
+    } else {
+        None
+    };
+    if matches!(cohort, Cohort::RevokeCandidate | Cohort::RevokeAtCompletion) {
+        // At public completion the only prerequisites are the signed receipt
+        // and decoded private pair above. No lookup or wait for enrollment.
         let revoked = f
             .server
             .store
@@ -179,6 +197,16 @@ async fn signed_handoff(cohort: Cohort) {
             .credential_id;
         assert_ne!(revoked, credential);
         f.server.store.revoke(&admin, &revoked).unwrap();
+        assert!(f.server.store.authenticate(&candidate.credential).is_err());
+        assert_eq!(
+            f.server
+                .store
+                .authenticate(&control_config.credential)
+                .unwrap()
+                .credential_id,
+            credential
+        );
+
         let refused = match session.handoff(input, mutation).await {
             Err(e) => e,
             Ok(op) => match op.wait(options()).await {
@@ -203,14 +231,59 @@ async fn signed_handoff(cohort: Cohort) {
                 panic!("withdrawal must cause a definite authorization refusal, observed {state:?}")
             }
         };
-        assert!(
-            !live.published(),
-            "revoked candidate must never own the public route"
-        );
-        println!(
-            "native-revocation-receipt {}",
-            json!({"session":SID,"owner_incarnation":live.incarnation(),"logical_operation":HANDOFF,"rejection":reason,"published":false})
-        );
+        if let Some((live, before)) = enrolled {
+            assert!(
+                !live.published(),
+                "revoked candidate must never own the public route"
+            );
+            assert!(live.published_handoff_members().is_none());
+            assert_eq!(
+                live.routes(),
+                before,
+                "the rejected original changed routing"
+            );
+            println!(
+                "native-revocation-receipt {}",
+                json!({"session":SID,"owner_incarnation":live.incarnation(),"logical_operation":HANDOFF,"rejection":reason,"published":false})
+            );
+        } else {
+            // Revocation can precede installation. Check the original signed
+            // topology in either ordering and any owner that did transfer.
+            let after = session.refresh(options()).await.unwrap();
+            assert_eq!(after.id.as_str(), SID);
+            assert_eq!(
+                after.topology_revision, completed.value.topology.topology_revision,
+                "the rejected handoff advanced the public topology"
+            );
+            let private_routes = std::collections::BTreeSet::from([
+                (CONNECTIONS[1].to_owned(), private.to_owned()),
+                (private.to_owned(), CONNECTIONS[1].to_owned()),
+            ]);
+            match f.server.store.native_session_owner(SID) {
+                Ok(live) => {
+                    assert!(!live.published());
+                    assert!(live.published_handoff_members().is_none());
+                    assert_eq!(live.routes(), private_routes);
+                }
+                Err(error) => assert_eq!(error.code, "forbidden"),
+            }
+            // Close the revoked transport only after the signed refusal and
+            // topology proof. The retained and outgoing peers stay live and
+            // must never hear each other while the private partner is absent.
+            let revoked_peer = programme.close_successor();
+            let held = programme.range(Duration::from_millis(500)).await;
+            programme.check_private_audience(&programme.since(committed));
+            programme.require_routes("private hold after candidate revocation", &held, &[]);
+            let sent = programme.sent_by_source(&held);
+            assert!(sent[0] > 10 && sent[1] > 10 && sent[2] == 0, "{sent:?}");
+            revoked_peer.shutdown().await;
+            println!(
+                "native-revocation-at-public-completion {}",
+                json!({"session":SID,"consultation":original,"logical_operation":HANDOFF,
+                    "rejection":reason,"published":false,"private":programme.receipt("private",&prepared),
+                    "held":programme.receipt("private-hold",&held)})
+            );
+        }
         client.close(options()).await.unwrap();
         owner.shutdown().await.unwrap();
         incoming_control.shutdown().await.unwrap();

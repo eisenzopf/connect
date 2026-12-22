@@ -328,6 +328,11 @@ async fn signed_device_move_counts_store_and_durable_statements_through_terminal
         tail.store.dml, 0,
         "a legacy Store write invalidates the count"
     );
+    assert_eq!(
+        tail.store.select, 0,
+        "live replacement read Store rows: {shapes:?}"
+    );
+    assert_eq!(tail.durable.reads, 0, "live replacement reread the ledger");
     // Only these read-only version probes are expected. Compare the
     // complete shape, so assignments or arguments never count as reads.
     let version_reads: u64 = shapes

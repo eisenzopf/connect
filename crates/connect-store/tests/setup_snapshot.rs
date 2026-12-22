@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 use connect_connector_api::{manifest::Manifest, Descriptor};
 use connect_protocol::{Operation, Outcome};
-use connect_store::{SchemaStep, Scope, Store};
+use connect_store::{Scope, Store};
 #[test]
 fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation() {
     let tmp = tempfile::tempdir().unwrap();
@@ -48,25 +48,32 @@ fn snapshot_detects_contact_and_manifest_drift_and_restores_current_revocation()
         );
         assert_eq!(Store::inspect_snapshot(&path).unwrap(), saved);
     }
-    // No journal or request row changes: detect each setup table independently.
-    store
-        .apply_schema_fixture_for_test(SchemaStep::IncrementSnapshotPairing)
-        .unwrap();
+    // Capture a real unsuccessful attempt. It changes the private pairing
+    // fact while the earlier backup retains the original challenge.
+    let failed = Operation::ContactPairingComplete {
+        request_id: "failed-pairing".into(),
+        pairing_id: pairing.id.clone(),
+        challenge: "incorrect".into(),
+    };
+    assert!(
+        matches!(store.execute(&peer_key.id,&failed).unwrap(),Outcome::ContactPairing(p) if p.state==connect_protocol::contacts::OwnershipState::Pending)
+    );
     assert_ne!(Store::inspect_snapshot(&path).unwrap().digest, saved.digest);
     assert_eq!(
         Store::migrate(&path, &saved_path, &saved).unwrap_err().code,
         "unsupported-schema"
     );
-    store
-        .apply_schema_fixture_for_test(SchemaStep::RestoreSnapshotPairing)
-        .unwrap();
-    assert_eq!(Store::inspect_snapshot(&path).unwrap(), saved);
+    let after_pairing = Store::inspect_snapshot(&path).unwrap();
+    assert_eq!(Store::inspect_snapshot(&saved_path).unwrap(), saved);
     // A manifest is journaled by the owner, so its drift is a real command.
     let drift = Descriptor::one_way("snapshot-drift");
     store
         .register_connector_manifest(drift, &Manifest::messaging(drift))
         .unwrap();
-    assert_ne!(Store::inspect_snapshot(&path).unwrap().digest, saved.digest);
+    assert_ne!(
+        Store::inspect_snapshot(&path).unwrap().digest,
+        after_pairing.digest
+    );
     assert_eq!(
         Store::migrate(&path, &saved_path, &saved).unwrap_err().code,
         "unsupported-schema"

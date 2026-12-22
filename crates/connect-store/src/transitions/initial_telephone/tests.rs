@@ -395,6 +395,107 @@ fn initial_selected_policy_cannot_change_intent_or_borrow_another_identity() {
     assert_eq!(f.origin().connection_id(), original.connection_id());
 }
 #[test]
+fn mounted_initial_dialog_uses_exact_live_attempt_and_no_sql_reads() {
+    fn measured<T>(store: &Store, name: &str, append: bool, apply: impl FnOnce() -> T) -> T {
+        let changes = if append { (1, 1) } else { (0, 0) };
+        let (value, cost) = crate::append_budget::measure_cost(store, name, changes, apply);
+        assert_eq!(cost.reads, 0, "{name} {cost:?}");
+        value
+    }
+    let f = Fixture::new();
+    let store = &f.store;
+    let origin = measured(store, "initial intent", true, || f.origin());
+    let again = measured(store, "initial intent replay", false, || f.origin());
+    assert_eq!(origin.record_id(), again.record_id());
+    assert_eq!(origin.connection_id(), again.connection_id());
+    assert_eq!(origin.expires_at(), again.expires_at());
+    let attempt = Arc::new(measured(store, "initial allocation", true, || {
+        store
+            .begin_initial_telephone_allocation(&origin)
+            .unwrap()
+            .unwrap()
+    }));
+    measured(store, "initial allocation replay", false, || {
+        assert!(store
+            .begin_initial_telephone_allocation(&origin)
+            .unwrap()
+            .is_none());
+        assert!(store
+            .initial_telephone_allocation_read(&attempt)
+            .unwrap()
+            .current());
+    });
+    let mut other = InitialTelephoneAttempt {
+        origin: origin.clone(),
+        attempt: "different-attempt".into(),
+    };
+    measured(store, "initial wrong attempt", false, || {
+        assert_eq!(
+            store
+                .initial_telephone_allocation_read(&other)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+    });
+    other.attempt = attempt.attempt.clone();
+    other.origin.record = "unissued-initial-record".into();
+    measured(store, "initial unissued record", false, || {
+        assert_eq!(
+            store
+                .initial_telephone_allocation_read(&other)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+    });
+    let bind = || {
+        store
+            .record_initial_telephone_allocation(&attempt, "phone-core", "call@loopback")
+            .unwrap()
+    };
+    measured(store, "initial bound", true, bind);
+    measured(store, "initial bound replay", false, bind);
+    measured(store, "initial changed dialog", false, || {
+        assert_eq!(
+            store
+                .record_initial_telephone_allocation(&attempt, "phone-core", "other@loopback")
+                .unwrap_err()
+                .code,
+            "conflict"
+        );
+    });
+    let signal = measured(store, "initial submitted", true, || {
+        store
+            .begin_initial_telephone_signaling(attempt.clone())
+            .unwrap()
+            .unwrap()
+    });
+    measured(store, "initial signal replay", false, || {
+        assert!(store
+            .begin_initial_telephone_signaling(attempt.clone())
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .initial_telephone_allocation_read(&attempt)
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+        let read = store.initial_telephone_signaling_read(&signal).unwrap();
+        assert_eq!(read.runtime_connection_id(), Some("phone-core"));
+        assert_eq!(read.sip_call_id(), Some("call@loopback"));
+    });
+    store
+        .revoke(&store.revalidate(&f.keys[0]).unwrap(), &f.keys[1])
+        .unwrap();
+    measured(store, "initial revoked recipient", false, || {
+        assert!(store.initial_telephone_signaling_read(&signal).is_err());
+    });
+}
+
+#[test]
 fn initial_allocation_and_signaling_are_once_only_with_exact_immutable_dialog_binding() {
     let f = Fixture::new();
     let origin = f.origin();

@@ -123,6 +123,7 @@ impl SignedRole {
             credential_epoch: 0,
             credential_phase: AtomicU8::new(READY),
             admission: member.generation,
+            pending_controller: None,
             stream_revision: Default::default(),
             catalog: Default::default(),
             control: Default::default(),
@@ -156,6 +157,39 @@ impl Successor {
 }
 
 impl NativeMediaOrigin {
+    /// Check the signed replacement offer's exact recipient and role before
+    /// retaining a previously established, reciprocal SIP subscription. The
+    /// caller must also hold both selected incumbent ports and the same call.
+    pub fn retained_sip_direction(
+        &self,
+        predecessor: &str,
+        identity: &str,
+        participant: &str,
+        epoch: u64,
+    ) -> Result<SessionLifetime> {
+        let NativeMediaAdmission::Runtime(runtime) = &self.attempt else {
+            return Err(Error::forbidden());
+        };
+        let active = &runtime.activated.active;
+        let audience = active.control_audience()?;
+        if runtime.private.is_some()
+            || runtime.activated.predecessor() != predecessor
+            || self.runtime_successor_current() != Some(true)
+            || !active.actor.permits("connection.offer")
+            || !active.actor.permits("stream.subscribe")
+            || !active.actor.permits_recipient(identity)
+            || !audience.recipients.iter().zip(audience.epochs.iter()).any(
+                |(recipient, (pid, incarnation))| {
+                    recipient == identity && pid == participant && *incarnation == epoch
+                },
+            )
+        {
+            return Err(Error::forbidden());
+        }
+        self.capture_publication_direction()?
+            .ok_or_else(Error::forbidden)
+    }
+
     /// A negative source-direction witness for a staged pair. It cannot
     /// authorize an unpublished connection or mint a new route.
     pub fn capture_publication_direction(&self) -> Result<Option<SessionLifetime>> {

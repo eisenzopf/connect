@@ -335,7 +335,7 @@ async fn bounded_read<T>(
     }
     // A busy owner can arm its actual release. Without such a witness
     // return the refusal to the original caller, never retry by elapsed time.
-    match crate::store_wait::until_released_inline(stop, deadline, None, read).await {
+    match crate::store_wait::until_released_inline(stop, deadline, read).await {
         Err(_) if stop.is_cancelled() => Err(Error::new("closed", "WebRTC peer retired")),
         Err(error)
             if matches!(

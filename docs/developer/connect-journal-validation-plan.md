@@ -4,11 +4,32 @@
 
 The six [VoIP 3 scopes](connect-voip3-uctp-design.html#verbs) and 21 actions are unchanged. The approved [production runtime](connect-voip3-uctp-design.html#VC-D05) owns live state in Rust. The ephemeral test profile has no restart guarantee. The [operations contract](../../contracts/connect-operations.md#L172), [YAML v3](../../orchestration/connect.yaml) and [SDK revision 7](../../contracts/sdk-gate-6-api.json#L69) now carry the decisions below.
 
-**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 256 chart rows include 237 current selectors and 19 historical rules. 53 of 53 findings have source corrections. Both reviewers approved all 28 batch items, including 5 P1s. Read the [current results](connect-runtime-edit-plan.html#active-batch) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
+**Current verification.** All 28 SDK methods have Rust, Node, browser and Python source links. The 225 review stages link 1,187 source sites. The 265 chart rows include 246 current selectors and 19 historical rules. 53 of 53 findings have source corrections. 0 await source changes. 28 batch items await sign-off, including 5 P1s. Read the [current results](connect-runtime-edit-plan.html#active-batch) and [earlier service results](#service-verification) before treating any implementation as qualified. Production work still includes explicit close with active children, signed event replay through restart and removing live SQL dependencies.
 
 **Storage target.** Rust owns live state, grants, capacity, indexes, receipts and in-flight work. SQLite persists one immutable fact batch and, only for addressed events, one batch of recipient rows. No additional writes to domain, operation, outcome, effect, quota or lookup tables. Recovery and history may read the journal. Protected bytes and secrets have their own custody and IO costs. A direct reply alone does not require a delivery row.
 
 **Review order.** Work from the public promise to the contract, YAML v3, server and SDK. Each finding below appears at its earliest review point. Resolve that decision before accepting changes downstream. A reference is evidence of scope. Qualification requires the selected rule, actual handler, durable facts, reconstructed state and observed client behavior on the same case.
+
+## Pairing and handoff · December 21
+
+[Contact pairing](../../contracts/contact-pairing-v1.md) is linked to [TX-026](connect-runtime-contract-audit.html#admin) for commands and [TX-020](connect-runtime-contract-audit.html#read) for state. On the Mac, a start, completion and revocation each used one private journal INSERT, two transaction controls and no triggers. A retry and completed replay wrote no data. Both paired and revoked lookups ran entirely in Rust. Logs contain statement counts and elapsed time, with the challenge excluded from saved receipts.
+
+A conversation-scope handoff commits both role defaults in the same movement append. The new roster must match the Session, both epochs and the expected revision. A committed observer can resume only on successful settlement of the writer that suspended it. The [RT-7 workstream](connect-runtime-workstreams.html#RT-7) separates the Store evidence from signed end-to-end verification.
+
+### Confirmed device handoff
+
+The [replacement contract](../../contracts/connectors/profile-v2.md) and [device rules](../../contracts/device-replacement.md) require continuous authorized incumbent service until the replacement proves duplex media and the original cut is published. In [YAML v3](../../orchestration/connect.yaml), `ORCH-REPLACE/request-publish` emits the compare operation. The [Rust owner](../../crates/connect-session-runtime/src/session/cut.rs) keeps the old route current while the result is pending. The [route test](../../crates/connect-session-runtime/tests/routes.rs) observes the candidate only in the pending table. A refused or cancelled attempt leaves the authorized old path in service. Loss of its own authority stops that path immediately.
+
+[TX-009](validation/storage.html#TX-009) and [TX-011](validation/storage.html#TX-011) have distinct checks. [RTEST-096](validation/proof.html#RTEST-096) measures a device switch using [decoded frames](../../crates/connect-server/tests/behaviour/replace_audio_probe/track.rs). On the Mac, run 118 produced the following elapsed times from the same media clock. Each trial required a maximum gap of 100 ms and fresh successor audio after the terminal result.
+
+| Signer | Readiness acknowledgement | Last old receive | First public successor receive | Transition gap | Successor frames after completion |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| EdDSA | 333.091 ms | 341.191 ms | 381.287 ms | 40.096 ms | 60 |
+| ES256 | 302.418 ms | 320.470 ms | 361.356 ms | 40.887 ms | 60 |
+
+[RTEST-097](validation/proof.html#RTEST-097), [RTEST-098](validation/proof.html#RTEST-098) and [RTEST-301](validation/proof.html#RTEST-301) passed preparation and revocation checks in the same native run. These figures describe local trials. They do not establish a carrier percentile or qualify Firefox and SIP.
+
+The signed [CO-R038 journey](../../crates/connect-installation-conformance/tests/orchestration_qualification/conversation_journey.rs) moves a newly promoted speaker after the observer leaves. It requires more than ten distinct decoded old-route frames each way during 500 ms of private preparation. Both participants keep sending through the signed readiness reply and SDK selection. It verifies the retired, retained and new connection IDs, ends the Session and follows the recipient’s history cursor in order. The [four normal-build checks](connect-runtime-workstreams.html#supplemental) passed. A deliberate missing first Message reached the final comparison with only `journey-m2` and failed there. Its separate local log digest is `975345090f0ccf34ac579b7b7a2396d32afbe0a4d599d80dec510fa9be38b60f`.
 
 ## Installed movement and recovery · December 21
 
@@ -58,7 +79,9 @@ The [master validation index](connect-top-down-validation.html) connects the [28
 
 For repeatable local checks, run `python3 scripts/check-runtime-edit-plan.py --batch CHANGE-52 CHANGE-56` to generate the grouped selections for those two changes. The [change manifest](connect-runtime-change-review.json) retains the reviewed sources, test identities and result digests. The [review register](connect-runtime-batch-reviews.html) records independent judgments for each finding.
 
-Five additional performance probes were skipped. They cover two page-density measurements, cold operation lookup at ten million rows, ten thousand accept and finish pairs, and work at 100,000 resident Sessions. The strict master still reports 27 transaction groups, 12 wire claims and 121 orchestration cases without full evidence. The [migration tracker](session-runtime-migration-status.html#workstreams) retains the separate rollout requirements.
+Four of five optional measurements now have results. The Mac ran the 100,000 background Session comparison and the release-mode [writer and page probes](../../crates/connect-durable/tests/pages.rs). At 1, 2, 16 and 256 recipients the journal used two data statements per fact, respectively 69, 92, 330 and 4,410 VM steps, and 3.216, 3.274, 4.005 and 7.660 pages written per fact. Fan-out still affects the second INSERT. In the [10,000-pair measurement](../../crates/connect-durable/tests/wall_time.rs), sequential submission took 6,458 ms and grouped submission took 323 ms. The grouped acknowledgement p99 reached 85,686 µs during concurrent compilation. Treat those timings as a loaded-host sample. The ten-million-row cold operation lookup remains outstanding. See the [checked log fingerprints](connect-runtime-supplemental.json).
+
+The strict master reports 27 transaction groups and 12 wire claims with open evidence. All 126 orchestration selectors resolve. The 12 historical causal pairs still lack independent acceptance. The [migration tracker](session-runtime-migration-status.html#workstreams) retains the separate rollout requirements.
 
 ## Previous implementation evidence through 05d46ee87
 

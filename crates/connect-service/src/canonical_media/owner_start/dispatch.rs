@@ -184,31 +184,41 @@ impl Runtime {
                         };
                         Some((transport, activation.confirmed_generation()?))
                     });
-                    if !replacer
-                        .native_plan(&record)
-                        .is_some_and(|p| Arc::ptr_eq(&p, &root))
-                        || !allocated.physical.is(&physical)
-                        || !exchange.peer_admission().is_some_and(|peer| {
-                            Weak::ptr_eq(&allocated.peer, &Arc::downgrade(peer))
-                        })
-                        || start.pending.binding().connection() != &root.candidate
+                    // Preserve the first failed witness without repeating a
+                    // control read or logging credentials or signalling frames.
+                    let refusal = if !replacer.native_plan(&record).is_some_and(|p| Arc::ptr_eq(&p, &root)) {
+                        Some("start-original")
+                    } else if !allocated.physical.is(&physical) || !exchange.peer_admission().is_some_and(|peer| {
+                        Weak::ptr_eq(&allocated.peer, &Arc::downgrade(peer))
+                    }) {
+                        Some("start-physical-peer")
+                    } else if start.pending.binding().connection() != &root.candidate
                         || !NativeMove::confirms_physical_start(
                             &root.endpoint.transport,
                             start.pending.generation(),
                             observed,
+                        ) {
+                        Some("start-activation-generation")
+                    } else if started.controller.revision() != 2 {
+                        Some("start-controller-revision")
+                    } else if !self.native_connection_live(&root.candidate) {
+                        Some("start-adapter-lifetime")
+                    } else if !self.core.connection_principal(&root.candidate).is_ok_and(|p| {
+                        rvoip_core::staged_streams::reliable_data::same_credential(
+                            &p, exchange.principal(),
                         )
-                        || started.controller.revision() != 2
-                        || !self.native_connection_live(&root.candidate)
-                        || !self.core.connection_principal(&root.candidate).is_ok_and(|p| {
-                            rvoip_core::staged_streams::reliable_data::same_credential(
-                                &p, exchange.principal(),
-                            )
-                        })
-                        || physical.lifetime.is_cancelled()
-                        || cancel.is_cancelled()
-                        || Instant::now() >= deadline
-                        || chrono::Utc::now().timestamp() >= work.until.min(expires)
-                    {
+                    }) {
+                        Some("start-signer")
+                    } else if physical.lifetime.is_cancelled() || cancel.is_cancelled() {
+                        Some("start-cancelled")
+                    } else if Instant::now() >= deadline
+                        || chrono::Utc::now().timestamp() >= work.until.min(expires) {
+                        Some("start-deadline")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = refusal {
+                        stage = reason;
                         return Err(Error::forbidden());
                     }
                 }

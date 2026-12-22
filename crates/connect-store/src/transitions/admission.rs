@@ -103,6 +103,7 @@ pub(super) fn owner_and_conversation_readers(row: &rows::Saved) -> Result<Vec<Au
 pub(super) fn status_scopes(c: &Connection, row: &rows::Saved) -> Result<Vec<AuthorityScope>> {
     if row.unsupported_handoff_model
         || fresh_handoff_status(row)
+        || opening_receipt(c, row)?
         || workers::mounted_history(c, row)?
     {
         owner_and_conversation_readers(row)
@@ -308,8 +309,8 @@ impl Store {
         required: &[&str],
         held: Option<&Arc<AuthorityGuardSet>>,
         mutation: bool,
-    ) -> Result<(Arc<AuthorityGuardSet>, bool)> {
-        let read_only_handoff = std::cell::Cell::new(false);
+    ) -> Result<(Arc<AuthorityGuardSet>, OperationAccess)> {
+        let access = std::cell::Cell::new(OperationAccess::Command);
         let wait = AuthorityWait::new(crate::authority_fences::DEFAULT_WAIT);
         let authority = self.stable_authority_with(held, &wait, || {
             let c = if !mutation && required == ["operation.get"] {
@@ -325,10 +326,16 @@ impl Store {
             let row = rows::find(&c, &tenant, &actor.identity_id, operation)?
                 .ok_or_else(Error::forbidden)?;
             authority::read(&c, &actor, &row)?;
-            read_only_handoff.set(false);
+            access.set(OperationAccess::Command);
             if !mutation && required == ["operation.get"] {
+                if opening_receipt(&c, &row)? {
+                    // These immutable facts can share a read guard with an
+                    // authorized page. Mutations keep the writer path below.
+                    access.set(OperationAccess::Opening(actor));
+                    return owner_and_conversation_readers(&row);
+                }
                 if read_only_status(&c, &row, self)? {
-                    read_only_handoff.set(true);
+                    access.set(OperationAccess::Snapshot);
                     return owner_and_conversation_readers(&row);
                 }
                 // Expiry may have crossed while a signed Get retained its original Read.
@@ -398,7 +405,7 @@ impl Store {
                 row_scopes(&row)
             }
         })?;
-        Ok((authority, read_only_handoff.get()))
+        Ok((authority, access.into_inner()))
     }
     // Generic effect mutations require the actual owner/Conversation Writer;
     // typed native ledger permits continue to use their separate Read paths.
@@ -684,4 +691,38 @@ impl Store {
         }
         Ok(result)
     }
+}
+
+pub(super) enum OperationAccess {
+    Command,
+    Snapshot,
+    Opening(crate::Actor),
+}
+
+pub(super) fn opening_receipt(c: &Connection, row: &rows::Saved) -> Result<bool> {
+    if row.tombstoned || !row.record.state.terminal() {
+        return Ok(false);
+    }
+    let target = match row.record.command_type.as_str() {
+        "create" => row.record.record_id.clone(),
+        "operation.cancel" => {
+            let Some((id, action)) = native_control::decision(c, &row.record.record_id)? else {
+                return Ok(false);
+            };
+            if action != "cancel" {
+                return Ok(false);
+            }
+            id
+        }
+        _ => return Ok(false),
+    };
+    Ok(
+        crate::operations::application::get(c, &target)?.is_some_and(|original| {
+            original.command == "create"
+                && original.owner == row.owner
+                && original.tenant == row.tenant
+                && original.conversation == row.record.conversation_id
+                && original.receipt.is_some()
+        }),
+    )
 }

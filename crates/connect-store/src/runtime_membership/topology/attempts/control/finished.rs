@@ -286,12 +286,11 @@ impl State {
 }
 
 fn conversation_key(c: &Connection, id: &str, tenant: &str) -> Result<i64> {
-    c.query_row(
-        "SELECT conversation_k FROM conversations WHERE id=?1 AND tenant_id=?2",
-        params![id, tenant],
-        |r| r.get(0),
-    )
-    .map_err(err)
+    let room = crate::membership::journal::room(c, id)?;
+    if room.tenant != tenant {
+        return Err(Error::storage());
+    }
+    Ok(room.key)
 }
 
 /// The caller has authorized the target in this transaction and found no

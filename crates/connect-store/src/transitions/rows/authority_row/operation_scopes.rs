@@ -89,8 +89,12 @@ fn current_scopes(
     loop {
         super::visit_source(&mut seen, &current.record.record_id)?;
         if matches!(&claim.action, OperationAction::Get { .. }) {
+            // An immutable mounted opening below its late cancellation
+            // shares the same readers as a direct status of that opening.
             if current.record.record_id == row.record.record_id {
                 sources.extend(admission::status_scopes(c, current)?);
+            } else if admission::opening_receipt(c, current)? {
+                sources.extend(admission::owner_and_conversation_readers(current)?);
             } else {
                 sources.extend(admission::row_scopes(current)?);
             }

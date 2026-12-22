@@ -70,6 +70,20 @@ async fn end_requires_the_confirmed_successor_and_retains_its_physical_reference
     let mut other = signed.clone();
     other.credentials[0] = s.original.target.as_ref().unwrap().controller.clone();
     assert!(grant(&s, &other).is_err());
+    #[cfg(feature = "test-support")]
+    {
+        let _held = s.f.store.connection().unwrap();
+        s.f.store
+            .with_conversation_readers_held_for_test(|| {
+                let proof = grant(&s, &signed).unwrap().unwrap();
+                let control = s.f.store.prepare_session_control(&proof).unwrap();
+                assert!(Arc::ptr_eq(control.origin(), &origin));
+                assert!(control.revision_matches());
+                drop(proof);
+                assert!(grant(&s, &other).is_err());
+            })
+            .unwrap();
+    }
     let proof = grant(&s, &signed).unwrap().unwrap();
     let control = s.f.store.prepare_session_control(&proof).unwrap();
     assert!(Arc::ptr_eq(control.origin(), &origin));

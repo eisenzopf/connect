@@ -63,6 +63,29 @@ fn target_requires_the_signed_device_bound_endpoint_current_controller_and_origi
         f.store.admit_runtime_peer(request, &wait(), original)
     };
     let held = f.store.connection().unwrap();
+    #[cfg(feature = "test-support")]
+    {
+        assert!(f.store.has_session_journal());
+        f.store
+            .with_conversation_readers_held_for_test(|| {
+                let signed = admit(&request, &original).unwrap();
+                assert!(signed.current());
+                assert_eq!(
+                    signed.native_member(),
+                    Some((original.participant.as_str(), original.epoch))
+                );
+                assert!(signed.runtime_session_witness().is_some());
+                assert!(f.store.runtime_target_witness(&signed).unwrap().current());
+                drop(signed);
+                let mut wrong = request.clone();
+                let PeerCommand::NativeConnectionOffer(intent) = &mut wrong.command else {
+                    unreachable!()
+                };
+                intent.operation_id = "wrong-original".into();
+                assert!(admit(&wrong, &original).is_err_and(|e| e.code == "forbidden"));
+            })
+            .unwrap();
+    }
     let guard = admit(&request, &original).unwrap();
     assert_eq!(guard.replacement_record(), Some("original"));
     assert_eq!(

@@ -214,6 +214,34 @@ impl Store {
         peer: Option<&crate::PeerAuthorityGuard>,
     ) -> Result<connect_protocol::Outcome> {
         let mut connection = self.connection()?;
+        if self.has_session_journal() {
+            let (actor, _guard) = if let Some(proof) = peer {
+                (
+                    self.history_reader(&connection, proof, credential, cid)?,
+                    None,
+                )
+            } else {
+                let actor = crate::identity::actor_from_connection(&connection, credential)?;
+                actor.require("history")?;
+                let guard = self.directory_read(&connection, &actor, Some(cid), None)?;
+                (actor, Some(guard))
+            };
+            let result = crate::conversation_queries::history_query(
+                &connection,
+                &actor,
+                cid,
+                query,
+                self.limits.page_size,
+            )?;
+            if let Some(proof) = peer {
+                if !proof.current() || actor.expires_at <= crate::now() {
+                    return Err(Error::forbidden());
+                }
+            } else {
+                crate::operations::current_reader(&connection, &actor, "history")?;
+            }
+            return Ok(result);
+        }
         let tx = connection.transaction().map_err(|_| Error::storage())?;
         if let Some(peer) = peer {
             self.require_peer_authority(&tx, peer, credential, cid, "history")?;

@@ -3,6 +3,7 @@
 //! users save the same mark as operation notices.
 use super::*;
 use crate::session_control::ending::budget::occupancy::Delta;
+use crate::transitions::native_command::imported;
 
 const ACCOUNT: &str = "connect_occupancy_v1";
 
@@ -10,6 +11,8 @@ const ACCOUNT: &str = "connect_occupancy_v1";
 pub(super) struct Changes {
     pub(super) pending: Delta,
     proposed: bool,
+    pub(super) physical: Vec<imported::Change>,
+    physical_proposed: bool,
 }
 
 impl Slot {
@@ -35,12 +38,48 @@ impl Slot {
         Ok(())
     }
 
+    fn physical_change(&mut self, change: imported::Change) -> Result<()> {
+        let owner = self.owner.as_ref().ok_or_else(Error::forbidden)?;
+        if !self.active || self.failed || !owner.current() {
+            return Err(Error::forbidden());
+        }
+        change.apply(owner, false)?;
+        self.occupancy.physical.push(change);
+        self.occupancy.physical_proposed = false;
+        Ok(())
+    }
+
+    pub(super) fn restore_physical(&mut self, mark: usize) -> Result<()> {
+        if mark > self.occupancy.physical.len() {
+            return Err(Error::storage());
+        }
+        for change in self.occupancy.physical.drain(mark..).rev() {
+            change.apply(self.owner.as_ref().ok_or_else(Error::storage)?, true)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn propose_debit(&mut self) {
+        self.occupancy.physical_proposed = !self.occupancy.physical.is_empty();
+        self.occupancy.physical.clear();
         self.occupancy.proposed = self.occupancy.pending != Delta::default();
         self.occupancy.pending = Delta::default();
     }
 
+    pub(super) fn invalidate_disputed_physical(&self) {
+        if self.occupancy.physical_proposed || !self.occupancy.physical.is_empty() {
+            if let Some(owner) = &self.owner {
+                imported::invalidate(owner);
+            }
+        }
+    }
+
     pub(super) fn rollback_debit(&mut self) {
+        if self.occupancy.physical_proposed || self.restore_physical(0).is_err() {
+            if let Some(owner) = &self.owner {
+                imported::invalidate(owner);
+            }
+        }
         let change = std::mem::take(&mut self.occupancy);
         let Some(owner) = &self.owner else { return };
         let book = owner.facts().session_budget();
@@ -112,6 +151,31 @@ impl State {
     }
 
     pub(super) fn register_occupancy(self: &Arc<Self>, c: &Connection) -> Result<()> {
+        let state = self.clone();
+        c.create_scalar_function(
+            "connect_prior_slot_v1",
+            4,
+            FunctionFlags::SQLITE_UTF8,
+            move |args| {
+                let change = imported::Change {
+                    id: args.get(0)?,
+                    session: args.get(1)?,
+                    before: args.get(2)?,
+                    after: args.get(3)?,
+                };
+                if !state
+                    .slot
+                    .lock()
+                    .is_ok_and(|mut slot| slot.physical_change(change).is_ok())
+                {
+                    return Err(rusqlite::Error::UserFunctionError(Box::new(
+                        std::io::Error::other("physical slot owner unavailable"),
+                    )));
+                }
+                Ok(1_i64)
+            },
+        )
+        .map_err(|_| Error::storage())?;
         let owner = self.clone();
         c.create_scalar_function(ACCOUNT, 7, FunctionFlags::SQLITE_UTF8, move |args| {
             let sign: i64 = args.get(0)?;
@@ -154,6 +218,23 @@ impl State {
         .map_err(|_| Error::storage())?;
         Ok(())
     }
+}
+
+/// Enabled only on the primary Store connection with imported lifetimes.
+/// The namespace seal forbids new rows. No reads, writes or notifications
+/// are added to ordinary signed journal appends.
+pub(crate) fn observe_imported(c: &Connection) -> Result<()> {
+    c.execute_batch(
+        "CREATE TEMP TRIGGER IF NOT EXISTS connect_prior_slot_state_v1
+         AFTER UPDATE OF state ON main.connections WHEN OLD.state IS NOT NEW.state BEGIN
+           SELECT connect_prior_slot_v1(OLD.id,OLD.session_id,OLD.state,NEW.state);
+         END;
+         CREATE TEMP TRIGGER IF NOT EXISTS connect_prior_slot_delete_v1
+         AFTER DELETE ON main.connections BEGIN
+           SELECT connect_prior_slot_v1(OLD.id,OLD.session_id,OLD.state,NULL);
+         END;",
+    )
+    .map_err(|_| Error::storage())
 }
 
 /// The callbacks only debit Rust state. Indexed lookups for a native

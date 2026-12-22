@@ -96,6 +96,7 @@ fn movement(c: &Connection, op: i64, room: i64, session: &str, revision: u64) {
     });
     fact.body = serde_json::to_vec(&Change::Finish {
         state: OperationState::Succeeded,
+        withdrawn_cut: None,
         code: None,
         payload: Some(vec![1]),
         projection: Box::new(Projection {

@@ -244,8 +244,18 @@ impl Attempt {
         &mut self,
         writer: &DurableBinding,
         accepted: &AcceptedRef,
+        outcome: &Finish,
     ) -> Result<(Arc<durable::Accepted>, Vec<durable::EffectKey>), DurableError> {
         self.resolve(writer, accepted)?;
+        // Recovering a committed Begin after a lost reply is not proof that
+        // the worker had permission to place the call or apply its cut.
+        if *outcome == Finish::UnknownAfterCut
+            && !matches!(self.effects.as_slice(), [dial, cut]
+                if dial.acknowledged && dial.attempt.provider == "sip-invite"
+                    && cut.acknowledged && cut.attempt.provider == "telephone-cut")
+        {
+            return Err(DurableError::Refused);
+        }
         Ok((
             self.handle.clone(),
             self.effects

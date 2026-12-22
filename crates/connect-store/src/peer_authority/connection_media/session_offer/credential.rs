@@ -26,6 +26,52 @@ impl Active {
 }
 
 impl NativeMediaOrigin {
+    pub(in crate::peer_authority::connection_media) fn retire_unpublished_credential(&self) {
+        if let NativeMediaAdmission::Session(active) = &self.attempt {
+            if active
+                .credential_phase
+                .compare_exchange(PENDING, RETIRED, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                active.phase_changed.notify(usize::MAX);
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn retained_stream_revision_for_test(&self) -> Result<u64> {
+        self.session_active()
+            .ok_or_else(Error::forbidden)?
+            .revision()
+    }
+
+    /// Commit the exact retained receiver revision observed by the adapter
+    /// on a published public cut. A later or unrelated lease cannot move.
+    pub fn observe_replacement_receiver(self: &Arc<Self>, before: u64, after: u64) -> Result<()> {
+        let active = self.session_active().ok_or_else(Error::forbidden)?;
+        let owner = self.owner.upgrade().ok_or_else(Error::forbidden)?;
+        check_original_runtime(self, &owner)?;
+        if self.rtp_credential_projection.is_some()
+            || active.phase.load(Ordering::Acquire) != READY
+            || !(after == before || before.checked_add(1) == Some(after))
+            || !owner
+                .session_offers
+                .lookup(self.session_id(), self.connection_id())?
+                .is_some_and(|registered| Arc::ptr_eq(&registered, self))
+        {
+            return Err(Error::forbidden());
+        }
+        let control = active.control.lock().map_err(|_| Error::storage())?;
+        if control.held.is_some() || control.ice.is_some() {
+            return Err(Error::forbidden());
+        }
+        active
+            .stream_revision
+            .compare_exchange(before, after, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| Error::forbidden())?;
+        Ok(())
+    }
+
     pub(in crate::peer_authority::connection_media) fn same_session_lease(
         &self,
         other: &Self,
@@ -126,6 +172,7 @@ impl NativeMediaOrigin {
             credential_epoch: self.credential_epoch,
             credential_phase: AtomicU8::new(PENDING),
             admission: old.admission.clone(),
+            pending_controller: old.pending_controller.clone(),
             stream_revision: revision.into(),
             catalog: arc_swap::ArcSwapOption::new(old.catalog.load_full()),
             control: std::sync::Mutex::new(control.clone()),

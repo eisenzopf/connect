@@ -49,8 +49,11 @@ impl SessionLifetime {
             if active.phase.load(Ordering::Acquire) == PENDING {
                 watch.generation(&active.admission);
                 watch.deadline(active.until);
+                if let Some(controller) = active.pending_controller.clone() {
+                    watch.listen(async move { controller.invalidated().await });
+                }
             }
-            let credentials = active.credentials.clone();
+            let credentials = active.media_credential().clone();
             let endpoint = active.endpoint.clone();
             watch.listen(async move { credentials.invalidated().await });
             watch.listen(async move { endpoint.invalidated().await });
@@ -182,7 +185,7 @@ impl Store {
             return Err(Error::forbidden());
         }
         let (view, mut scopes, mut expires_at) = active.facts()?;
-        let source = if let Some(source) = source {
+        let source_view = if let Some(source) = source {
             current_owner(self, source)?;
             if target.session_id() != source.session_id()
                 || target.conversation_id() != source.conversation_id()
@@ -194,7 +197,6 @@ impl Store {
             let publishing = source.session_active().ok_or_else(Error::forbidden)?;
             let (source_view, dependencies, until) = publishing.facts()?;
             require_pair_recipient_ceilings(&active.actor, &publishing.actor, &view, &source_view)?;
-            require_private_scope(&owner, target, source)?;
             scopes.extend(dependencies);
             expires_at = expires_at.min(until);
             Some(source_view)
@@ -207,12 +209,17 @@ impl Store {
             Some(_) => return Err(Error::forbidden()),
             None => self.try_acquire_authority(&scopes)?,
         };
+        // Consult and return may change the private pair while acquiring
+        // the merged interval. Inspect it only with both scopes held.
+        if let Some(source) = source {
+            require_private_scope(&owner, target, source)?;
+        }
         let read = NativeMediaRead {
             _live: None,
             _source_live: None,
             established: None,
             target: view,
-            source,
+            source: source_view,
             _scopes: guard,
             owner,
             expires_at,

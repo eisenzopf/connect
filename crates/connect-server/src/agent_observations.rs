@@ -10,13 +10,6 @@ use rvoip_core::agent as engine;
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
-/// Cross-process SQLite or authority contention has no in-process release
-/// signal; keep the original 20 ms recheck within the 5 s deadline for it.
-const OBSERVATION_RECHECK: crate::store_wait::Recheck = crate::store_wait::Recheck::fixed(
-    &["authority-busy", "storage-unavailable"],
-    Duration::from_millis(20),
-);
-
 /// Explicit protected host configuration, separate from context/history grants.
 #[derive(Clone)]
 pub struct AgentObservationConfig {
@@ -148,11 +141,8 @@ impl Capture {
         };
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
         // Retry only after the exact busy holder released, within the bind deadline.
-        let source = crate::store_wait::until_released(
-            &CancellationToken::new(),
-            Some(until),
-            Some(OBSERVATION_RECHECK),
-            || {
+        let source =
+            crate::store_wait::until_released(&CancellationToken::new(), Some(until), || {
                 let s = service.clone();
                 let c = config.clone();
                 let m = memory.clone();
@@ -172,9 +162,8 @@ impl Capture {
                         c.work,
                     ),
                 }
-            },
-        )
-        .await?;
+            })
+            .await?;
         let source = Arc::new(source);
         let stop = CancellationToken::new();
         let (sender, receiver) = mpsc::channel(32);
@@ -282,7 +271,7 @@ async fn publish(
         let event = format!("agent-{}", observation.local_sequence);
         let sequence = observation.local_sequence;
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
-        let result = crate::store_wait::until_released(&stop, Some(until), Some(OBSERVATION_RECHECK), || {
+        let result = crate::store_wait::until_released(&stop, Some(until), || {
             let s = service.clone();
             let m = memory.clone();
             let origin = source.clone();

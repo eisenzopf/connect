@@ -182,7 +182,7 @@ impl RuntimeReplacement {
                 ))
             }
             (PeerCommand::NativeConnectionOffer(_), Some(target)) => {
-                target.check(store, c, meta, req, self, sources)
+                target.check(store, Some(c), meta, req, self, sources)
             }
             _ => Err(Error::forbidden()),
         }

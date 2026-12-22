@@ -33,6 +33,10 @@ pub(crate) struct Originals {
 
 pub(crate) trait ControlReceipt: Send + Sync {
     fn materialize(&self) -> Result<Receipt>;
+    /// Only the operation owner's addressed copy may appear on their record.
+    fn causal_event(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
 }
 impl ControlReceipt for Receipt {
     fn materialize(&self) -> Result<Receipt> {
@@ -112,7 +116,10 @@ impl Original {
                 result: self.result.clone(),
                 problem,
                 effects: vec![],
-                causal_event_ids: vec![],
+                causal_event_ids: match &self.receipt {
+                    Some(source) => source.causal_event()?.into_iter().collect(),
+                    None => vec![],
+                },
                 events_omitted: 0,
             },
             tenant: self.tenant.clone(),

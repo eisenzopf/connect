@@ -78,6 +78,7 @@ pub(crate) fn private_contact(f: &Fact) -> bool {
 
 #[derive(Default)]
 struct Head {
+    operations: crate::movement_ledger::Committed,
     high: i64,
     ordinary: bool,
     order: Option<Arc<JournalOrder>>,
@@ -92,6 +93,20 @@ struct Head {
 pub(crate) struct Sequence(Mutex<Head>);
 
 impl Sequence {
+    pub(crate) fn install_operations(
+        &self,
+        ledger: &crate::movement_ledger::Ledger,
+        originals: &Originals,
+    ) -> Result<()> {
+        self.head()?.operations = crate::movement_ledger::Committed::restored(ledger, originals);
+        Ok(())
+    }
+
+    pub(crate) fn operation(&self, id: Name) -> Result<crate::movement_ledger::SessionLookup> {
+        let answer = self.head()?.operations.select(id);
+        Ok(answer())
+    }
+
     pub(crate) fn initialize(&self, high: i64, ordinary: bool) {
         let mut head = self.0.lock().expect("private Session sequence at open");
         head.high = high;
@@ -167,11 +182,12 @@ impl Sequence {
         runs: &[(i64, i64)],
         db: &rusqlite::Connection,
         changes: &mut Vec<store_originals::Change>,
-        commit: impl FnOnce() -> Result<()>,
+        commit: impl FnOnce(&mut crate::movement_ledger::Committed) -> Result<()>,
     ) -> Result<()> {
         // Hold through COMMIT, including the outcome check. A second Store
         // writer must not see an old boundary after SQLite releases it.
-        let mut head = self.head()?;
+        let mut guard = self.head()?;
+        let head = &mut *guard;
         if head.high != before || after < before {
             head.fenced = true;
             return Err(Error::Storage);
@@ -187,7 +203,7 @@ impl Sequence {
                     .map_err(|_| Error::Storage)?,
             )
         };
-        if let Err(e) = commit() {
+        if let Err(e) = commit(&mut head.operations) {
             drop(store);
             // An active transaction still owns the SQLite writer lock and
             // the worker can attempt an explicit rollback. Otherwise the

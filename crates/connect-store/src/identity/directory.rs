@@ -233,14 +233,21 @@ impl Directory {
             .map(|p| p.as_ref().clone())
             .ok_or_else(Error::forbidden)
     }
-    pub(crate) fn resolve(&self, alias: &str) -> Result<Person> {
+    /// Read both principals under one guard. A withdrawn or out-of-tenant
+    /// alias is indistinguishable from an unknown one.
+    pub(crate) fn resolve(&self, issuer: &str, alias: &str) -> Result<Identity> {
         let state = self.0.read().map_err(err)?;
-        let id = state.aliases.get(alias).ok_or_else(Error::forbidden)?;
-        state
+        let owner = state
             .people
-            .get(id)
-            .map(|p| p.as_ref().clone())
-            .ok_or_else(Error::storage)
+            .get(issuer)
+            .filter(|p| !p.revoked)
+            .ok_or_else(Error::forbidden)?;
+        let id = state.aliases.get(alias).ok_or_else(Error::forbidden)?;
+        let target = state.people.get(id).ok_or_else(Error::storage)?;
+        if target.revoked || target.tenant_id != owner.tenant_id {
+            return Err(Error::forbidden());
+        }
+        Ok(target.as_ref().clone().identity())
     }
     // The caller serializes key and alias proposals with resources.writer
     // from this check through the post-commit install, or holds activation.

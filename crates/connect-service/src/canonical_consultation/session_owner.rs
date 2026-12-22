@@ -23,6 +23,7 @@ enum Phase {
     Preparing,
     Installing,
     Settled,
+    CredentialDenied,
     Failed,
 }
 
@@ -48,7 +49,7 @@ impl Enrollment {
         });
         started.then(|| Installing {
             enrollment: self,
-            settled: false,
+            outcome: Phase::Failed,
         })
     }
 
@@ -77,6 +78,7 @@ impl Enrollment {
         loop {
             match *phase.borrow_and_update() {
                 Phase::Settled | Phase::Preparing => return Ok(()),
+                Phase::CredentialDenied => return Err(DispatchError::Authority),
                 Phase::Failed => return Err(DispatchError::AuthorityUnavailable),
                 Phase::Installing => {}
             }
@@ -91,21 +93,28 @@ impl Enrollment {
 
 pub(super) struct Installing<'a> {
     enrollment: &'a Enrollment,
-    settled: bool,
+    outcome: Phase,
 }
 
 impl Installing<'_> {
+    /// After public completion an exact leg's credential can already be
+    /// revoked. The handoff issuer is still authenticated. Only a definite
+    /// credential refusal denies that handoff. Generic forbidden also covers
+    /// cancellation and missing Core metadata, so keep those unavailable.
+    pub(super) fn failed_after_completion(&mut self, error: &Error) {
+        if error.code == "unauthorized" {
+            self.outcome = Phase::CredentialDenied;
+        }
+    }
+
     pub(super) fn finish(mut self) {
-        self.settled = true;
-        self.enrollment.phase.send_replace(Phase::Settled);
+        self.outcome = Phase::Settled;
     }
 }
 
 impl Drop for Installing<'_> {
     fn drop(&mut self) {
-        if !self.settled {
-            self.enrollment.phase.send_replace(Phase::Failed);
-        }
+        self.enrollment.phase.send_replace(self.outcome);
     }
 }
 
@@ -362,17 +371,71 @@ mod tests {
         }
     }
 
+    fn pending() -> Enrollment {
+        Enrollment {
+            endpoints: ["old".into(), "new".into(), "caller".into()],
+            runtime_ids: ["old", "new", "caller"].map(ConnectionId::from_string),
+            signer: principal(),
+            conversation: command().conversation_id,
+            phase: watch::channel(Phase::Preparing).0,
+        }
+    }
+
+    #[tokio::test]
+    async fn only_definite_credential_loss_refuses_the_matching_handoff_after_completion() {
+        let signer = principal();
+        let matched = command();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let until = tokio::time::Instant::now() + Duration::from_secs(2);
+        for (cause, expected) in [
+            (Error::unauthorized(), DispatchError::Authority),
+            (Error::forbidden(), DispatchError::AuthorityUnavailable),
+            (Error::storage(), DispatchError::AuthorityUnavailable),
+            (
+                Error::new("authority-busy", "contended"),
+                DispatchError::AuthorityUnavailable,
+            ),
+            (
+                Error::new("cancelled", "stopped"),
+                DispatchError::AuthorityUnavailable,
+            ),
+        ] {
+            let enrollment = pending();
+            let mut installing = enrollment.begin().unwrap();
+            let wait = enrollment.wait_if_matching(&signer, &matched, &stop, until);
+            tokio::pin!(wait);
+            tokio::select! { biased;
+                outcome = &mut wait => panic!("matching handoff escaped enrollment: {outcome:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            installing.failed_after_completion(&cause);
+            drop(installing);
+            assert_eq!(wait.await, Err(expected));
+            assert_eq!(
+                enrollment
+                    .wait_if_matching(&signer, &matched, &stop, until)
+                    .await,
+                Err(expected)
+            );
+            let mut other = command();
+            if let TransitionIntent::Handoff {
+                candidate_connid, ..
+            } = &mut other.intent
+            {
+                *candidate_connid = Some("different".into());
+            }
+            enrollment
+                .wait_if_matching(&signer, &other, &stop, until)
+                .await
+                .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn signed_handoff_waits_only_for_its_enrollment_and_fails_closed_on_interruption() {
         let signer = principal();
         let matched = command();
-        let enrollment = Enrollment {
-            endpoints: ["old".into(), "new".into(), "caller".into()],
-            runtime_ids: ["old", "new", "caller"].map(ConnectionId::from_string),
-            signer: signer.clone(),
-            conversation: matched.conversation_id.clone(),
-            phase: watch::channel(Phase::Preparing).0,
-        };
+        let enrollment = pending();
         let stop = tokio_util::sync::CancellationToken::new();
         let until = tokio::time::Instant::now() + Duration::from_secs(2);
         let installing = enrollment.begin().unwrap();

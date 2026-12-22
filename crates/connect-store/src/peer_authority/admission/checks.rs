@@ -1,20 +1,31 @@
 //! Collect current identity, device, key and command scopes in one read interval.
 use super::*;
 
+fn installed_device(
+    index: &crate::operations::application::Originals,
+    meta: &CredentialMetadata,
+    d: &PeerDeviceClaim,
+) -> Result<()> {
+    let issued = index
+        .resources
+        .device(&d.id)?
+        .ok_or_else(Error::forbidden)?;
+    if issued.revoked
+        || issued.identity != meta.actor.identity_id
+        || issued.tenant != meta.tenant_id
+        || issued.spec.id != d.id
+        || issued.spec.kind != d.kind
+        || issued.spec.platform != d.platform
+    {
+        return Err(Error::forbidden());
+    }
+    Ok(())
+}
+
 fn device(c: &Connection, meta: &CredentialMetadata, d: &PeerDeviceClaim) -> Result<()> {
+    // The writer may have mounted after the initial route check.
     if let Some(index) = crate::operations::application::installed(c) {
-        if let Some(issued) = index.resources.device(&d.id)? {
-            return if !issued.revoked
-                && issued.identity == meta.actor.identity_id
-                && issued.tenant == meta.tenant_id
-                && issued.spec.kind == d.kind
-                && issued.spec.platform == d.platform
-            {
-                Ok(())
-            } else {
-                Err(Error::forbidden())
-            };
-        }
+        return installed_device(&index, meta, d);
     }
     let valid: bool = c.query_row_cached("SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1 AND identity_id=?2 AND tenant_id=?3 AND kind=?4 AND platform=?5 AND revoked=0)", params![d.id,meta.actor.identity_id,meta.tenant_id,d.kind,d.platform],|r|r.get(0)).map_err(|_|Error::storage())?;
     if valid {
@@ -41,7 +52,7 @@ pub(crate) fn checked(
     c: &Connection,
     req: &PeerAuthorityRequest,
 ) -> Result<(CredentialMetadata, PeerSigningKey, Vec<AuthorityScope>, i64)> {
-    let checked = checked_for_admission(store, c, req, false, None, false, None)?;
+    let checked = checked_for_admission(store, c, req, false, None, None)?;
     Ok((
         checked.metadata,
         checked.key,
@@ -56,7 +67,6 @@ pub(super) fn checked_for_admission(
     req: &PeerAuthorityRequest,
     recover_due: bool,
     replacement: Option<runtime_replacement::Subject<'_>>,
-    session_offer: bool,
     runtime_session: Option<&session_admission::Context<'_>>,
 ) -> Result<Checked> {
     collect(
@@ -65,7 +75,7 @@ pub(super) fn checked_for_admission(
         req,
         Check::Admission { recover_due },
         replacement,
-        session_offer,
+        false,
         runtime_session,
     )
 }
@@ -83,6 +93,22 @@ pub(super) fn resident_receipt(
         Check::Installed(entries.into_iter()),
         Some(subject),
         false,
+        None,
+    )
+}
+
+pub(super) fn resident_offer(
+    store: &Store,
+    req: &PeerAuthorityRequest,
+    entries: Vec<(CredentialMetadata, PeerSigningKey)>,
+) -> Result<Checked> {
+    collect(
+        store,
+        None,
+        req,
+        Check::Installed(entries.into_iter()),
+        None,
+        true,
         None,
     )
 }
@@ -191,7 +217,8 @@ fn collect(
             result = Some((meta, key));
             continue;
         }
-        if runtime_session.is_some()
+        if c.is_none()
+            || runtime_session.is_some()
             || credential_witness::controller(&req.command)
             || matches!(&req.command, PeerCommand::NativeConnectionOffer(_))
             || replacement
@@ -199,6 +226,48 @@ fn collect(
                 .is_some_and(|r| r.target.is_some())
         {
             credential_sources.signed(&meta, req);
+        }
+        if session_offer && c.is_none() {
+            let PeerCommand::NativeConnectionOffer(intent) = &req.command else {
+                return Err(Error::forbidden());
+            };
+            let owner = store.require_runtime_owner()?;
+            let audience = crate::connection_control::private_consultation::session::audience(
+                store,
+                &meta.actor,
+                &meta.tenant_id,
+                &req.device.id,
+                intent,
+            )?;
+            let exact = owner.memberships.signed_offer_scope(
+                &meta.actor,
+                &meta.tenant_id,
+                intent,
+                &audience,
+            )?;
+            if membership
+                .as_ref()
+                .is_some_and(|g: &crate::runtime_membership::Generation| !g.current())
+                || offer_member
+                    .as_ref()
+                    .is_some_and(|m| m != &exact.participant)
+            {
+                return Err(Error::forbidden());
+            }
+            scopes.extend(exact.scopes);
+            if let crate::connection_control::private_consultation::session::Audience::Private(
+                context,
+                _,
+            ) = audience
+            {
+                expires_at = expires_at.min(context.expires_at);
+                scopes.extend(context.scopes);
+            }
+            credential_sources.exact_metadata(&meta.actor);
+            membership = Some(exact.generation);
+            offer_member = Some(exact.participant);
+            result = Some((meta, key));
+            continue;
         }
         if let Some(context) = runtime_session {
             context.authorize(&meta, &req.command)?;
@@ -208,9 +277,12 @@ fn collect(
         }
         let Some(c) = c else {
             let subject = replacement.ok_or_else(Error::forbidden)?;
-            credential_sources.signed(&meta, req);
             credential_sources.exact_metadata(&meta.actor);
-            let generation = subject.receipt_generation(store, &req.command, &meta)?;
+            let (extra, until, generation) =
+                subject.resident_grant(store, req, &meta, &mut credential_sources)?;
+            let generation = generation.ok_or_else(Error::forbidden)?;
+            scopes.extend(extra);
+            expires_at = expires_at.min(until);
             if membership
                 .as_ref()
                 .is_some_and(|g: &crate::runtime_membership::Generation| !g.current())
@@ -331,16 +403,6 @@ fn collect(
                     query,
                     store,
                 ))?)
-            }
-            PeerCommand::NativeConnectionOffer(intent) if session_offer => {
-                let owner = store.require_runtime_owner()?;
-                let exact =
-                    owner
-                        .memberships
-                        .signed_offer_scope(&meta.actor, &meta.tenant_id, intent)?;
-                membership = Some(exact.generation);
-                offer_member = Some(exact.participant);
-                scopes.extend(exact.scopes);
             }
             PeerCommand::NativeConnectionOffer(intent) => {
                 scopes.push(AuthorityScope::connection(
@@ -476,6 +538,18 @@ impl Store {
         credential: &str,
         claim: &PeerDeviceClaim,
     ) -> Result<CredentialMetadata> {
+        // The directory includes imported devices. Resolve the exact caller
+        // and device together and retain its credential generation through
+        // the lookup. Signed command admission still checks its own key.
+        let owner = self.runtime_ownership.permit(&self.path)?;
+        if let Some(writer) = owner.as_ref().and_then(|owner| owner.session_writer.get()) {
+            let (meta, pin) = writer.direct.session_caller(self, credential)?;
+            installed_device(&writer.originals, &meta, claim)?;
+            if !pin.current_in(self) {
+                return Err(Error::forbidden());
+            }
+            return Ok(meta);
+        }
         let c = self.connection()?;
         crate::authority_facts::steady(&c, |tx| {
             let meta = crate::peer_credentials::credential_metadata(tx, credential)?;

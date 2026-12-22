@@ -1,5 +1,6 @@
 //! The signed preparation fixes physical identifiers and offered streams.
-//! These stay private. Only the three public readiness fields are durable.
+//! Physical identifiers stay private. Isolated readiness includes the exact
+//! signed prepared-muted profile alongside the three public stream fields.
 use super::{Admission, Open};
 use connect_protocol::{
     native_streams::{validate_codec_bindings, CodecBinding},
@@ -19,6 +20,8 @@ pub(super) struct Scope {
     device: String,
     endpoint: String,
     offered: HashMap<String, String>,
+    pub(super) private_consultation: Option<String>,
+    pub(super) handoff_preparation: bool,
 }
 
 impl Scope {
@@ -71,12 +74,16 @@ impl Scope {
             endpoint: view.connection.endpoint_id.clone(),
             device: view.device_id.clone(),
             offered,
+            private_consultation: view.private_consultation.clone(),
+            handoff_preparation: view.handoff_preparation,
         })
     }
 
     #[cfg(test)]
     pub(super) fn fixture() -> Self {
         Self {
+            private_consultation: None,
+            handoff_preparation: false,
             runtime: "runtime-1".into(),
             generation: 1,
             endpoint: "endpoint-1".into(),
@@ -92,12 +99,81 @@ struct Details {
     streams: Vec<String>,
     stream_revision: u64,
     participant_revision: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    private_consultation: Option<Consultation>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    handoff_preparation: Option<Handoff>,
+}
+
+fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Consultation {
+    operation_record_id: String,
+    profile: String,
+    prepared_muted: bool,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Handoff {
+    profile: String,
+    prepared_muted: bool,
 }
 
 impl Details {
+    fn from_observation(ready: &NativeReadyObservation) -> Self {
+        Self {
+            streams: ready.streams.clone(),
+            stream_revision: ready.stream_revision,
+            participant_revision: ready.participant_revision,
+            private_consultation: ready
+                .private_consultation
+                .as_ref()
+                .map(|record| Consultation {
+                    profile: "connect-private-audio-v1".into(),
+                    operation_record_id: record.clone(),
+                    prepared_muted: true,
+                }),
+            handoff_preparation: ready.handoff_preparation.then(|| Handoff {
+                profile: "connect-handoff-preparation-v1".into(),
+                prepared_muted: true,
+            }),
+        }
+    }
+
     fn valid(&self) -> bool {
         let mut unique = HashSet::new();
-        (1..=MAX_REV).contains(&self.stream_revision)
+        let isolated = match (&self.private_consultation, &self.handoff_preparation) {
+            (None, None) => true,
+            (Some(p), None) => {
+                p.profile == "connect-private-audio-v1"
+                    && p.prepared_muted
+                    && id(&p.operation_record_id).is_ok()
+                    && self.streams.len() == 1
+            }
+            (None, Some(p)) => {
+                p.profile == "connect-handoff-preparation-v1"
+                    && p.prepared_muted
+                    && self.streams.len() == 1
+            }
+            (Some(_), Some(_)) => false,
+        };
+        isolated
+            && (1..=MAX_REV).contains(&self.stream_revision)
             && (1..=MAX_REV).contains(&self.participant_revision)
             && (1..=32).contains(&self.streams.len())
             && self
@@ -117,12 +193,12 @@ pub(super) fn details(payload: Option<&[u8]>) -> Result<Value> {
 }
 
 impl Admission {
-    fn matches_ready(&self, ready: &NativeReadyObservation) -> bool {
+    pub(super) fn matches_ready(&self, ready: &NativeReadyObservation) -> bool {
         let Some(scope) = &self.ready else {
             return false;
         };
-        !ready.handoff_preparation
-            && ready.private_consultation.is_none()
+        ready.handoff_preparation == scope.handoff_preparation
+            && ready.private_consultation == scope.private_consultation
             && ready.runtime_connection_id == scope.runtime
             && ready.generation == scope.generation
             && ready.endpoint_id == scope.endpoint
@@ -150,11 +226,7 @@ impl Open {
         {
             return Err(Error::forbidden());
         }
-        let details = Details {
-            streams: ready.streams.clone(),
-            stream_revision: ready.stream_revision,
-            participant_revision: ready.participant_revision,
-        };
+        let details = Details::from_observation(ready);
         validate_codec_bindings(bindings)?;
         if !details.valid()
             || bindings.iter().any(|b| {

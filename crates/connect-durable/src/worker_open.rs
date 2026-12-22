@@ -296,6 +296,7 @@ impl Durable {
                                 .as_ref()
                                 .and_then(|j| j.capacity.as_deref()),
                         )?;
+                        shared.sequence.install_operations(&moves, &originals)?;
                         tally.purged_total = restored.count;
                         if tally.purged_total > keys.op {
                             return Err(Error::Invalid("journal retirement count"));

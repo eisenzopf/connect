@@ -27,6 +27,11 @@ impl Active {
         };
         let role = self.presence.role_generation();
         let credential = self.custody_credential(phase).clone();
+        let controller = if phase == PENDING {
+            self.pending_controller.clone()
+        } else {
+            None
+        };
         let endpoint = self.endpoint.clone();
         let wake = async move {
             if phase == RETIRED {
@@ -37,11 +42,18 @@ impl Active {
             let mut grants = pin!(role.invalidated());
             let mut admission = pin!(credential.invalidated());
             let mut device = pin!(endpoint.invalidated());
+            let mut issuer = pin!(async {
+                match controller {
+                    Some(pin) => pin.invalidated().await,
+                    None => std::future::pending::<()>().await,
+                }
+            });
             poll_fn(|cx| {
                 if phase.as_mut().poll(cx).is_ready()
                     || member.as_mut().poll(cx).is_ready()
                     || grants.as_mut().poll(cx).is_ready()
                     || admission.as_mut().poll(cx).is_ready()
+                    || issuer.as_mut().poll(cx).is_ready()
                     || device.as_mut().poll(cx).is_ready()
                 {
                     Poll::Ready(())

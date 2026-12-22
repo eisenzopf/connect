@@ -359,6 +359,14 @@ impl Writer {
             if crate::canonical_sessions::terminal(&view.state) {
                 continue;
             }
+            // The exclusive receipt cut prevents any new SIP commit. An
+            // already issued Session cut still owns this child's revision.
+            // Never wait on its turn while holding Conversation receipts.
+            let turn = self
+                .views
+                .session_turn(dir, key, session.as_str())?
+                .ok_or(Refusal::WrongScope)?;
+            let _available = turn.try_lock().map_err(|_| Refusal::Unavailable)?;
             let slot = self
                 .runtime
                 .resolve(&SessionKey {

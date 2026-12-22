@@ -81,6 +81,7 @@ pub(crate) struct ShadowReplace {
     slot: SlotRef,
     original: OriginalId,
     successor: ConnectionId,
+    outgoing: Option<ConnectionId>,
     attempt: OnceLock<CutAttempt>,
     decided: AtomicBool,
     settled: AtomicBool,
@@ -210,12 +211,12 @@ impl ShadowReplace {
             variant: match kind {
                 Kind::Replace => MoveVariant::ReplaceAttachment {
                     participant,
-                    old,
+                    old: old.clone(),
                     new: new.clone(),
                 },
                 Kind::Transfer { disposition, scope } => MoveVariant::TransferResponsibility {
                     from: participant,
-                    from_connection: old,
+                    from_connection: old.clone(),
                     to: incoming,
                     to_connection: new.clone(),
                     disposition,
@@ -246,6 +247,7 @@ impl ShadowReplace {
             slot,
             original,
             successor: new,
+            outgoing: matches!(kind, Kind::Transfer { .. }).then_some(old),
             attempt: OnceLock::new(),
             decided: AtomicBool::new(false),
             settled: AtomicBool::new(false),
@@ -339,6 +341,14 @@ impl ShadowReplace {
 
     /// The Store's terminal outcome. `committed` is the Store's own record.
     pub(crate) fn settle(&self, committed: bool) {
+        self.settle_observed(committed, None);
+    }
+
+    pub(crate) fn settle_handoff(&self, roles: [(&str, u64, Option<String>); 2]) {
+        self.settle_observed(true, Some(roles));
+    }
+
+    fn settle_observed(&self, committed: bool, roles: Option<[(&str, u64, Option<String>); 2]>) {
         if self.settled.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -377,7 +387,12 @@ impl ShadowReplace {
             } else {
                 CutOutcome::Unpublished
             };
-            let completed = owner.complete_cut(self.slot, attempt, outcome);
+            let completed = match (&self.outgoing, roles) {
+                (Some(outgoing), Some(roles)) => {
+                    owner.complete_transfer(self.slot, attempt, [outgoing, &self.successor], roles)
+                }
+                _ => owner.complete_cut(self.slot, attempt, outcome),
+            };
             if !committed && matches!(completed, Ok(Ok(()))) {
                 // An unpublished cut may be retried; the Store will not, so
                 // the owner's move is withdrawn rather than left preparing.

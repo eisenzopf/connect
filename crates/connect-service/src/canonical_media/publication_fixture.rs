@@ -5,10 +5,17 @@ use connect_protocol::{Error, Result};
 use rvoip_core::staged_streams::StreamController;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RetirementPoint {
+    BeforeSeal,
+    BeforeAppend,
+    DuringAppend,
+}
+
 pub(super) struct Retirement {
     controller: Arc<StreamController>,
     armed: Arc<AtomicBool>,
-    during: bool,
+    point: RetirementPoint,
 }
 
 pub(super) struct PendingRetirement {
@@ -44,7 +51,7 @@ impl Policy {
         &self,
         record: &str,
         controller: Arc<StreamController>,
-        during: bool,
+        point: RetirementPoint,
     ) -> Result<Arc<AtomicBool>> {
         let mut retirements = self
             .replacement_publication_retirements
@@ -59,7 +66,7 @@ impl Policy {
             Retirement {
                 controller,
                 armed: armed.clone(),
-                during,
+                point,
             },
         );
         Ok(armed)
@@ -68,13 +75,13 @@ impl Policy {
     fn take_publication_retirement(
         &self,
         record: &str,
-        during: bool,
+        point: RetirementPoint,
     ) -> Result<Option<Retirement>> {
         let mut retirements = self
             .replacement_publication_retirements
             .try_lock()
             .map_err(|_| Error::new("authority-busy", "Publication fixture metadata busy"))?;
-        if retirements.get(record).is_some_and(|r| r.during == during) {
+        if retirements.get(record).is_some_and(|r| r.point == point) {
             Ok(retirements.remove(record))
         } else {
             Ok(None)
@@ -82,7 +89,17 @@ impl Policy {
     }
 
     pub(crate) fn retire_at_publication_for_test(&self, record: &str) -> Result<()> {
-        if let Some(retirement) = self.take_publication_retirement(record, false)? {
+        self.retire_once(record, RetirementPoint::BeforeSeal)
+    }
+
+    /// Called only by the writer after the Session sealed its cut and
+    /// before Core can pin the generation for the terminal append.
+    pub(super) fn retire_before_append_for_test(&self, record: &str) -> Result<()> {
+        self.retire_once(record, RetirementPoint::BeforeAppend)
+    }
+
+    fn retire_once(&self, record: &str, point: RetirementPoint) -> Result<()> {
+        if let Some(retirement) = self.take_publication_retirement(record, point)? {
             retirement.controller.retire();
             retirement.armed.store(false, Ordering::Release);
         }
@@ -93,7 +110,9 @@ impl Policy {
         &self,
         record: &str,
     ) -> Result<Option<PendingRetirement>> {
-        let Some(retirement) = self.take_publication_retirement(record, true)? else {
+        let Some(retirement) =
+            self.take_publication_retirement(record, RetirementPoint::DuringAppend)?
+        else {
             return Ok(None);
         };
         let controller = retirement.controller.clone();

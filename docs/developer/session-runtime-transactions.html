@@ -150,7 +150,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "invite",
    "Invite or reinvite",
    "INVITE",
-   "7 8 11 24 31 34 37 48 53",
+   "7 8 11 24 31 34 37 38 48 53",
    "SessionMembership.open / invite",
    "A",
    "Reserve original, validate issuer and each current target, stage the new appearance and revision.",
@@ -161,7 +161,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "reply",
    "Accept, reject or cancel an invitation",
    "INVITE-DECISION SESSION-START",
-   "7 8 24 26 34 37 53",
+   "7 8 24 26 34 37 38 53",
    "SessionMembership.reply / cancel",
    "A",
    "Match the captured pending source, issuer and target. Stage one resolution. Install permits only after a successful acceptance.",
@@ -183,7 +183,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "end",
    "End a Session or a connection",
    "END",
-   "7 24 26 33 34 35 37 47",
+   "7 24 26 33 34 35 37 38 47",
    "SessionMembership.begin_end / end_joined · ConnectionBook.retire",
    "E",
    "For a Session, fence all routes, cancel pending work and release adapters concurrently. For a connection, retire only its scoped transport and resources.",
@@ -194,7 +194,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "offer",
    "Negotiate a connection",
    "CONNECTION-PREPARE CONNECTION-CONFIRM",
-   "9 10 25 27 28 33 34 39 51",
+   "9 10 25 27 28 33 34 38 39 51",
    "ConnectionBook.prepare · Session.ready_offer",
    "E",
    "Reserve the original and candidate generation. Accept only the matching answer and observed tracks.",
@@ -227,7 +227,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "select",
    "Select tracks, hold, resume or mute",
    "STREAM-INTENT",
-   "10 24 25 29 30 36 39",
+   "10 24 25 29 30 36 38 39",
    "SessionMembership.subscribe · RouteView",
    "E",
    "Resolve the current publisher set and exact receiver. Apply a whole authorized programme or refuse.",
@@ -238,7 +238,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "replace",
    "Replace a device",
    "REPLACE NOTIFY",
-   "9 12 25 26 33 34 40 41 42 43 44 45 46 47 48 49 57",
+   "9 12 25 26 33 34 38 40 41 42 43 44 45 46 47 48 49 57",
    "Session.admit / begin_cut / complete_cut",
    "E",
    "Keep the incumbent live. Match every required candidate track. Compare the last authority stamp at the actual cut. Fence the old sender and drain only the old receiver.",
@@ -249,7 +249,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "consult",
    "Consult privately and return",
    "CONSULT RETURN",
-   "12 14 25 29 33 40 44 47",
+   "12 14 25 29 33 38 40 44 47",
    "Session.floors · handoff",
    "E",
    "Isolate the private leg, hold the retained party and restore exactly the authorized programme.",
@@ -260,7 +260,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "handoff",
    "Transfer responsibility",
    "HANDOFF",
-   "12 14 26 33 40 41 42 43 44 45 46 47 49",
+   "12 14 26 33 38 40 41 42 43 44 45 46 47 49",
    "Session.moves · handoff.transfer",
    "E",
    "Transfer the assigned role under the original participants, incumbent and generation. Consume exact readiness and the publication witness.",
@@ -359,7 +359,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "read",
    "Read current state or operation status",
    "",
-   "3 7 24 25 36 53 60",
+   "3 7 24 25 36 38 53 60",
    "Resident owner · ReceiptIndex",
    "Z",
    "Return the exact currently authorized view from a resident owner. Join any in-flight identical request.",
@@ -370,7 +370,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "history",
    "Page history, events and records",
    "",
-   "5 6 16 17 19 35 50 53 60",
+   "5 6 16 17 19 35 38 50 53 60",
    "Journal reader · current authority",
    "R",
    "Validate principal, cursor, original recipient, visibility and retention floor. Project only permitted fields.",
@@ -783,6 +783,16 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "symbol": "StorePeerAuthority::refresh_media",
      "path": "crates/connect-service/src/peer_authority.rs",
      "line": 858
+    },
+    {
+     "symbol": "worker",
+     "path": "crates/connect-service/src/peer_authority/credential_refresh.rs",
+     "line": 224
+    },
+    {
+     "symbol": "RtpCredentialOwner::stage_retained_telephone",
+     "path": "crates/connect-service/src/canonical_media/owner_program/credential.rs",
+     "line": 226
     }
    ],
    "server": [
@@ -888,7 +898,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "conversation.create",
      "id": "ORCH-CREATE/request",
      "path": "orchestration/connect.yaml",
-     "line": 2888
+     "line": 2991
     }
    ],
    "flow": "room"
@@ -1126,7 +1136,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
      "symbol": "solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart"
-    }
+    },
+    "checks": [
+     "RTEST-510",
+     "RTEST-976"
+    ]
    },
    "gaps": [
     "Qualify replay through a new server and credential with the original terminal evidence."
@@ -1136,19 +1150,19 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "conversation.close",
      "id": "ORCH-CLOSE/conversation.close",
      "path": "orchestration/connect.yaml",
-     "line": 2938
+     "line": 3041
     },
     {
      "event": "conversation.close:empty",
      "id": "ORCH-CLOSE/empty",
      "path": "orchestration/connect.yaml",
-     "line": 9373
+     "line": 9476
     },
     {
      "event": "conversation.close:owned",
      "id": "ORCH-CLOSE/accept-owned",
      "path": "orchestration/connect.yaml",
-     "line": 9435
+     "line": 9538
     }
    ],
    "flow": "room"
@@ -1344,7 +1358,10 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
      "symbol": "solo_is_one_present_issuer_until_addressed_join_and_close_replays_after_restart"
-    }
+    },
+    "checks": [
+     "RTEST-510"
+    ]
    },
    "gaps": [
     "Exercise both dispatchers and replay after another appearance joins."
@@ -1359,31 +1376,31 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.invite",
      "id": "ORCH-INVITE/first",
      "path": "orchestration/connect.yaml",
-     "line": 3696
+     "line": 3799
     },
     {
      "event": "session.invite",
      "id": "ORCH-INVITE/additional",
      "path": "orchestration/connect.yaml",
-     "line": 3724
+     "line": 3827
     },
     {
      "event": "session.invite:addressed",
      "id": "ORCH-INVITE/first-addressed",
      "path": "orchestration/connect.yaml",
-     "line": 9290
+     "line": 9393
     },
     {
      "event": "session.invite:addressed",
      "id": "ORCH-INVITE/additional-accepted",
      "path": "orchestration/connect.yaml",
-     "line": 9318
+     "line": 9421
     },
     {
      "event": "session.invite:solo",
      "id": "ORCH-INVITE/solo",
      "path": "orchestration/connect.yaml",
-     "line": 9345
+     "line": 9448
     }
    ],
    "flow": "invite"
@@ -1488,7 +1505,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
      "symbol": "one_accept_or_cancel_survives_a_restart_before_the_next_observation"
-    }
+    },
+    "checks": [
+     "RTEST-509",
+     "RTEST-1110",
+     "RTEST-508"
+    ]
    },
    "gaps": [
     "Race cancellation and verify the winning original after restart."
@@ -1498,7 +1520,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.accept",
      "id": "ORCH-INVITE-DECISION/accept",
      "path": "orchestration/connect.yaml",
-     "line": 3780
+     "line": 3883
     }
    ],
    "flow": "reply"
@@ -1609,7 +1631,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-server/tests/support/sdk_handles/invitations.rs",
      "symbol": "public_sdk_incoming_invitations_keep_original_metadata_and_decide_without_copied_callee_ids"
-    }
+    },
+    "checks": [
+     "RTEST-1081",
+     "RTEST-1077"
+    ]
    },
    "gaps": [
     "Verify current rejection and stale invitation refusal through the installed owner."
@@ -1619,7 +1645,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.reject",
      "id": "ORCH-INVITE-DECISION/reject",
      "path": "orchestration/connect.yaml",
-     "line": 3829
+     "line": 3932
     }
    ],
    "flow": "reply"
@@ -1735,7 +1761,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
      "symbol": "one_accept_or_cancel_survives_a_restart_before_the_next_observation"
-    }
+    },
+    "checks": [
+     "RTEST-509",
+     "RTEST-1110",
+     "RTEST-508"
+    ]
    },
    "gaps": [
     "Verify the single winner through both transports after restart."
@@ -1745,7 +1776,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.cancel",
      "id": "ORCH-INVITE-DECISION/cancel",
      "path": "orchestration/connect.yaml",
-     "line": 3878
+     "line": 3981
     }
    ],
    "flow": "reply"
@@ -1836,7 +1867,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.end",
      "id": "ORCH-END/session.end",
      "path": "orchestration/connect.yaml",
-     "line": 5374
+     "line": 5477
     }
    ],
    "flow": "end"
@@ -2064,7 +2095,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-server/tests/support/canonical_native_connections/session_codecs.rs",
      "symbol": "production_session_codec_bad_confirmation_retains_partial_unknown_and_never_resubmits"
-    }
+    },
+    "checks": [
+     "RTEST-292",
+     "RTEST-293",
+     "RTEST-294"
+    ]
    },
    "gaps": [
     "Verify the original policy and refused or uncertain physical outcome."
@@ -2080,49 +2116,49 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.update:leave",
      "id": "ORCH-SESSION-UPDATE/leave",
      "path": "orchestration/connect.yaml",
-     "line": 5890
+     "line": 5993
     },
     {
      "event": "session.update:role",
      "id": "ORCH-SESSION-UPDATE/role",
      "path": "orchestration/connect.yaml",
-     "line": 5921
+     "line": 6024
     },
     {
      "event": "session.update:upgrade",
      "id": "ORCH-SESSION-UPDATE/upgrade",
      "path": "orchestration/connect.yaml",
-     "line": 5952
+     "line": 6055
     },
     {
      "event": "session.update:renegotiate",
      "id": "ORCH-SESSION-UPDATE/renegotiate",
      "path": "orchestration/connect.yaml",
-     "line": 5983
+     "line": 6086
     },
     {
      "event": "session.update:leave",
      "id": "ORCH-SESSION-UPDATE/leave-negotiating",
      "path": "orchestration/connect.yaml",
-     "line": 9693
+     "line": 9796
     },
     {
      "event": "session.update:role",
      "id": "ORCH-SESSION-UPDATE/role-negotiating",
      "path": "orchestration/connect.yaml",
-     "line": 9724
+     "line": 9827
     },
     {
      "event": "session.update:upgrade",
      "id": "ORCH-SESSION-UPDATE/upgrade-negotiating",
      "path": "orchestration/connect.yaml",
-     "line": 9755
+     "line": 9858
     },
     {
      "event": "session.update:renegotiate",
      "id": "ORCH-SESSION-UPDATE/renegotiate-negotiating",
      "path": "orchestration/connect.yaml",
-     "line": 9786
+     "line": 9889
     }
    ],
    "flow": "change"
@@ -2326,7 +2362,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "drive",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs",
-     "line": 1011
+     "line": 1029
     },
     {
      "symbol": "RunningCanonicalServer::start_inner",
@@ -2341,13 +2377,13 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "connection.offer",
      "id": "ORCH-CONNECTION-PREPARE/connection.offer",
      "path": "orchestration/connect.yaml",
-     "line": 4112
+     "line": 4215
     },
     {
      "event": "connection.offer:reserve",
      "id": "ORCH-CONNECTION-PREPARE/offer-reserve",
      "path": "orchestration/connect.yaml",
-     "line": 8858
+     "line": 8961
     }
    ],
    "flow": "offer"
@@ -2408,7 +2444,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "write_answer",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs",
-     "line": 626
+     "line": 644
     },
     {
      "symbol": "RunningCanonicalServer::start_inner",
@@ -2423,7 +2459,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "connection.answer",
      "id": "ORCH-CONNECTION-CONFIRM/connection.answer",
      "path": "orchestration/connect.yaml",
-     "line": 4170
+     "line": 4273
     }
    ],
    "flow": "offer"
@@ -2531,7 +2567,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 100
+     "line": 98
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -2567,43 +2603,43 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "connection.update:hold",
      "id": "ORCH-STREAM-INTENT/connection.update:hold",
      "path": "orchestration/connect.yaml",
-     "line": 4997
+     "line": 5100
     },
     {
      "event": "connection.update:mute",
      "id": "ORCH-STREAM-INTENT/connection.update:mute",
      "path": "orchestration/connect.yaml",
-     "line": 5025
+     "line": 5128
     },
     {
      "event": "connection.update:resume",
      "id": "ORCH-STREAM-INTENT/connection.update:resume",
      "path": "orchestration/connect.yaml",
-     "line": 5053
+     "line": 5156
     },
     {
      "event": "connection.update:unmute",
      "id": "ORCH-STREAM-INTENT/connection.update:unmute",
      "path": "orchestration/connect.yaml",
-     "line": 5081
+     "line": 5184
     },
     {
      "event": "connection.update:codec-renegotiate",
      "id": "ORCH-RENEGOTIATE/request",
      "path": "orchestration/connect.yaml",
-     "line": 5185
+     "line": 5288
     },
     {
      "event": "connection.update:ice-restart",
      "id": "ORCH-REPAIR/connection.update:ice-restart",
      "path": "orchestration/connect.yaml",
-     "line": 5264
+     "line": 5367
     },
     {
      "event": "connection.update:quality",
      "id": "ORCH-SIGNAL/connection.update:quality",
      "path": "orchestration/connect.yaml",
-     "line": 5836
+     "line": 5939
     }
    ],
    "flow": "control"
@@ -2652,7 +2688,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 100
+     "line": 98
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -2679,19 +2715,19 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "connection.end",
      "id": "ORCH-END/connection.end",
      "path": "orchestration/connect.yaml",
-     "line": 5465
+     "line": 5568
     },
     {
      "event": "connection.end",
      "id": "ORCH-END/connection.end-declared",
      "path": "orchestration/connect.yaml",
-     "line": 9109
+     "line": 9212
     },
     {
      "event": "connection.end",
      "id": "ORCH-END/connection.end-reserving",
      "path": "orchestration/connect.yaml",
-     "line": 9133
+     "line": 9236
     }
    ],
    "flow": "end"
@@ -2739,7 +2775,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "connection.ice-candidate",
      "id": "ORCH-REPAIR/candidate",
      "path": "orchestration/connect.yaml",
-     "line": 5320
+     "line": 5423
     }
    ],
    "flow": "repair"
@@ -2896,7 +2932,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 100
+     "line": 98
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -2923,7 +2959,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "stream.subscribe",
      "id": "ORCH-STREAM-INTENT/stream.subscribe",
      "path": "orchestration/connect.yaml",
-     "line": 4941
+     "line": 5044
     }
    ],
    "flow": "select"
@@ -2972,7 +3008,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 100
+     "line": 98
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -2999,7 +3035,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "stream.unsubscribe",
      "id": "ORCH-STREAM-INTENT/stream.unsubscribe",
      "path": "orchestration/connect.yaml",
-     "line": 4969
+     "line": 5072
     }
    ],
    "flow": "select"
@@ -3139,7 +3175,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "message.send",
      "id": "ORCH-MESSAGE/submit",
      "path": "orchestration/connect.yaml",
-     "line": 3178
+     "line": 3281
     }
    ],
    "flow": "message"
@@ -3210,7 +3246,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "message.delivered",
      "id": "ORCH-RECEIPT/message.delivered",
      "path": "orchestration/connect.yaml",
-     "line": 3232
+     "line": 3335
     }
    ],
    "flow": "receipt"
@@ -3326,7 +3362,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
      "symbol": "history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance"
-    }
+    },
+    "checks": [
+     "RTEST-511",
+     "RTEST-976"
+    ]
    },
    "gaps": [
     "Verify duplicate originals, changed evidence and withdrawal on the public routes."
@@ -3336,7 +3376,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "message.read",
      "id": "ORCH-RECEIPT/message.read",
      "path": "orchestration/connect.yaml",
-     "line": 3258
+     "line": 3361
     }
    ],
    "flow": "receipt"
@@ -3425,7 +3465,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-server/tests/behaviour/session_end/public_contracts.rs",
      "symbol": "history_and_explicit_read_share_no_mutation_and_revoke_the_earlier_appearance"
-    }
+    },
+    "checks": [
+     "RTEST-511",
+     "RTEST-976"
+    ]
    },
    "gaps": [
     "Verify bounded pages after the reader loses membership."
@@ -3482,7 +3526,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Runtime::ledger_stream_worker",
      "path": "crates/connect-service/src/canonical_native_streams/ledger.rs",
-     "line": 100
+     "line": 98
     },
     {
      "symbol": "Runtime::webrtc_stream",
@@ -3498,13 +3542,23 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "symbol": "CanonicalHandler::next_delivery_body",
      "path": "crates/connect-service/src/canonical.rs",
      "line": 834
+    },
+    {
+     "symbol": "Runtime::publish_capability",
+     "path": "crates/connect-service/src/canonical_capability_delivery.rs",
+     "line": 335
+    },
+    {
+     "symbol": "Policy::acquire_body",
+     "path": "crates/connect-service/src/canonical_capability_delivery.rs",
+     "line": 431
     }
    ],
    "server": [
     {
      "symbol": "NativeCapabilityRegistration::delivery",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/native_capability_delivery.rs",
-     "line": 165
+     "line": 178
     },
     {
      "symbol": "RunningCanonicalServer::start_inner",
@@ -3519,7 +3573,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "capability.advertise",
      "id": "ORCH-RENEGOTIATE/ad",
      "path": "orchestration/connect.yaml",
-     "line": 5159
+     "line": 5262
     }
    ],
    "flow": "control"
@@ -3585,7 +3639,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "dtmf.send",
      "id": "ORCH-SIGNAL/dtmf.send",
      "path": "orchestration/connect.yaml",
-     "line": 5809
+     "line": 5912
     }
    ],
    "flow": "signal"
@@ -4122,7 +4176,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "problem",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs",
-     "line": 861
+     "line": 879
     },
     {
      "symbol": "command",
@@ -4389,7 +4443,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "conversation.participant.add",
      "id": "ORCH-MEMBER/add",
      "path": "orchestration/connect.yaml",
-     "line": 3020
+     "line": 3123
     }
    ],
    "flow": "member"
@@ -4470,7 +4524,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "conversation.participant.update",
      "id": "ORCH-MEMBER/update",
      "path": "orchestration/connect.yaml",
-     "line": 3074
+     "line": 3177
     }
    ],
    "flow": "member"
@@ -4551,7 +4605,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "conversation.participant.remove",
      "id": "ORCH-MEMBER/remove",
      "path": "orchestration/connect.yaml",
-     "line": 3126
+     "line": 3229
     }
    ],
    "flow": "member"
@@ -4898,7 +4952,16 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-client/src/canonical/tests/sdk_consultations.rs",
      "symbol": "consultation_reference_roundtrip_recovers_original_record_then_returns_without_resubmission"
-    }
+    },
+    "checks": [
+     "RTEST-1085",
+     "RTEST-1086",
+     "RTEST-1087",
+     "RTEST-972",
+     "RTEST-973",
+     "RTEST-1238",
+     "RTEST-1239"
+    ]
    },
    "gaps": [
     "Verify retained media through withdrawal and consultation return."
@@ -4908,13 +4971,13 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.consult",
      "id": "ORCH-CONSULT/session.consult",
      "path": "orchestration/connect.yaml",
-     "line": 4720
+     "line": 4823
     },
     {
      "event": "session.consult:durable",
      "id": "ORCH-CONSULT/session.consult-durable",
      "path": "orchestration/connect.yaml",
-     "line": 7781
+     "line": 7884
     }
    ],
    "flow": "consult"
@@ -4974,6 +5037,11 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "symbol": "CanonicalHandler::execute_command",
      "path": "crates/connect-service/src/canonical.rs",
      "line": 130
+    },
+    {
+     "symbol": "Runtime::await_native_session_enrollment",
+     "path": "crates/connect-service/src/canonical_consultation/session_owner.rs",
+     "line": 213
     }
    ],
    "server": [
@@ -5004,7 +5072,18 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-client/src/canonical/tests/sdk_movements.rs",
      "symbol": "handoff_preserves_role_scope_outgoing_and_saved_parent_without_borrowing_media"
-    }
+    },
+    "checks": [
+     "RTEST-1086",
+     "RTEST-1009",
+     "RTEST-1010",
+     "RTEST-1011",
+     "RTEST-1012",
+     "RTEST-1013",
+     "RTEST-1014",
+     "RTEST-1238",
+     "RTEST-1239"
+    ]
    },
    "gaps": [
     "Verify physical publication under withdrawal and replay."
@@ -5018,25 +5097,25 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.handoff",
      "id": "ORCH-HANDOFF/begin",
      "path": "orchestration/connect.yaml",
-     "line": 4288
+     "line": 4391
     },
     {
      "event": "session.handoff:ephemeral",
      "id": "ORCH-HANDOFF/begin-ephemeral",
      "path": "orchestration/connect.yaml",
-     "line": 7744
+     "line": 7847
     },
     {
      "event": "session.handoff:linked",
      "id": "ORCH-HANDOFF/begin-linked",
      "path": "orchestration/connect.yaml",
-     "line": 8240
+     "line": 8343
     },
     {
      "event": "session.handoff:linked-ephemeral",
      "id": "ORCH-HANDOFF/begin-linked-ephemeral",
      "path": "orchestration/connect.yaml",
-     "line": 8281
+     "line": 8384
     }
    ],
    "flow": "handoff"
@@ -5127,13 +5206,13 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "connection.replace",
      "id": "ORCH-REPLACE/begin",
      "path": "orchestration/connect.yaml",
-     "line": 4250
+     "line": 4353
     },
     {
      "event": "connection.replace:ephemeral",
      "id": "ORCH-REPLACE/begin-ephemeral",
      "path": "orchestration/connect.yaml",
-     "line": 7707
+     "line": 7810
     }
    ],
    "flow": "replace"
@@ -5298,19 +5377,19 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "operation.cancel",
      "id": "ORCH-OPERATION/cancel",
      "path": "orchestration/connect.yaml",
-     "line": 5636
+     "line": 5739
     },
     {
      "event": "operation.cancel",
      "id": "ORCH-OPERATION/cancel-uncertain",
      "path": "orchestration/connect.yaml",
-     "line": 5662
+     "line": 5765
     },
     {
      "event": "operation.cancel:possible-submission",
      "id": "ORCH-OPERATION/cancel-after-submit",
      "path": "orchestration/connect.yaml",
-     "line": 6157
+     "line": 6260
     }
    ],
    "flow": "decision"
@@ -5386,7 +5465,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "operation.reconcile",
      "id": "ORCH-OPERATION/operation.reconcile",
      "path": "orchestration/connect.yaml",
-     "line": 5685
+     "line": 5788
     }
    ],
    "flow": "decision"
@@ -5541,12 +5620,12 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "Service::execute_with_expiry",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1336
+     "line": 1359
     },
     {
      "symbol": "Service::publish_session_observation",
      "path": "crates/connect-service/src/lib.rs",
-     "line": 1480
+     "line": 1503
     }
    ],
    "chart": [],
@@ -5632,7 +5711,13 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     "proof": {
      "path": "crates/connect-client/src/canonical/tests/sdk_consultations.rs",
      "symbol": "consultation_return_refuses_foreign_parent_and_preserves_remote_eof_as_observation"
-    }
+    },
+    "checks": [
+     "RTEST-1085",
+     "RTEST-1087",
+     "RTEST-1238",
+     "RTEST-1239"
+    ]
    },
    "gaps": [
     "Verify original return with the peer present and after remote completion."
@@ -5642,7 +5727,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "event": "session.consult.return",
      "id": "ORCH-RETURN/begin",
      "path": "orchestration/connect.yaml",
-     "line": 4861
+     "line": 4964
     }
    ],
    "flow": "consult"
@@ -5741,7 +5826,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "drive",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs",
-     "line": 1011
+     "line": 1029
     },
     {
      "symbol": "RunningCanonicalServer::start_inner",
@@ -5814,7 +5899,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "drive",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs",
-     "line": 1011
+     "line": 1029
     },
     {
      "symbol": "RunningCanonicalServer::start_inner",
@@ -5887,7 +5972,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
     {
      "symbol": "drive",
      "path": ".deps/rvoip/crates/uctp/rvoip-uctp/src/v2/auth_peer/exchange.rs",
-     "line": 1011
+     "line": 1029
     },
     {
      "symbol": "RunningCanonicalServer::start_inner",
@@ -5938,7 +6023,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "read + byte delivery",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1321)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1344)",
    "client": "HttpClient.download_artifact_chunk (sdk/python/connect_sdk/http.py:78) | HttpClient.downloadArtifactChunk (sdk/typescript/src/http.ts:124) | BrowserHttpClient.downloadArtifactChunk (sdk/typescript/src/browser_http.ts:94)",
    "operations": [
     {
@@ -5963,14 +6048,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "staged write",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1321)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1344)",
    "client": "HttpClient.upload_artifact_chunk (sdk/python/connect_sdk/http.py:69) | HttpClient.uploadArtifactChunk (sdk/typescript/src/http.ts:95) | BrowserHttpClient.uploadArtifactChunk (sdk/typescript/src/browser_http.ts:66)",
    "operations": [
     {
      "name": "artifact_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mod.rs:171)",
+     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mod.rs:196)",
      "flow": "chunk"
     }
    ],
@@ -5988,7 +6073,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "read + byte delivery",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1321)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1344)",
    "client": null,
    "operations": [
     {
@@ -6014,14 +6099,14 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "artifact",
    "mode": "staged write",
-   "service": "Service::execute (crates/connect-service/src/lib.rs:1321)",
+   "service": "Service::execute (crates/connect-service/src/lib.rs:1344)",
    "client": null,
    "operations": [
     {
      "name": "artifact_link_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mod.rs:172)",
+     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mod.rs:197)",
      "flow": "chunk"
     }
    ],
@@ -6050,7 +6135,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "listener": "Application HTTPS or combined listener",
    "family": "dispatch",
    "mode": "dispatch",
-   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1328)",
+   "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98) → Service::execute_with_expiry (crates/connect-service/src/lib.rs:1351)",
    "client": "ApplicationClient::execute (crates/connect-client/src/application.rs:122) | HttpClient.request (sdk/python/connect_sdk/http.py:26) | HttpClient.request (sdk/typescript/src/http.ts:33) | BrowserHttpClient.request (sdk/typescript/src/browser_http.ts:39)",
    "operations": [
     {
@@ -6076,7 +6161,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_start",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingStart (crates/connect-store/src/operations/mutations.rs:24)",
+     "implementation": "Operation::ContactPairingStart (crates/connect-store/src/operations/mod.rs:299) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:332) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:339) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
      "sdk": "Operations.contact_pairing_start (sdk/python/connect_sdk/operations.py:36) | Operations.contactPairingStart (sdk/typescript/src/operations.ts:88)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6085,7 +6170,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_complete",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingComplete (crates/connect-store/src/operations/mutations.rs:29)",
+     "implementation": "Operation::ContactPairingComplete (crates/connect-store/src/operations/mod.rs:300) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:355) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:339) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
      "sdk": "Operations.contact_pairing_complete (sdk/python/connect_sdk/operations.py:41) | Operations.contactPairingComplete (sdk/typescript/src/operations.ts:100)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6094,7 +6179,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_pairing_revoke",
      "family": "contact",
      "mode": "write",
-     "implementation": "Operation::ContactPairingRevoke (crates/connect-store/src/operations/mutations.rs:34)",
+     "implementation": "Operation::ContactPairingRevoke (crates/connect-store/src/operations/mod.rs:301) → stage_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:444) → Proof::prepare (crates/connect-store/src/contacts.rs:372) → Proof::reduce (crates/connect-store/src/contacts.rs:391) → stage_application (crates/connect-store/src/artifacts/command.rs:47) → commit (crates/connect-store/src/artifacts/command.rs:187) → append_application_group (crates/connect-durable/src/movement.rs:339) → publish_pairing (crates/connect-store/src/participant_routes/bindings/journal.rs:418)",
      "sdk": "Operations.contact_pairing_revoke (sdk/python/connect_sdk/operations.py:46) | Operations.contactPairingRevoke (sdk/typescript/src/operations.ts:112)",
      "response": "contact_pairing",
      "flow": "admin"
@@ -6103,7 +6188,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "contact_state",
      "family": "contact",
      "mode": "read",
-     "implementation": "Operation::ContactState (crates/connect-store/src/operations/reads.rs:37)",
+     "implementation": "Operation::ContactState (crates/connect-store/src/conversations.rs:220) → state (crates/connect-store/src/contacts.rs:557) → finish (crates/connect-store/src/conversations.rs:231) → disclose (crates/connect-store/src/contacts.rs:545)",
      "sdk": "Operations.contact_state (sdk/python/connect_sdk/operations.py:50) | Operations.contactState (sdk/typescript/src/operations.ts:119)",
      "response": "contact",
      "flow": "read"
@@ -6183,7 +6268,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
        "name": "task.invoke",
        "family": "task",
        "mode": "write + external effect",
-       "implementation": "Store::execute_task_runtime_at (crates/connect-store/src/tasks/owner.rs:59) | Store::execute_task_invocation_runtime_at (crates/connect-store/src/tasks/grants/execution.rs:43) | Session branch, effects::session::execute (crates/connect-store/src/tasks/effects/journal/session.rs:183) | Runtime::run_admitted_member_command (crates/connect-service/src/canonical_sessions.rs:888) | Tx::append_task_session (crates/connect-durable/src/session_journal.rs:933) | Other effects, Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | effects::invoke (crates/connect-store/src/tasks/effects/mod.rs:67) | SIP branch, sip_legs::stage (crates/connect-store/src/sip_legs/commands.rs:248)",
+       "implementation": "Store::execute_task_runtime_at (crates/connect-store/src/tasks/owner.rs:59) | Store::execute_task_invocation_runtime_at (crates/connect-store/src/tasks/grants/execution.rs:43) | Session branch, effects::session::execute (crates/connect-store/src/tasks/effects/journal/session.rs:183) | Runtime::run_admitted_member_command (crates/connect-service/src/canonical_sessions.rs:888) | Tx::append_task_session (crates/connect-durable/src/session_journal.rs:955) | Other effects, Store::execute_task_runtime_with (crates/connect-store/src/tasks/owner.rs:105) | effects::invoke (crates/connect-store/src/tasks/effects/mod.rs:67) | SIP branch, sip_legs::stage (crates/connect-store/src/sip_legs/commands.rs:248)",
        "flow": "external"
       },
       {
@@ -6271,7 +6356,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.invite",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:318) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:365) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6280,7 +6365,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.join",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:318) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:365) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6289,7 +6374,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.decline",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:318) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:365) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6298,7 +6383,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.cancel_invitation",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:318) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:365) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6307,7 +6392,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.leave",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:318) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:365) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6316,7 +6401,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.share_history",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:318) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:365) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6325,7 +6410,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "membership.revoke_history_share",
      "family": "membership",
      "mode": "write",
-     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:318) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
+     "implementation": "Operation::Membership (crates/connect-store/src/operations/mod.rs:365) | membership::journal::stage (crates/connect-store/src/membership/journal/command.rs:429) | membership::journal::command::decide (crates/connect-store/src/membership/journal/command.rs:136)",
      "sdk": "Operations.change_membership (sdk/python/connect_sdk/operations.py:88) | Operations.changeMembership (sdk/typescript/src/operations.ts:181)",
      "response": "membership",
      "flow": "member"
@@ -6361,7 +6446,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message_receipt.delivered",
      "family": "message",
      "mode": "write",
-     "implementation": "Operation::MessageReceipt (crates/connect-store/src/operations/mutations.rs:27)",
+     "implementation": "Operation::MessageReceipt (crates/connect-store/src/operations/mutations.rs:43)",
      "sdk": "Operations.message_receipt (sdk/python/connect_sdk/operations.py:122) | Operations.messageReceipt (sdk/typescript/src/operations.ts:260)",
      "response": "receipt_acknowledged",
      "flow": "receipt"
@@ -6379,7 +6464,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "receipt_preferences_set",
      "family": "message",
      "mode": "write",
-     "implementation": "Operation::ReceiptPreferencesSet (crates/connect-store/src/operations/mutations.rs:40)",
+     "implementation": "Operation::ReceiptPreferencesSet (crates/connect-store/src/operations/mutations.rs:30)",
      "sdk": "Operations.set_receipt_preferences (sdk/python/connect_sdk/operations.py:128) | Operations.setReceiptPreferences (sdk/typescript/src/operations.ts:280)",
      "response": "receipt_preferences",
      "flow": "receipt"
@@ -6433,7 +6518,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "availability_set",
      "family": "availability",
      "mode": "write",
-     "implementation": "Operation::AvailabilitySet (crates/connect-store/src/operations/mutations.rs:49)",
+     "implementation": "Operation::AvailabilitySet (crates/connect-store/src/operations/mutations.rs:39)",
      "sdk": "Operations.availability_set (sdk/python/connect_sdk/operations.py:210) | Operations.availabilitySet (sdk/typescript/src/operations.ts:480)",
      "response": "availability",
      "flow": "admin"
@@ -6451,7 +6536,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_begin",
      "family": "artifact",
      "mode": "write",
-     "implementation": "Operation::ArtifactBegin (crates/connect-store/src/operations/mod.rs:170)",
+     "implementation": "Operation::ArtifactBegin (crates/connect-store/src/operations/mod.rs:195)",
      "sdk": "Operations.artifact_begin (sdk/python/connect_sdk/operations.py:218) | Operations.artifactBegin (sdk/typescript/src/operations.ts:500)",
      "response": "artifact",
      "flow": "file"
@@ -6460,7 +6545,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mod.rs:171)",
+     "implementation": "Operation::ArtifactAppend (crates/connect-store/src/operations/mod.rs:196)",
      "sdk": "Operations.artifact_append (sdk/python/connect_sdk/operations.py:241) | Operations.artifactAppend (sdk/typescript/src/operations.ts:582)",
      "response": "artifact",
      "flow": "chunk"
@@ -6469,7 +6554,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_finish",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactFinish (crates/connect-store/src/operations/mod.rs:173)",
+     "implementation": "Operation::ArtifactFinish (crates/connect-store/src/operations/mod.rs:198)",
      "sdk": "Operations.artifact_finish (sdk/python/connect_sdk/operations.py:246) | Operations.artifactFinish (sdk/typescript/src/operations.ts:598)",
      "response": "artifact",
      "flow": "file"
@@ -6525,7 +6610,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_link_append",
      "family": "artifact",
      "mode": "staged write",
-     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mod.rs:172)",
+     "implementation": "Operation::ArtifactLinkAppend (crates/connect-store/src/operations/mod.rs:197)",
      "sdk": "Operations.artifact_link_append (sdk/python/connect_sdk/operations.py:237) | Operations.artifactLinkAppend (sdk/typescript/src/operations.ts:566)",
      "response": "artifact",
      "flow": "chunk"
@@ -6534,7 +6619,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "artifact_delete",
      "family": "artifact",
      "mode": "write",
-     "implementation": "Operation::ArtifactDelete (crates/connect-store/src/operations/mod.rs:174)",
+     "implementation": "Operation::ArtifactDelete (crates/connect-store/src/operations/mod.rs:199)",
      "sdk": "Operations.artifact_delete (sdk/python/connect_sdk/operations.py:256) | Operations.artifactDelete (sdk/typescript/src/operations.ts:624)",
      "response": "artifact",
      "flow": "file"
@@ -6639,7 +6724,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message.send",
      "family": "message",
      "mode": "write",
-     "implementation": "Service::canonical_message_send_held (crates/connect-service/src/messages.rs:16) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:251) | Change::fact (crates/connect-store/src/messages/journal.rs:434)",
+     "implementation": "Service::canonical_message_send_held (crates/connect-service/src/messages.rs:16) | Store::commit_message (crates/connect-store/src/messages/journal/command.rs:251) | Change::fact (crates/connect-store/src/messages/journal.rs:453)",
      "note": "Conversation scope only. Session/connection data uses an authenticated physical stream.",
      "peer_sdk": "Conversation::send (crates/connect-client/src/sdk/conversations.rs:16)",
      "flow": "message"
@@ -6648,7 +6733,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
      "name": "message.history",
      "family": "message",
      "mode": "read",
-     "implementation": "Service::canonical_message_history_held (crates/connect-service/src/messages.rs:97) | conversation_queries::history_query (crates/connect-store/src/conversation_queries.rs:55) | messages::journal::history (crates/connect-store/src/messages/journal/read.rs:102)",
+     "implementation": "Service::canonical_message_history_held (crates/connect-service/src/messages.rs:97) | conversation_queries::history_query (crates/connect-store/src/conversation_queries.rs:76) | messages::journal::history (crates/connect-store/src/messages/journal/read.rs:102)",
      "peer_sdk": "RawCanonical::request (crates/connect-client/src/sdk/raw.rs:65)",
      "flow": "history"
     },
@@ -7439,7 +7524,7 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "path": null,
    "registration": "start_interfaces_inner (crates/connect-server/src/runtime.rs:96) | websocket::peer (crates/connect-server/src/transports/websocket.rs:94)",
    "client": "ConnectClient::request (crates/connect-client/src/client.rs:189)",
-   "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1505)",
+   "handler": "Service::handle_body (crates/connect-service/src/lib.rs:1528)",
    "service": "Service::execute_authenticated (crates/connect-service/src/authenticated_operations.rs:98)",
    "family": "dispatch",
    "operations_ref": "POST /v1/operations",
@@ -7909,262 +7994,271 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
   }
  ],
  "ruleLines": [
-  2888,
-  2914,
-  2938,
-  2966,
-  2996,
-  3020,
-  3048,
-  3074,
-  3100,
-  3126,
-  3152,
-  3178,
-  3206,
-  3232,
-  3258,
-  3285,
-  3311,
-  3337,
-  3364,
-  3391,
-  3415,
-  3443,
-  3471,
-  3496,
-  3525,
-  3554,
-  3579,
-  3605,
-  3638,
-  3672,
-  3696,
-  3724,
-  3750,
-  3780,
-  3804,
-  3829,
+  2991,
+  3017,
+  3041,
+  3069,
+  3099,
+  3123,
+  3151,
+  3177,
+  3203,
+  3229,
+  3255,
+  3281,
+  3309,
+  3335,
+  3361,
+  3388,
+  3414,
+  3440,
+  3467,
+  3494,
+  3518,
+  3546,
+  3574,
+  3599,
+  3628,
+  3657,
+  3682,
+  3708,
+  3741,
+  3775,
+  3799,
+  3827,
   3853,
-  3878,
-  3902,
-  3927,
-  3952,
-  3978,
-  4004,
-  4029,
-  4057,
-  4084,
-  4112,
-  4141,
-  4170,
-  4196,
-  4222,
-  4250,
-  4288,
-  4326,
+  3883,
+  3907,
+  3932,
+  3956,
+  3981,
+  4005,
+  4030,
+  4055,
+  4081,
+  4107,
+  4132,
+  4160,
+  4187,
+  4215,
+  4244,
+  4273,
+  4299,
+  4325,
   4353,
-  4387,
-  4420,
-  4462,
-  4489,
+  4391,
+  4429,
+  4456,
+  4490,
   4523,
-  4556,
-  4582,
-  4608,
-  4633,
-  4662,
-  4693,
-  4720,
-  4749,
-  4778,
-  4806,
-  4832,
-  4861,
-  4889,
-  4913,
-  4941,
-  4969,
-  4997,
-  5025,
-  5053,
-  5081,
-  5109,
-  5134,
-  5159,
-  5185,
-  5213,
-  5239,
-  5264,
-  5292,
-  5320,
-  5348,
-  5374,
-  5405,
-  5435,
-  5465,
-  5497,
-  5530,
-  5555,
-  5582,
-  5609,
-  5636,
-  5662,
+  4565,
+  4592,
+  4626,
+  4659,
+  4685,
+  4711,
+  4736,
+  4765,
+  4796,
+  4823,
+  4852,
+  4881,
+  4909,
+  4935,
+  4964,
+  4992,
+  5016,
+  5044,
+  5072,
+  5100,
+  5128,
+  5156,
+  5184,
+  5212,
+  5237,
+  5262,
+  5288,
+  5316,
+  5342,
+  5367,
+  5395,
+  5423,
+  5451,
+  5477,
+  5508,
+  5538,
+  5568,
+  5600,
+  5633,
+  5658,
   5685,
-  5711,
-  5738,
-  5762,
-  5786,
-  5809,
-  5836,
-  5863,
-  5890,
-  5921,
-  5952,
-  5983,
-  6014,
-  6041,
-  6066,
-  6100,
-  6130,
-  6157,
-  6181,
-  6206,
-  6231,
-  6256,
-  6279,
-  6304,
-  6331,
-  6354,
-  6379,
-  6406,
-  6430,
-  6462,
-  6487,
-  6511,
-  6542,
-  6572,
-  6598,
-  6623,
-  6648,
-  6673,
-  6698,
-  6724,
-  6749,
-  6773,
-  6798,
-  6822,
-  6846,
-  6870,
-  6896,
-  6921,
-  6948,
+  5712,
+  5739,
+  5765,
+  5788,
+  5814,
+  5841,
+  5865,
+  5889,
+  5912,
+  5939,
+  5966,
+  5993,
+  6024,
+  6055,
+  6086,
+  6117,
+  6144,
+  6169,
+  6203,
+  6233,
+  6260,
+  6284,
+  6309,
+  6334,
+  6359,
+  6382,
+  6407,
+  6434,
+  6457,
+  6482,
+  6509,
+  6533,
+  6565,
+  6590,
+  6614,
+  6645,
+  6675,
+  6701,
+  6726,
+  6751,
+  6776,
+  6801,
+  6827,
+  6852,
+  6876,
+  6901,
+  6925,
+  6949,
   6973,
-  6998,
-  7023,
-  7047,
-  7075,
-  7103,
-  7134,
-  7161,
-  7184,
-  7209,
-  7231,
-  7253,
-  7275,
-  7297,
-  7320,
-  7340,
-  7365,
-  7391,
+  6999,
+  7024,
+  7051,
+  7076,
+  7101,
+  7126,
+  7150,
+  7178,
+  7206,
+  7237,
+  7264,
+  7287,
+  7312,
+  7334,
+  7356,
+  7378,
+  7400,
   7423,
-  7449,
-  7476,
-  7501,
+  7443,
+  7468,
+  7494,
   7526,
-  7560,
-  7593,
-  7626,
-  7651,
-  7682,
-  7707,
-  7744,
-  7781,
-  7809,
-  7835,
-  7861,
-  7885,
+  7552,
+  7579,
+  7604,
+  7629,
+  7663,
+  7696,
+  7729,
+  7754,
+  7785,
+  7810,
+  7847,
+  7884,
   7912,
-  7941,
-  7967,
-  7995,
-  8021,
-  8049,
-  8075,
-  8103,
-  8129,
-  8157,
-  8183,
-  8212,
-  8240,
-  8281,
-  8323,
-  8349,
-  8373,
-  8402,
-  8430,
-  8467,
+  7938,
+  7964,
+  7988,
+  8015,
+  8044,
+  8070,
+  8098,
+  8124,
+  8152,
+  8178,
+  8206,
+  8232,
+  8260,
+  8286,
+  8315,
+  8343,
+  8384,
+  8426,
+  8452,
+  8476,
   8505,
-  8532,
-  8558,
-  8584,
-  8612,
-  8638,
-  8663,
+  8533,
+  8570,
+  8608,
+  8635,
+  8661,
   8687,
-  8709,
-  8734,
-  8759,
-  8784,
-  8809,
-  8833,
-  8858,
-  8890,
-  8919,
-  8948,
-  8977,
-  9003,
-  9031,
-  9058,
-  9085,
-  9109,
-  9133,
-  9157,
-  9191,
-  9226,
-  9259,
-  9290,
-  9318,
-  9345,
-  9373,
-  9403,
-  9435,
-  9464,
-  9492,
-  9517,
-  9545,
-  9571,
-  9596,
+  8715,
+  8741,
+  8766,
+  8790,
+  8812,
+  8837,
+  8862,
+  8887,
+  8912,
+  8936,
+  8961,
+  8993,
+  9022,
+  9051,
+  9080,
+  9106,
+  9134,
+  9161,
+  9188,
+  9212,
+  9236,
+  9260,
+  9294,
+  9329,
+  9362,
+  9393,
+  9421,
+  9448,
+  9476,
+  9506,
+  9538,
+  9567,
+  9595,
   9620,
-  9645,
-  9669,
-  9693,
-  9724,
-  9755,
-  9786,
-  9817,
-  9844,
-  9871
+  9648,
+  9674,
+  9699,
+  9723,
+  9748,
+  9772,
+  9796,
+  9827,
+  9858,
+  9889,
+  9920,
+  9947,
+  9974,
+  10001,
+  10028,
+  10054,
+  10080,
+  10106,
+  10132,
+  10158,
+  10188,
+  10217
  ],
  "rules": [
   [
@@ -9702,8 +9796,73 @@ a.link{display:inline-block;margin:1px 5px 1px 0}footer{margin:20px auto 50px}.l
    "ORCH-END/resume-negotiating",
    "session.negotiating-flow-restored",
    "COS-T08"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-start",
+   "contact.start",
+   "COS-T02"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-miss-1",
+   "contact.present.miss",
+   "COS-T02"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-miss-2",
+   "contact.present.miss",
+   "COS-T02"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-miss-3",
+   "contact.present.miss",
+   "COS-T02"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-miss-4",
+   "contact.present.miss",
+   "COS-T02"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-miss-5",
+   "contact.present.miss",
+   "COS-T02"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-verify",
+   "contact.present.match",
+   "COS-T02"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-expire",
+   "contact.present.expired",
+   "COS-T02"
+  ],
+  [
+   "OPERATION",
+   "ORCH-OPERATION/contact-revoke",
+   "contact.revoke",
+   "COS-T02"
   ]
- ]
+ ],
+ "ruleFlows": {
+  "ORCH-OPERATION/contact-start": "admin",
+  "ORCH-OPERATION/contact-miss-1": "admin",
+  "ORCH-OPERATION/contact-miss-2": "admin",
+  "ORCH-OPERATION/contact-miss-3": "admin",
+  "ORCH-OPERATION/contact-miss-4": "admin",
+  "ORCH-OPERATION/contact-miss-5": "admin",
+  "ORCH-OPERATION/contact-verify": "admin",
+  "ORCH-OPERATION/contact-expire": "admin",
+  "ORCH-OPERATION/contact-revoke": "admin"
+ }
 }</script>
 <script>
 const el=id=>document.getElementById(id),data=JSON.parse(el("map").textContent),by=new Map(data.tx.map(row=>[row[0],row]));
@@ -9713,7 +9872,7 @@ const ref=x=>Array.isArray(x)?x.map(v=>typeof v==="string"?esc(v):link(v.path,v.
 const cost={A:"At most one append per decision",Z:"0 writes · live",R:"0 writes · indexed read",E:"Multiple checkpoints on some paths",P:"One append · private or addressed"};
 const tx=data.tx, verbs=data.wire, routes=data.http, ops=routes.flatMap(r=>r.operations.flatMap(o=>[o,...(o.actions||[])].map(a=>({...a,r}))));
 const ruleInfo=new Map(data.rules.map(([family,id],i)=>[id,{
- line:data.ruleLines[i],flow:tx.find(row=>row[2].split(" ").includes(family))[0]
+ line:data.ruleLines[i],flow:data.ruleFlows[id]??tx.find(row=>row[2].split(" ").includes(family))[0]
 }]));
 function ruleLink(id){return link("orchestration/connect.yaml",id,ruleInfo.get(id).line)}
 function associated(k,x){
@@ -9745,7 +9904,9 @@ function render(x,show){
    field('Transport',esc(x.direction)+(x.http?" · HTTP command":"")+(x.id?' · '+esc(x.id):''))+
    (x.profile ? field('Profile',esc(x.profile.owner)+' · '+esc(x.profile.scope))+
      field('Fields under review',x.profile.fields.map(name=>'<code>'+esc(name)+'</code>').join(' · '))+
-     field('Source test',ref([x.profile.proof])) : '')+
+     field('Source test',ref([x.profile.proof]))+
+     field('Required checks',(x.profile.checks||[]).map(id=>'<a href="validation/proof.html#'+esc(id)+'">'+esc(id)+'</a>').join(' · '))+
+     field('Local verification',esc(x.profile.verification||'')) : '')+
    field('Variants',ref(x.variants))+
    field('Rust SDK and library',ref(x.sdk)||'No Rust binding identified')+
    field('Browser',ref(x.browser_sdk))+field('Related application API',ref(x.related_application))+

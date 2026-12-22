@@ -126,6 +126,10 @@ fn owners() -> &'static Mutex<BTreeMap<Fingerprint, Weak<InstallationOwnership>>
     OWNERS.get_or_init(Default::default)
 }
 impl InstallationOwnership {
+    pub(crate) fn runtime_epoch(&self) -> &str {
+        &self.epoch
+    }
+
     /// Acquire a new exclusive runtime/maintenance owner. A second server cannot
     /// join an existing owner, even in the same process. Failure never adopts it.
     pub fn acquire(database: &Path) -> Result<Arc<Self>> {

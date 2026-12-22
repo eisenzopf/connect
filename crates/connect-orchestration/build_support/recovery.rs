@@ -68,6 +68,8 @@ impl Catalog {
                     "366a0ee7d68f44550aa78d0c4ef6156589a6c285ce44177d5002e5f75c48de7b",
                     // Membership-only additions preserve the original handoff rules.
                     "2c6a7fe0085e67527c3a4b91680ff2a8ee7af748ed3040f2d09da97200abb252",
+                    // The contact region adds no native handoff inputs or transitions.
+                    "185d3e1ecdd5b3218fc3f3a38d7508cc6fa43a21496f52bd4dc89283d0df2d9b",
                 ],
                 _ => &[],
             };

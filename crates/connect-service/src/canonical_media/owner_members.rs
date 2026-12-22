@@ -6,6 +6,37 @@ use crate::canonical_runtime::Runtime;
 use connect_session_runtime::{ConnectionId as Attachment, Floor, TrackId};
 use rvoip_core::staged_streams::{reliable_data::same_credential, MediaParticipantSource};
 
+fn retained_audio_selection(
+    medium: Medium,
+    phone: &str,
+    old: &str,
+    candidate: &str,
+    from: &str,
+    to: &str,
+) -> bool {
+    medium == Medium::Audio
+        && from != to
+        && ((from == phone && (to == old || to == candidate))
+            || (to == phone && (from == old || from == candidate)))
+}
+
+#[test]
+fn retained_sip_audio_keeps_both_original_directions_and_excludes_the_sibling() {
+    let selected = |medium, from, to| {
+        retained_audio_selection(medium, "phone", "initial", "replacement", from, to)
+    };
+    for id in ["initial", "replacement"] {
+        assert!(selected(Medium::Audio, "phone", id));
+        assert!(selected(Medium::Audio, id, "phone"));
+        assert!(!selected(Medium::Video, id, "phone"));
+        assert!(!selected(Medium::Audio, id, "other-phone"));
+    }
+    assert!(!selected(Medium::Audio, "phone", "phone"));
+    assert!(!selected(Medium::Audio, "phone", "retained"));
+    assert!(!selected(Medium::Audio, "retained", "phone"));
+    assert!(!selected(Medium::Audio, "replacement", "initial"));
+}
+
 /// The owner of an established connection, derived again at every call.
 pub(super) fn active(entry: &Connection) -> ControlResult<MediaOwner> {
     let owner = entry.owner(&entry.original_view, &entry.principal, false)?;
@@ -76,10 +107,10 @@ pub(super) fn require_participant(
 }
 
 impl NativeMove {
-    /// Only the candidate and its two incumbents can be addressed by the
-    /// native replacement's media plan. A held controller is not a port.
+    /// The native pair and a captured, unchanged duplex SIP publisher are
+    /// the only eligible endpoints. A held controller is not a port.
     pub(super) fn native_media_member(&self, id: &ConnectionId) -> bool {
-        id == &self.candidate || self.incumbent(id).is_ok()
+        id == &self.candidate || self.incumbent(id).is_ok() || self.phone(id).is_some()
     }
 
     /// The moved device or the person it is talking to.
@@ -130,6 +161,25 @@ impl NativeMove {
         to: &ConnectionId,
         medium: Medium,
     ) -> ControlResult<()> {
+        // Initial SIP uses an installed packet lease outside the native
+        // Session route table. Only the moving device may inherit this exact
+        // selection. Never introduce a new receiver on the retained leg.
+        if let Some(sip) = &self.sip {
+            let phone = sip.phone.owner.connection.connection();
+            if from == phone || to == phone {
+                return (sip.current()
+                    && retained_audio_selection(
+                        medium,
+                        phone.as_str(),
+                        self.source.origin.runtime_connection_id(),
+                        self.candidate.as_str(),
+                        from.as_str(),
+                        to.as_str(),
+                    ))
+                .then_some(())
+                .ok_or(StreamControlError::Authority);
+            }
+        }
         let pair = [from, to]
             .into_iter()
             .all(|id| id == &self.candidate || self.incumbent(id).is_ok());
