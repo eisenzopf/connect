@@ -129,10 +129,20 @@ async fn durable_record_reopens_exact_bytes_manifest_and_local_selector_scope() 
     );
     let backup = f.dir.path().join("backup.sqlite3");
     let snapshot = f.store.backup(&backup).unwrap();
-    let reopened = Records::new(Arc::new(
-        Store::open_administration(&backup, Limits::default()).unwrap(),
-    ));
     assert_eq!(Store::inspect_snapshot(&backup).unwrap(), snapshot);
+    // A backup carries the journal's private installation file beside its
+    // database. Serve the copy from its own runtime, as a restore does.
+    let binding = crate::durable_installation_for_backup(f.store.path())
+        .unwrap()
+        .unwrap();
+    std::fs::copy(
+        binding,
+        f.dir.path().join("backup.sqlite3.durable-installation"),
+    )
+    .unwrap();
+    let restored = Arc::new(Store::open(&backup, Limits::default()).unwrap());
+    let _restored = crate::session_runtime::durable_open::test_session_host(restored.clone()).await;
+    let reopened = Records::new(restored);
     let read = reopened.get(&f.scope, &handle).await.unwrap().unwrap();
     assert_eq!(read.body(), original.body());
     assert_eq!(
@@ -287,9 +297,9 @@ async fn durable_record_read_fences_other_handle_writer_while_independent_record
         .is_some());
     assert!(records.get(&f.scope, &first).await.unwrap().is_none());
 }
-#[test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Subprocess helper invoked by the cross-process custody test"]
-fn record_delete_process_helper() {
+async fn record_delete_process_helper() {
     let Some(path) = std::env::var_os("CONNECT_RECORD_CHILD_PATH") else {
         return;
     };
@@ -297,80 +307,98 @@ fn record_delete_process_helper() {
         serde_json::from_str(&std::env::var("CONNECT_RECORD_CHILD_SCOPE").unwrap()).unwrap();
     let expected: durable::RecordHandle =
         serde_json::from_str(&std::env::var("CONNECT_RECORD_CHILD_HANDLE").unwrap()).unwrap();
-    let store = Store::open(std::path::Path::new(&path), Limits::default()).unwrap();
-    std::fs::write(
-        std::env::var_os("CONNECT_RECORD_CHILD_READY").unwrap(),
-        b"ready",
-    )
-    .unwrap();
-    store
-        .mutate_record(
-            &durable::RecordScope {
-                tenant_id: scope[0].clone(),
-                conversation_id: scope[1].clone(),
-                session_id: scope[2].clone(),
-            },
-            "child_delete",
-            durable::RecordMutationKind::Delete,
-            "delete-v1",
-            &expected,
-            |_| Ok(None),
+    let report = |outcome: &str| {
+        std::fs::write(
+            std::env::var_os("CONNECT_RECORD_CHILD_RESULT").unwrap(),
+            outcome,
         )
-        .unwrap()
         .unwrap();
+    };
+    let store = match Store::open(std::path::Path::new(&path), Limits::default()) {
+        Ok(store) => Arc::new(store),
+        Err(error) => return report(&error.code),
+    };
+    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
+    let deleted = store.mutate_record(
+        &durable::RecordScope {
+            tenant_id: scope[0].clone(),
+            conversation_id: scope[1].clone(),
+            session_id: scope[2].clone(),
+        },
+        "child_delete",
+        durable::RecordMutationKind::Delete,
+        "delete-v1",
+        &expected,
+        |_| Ok(None),
+    );
+    service.drain_canonical_runtime().await.unwrap();
+    report(match &deleted {
+        Ok(tombstone) => {
+            assert!(tombstone.is_some());
+            "deleted"
+        }
+        Err(error) => &error.code,
+    });
 }
+/// Another process can write records only as the installation's one runtime.
+/// Once this runtime has stopped, an outstanding delivery read still keeps the
+/// next process from erasing the record it is reading.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn durable_read_retains_cross_process_custody_until_delivery_drop() {
     let mut f = Fixture::new().await;
-    let handle = f.records().put(&f.scope, value("delivery")).await.unwrap();
-    // Another process may write only while no runtime owns the installation;
-    // otherwise it is correctly refused as `installation-busy`. Release this
-    // runtime so the child's writer can wait only on the delivery read fence.
-    f.release().await;
-    f.store = Arc::new(Store::open_administration(f.store.path(), Limits::default()).unwrap());
-    let records = f.records();
-    let read = records.get(&f.scope, &handle).await.unwrap().unwrap();
-    let ready = f.dir.path().join("child-ready");
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "canonical_records::tests::record_delete_process_helper",
-            "--ignored",
-            "--nocapture",
-        ])
-        .env("CONNECT_RECORD_CHILD_PATH", f.store.path())
-        .env("CONNECT_RECORD_CHILD_READY", &ready)
-        .env(
-            "CONNECT_RECORD_CHILD_SCOPE",
-            serde_json::to_string(&vec![
-                f.scope.tenant_id().to_string(),
-                f.scope.conversation_id().to_string(),
-                f.scope.session_id().to_string(),
+    let original = value("delivery");
+    let handle = f.records().put(&f.scope, original.clone()).await.unwrap();
+    let read = f.records().get(&f.scope, &handle).await.unwrap().unwrap();
+    let path = f.store.path().to_owned();
+    let result = f.dir.path().join("child-result");
+    let scope = serde_json::to_string(&vec![
+        f.scope.tenant_id().to_string(),
+        f.scope.conversation_id().to_string(),
+        f.scope.session_id().to_string(),
+    ])
+    .unwrap();
+    let selected = serde_json::to_string(&expected(&handle)).unwrap();
+    let delete = || {
+        let _ = std::fs::remove_file(&result);
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "canonical_records::tests::record_delete_process_helper",
+                "--ignored",
+                "--nocapture",
             ])
-            .unwrap(),
-        )
-        .env(
-            "CONNECT_RECORD_CHILD_HANDLE",
-            serde_json::to_string(&expected(&handle)).unwrap(),
-        )
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut child = child;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while !ready.exists() {
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(child.try_wait().unwrap().is_none());
+            .env("CONNECT_RECORD_CHILD_PATH", &path)
+            .env("CONNECT_RECORD_CHILD_RESULT", &result)
+            .env("CONNECT_RECORD_CHILD_SCOPE", &scope)
+            .env("CONNECT_RECORD_CHILD_HANDLE", &selected)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        std::fs::read_to_string(&result).unwrap()
+    };
+    assert_eq!(delete(), "installation-busy");
+    f.release().await;
+    let Fixture {
+        dir, store, scope, ..
+    } = f;
+    drop(store);
+    // The installation is free. Only the delivery's record fence remains.
+    assert_eq!(delete(), "authority-busy");
+    assert_eq!(read.body(), original.body());
     drop(read);
-    let status = tokio::task::spawn_blocking(move || child.wait().unwrap())
-        .await
-        .unwrap();
-    assert!(status.success());
-    assert!(records.get(&f.scope, &handle).await.unwrap().is_none());
+    assert_eq!(delete(), "deleted");
+    let store = Arc::new(Store::open(&path, Limits::default()).unwrap());
+    let service = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
+    let records = Records::new(store);
+    assert!(records.get(&scope, &handle).await.unwrap().is_none());
+    let tombstone = records.tombstone(&scope, &handle.url).await.unwrap();
+    assert_eq!(tombstone.unwrap().operation_id(), "child_delete");
+    service.drain_canonical_runtime().await.unwrap();
+    drop(dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -969,7 +997,7 @@ fn context_membership(
                 change,
             },
         )
-        .unwrap()
+        .unwrap_or_else(|error| panic!("{operation}: {error:?}"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

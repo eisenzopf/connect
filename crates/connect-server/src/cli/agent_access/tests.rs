@@ -125,6 +125,36 @@ impl Fixture {
     }
 }
 
+/// A fixture whose Store is closed, as during offline installation setup.
+struct Stopped {
+    directory: tempfile::TempDir,
+    config: PathBuf,
+    server: PathBuf,
+    credential: String,
+}
+impl Fixture {
+    fn stopped(self) -> Stopped {
+        drop(self.store);
+        Stopped {
+            directory: self.directory,
+            config: self.config,
+            server: self.server,
+            credential: self.client.credential,
+        }
+    }
+}
+impl Stopped {
+    /// Resolve the created identity through the installation's own journal.
+    fn assistant(&self) -> String {
+        let database = self.directory.path().join("state.sqlite3");
+        let lock = crate::installation::InstallationLock::acquire(&database).unwrap();
+        let store = Store::open_with_ownership(&database, Limits::default(), lock.proof()).unwrap();
+        connect_service::Service::mount_connector_store(&store).unwrap();
+        let actor = store.authenticate(&self.credential).unwrap();
+        store.resolve(&actor, "connect:assistant@local").unwrap().id
+    }
+}
+
 #[test]
 fn regular_export_keeps_one_agent_key_without_task_grants_or_admin_secret() {
     let fixture = Fixture::ordinary();
@@ -268,7 +298,9 @@ fn changed_credential_assets_or_access_mode_cannot_resume_an_existing_installati
 
 #[test]
 fn identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin() {
-    let owner = Fixture::new(Scope::operator());
+    // Setup runs against a stopped installation. It takes the exclusive
+    // installation lock, so no fixture Store may stay open around it.
+    let owner = Fixture::new(Scope::operator()).stopped();
     create(
         &owner.config,
         &owner.server,
@@ -276,11 +308,7 @@ fn identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin() {
         Some("same-identity-intent"),
     )
     .unwrap();
-    let actor = owner.store.authenticate(&owner.client.credential).unwrap();
-    let first = owner
-        .store
-        .resolve(&actor, "connect:assistant@local")
-        .unwrap();
+    let first = owner.assistant();
     let snapshot = Store::inspect_snapshot(&owner.directory.path().join("state.sqlite3")).unwrap();
     create(
         &owner.config,
@@ -289,14 +317,6 @@ fn identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin() {
         Some("same-identity-intent"),
     )
     .unwrap();
-    assert_eq!(
-        owner
-            .store
-            .resolve(&actor, "connect:assistant@local")
-            .unwrap()
-            .id,
-        first.id
-    );
     assert_eq!(
         Store::inspect_snapshot(&owner.directory.path().join("state.sqlite3")).unwrap(),
         snapshot
@@ -319,7 +339,8 @@ fn identity_setup_replays_original_receipt_and_denies_conflict_or_non_admin() {
         Store::inspect_snapshot(&owner.directory.path().join("state.sqlite3")).unwrap(),
         snapshot
     );
-    let agent = Fixture::ordinary();
+    assert_eq!(owner.assistant(), first);
+    let agent = Fixture::ordinary().stopped();
     let snapshot = Store::inspect_snapshot(&agent.directory.path().join("state.sqlite3")).unwrap();
     assert!(create(&agent.config, &agent.server, "unexpected", None).is_err());
     assert_eq!(

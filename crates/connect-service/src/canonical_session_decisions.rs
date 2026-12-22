@@ -80,6 +80,7 @@ mod tests {
                 chrono::Utc::now().timestamp() + 600,
             )
             .unwrap();
+        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Conversation(conversation) = store
             .execute(
                 &key.id,
@@ -94,7 +95,6 @@ mod tests {
         else {
             panic!()
         };
-        let _host = crate::session_runtime::durable_open::test_session_host(store.clone()).await;
         let Outcome::Session(session) = store
             .execute(
                 &key.id,
