@@ -167,10 +167,14 @@ impl Service {
                         || store
                             .native_consultation_has_ready_leg(&credential, &r.record_id)
                             .unwrap_or_else(|error| {
-                                tracing::warn!(target: "connect_service::canonical_consultation",
+                                // The answer is only a scheduling hint. An
+                                // unread leg is not an absent one. The worker
+                                // reads it again under current authority and
+                                // waits on the wake of a busy source.
+                                tracing::debug!(target: "connect_service::canonical_consultation",
                                     code = %error.code, record_id = %r.record_id,
-                                    "Private leg readiness could not be read; consultation not queued");
-                                false
+                                    "Private leg readiness could not be read; its worker decides");
+                                true
                             })
                 })
                 .and_then(|_| store.revalidate(&credential).ok())

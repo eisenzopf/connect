@@ -125,6 +125,33 @@ fn initialization_outstanding(c: &Connection, record: &str, mounted: bool) -> Re
     rows::unsettled(c, record)
 }
 
+/// What the live Session owner holds under the linked private Connection.
+#[derive(Clone, Copy)]
+struct HeldLeg<'a> {
+    parent: Option<&'a str>,
+    endpoint: &'a str,
+    participant: &'a str,
+    epoch: u64,
+    identity: &'a str,
+    withdrawn: bool,
+}
+impl HeldLeg<'_> {
+    /// Only the leg that this consultation linked, for the member it admitted.
+    fn is(
+        &self,
+        record: &str,
+        endpoint: &str,
+        member: (&str, u64),
+        admitted: Option<(&str, u64)>,
+    ) -> bool {
+        self.parent == Some(record)
+            && self.endpoint == endpoint
+            && (self.participant, self.epoch) == member
+            && admitted == Some((self.identity, self.epoch))
+            && !self.withdrawn
+    }
+}
+
 impl Store {
     /// Settle only an intention with no native audience attempt and no possible
     /// provider left outstanding. Actual provider termination must be captured
@@ -302,21 +329,27 @@ impl Store {
                     Ok(Some(held)) => {
                         let port = held.origin();
                         let owner = self.require_runtime_owner()?;
-                        return Ok(held.private_parent()? == Some(record)
-                            && held.endpoint() == link.endpoint
-                            && port.participant_id() == link.participant
-                            && port.membership_epoch() == link.epoch
-                            && admission.members.get(&link.participant).is_some_and(
-                                |(identity, epoch)| {
-                                    held.identity().is_ok_and(|held| held == identity)
-                                        && *epoch == link.epoch
-                                },
-                            )
-                            && !crate::runtime_membership::topology::withdrawn(
+                        return Ok(HeldLeg {
+                            parent: held.private_parent()?,
+                            endpoint: held.endpoint(),
+                            participant: port.participant_id(),
+                            epoch: port.membership_epoch(),
+                            identity: held.identity()?,
+                            withdrawn: crate::runtime_membership::topology::withdrawn(
                                 &owner,
                                 &link.connection,
                                 port.generation(),
-                            )?);
+                            )?,
+                        }
+                        .is(
+                            record,
+                            &link.endpoint,
+                            (&link.participant, link.epoch),
+                            admission
+                                .members
+                                .get(&link.participant)
+                                .map(|(identity, epoch)| (identity.as_str(), *epoch)),
+                        ));
                     }
                     Ok(None) => {}
                     // Held, but not published or no longer live.
@@ -441,4 +474,73 @@ impl Store {
 
 pub(crate) fn ready(store: &Store, c: &Connection, id: &str, state: &str) -> Result<bool> {
     authority::retained_ready(c, id, state, store)
+}
+
+#[cfg(test)]
+mod held_leg_tests {
+    use super::HeldLeg;
+
+    #[test]
+    fn a_held_private_leg_must_match_every_linked_fact() {
+        let leg = HeldLeg {
+            parent: Some("consult"),
+            endpoint: "device",
+            participant: "consultant",
+            epoch: 3,
+            identity: "human",
+            withdrawn: false,
+        };
+        let is =
+            |leg: HeldLeg<'_>| leg.is("consult", "device", ("consultant", 3), Some(("human", 3)));
+        assert!(is(leg));
+        for (name, other) in [
+            (
+                "another consultation",
+                HeldLeg {
+                    parent: Some("other"),
+                    ..leg
+                },
+            ),
+            (
+                "a public connection",
+                HeldLeg {
+                    parent: None,
+                    ..leg
+                },
+            ),
+            (
+                "another endpoint",
+                HeldLeg {
+                    endpoint: "sibling",
+                    ..leg
+                },
+            ),
+            (
+                "another member",
+                HeldLeg {
+                    participant: "owner",
+                    ..leg
+                },
+            ),
+            ("a stale membership", HeldLeg { epoch: 2, ..leg }),
+            (
+                "another identity",
+                HeldLeg {
+                    identity: "robot",
+                    ..leg
+                },
+            ),
+            (
+                "a withdrawn generation",
+                HeldLeg {
+                    withdrawn: true,
+                    ..leg
+                },
+            ),
+        ] {
+            assert!(!is(other), "{name}");
+        }
+        assert!(!leg.is("consult", "device", ("consultant", 3), None));
+        assert!(!leg.is("consult", "device", ("consultant", 3), Some(("human", 4))));
+    }
 }
