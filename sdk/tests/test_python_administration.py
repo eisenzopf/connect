@@ -155,7 +155,10 @@ class TypedPythonAdministration(PythonSdkFixture):
 
     async def test_admin_sent_deadline_keeps_original_id_and_never_reloads_or_retries(self):
         client=self.administrator({'mode':'partial'});command=client.validate_provisioning(draft())
-        await self.assert_error('deadline','uncertain',client.provision(command,mutation(options=RequestOptions(50))),'original')
+        waiter=asyncio.create_task(client.provision(command,mutation()))
+        # The deadline must pass after the command was sent, however slowly the helper started.
+        await self.sent();self.assertFalse(waiter.done())
+        await self.assert_error('deadline','uncertain',waiter,'original')
         await self.assert_error('configuration','not-submitted',client.provision(command,mutation()),'original')
         self.assertEqual(len(self.calls()),1)
 
