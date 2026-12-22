@@ -614,7 +614,10 @@ The final continuation approves `DeviceReplacement` control with the exact
 sealed managed plan. Candidate receive pairs are retargeted only from already
 authorized source pairs. The candidate supplies its own current named receive
 permission and both physical peers retain independent recipient ceilings.
-Authority to own a route never supplies `stream.subscribe` implicitly. Core
+Authority to own a route never supplies `stream.subscribe` implicitly. A move
+always needs decoded audio on its target. A native target without its own
+`stream.subscribe` is therefore refused at its signed replacement offer, and a
+telephone account without it is refused before any dial. Core
 rechecks actual private duplex stamps and configured confirmation at publication.
 
 The runtime captures the actual managed participant observation and new target
