@@ -17,7 +17,8 @@ mod credential;
 mod flow;
 mod held;
 pub(crate) use held::{
-    connection_participant, held_by, held_connection, held_origin, held_port_ended, held_port_live,
+    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    hidden_preparation,
 };
 pub(super) use held::{held_occupant, held_slot, installed_roster, receiver_revision};
 mod private_scope;
@@ -425,6 +426,17 @@ impl Store {
             topology_floor: Default::default(),
             first_flow: Default::default(),
         });
+        if view.handoff_preparation {
+            proof._owner.session_offers.hide(
+                &view.connection.connection_id,
+                registry::HiddenPreparation {
+                    session: view.connection.session_id.clone(),
+                    participant: view.connection.participant_id.clone(),
+                    epoch: view.connection.membership_epoch,
+                    runtime: view.runtime_connection_id.clone(),
+                },
+            )?;
+        }
         let binding = PeerAuthorityRequest {
             credentials: vec![active.actor.credential_id.clone()],
             device: proof.request.device.clone(),

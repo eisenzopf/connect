@@ -48,6 +48,16 @@ impl Session {
 }
 type Lane = Mutex<HashMap<String, Session>>;
 type Successors = Mutex<HashMap<String, Weak<NativeMediaOrigin>>>;
+/// The signed facts of a connection prepared for a handoff. They hold no
+/// grant, credential or lifetime; they only name who may know about it.
+#[derive(Clone)]
+pub(crate) struct HiddenPreparation {
+    pub session: String,
+    pub participant: String,
+    pub epoch: u64,
+    pub runtime: String,
+}
+
 pub(crate) struct Registry {
     hash: RandomState,
     lanes: [Lane; 64],
@@ -61,6 +71,9 @@ pub(crate) struct Registry {
     // Resolve it without scanning unrelated Sessions or assuming global
     // uniqueness. The scoped lookup rechecks physical custody afterwards.
     observations: [Mutex<HashMap<String, Vec<Weak<NativeMediaOrigin>>>>; 64],
+    // Kept from the admitted offer until this installation closes. Neither
+    // a missing readiness nor the end of a connection makes it public.
+    hidden: [Mutex<HashMap<String, Vec<HiddenPreparation>>>; 64],
 }
 impl Default for Registry {
     fn default() -> Self {
@@ -70,6 +83,7 @@ impl Default for Registry {
             occupied: std::sync::atomic::AtomicUsize::new(0),
             successors: std::array::from_fn(|_| Successors::default()),
             observations: std::array::from_fn(|_| Mutex::default()),
+            hidden: std::array::from_fn(|_| Mutex::default()),
         }
     }
 }
@@ -97,6 +111,41 @@ impl Registry {
             Some([one]) => one.upgrade().map(Some).ok_or_else(Error::forbidden),
             Some(_) => Err(Error::forbidden()),
         }
+    }
+
+    fn hidden(&self, id: &str) -> &Mutex<HashMap<String, Vec<HiddenPreparation>>> {
+        &self.hidden[self.hash.hash_one(id) as usize % self.hidden.len()]
+    }
+
+    /// Before the lease of an admitted offer exists. A later generation of
+    /// the same name in the same Session replaces only its own mark.
+    pub(super) fn hide(&self, id: &str, mark: HiddenPreparation) -> Result<()> {
+        let mut names = self.hidden(id).lock().map_err(|_| Error::storage())?;
+        let marks = names.entry(id.to_owned()).or_default();
+        marks.retain(|old| old.session != mark.session);
+        marks.push(mark);
+        Ok(())
+    }
+
+    /// A name hidden in two Sessions cannot say which one was asked for.
+    pub(super) fn hidden_preparation(&self, id: &str) -> Result<Option<HiddenPreparation>> {
+        let names = self.hidden(id).lock().map_err(|_| Error::storage())?;
+        match names.get(id).map(Vec::as_slice) {
+            None => Ok(None),
+            Some([one]) => Ok(Some(one.clone())),
+            Some(_) => Err(Error::forbidden()),
+        }
+    }
+
+    /// A published name whose owner is gone without a retirement.
+    #[cfg(test)]
+    pub(crate) fn orphan_for_test(&self, id: &str) {
+        self.observations(id)
+            .lock()
+            .unwrap()
+            .entry(id.to_owned())
+            .or_default()
+            .push(Weak::new());
     }
 
     pub(crate) fn successor_session(&self, id: &str) -> Result<Option<String>> {

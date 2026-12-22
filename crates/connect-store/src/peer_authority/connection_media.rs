@@ -59,7 +59,8 @@ use session_offer::{
     require_private_scope,
 };
 pub(crate) use session_offer::{
-    connection_participant, held_by, held_connection, held_origin, held_port_ended, held_port_live,
+    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    hidden_preparation,
 };
 pub use session_offer::{
     ControlSlot, PreparedControl, RuntimeCodecTarget, SessionLifetime, SessionOfferLease,

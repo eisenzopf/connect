@@ -14,7 +14,7 @@ mod selection_review;
 mod signing;
 mod sql;
 
-fn open(f: &Fixture) -> Arc<durable::Durable> {
+pub(in crate::connection_control::tests) fn open(f: &Fixture) -> Arc<durable::Durable> {
     if let Some(writer) = f.store.test_writer() {
         return writer;
     }
@@ -352,7 +352,17 @@ struct Prepared {
     lease: crate::SessionOfferLease,
     other: crate::SessionOfferLease,
 }
-async fn session_ready(
+/// Whether a member may know about the connection, and may observe it.
+fn discloses(f: &Fixture, index: usize, id: &str) -> (bool, bool) {
+    use crate::connection_control::private_consultation as private;
+    let c = f.store.connection().unwrap();
+    let actor = crate::identity::actor_from_connection(&c, &f.keys[index]).unwrap();
+    (
+        private::visible(&c, &actor, id).unwrap(),
+        private::observation_allowed(&c, id, &[(f.pids[index].clone(), 1)]).unwrap_or(false),
+    )
+}
+pub(in crate::connection_control::tests) async fn session_ready(
     f: &mut Fixture,
     writer: &Arc<durable::Durable>,
     index: usize,
@@ -394,6 +404,17 @@ async fn session_ready(
         .store
         .session_offer_lease(&plan, &proof, dispatch)
         .unwrap();
+    // Admitted, not ready: the target signed it as hidden already.
+    if handoff {
+        assert_eq!(
+            discloses(f, index, lease.origin().connection_id()),
+            (true, true)
+        );
+        for other in (0..f.keys.len()).filter(|other| *other != index) {
+            let seen = discloses(f, other, lease.origin().connection_id());
+            assert_eq!(seen, (false, false), "before readiness");
+        }
+    }
     drop(proof);
     let activation = f
         .store
@@ -507,5 +528,87 @@ async fn session_held_handoff_preparation_has_no_media_route_to_another_member()
         );
         assert_eq!(out.is_ok(), !handoff);
         assert_eq!(back.is_ok(), !handoff);
+    }
+}
+
+#[tokio::test]
+async fn hidden_connection_stays_hidden_after_it_ends() {
+    use crate::connection_control::private_consultation as private;
+    use connect_protocol::events::*;
+    for handoff in [false, true] {
+        let Prepared { f, lease, .. } = prepared(handoff).await;
+        let id = lease.origin().connection_id().to_owned();
+        let source = f
+            .store
+            .bind_session_observation_source(
+                &f.keys[1],
+                &id,
+                "generic",
+                "ended-route",
+                &[f.pids[1].clone()],
+                ObservationCapabilities {
+                    transcript: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        f.store
+            .publish_session_observation(
+                &source,
+                "ended-event",
+                ObservationDraft::Transcript {
+                    text: "said while still muted".into(),
+                    completeness: TranscriptCompleteness::Interim,
+                    turn_id: None,
+                    fragment_id: None,
+                },
+            )
+            .unwrap();
+        let seen = |index: usize| {
+            let reads = f
+                .store
+                .session_observations(&f.keys[index], &f.cid, "session", Default::default())
+                .map(|p| p.observations.len());
+            let c = f.store.connection().unwrap();
+            let actor = crate::identity::actor_from_connection(&c, &f.keys[index]).unwrap();
+            (
+                private::visible(&c, &actor, &id).map_err(|e| e.code),
+                private::observation_allowed(&c, &id, &[(f.pids[index].clone(), 1)])
+                    .map_err(|e| e.code),
+                reads.map_err(|e| e.code),
+            )
+        };
+        println!(
+            "handoff={handoff} live  target={:?} other={:?}",
+            seen(1),
+            seen(0)
+        );
+        lease.retire();
+        let (target, other) = (seen(1), seen(0));
+        println!("handoff={handoff} ended target={target:?} other={other:?}");
+        if handoff {
+            assert_ne!(other.2, Ok(1), "the transcript itself must not leak");
+            assert_ne!(
+                other.0,
+                Ok(true),
+                "an ended hidden connection became visible"
+            );
+            assert_eq!(discloses(&f, 0, &id), (false, false));
+            assert_eq!(discloses(&f, 1, &id), (true, true));
+        }
+    }
+}
+
+/// A published name whose owner cannot be resolved is refused, not public.
+#[tokio::test]
+async fn an_unresolvable_connection_owner_discloses_nothing() {
+    let Prepared { f, lease, .. } = prepared(false).await;
+    let id = lease.origin().connection_id().to_owned();
+    assert_eq!(discloses(&f, 0, &id), (true, true));
+    lease.retire();
+    let owner = f.store.require_runtime_owner().unwrap();
+    owner.session_offers.orphan_for_test(&id);
+    for member in 0..f.keys.len() {
+        assert_eq!(discloses(&f, member, &id), (false, false));
     }
 }

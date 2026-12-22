@@ -11,7 +11,8 @@ mod connection_media;
 pub(crate) use connection_media::register_assistant_ready;
 pub(crate) use connection_media::SessionOffers;
 pub(crate) use connection_media::{
-    connection_participant, held_by, held_connection, held_origin, held_port_ended, held_port_live,
+    connection_participant, held_by, held_connection, held_port_ended, held_port_live,
+    hidden_preparation,
 };
 pub(crate) mod credential_witness;
 mod held_credential;

@@ -64,19 +64,33 @@ pub(crate) fn held_connection(
     held_by(&owner, session, id)
 }
 
-/// The live owner of a public connection name, before or after readiness.
-/// Disclosure needs the signed profile even while media is not yet ready.
-pub(crate) fn held_origin(c: &Connection, id: &str) -> Result<Option<Arc<NativeMediaOrigin>>> {
+/// Who may know about a signed offer that is hidden until a handoff. The live
+/// owner answers after readiness; before it, and after the connection ended,
+/// the mark of the admitted offer does.
+pub(crate) fn hidden_preparation(
+    c: &Connection,
+    id: &str,
+) -> Result<Option<registry::HiddenPreparation>> {
     let Some(owner) = crate::authority_facts::active_owner(c) else {
         return Ok(None);
     };
     crate::authority_facts::used_process_state();
-    owner.session_offers.observation_origin(id)
+    let Some(origin) = owner.session_offers.observation_origin(id)? else {
+        return owner.session_offers.hidden_preparation(id);
+    };
+    Ok(origin
+        .prepared_for_handoff()?
+        .then(|| registry::HiddenPreparation {
+            session: origin.session_id().into(),
+            participant: origin.participant_id().into(),
+            epoch: origin.membership_epoch(),
+            runtime: origin.runtime_connection_id().into(),
+        }))
 }
 
 impl NativeMediaOrigin {
     /// Whether the target signed this connection as hidden until a handoff.
-    pub(crate) fn prepared_for_handoff(&self) -> Result<bool> {
+    fn prepared_for_handoff(&self) -> Result<bool> {
         Ok(self
             .session_active()
             .ok_or_else(Error::forbidden)?

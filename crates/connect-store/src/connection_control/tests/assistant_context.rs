@@ -4,6 +4,14 @@ use std::sync::Arc;
 mod observation_sources;
 mod phases;
 fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String, usize) {
+    let (f, endpoint_id, target_actor) = setup_without_offer(with_context);
+    let request = f.native_request_for(target_actor, 600, &format!("consult-{target_actor}"));
+    let (lease, origin) =
+        native_wire::offer_statements::complete_offer(&f, target_actor, &request, &mut |_| {});
+    f.offers.lock().unwrap().push(lease);
+    (f, origin, endpoint_id, target_actor)
+}
+fn setup_without_offer(with_context: bool) -> (Fixture, String, usize) {
     let mut f = Fixture::with_identity_kinds(
         vec!["audio".into()],
         [IdentityKind::Ai, IdentityKind::Ai, IdentityKind::System],
@@ -62,13 +70,7 @@ fn setup(with_context: bool) -> (Fixture, Arc<crate::NativeMediaOrigin>, String,
             },
         )
         .unwrap();
-    // A provider destination requires a committed Ready for its exact
-    // appearance. Updating the controlled Connection row alone is insufficient.
-    let request = f.native_request_for(target_actor, 600, &format!("consult-{target_actor}"));
-    let (lease, origin) =
-        native_wire::offer_statements::complete_offer(&f, target_actor, &request, &mut |_| {});
-    f.offers.lock().unwrap().push(lease);
-    (f, origin, endpoint_id, target_actor)
+    (f, endpoint_id, target_actor)
 }
 #[test]
 fn native_assistant_context_uses_exact_ai_incarnation_and_every_current_listener() {
@@ -1170,4 +1172,62 @@ fn context_delivery_begin_and_finish_drain_current_readers_without_provider_io()
             .code,
         "conflict"
     );
+}
+
+#[tokio::test]
+async fn session_held_preparation_context_is_exported_to_its_target_only() {
+    use connect_protocol::messages::*;
+    use native_wire::session_dispatch as held;
+    for handoff in [false, true] {
+        let (mut f, endpoint, target) = setup_without_offer(true);
+        for (id, audience, text) in [
+            (
+                "all",
+                MessageAudience::All(AllAudience::All),
+                "PUBLIC-CONTEXT-FACT",
+            ),
+            (
+                "pair",
+                MessageAudience::Participants(vec![f.pids[0].clone(), f.pids[target].clone()]),
+                "PAIR-ONLY-SECRET",
+            ),
+        ] {
+            f.store
+                .execute(
+                    &f.keys[0],
+                    &Operation::Send {
+                        request_id: id.into(),
+                        conversation_id: f.cid.clone(),
+                        message: MessageDraft::text(audience, text),
+                    },
+                )
+                .unwrap();
+        }
+        let writer = held::open(&f);
+        let _ = f.store.bind_session_writer(&writer);
+        let _ = f.store.load_runtime_memberships();
+        let _ = f.store.endpoint_directory();
+        let lease = held::session_ready(&mut f, &writer, target, handoff).await;
+        for who in [0, target] {
+            let read =
+                f.store
+                    .try_native_assistant_context_read(lease.origin(), &f.keys[who], &endpoint);
+            println!(
+                "handoff={handoff} context owner is target={} -> {:?}",
+                who == target,
+                read.as_ref()
+                    .map(|r| (
+                        r.audience().len(),
+                        r.context_json().unwrap().contains("PAIR-ONLY-SECRET"),
+                        r.context_json().unwrap().contains("PUBLIC-CONTEXT-FACT")
+                    ))
+                    .map_err(|e| e.code.clone())
+            );
+            match (handoff, who == target) {
+                (false, _) => assert_eq!(read.unwrap().audience().len(), 4),
+                (true, false) => assert_eq!(read.unwrap_err().code, "forbidden"),
+                (true, true) => assert_eq!(read.unwrap().audience().len(), 1),
+            }
+        }
+    }
 }

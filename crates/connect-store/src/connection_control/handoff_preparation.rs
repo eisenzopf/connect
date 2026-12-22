@@ -68,15 +68,15 @@ fn preparation(c: &Connection, connection: &str) -> Result<Option<Preparation>> 
                 runtime: original.runtime_connection_id.clone(),
             }));
     }
-    // A signed Session offer never installs a Store preparation. Its live
-    // owner keeps the profile that the target signed. An owner that cannot
-    // be resolved refuses; it never makes the connection public.
-    if let Some(origin) = crate::peer_authority::held_origin(c, connection)? {
-        return Ok(origin.prepared_for_handoff()?.then(|| Preparation {
-            session: origin.session_id().into(),
-            participant: origin.participant_id().into(),
-            epoch: origin.membership_epoch(),
-            runtime: origin.runtime_connection_id().into(),
+    // A signed Session offer never installs a Store preparation. Its owner
+    // keeps the profile that the target signed, also before readiness and
+    // after the end. An owner that cannot be resolved refuses.
+    if let Some(hidden) = crate::peer_authority::hidden_preparation(c, connection)? {
+        return Ok(Some(Preparation {
+            session: hidden.session,
+            participant: hidden.participant,
+            epoch: hidden.epoch,
+            runtime: hidden.runtime,
         }));
     }
     if let Some(index) = crate::participant_routes::bindings::installed(c) {
