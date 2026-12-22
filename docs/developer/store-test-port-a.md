@@ -28,7 +28,7 @@ ALIGN-051.
 | `native_stream_authority::queued_capture::immutable_endpoint_intent_and_exact_replay_preserve_original_pcm_grant_until_real_revoke` | ported, moved to `signal_fixture::movement` | Uses the installed controller admission in place of the standalone replacement. |
 | `native_wire::native_split_budgets_admit_one_cancel_receipt_and_preserve_unknown_cleanup_fanout` | ported | Reads usage from the Rust budget. The admission needs the same 13 facts (14 when started); 12 is now also shown to be refused. After an uncertain cancel four cleanup facts are held, one for each recipient, where the row ledger held five. The test now also runs the cleanup inside exactly that allowance. |
 | `private_provider::initialization_failure_receipt_survives_source_revocation_and_rolls_back_recording_failure` | ported | The write failure is injected in the journal, and the credential is revoked by command. |
-| `private_provider::private_context_receipt_keeps_original_native_generation_and_private_audience` | **fails: product fault left** | Setup is ported (the device really retires). See fault 1. |
+| `private_provider::private_context_receipt_keeps_original_native_generation_and_private_audience` | ported | The device really retires. Found fault 1. |
 | `private_provider::private_provider_captured_delivery_survives_revocation_but_cannot_authorize_new_transcripts` | ported | Revocation by command. |
 | `private_provider::private_provider_final_transcripts_keep_original_audience_and_never_enter_public_provider_memory` | ported | The append count and the recipients are read from the journal. Found fault 2. |
 | `private_provider::private_provider_opaque_memory_and_new_transcripts_require_current_history_recipient_policy` | ported, one mode replaced | A credential's recipients cannot change after issue. The two policies that can are tested: the context permission and the listener's history share. |
@@ -64,19 +64,22 @@ ALIGN-051.
 | `replacement_sources::telephone::runtime::telephone_runtime_new_write_interval_refuses_revoked_route_credential` | deleted | connect-server `behaviour_telephone`: `route_credential_revoked_while_ringing_never_completes_and_the_call_continues` |
 | `replacement_sources::telephone::telephone_replacement_preparation_rejects_changed_policy_and_revoked_endpoint` | deleted | connect-store: `a_revoked_endpoint_ends_its_prepared_target` (new); connect-media: `every_route_check_refuses_on_its_own`; connect-media: `an_allocated_target_must_match_what_allocation_recorded` |
 
-## Product faults left failing
+## Product faults these tests found, now fixed
 
-1. **A private consultation's context receipt is missing from
-   `context_deliveries`.** The delivery is recorded
-   (`issued_private_context_deliveries` holds it), but `context::deliveries`
-   reads only the old `context_deliveries` table, the message stream and the
-   public assistant stream. `contracts/connect-records.md` ("Context delivery")
-   requires the delivery to be recorded for the actual provider session, and
-   `private-provider-context.md` says the historical receipt is retained. The
-   repair needs a position for private deliveries in the merged page order and
-   cursor, which their journal fact does not carry, so it was not made here.
-2. **A person's own context view omitted their private transcripts
-   (fixed).** The view
+The accepted contracts settle both (`contracts/connect-audiences.md`, the
+context family notes in `contracts/openapi-context.json`, and
+`private-provider-context.md`). The added tests are in
+`private_provider/readers.rs`.
+
+1. **A private consultation's context receipt was missing from
+   `context_deliveries` and from the view's count.** The owner and the
+   consultant of the original pair now each read it, at the exact identity,
+   Participant and membership epoch, with a credential that may reach the other
+   party. A private receipt lies directly after the public receipts that its
+   journal entry follows. It takes no public position, so the caller on hold
+   sees no receipt, count or gap in a cursor. The index by reader is rebuilt
+   from the same journal fact; no stored format changed.
+2. **A person's own context view omitted their private transcripts.** The view
    now lists and counts them at the reader's own membership epoch. A view with
    a recipient or a delegate, a task's view and an AI's own view still exclude
    them. The provider that supplies these transcripts requires an AI
@@ -105,6 +108,10 @@ code. With no rule switched off the same binary passes the test.
 | A departed member loses their place | `leaving_one_participant_*` |
 | Provider memory is checked against current history | `private_provider_opaque_memory_*` |
 | Private transcripts stay out of the public message index | `private_provider_final_transcripts_*` (at its privacy assertion) |
+| A person's view reads, counts and limits their private transcripts | `private_provider_final_transcripts_*`, `a_person_recalls_*`, `a_later_membership_epoch_recalls_*` |
+| Tasks, delegates, AI members, other members and later epochs do not read private transcripts | `a_person_recalls_*`, `a_later_membership_epoch_recalls_*` |
+| A private receipt is listed, counted, limited and placed by its journal entry, live and after a restart | `private_context_receipt_*`, `private_receipts_page_*`, `a_view_counts_*` |
+| Tasks, other members and later epochs do not read a private receipt, and no cursor shows a gap | `private_receipts_page_*`, `a_view_counts_*`, `a_later_membership_epoch_reads_*` |
 | The failure receipt does not need the revoked credential | `initialization_failure_receipt_*` |
 | The offer reserves one more fact than its recipients | `native_split_budgets_*` |
 | Only a data command can report `queued` | `native_dtmf_attempt_cannot_be_completed_*` |

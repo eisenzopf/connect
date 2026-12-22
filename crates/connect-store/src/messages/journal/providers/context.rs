@@ -160,19 +160,7 @@ pub(crate) fn contexts(
     let s = i.0.read().map_err(storage)?;
     let scope = (cid.to_owned(), owner.participant_id, owner.membership_epoch);
     let mut list = Vec::new();
-    let mut boundary = before;
-    if before > 0 {
-        let (mut lo, mut hi) = (0, s.routes.anchors.len());
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2;
-            if s.routes.anchors[mid] + (mid as i64) + 1 < before {
-                lo = mid + 1
-            } else {
-                hi = mid
-            }
-        }
-        boundary = before - lo as i64;
-    }
+    let boundary = before - s.routes.anchors.before(before);
     let Some(entries) = s.routes.contexts.get(&scope) else {
         return Ok((0, boundary, list));
     };
@@ -217,8 +205,7 @@ pub(crate) fn merge_contexts(
     let Some(i) = index(c) else { return Ok(()) };
     let s = i.0.read().map_err(storage)?;
     for (rank, _) in rows.iter_mut() {
-        let count = s.routes.anchors.partition_point(|v| *v < *rank);
-        *rank = rank.checked_add(count as i64).ok_or_else(Error::storage)?;
+        *rank = s.routes.anchors.lift(*rank).ok_or_else(Error::storage)?;
     }
     rows.extend(new);
     rows.sort_by_key(|item| std::cmp::Reverse(item.0));
@@ -228,5 +215,17 @@ pub(crate) fn merge_contexts(
 pub(crate) fn context_count(c: &Connection) -> Result<i64> {
     let Some(i) = index(c) else { return Ok(0) };
     let s = i.0.read().map_err(storage)?;
-    s.routes.anchors.len().try_into().map_err(storage)
+    Ok(s.routes.anchors.len())
+}
+/// How many provider contexts one journal entry follows.
+pub(crate) fn contexts_before(c: &Connection, sequence: i64) -> Result<i64> {
+    let i = index(c).ok_or_else(Error::storage)?;
+    let s = i.0.read().map_err(storage)?;
+    Ok(s.routes.anchors.before_entry(sequence))
+}
+/// The journal entry that claimed the provider context at this rank.
+pub(crate) fn context_entry(c: &Connection, rank: i64) -> Result<Option<i64>> {
+    let i = index(c).ok_or_else(Error::storage)?;
+    let s = i.0.read().map_err(storage)?;
+    Ok(s.routes.anchors.entry(rank))
 }

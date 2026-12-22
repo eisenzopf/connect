@@ -98,6 +98,22 @@ impl Provider {
     pub(super) fn spent(&self) -> bool {
         self.start.is_some() && self.closed.is_none()
     }
+    pub(super) fn receipt(&self) -> Result<connect_protocol::ContextDelivery> {
+        super::receipts::Observed {
+            reservation: &self.receipt,
+            session: &self.session,
+            reference: self.reference.as_deref(),
+            reserved: self.reserved,
+            updated: self.updated,
+            started: self.start.is_some(),
+            created: self.created.is_some(),
+            exported: self.export.is_some(),
+            delivered: self.delivered.is_some(),
+            uncertain: self.uncertain || self.export_uncertain,
+            closed: self.closed.is_some(),
+        }
+        .view()
+    }
     fn adapter(&self, kind: &str) -> Option<Value> {
         let r = &self.receipt;
         Some(match kind {
@@ -132,13 +148,10 @@ impl Provider {
                 "vapi",
                 r.watermark,
                 r.view,
-                if self.delivered.is_some() {
-                    "delivered"
-                } else if self.uncertain || self.export_uncertain {
-                    "uncertain"
-                } else {
-                    "pending"
-                },
+                super::receipts::Observed::state(
+                    self.delivered.is_some(),
+                    self.uncertain || self.export_uncertain,
+                ),
                 self.reference.as_ref().filter(|_| self.delivered.is_some()),
                 self.reserved,
                 self.updated,
@@ -391,6 +404,11 @@ impl State {
             next.events.push((p.revision, d.event()));
         }
         next.seal = v.seal;
+        if matches!(d.observation, Observation::Reserve(_)) {
+            let pair = self.receipts.check(&next.receipt.audience, entry.seq)?;
+            self.receipts
+                .install(&next.conversation, &next.root, pair, entry.seq);
+        }
         self.providers.insert(d.origin.id, Arc::new(next));
         Ok(())
     }
@@ -462,6 +480,10 @@ pub(crate) fn commit(
     let starting = matches!(env.provider.observation, Observation::Start(_));
     let closing = matches!(env.provider.observation, Observation::Closed(_));
     let claim = format!("private-voice:{}", next.receipt.id);
+    let reserved = matches!(env.provider.observation, Observation::Reserve(_))
+        .then(|| writer.next_application_sequence(&tx))
+        .transpose()
+        .map_err(err)?;
     let tx = MovementTransaction::new(tx);
     let debit = store.reserve_journal_deliveries(&tx, fact.deliveries.len())?;
     writer.append_application(&tx, &fact).map_err(err)?;
@@ -473,11 +495,18 @@ pub(crate) fn commit(
     {
         return Err(Error::forbidden());
     }
+    let listed = reserved
+        .map(|seq| Ok::<_, Error>((s.receipts.check(&next.receipt.audience, seq)?, seq)))
+        .transpose()?;
     if starting {
         store.hold_voice_provider(&next.conversation, &next.session, claim.clone())?;
     }
     tx.commit().map_err(err)?;
     debit.committed();
+    if let Some((pair, seq)) = listed {
+        s.receipts
+            .install(&next.conversation, &next.root, pair, seq);
+    }
     s.providers.insert(id.into(), Arc::new(next));
     drop(s);
     if closing {

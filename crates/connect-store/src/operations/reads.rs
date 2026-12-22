@@ -71,6 +71,7 @@ pub(super) fn read(
                 conversation_id,
                 before.as_deref(),
                 *limit,
+                context.is_none(),
             )?)
         }
         Operation::Resolve { address } => crate::conversation_queries::resolve(c, actor, address)?,
