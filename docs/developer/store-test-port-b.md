@@ -56,3 +56,22 @@ and changes only how the state is made or read, unless the reason says more.
 | `transitions::tests::one_principal_business_id_cannot_execute_in_both_core_receipt_families` | ported | Counts messages through History and checks that each name still answers with its one original. |
 | `transitions::tests::revoked_owner_does_not_make_uncertainty_unrepairable_or_grant_a_new_operator_live_commit` | ported | Same history. The revocation is the stored row plus the roster that follows it, because provisioning needs the mounted owner. |
 | `transitions::tests::verified_uncertain_graph_commit_can_reconcile_local_decision_and_receipt_atomically` | deleted | It drove a SQL callback over the dropped `sessions` and `connections` tables, which production never calls. `transitions::tests::decision_journal::interrupted_and_terminal_reconcile_keep_one_original_link_each_across_restart` asserts that a public claim without evidence is refused and that a decision replays once. `connection_control::tests::handoff_roles::handoff_captured_leave_projects_after_exact_native_source_retirement_without_adopting_new_incarnations` asserts that captured local evidence commits result and role together, that stale state commits nothing, and that replay adds no event. |
+
+## Security checks whose fixture stopped before the check
+
+These 11 tests now reach the check they name. Each proof broke the product in a
+scratch copy; the same binary passes with the break switched off.
+
+| Test | Setup now | Break that makes it fail |
+| --- | --- | --- |
+| `lifetime_wake::the_admitted_session_withdrawal_is_latched` | The unrelated endpoint is withdrawn through its real command first (all five wake tests); then a real leave | The offer stops listening to the member: no wake within one second. |
+| `lifetime_wake::pending_offer_tracks_the_entire_admitted_session` | same, then a real role change of another member | Same break. Ignoring only the role listener does not fail it, because the member listener also wakes. |
+| `lifetime_wake::only_the_exact_credential_revocation_is_latched` | same, then `Store::revoke` | The offer stops listening to the credential: no wake. Ignoring the credential in `current()` also fails it. |
+| `lifetime_wake::only_the_exact_endpoint_withdrawal_is_latched` | same, then the offer's own endpoint | The offer stops listening to the endpoint: no wake. Ignoring the endpoint in `current()` also fails it. |
+| `lifetime_wake::retirement_wakes_even_an_unpolled_or_late_listener` | same, then the offer is retired | The offer stops listening to its own retirement: no wake. |
+| `session_control::tests::identity_invitation_cannot_join_unadmitted_members_or_bypass_recipient_ceilings` | Session host installed | Recipient limit removed from invite admission: the invitation succeeds. |
+| `session_control::tests::identity_invitation_uses_only_current_membership_epoch_after_readmission` | Session host installed | Removed members still resolve: the invitation succeeds. |
+| `session_control::tests::current_recipient_ceiling_cannot_end_other_participants_and_unknown_codecs_do_not_admit` | Session host installed | Recipient limit removed from ending: the end succeeds. The codec half checks the test host's copy of the service rule, not the service. |
+| `session_control::tests::invitation_aliases_cannot_duplicate_a_participant_or_assert_the_caller` | Session host installed | **Still fails:** the duplicate is refused and nothing is written, but with `forbidden`, not `invalid-request`. With that one expected code changed in the scratch copy, removing the check from both admission and the Session roster lets the duplicate, or the caller, in and fails the test. Removing either one alone does not. |
+| `transitions::tests::process_crashes_cover_durable_boundaries_without_duplicate_callbacks_or_partial_local_commit` | A child process runs a real consultation and dies at each step | No recovery at reopen; a dropped commit; or a begun effect settled as never begun (in recovery and in the journal's own check). |
+| `transitions::tests::process_crashes_keep_cancellation_evidence_reconciliation_and_cleanup_atomic` | A child process dies around each decision | No recovery at reopen. |
