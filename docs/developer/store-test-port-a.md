@@ -201,3 +201,26 @@ select only the current consultation's own transcripts. In a scratch copy that
 also offered the earlier consultations' transcripts, the whole test passed,
 including its check that public memory still excludes them. The product code is
 unchanged.
+
+## Third part: roles on a live phone line
+
+The five tests of `replacement_sources::telephone::roles` that failed now start
+from a line held by the installed Session owner. No old movement is admitted.
+Role changes and departures are the public Session commands.
+
+| Before | Now |
+| --- | --- |
+| A row edit changed a role or removed a member | The Session command does, and the owner publishes the result. |
+| An open SQL transaction hid both ends of the line, and its end showed them again | A committed Conversation change hides them. They return when the Session owner publishes again. |
+| A refused row edit | A role command at an old revision. The test host reports each refusal as `forbidden`, so the test also checks that the revision did not move. |
+
+| Check switched off in a scratch copy | Tests that failed |
+| --- | --- |
+| A sender's old role ends | `a_demotion_fences_*`, `reissue_needs_*` |
+| Both directions need their old roles | `a_demotion_fences_*` |
+| A promotion gives a new grant | `a_demotion_fences_*`, `reissue_needs_*` |
+| A Conversation change hides the line | `an_unrelated_role_change_*` |
+| An unrelated role change keeps the pair | `an_unrelated_role_change_*` and three others |
+| A departure ends the physical line | `either_member_leaving_*`, `held_writer_wakes_*` |
+| A role belongs to its own line; an old role is not current | `reissue_needs_*` |
+| Publication wakes a waiting reader | `held_writer_wakes_*` |
