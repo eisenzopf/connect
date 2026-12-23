@@ -1,14 +1,14 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::changed_rows::Changed as _;
 use crate::provider_dispatch::tests::Fixture;
 use connect_connector_api::{
     manifest::{ConnectorOperation, Manifest},
     VAPI,
 };
-use rusqlite::params;
 fn fixture() -> (Fixture, ProviderJob) {
-    let f = Fixture::new();
+    attempted(Fixture::new())
+}
+fn attempted(f: Fixture) -> (Fixture, ProviderJob) {
     let mut manifest = Manifest::messaging(VAPI);
     manifest
         .operations
@@ -131,7 +131,10 @@ fn status_transport_retains_retired_runtime_kernel_ownership_until_cleanup() {
     let (f, job) = fixture();
     let custody = admit(&f, &job).unwrap();
     let path = f.store.path().to_path_buf();
+    let ended = custody.permit.ended();
+    assert!(!ended.is_cancelled());
     f.store.require_runtime_owner().unwrap().retire();
+    assert!(ended.is_cancelled());
     assert!(custody.permit.check().is_err());
     let directory = f.dir;
     drop(f.store);
@@ -146,14 +149,9 @@ fn status_transport_retains_retired_runtime_kernel_ownership_until_cleanup() {
 }
 #[test]
 fn status_deadline_uses_original_source_credential_expiry_without_changing_the_attempt() {
-    let (f, job) = fixture();
-    let expiry = crate::now() + 3;
-    f.fixture_write(&f.cid)
-        .execute(
-            "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-            params![f.key, expiry],
-        )
-        .changed();
+    let mut f = Fixture::new();
+    f.expire_sender_after(3);
+    let (f, job) = attempted(f);
     let before = Store::inspect_snapshot(f.store.path()).unwrap();
     let read = admit(&f, &job).unwrap();
     assert!(
