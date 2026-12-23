@@ -339,8 +339,47 @@ fn a_save_begun_before_a_removal_does_not_readmit_the_removed_person() {
     refused.unwrap();
     publish(after).unwrap();
     assert_eq!(read(), ["forbidden"; 2]);
+    commit(&f, &original, &waits);
+    assert_eq!(read(), ["forbidden"; 2]);
     removed(&mut next, &original);
     next.conversation_revision += 1;
     f.store.publish_runtime_roster(next).unwrap();
     assert_eq!(read(), ["forbidden", "ok"]);
+}
+
+/// Nobody watches the conversation once its owner has failed to publish. A
+/// later change must not promise the readers an answer again.
+#[test]
+fn a_later_change_stays_final_after_the_owner_has_given_up() {
+    let (f, original) = setup();
+    let reader = Reader::owner(&f);
+    let read = || reader.code(&f, &original);
+    let later = [("conversation", original.conversation.as_str())];
+    let [next, again] = [2, 3].map(|revision| {
+        let mut next = roster(&f, &original, revision);
+        next.conversation_revision += 1;
+        next
+    });
+    add_newcomer(&f, &original);
+    assert_eq!(read(), "authority-busy");
+    let give_up = || {
+        f.store
+            .refuse_awaited_rosters(&original.conversation, None)
+            .unwrap()
+    };
+    give_up();
+    assert_eq!(read(), "forbidden");
+    commit(&f, &original, &later);
+    assert_eq!(read(), "forbidden");
+    // Only the owner's next publication starts this again.
+    f.store.publish_runtime_roster(next).unwrap();
+    assert_eq!(read(), "ok");
+    commit(&f, &original, &later);
+    assert_eq!(read(), "authority-busy");
+    // Giving up while the list is still in force takes nothing away yet.
+    f.store.publish_runtime_roster(again).unwrap();
+    give_up();
+    assert_eq!(read(), "ok");
+    commit(&f, &original, &later);
+    assert_eq!(read(), "forbidden");
 }
