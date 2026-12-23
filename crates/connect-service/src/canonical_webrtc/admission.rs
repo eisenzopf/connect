@@ -234,7 +234,7 @@ impl Runtime {
         };
         invocation.check(&self.media).map_err(denied)?;
         if let OfferAttempt::Session(operation) = &lease {
-            if handoff_preparation || owned.transport.is_none() {
+            if owned.transport.is_none() {
                 return Err(Error::forbidden());
             }
             operation.committing()?;
