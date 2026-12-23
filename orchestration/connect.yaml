@@ -10244,6 +10244,32 @@
         "contracts/connect-operations.md"
       ],
       "proof": "COS-T02"
+    },
+    {
+      "id": "ORCH-OPERATION/abort-applied",
+      "family": "ORCH-OPERATION",
+      "on": "effect-completion:applied",
+      "from": {
+        "Operation.effect": [
+          "cancelling",
+          "expiring"
+        ]
+      },
+      "guards": [
+        "correlated",
+        "appliedWitness"
+      ],
+      "assign": {
+        "Operation.effect": "applied"
+      },
+      "emit": [
+        "journal.finishOriginalOperation"
+      ],
+      "contract_paths": [
+        "contracts/connect-operations.md",
+        "contracts/connect-transitions.md"
+      ],
+      "proof": "COS-T06"
     }
   ],
   "facts": {
