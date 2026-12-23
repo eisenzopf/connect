@@ -1562,6 +1562,63 @@ fn installed_bad_claims_exhaust_one_original_without_creating_sql_parents() {
     assert_eq!(initial, f.counts());
 }
 
+/// A restart rebuilds the live credentials from the originals, both those
+/// imported from before the owner was mounted and those the owner issued.
+#[test]
+fn restart_never_restores_an_enrolled_credential_of_a_revoked_endpoint_or_device() {
+    let reopen = |f: &mut Fixture| {
+        let path = f.store.path().to_owned();
+        // Release the installation before its successor opens it.
+        f.store = Arc::new(Store::open_administration(&path, Default::default()).unwrap());
+        f.store = Arc::new(Store::open_owned_for_test(&path, Default::default()).unwrap());
+    };
+    for issued_by_owner in [false, true] {
+        for revoked in [None, Some("endpoint"), Some("device")] {
+            let case = format!("{revoked:?}, issued by owner: {issued_by_owner}");
+            let mut f = Fixture::setup(
+                SigningAlgorithm::EdDSA,
+                EnrollmentTransport::Quic,
+                issued_by_owner,
+            );
+            let offer = f.offer();
+            let child = f.complete(&offer).credential;
+            reopen(&mut f);
+            assert!(f.store.authenticate(&child.credential).is_ok(), "{case}");
+            if let Some(resource) = revoked {
+                let command = if resource == "endpoint" {
+                    ProvisioningCommand::RevokeEndpoint {
+                        operation_id: "revoke-before-restart".into(),
+                        endpoint_id: offer.endpoint_id.clone(),
+                        expected_revision: 0,
+                    }
+                } else {
+                    ProvisioningCommand::RevokeDevice {
+                        operation_id: "revoke-before-restart".into(),
+                        device_id: f.request.device.id.clone(),
+                        expected_revision: 0,
+                    }
+                };
+                f.store
+                    .execute_provisioning(&f.admin.credential_id, command)
+                    .unwrap();
+            }
+            reopen(&mut f);
+            let restored = crate::identity::direct::Directory::admission(
+                &f.store.connection().unwrap(),
+                &child.credential_id,
+                crate::now(),
+            )
+            .unwrap();
+            assert_eq!(restored.is_some(), revoked.is_none(), "{case}");
+            assert_eq!(
+                f.store.authenticate(&child.credential).is_ok(),
+                revoked.is_none(),
+                "{case}"
+            );
+        }
+    }
+}
+
 #[test]
 fn installed_rotation_uses_the_exact_bootstrap_route_and_denies_after_identity_loss() {
     let f = Fixture::setup(SigningAlgorithm::EdDSA, EnrollmentTransport::Quic, false);
