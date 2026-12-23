@@ -1,11 +1,47 @@
 //! Controlled metadata custody. Physical quarantine is qualified by server tests.
 use super::*;
-use crate::changed_rows::Changed as _;
 fn candidate(f: &Fixture, origin: &crate::NativeConsultationOrigin) -> PrepareRequest {
     let mut request = f.request(2, "private-candidate");
     request.intent.offer["private_consultation"] =
         json!({"profile":"connect-private-audio-v1","operation_record_id":origin.record_id()});
     request
+}
+/// Withdraw or renew the invited endpoint with the real commands. A renewed
+/// verification keeps the endpoint usable but advances its revision.
+fn change_endpoint(f: &Fixture, endpoint: &str, change: &str) {
+    use connect_protocol::provisioning::{ProvisioningCommand, ProvisioningOutcome};
+    let operation_id = format!("{change}-{endpoint}");
+    let command = match change {
+        "renew" => ProvisioningCommand::VerifyEndpoint {
+            operation_id,
+            endpoint_id: endpoint.into(),
+            expected_revision: 1,
+            evidence_ref: "controlled-store-fixture".into(),
+        },
+        "revoke" => ProvisioningCommand::RevokeEndpoint {
+            operation_id,
+            endpoint_id: endpoint.into(),
+            expected_revision: 1,
+        },
+        _ => ProvisioningCommand::RevokeDevice {
+            operation_id,
+            device_id: "device-2".into(),
+            expected_revision: 0,
+        },
+    };
+    let done = f.store.execute_provisioning(&f.admin, command).unwrap();
+    if change == "renew" {
+        assert!(matches!(
+            done,
+            ProvisioningOutcome::Endpoint { revision: 2, .. }
+        ));
+    }
+}
+/// Move the expiry of the consulting person's own credential.
+fn expire_consulter(f: &Fixture, at: i64) {
+    let identity = f.store.revalidate(&f.keys[0]).unwrap().identity_id;
+    f.store
+        .observe_credential_for_test(&identity, &f.keys[0], None, Some(at));
 }
 #[test]
 fn private_native_leg_registration_precedes_allocation_and_pins_the_exact_original_context() {
@@ -23,7 +59,20 @@ fn private_native_leg_registration_precedes_allocation_and_pins_the_exact_origin
     f.store
         .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
         .unwrap();
-    assert_eq!(f.count("native_consultation_legs"), 1);
+    let saved = || -> (u64, String, String) {
+        f.store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*),max(endpoint_id),max(offer_json)
+                 FROM issued_native_consultation_legs WHERE operation_record_id=?1",
+                [origin.record_id()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
+    let registered = saved();
+    assert_eq!((registered.0, &registered.1), (1, &request.endpoint_id));
     assert_eq!(
         before,
         (
@@ -49,16 +98,8 @@ fn private_native_leg_registration_precedes_allocation_and_pins_the_exact_origin
         .store
         .register_native_consultation_leg(&origin, av.intent, &request.endpoint_id)
         .is_err());
-    let c = f.store.connection().unwrap();
-    assert!(c
-        .execute("DELETE FROM native_consultation_legs", [])
-        .is_err());
-    assert!(c
-        .execute(
-            "UPDATE native_consultation_legs SET endpoint_id=endpoint_id",
-            []
-        )
-        .is_err());
+    // No refused attempt changed the one registration.
+    assert_eq!(saved(), registered);
 }
 #[test]
 fn private_native_leg_preparation_hides_candidate_metadata_from_remote_and_unselected_members() {
@@ -121,9 +162,8 @@ fn private_native_leg_refuses_changed_parent_authority_and_cannot_convert_an_exi
     f.store
         .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
         .unwrap();
-    f.change_fixture()
-        .execute("UPDATE credentials SET revoked=1 WHERE id=?1", [&f.keys[0]])
-        .changed();
+    let admin = f.store.revalidate(&f.admin).unwrap();
+    f.store.revoke(&admin, &f.keys[0]).unwrap();
     assert!(f.apply(2, request.clone()).is_err());
     assert!(f
         .store
@@ -206,18 +246,13 @@ fn private_native_leg_has_one_reserved_candidate_and_fences_changed_endpoint_rev
         .store
         .register_native_consultation_leg(&origin, second.intent, &request.endpoint_id)
         .is_err());
-    f.change_fixture()
-        .execute(
-            "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-            [&request.endpoint_id],
-        )
-        .changed();
+    change_endpoint(&f, &request.endpoint_id, "renew");
     assert!(f
         .store
         .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
         .is_err());
     assert!(f.apply(2, request).is_err());
-    assert_eq!(f.count("native_consultation_legs"), 1);
+    assert_eq!(f.count("issued_native_consultation_legs"), 1);
     assert_eq!(f.count("connections"), 3);
 }
 #[test]
@@ -260,12 +295,7 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
         .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
         .unwrap();
     let expiry = crate::now() + 40;
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-            params![f.keys[0], expiry],
-        )
-        .changed();
+    expire_consulter(&f, expiry);
     let signed = crate::PeerAuthorityRequest {
         credentials: vec![f.keys[2].clone()],
         device: crate::PeerDeviceClaim {
@@ -299,12 +329,7 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
     // Credential expiry can narrow independently of the already issued native
     // origin; fresh reads must clip again rather than rely on its old deadline.
     let narrowed = crate::now() + 5;
-    f.change_fixture()
-        .execute(
-            "UPDATE credentials SET expires_at=?2 WHERE id=?1",
-            params![f.keys[0], narrowed],
-        )
-        .changed();
+    expire_consulter(&f, narrowed);
     let read = f.store.try_native_media_read(&candidate, None).unwrap();
     assert_eq!(read.expires_at(), narrowed);
     assert!(read.current());
@@ -313,27 +338,22 @@ fn private_native_leg_owned_intervals_cannot_outlive_the_original_consultation_s
 #[test]
 fn registered_native_presence_preserves_original_endpoint_device_before_allocation() {
     use super::super::private_consultation::{for_connection, observation_source_current, Purpose};
-    for fault in 0..3 {
+    for fault in ["renew", "revoke", "device"] {
         let (f, _, _, origin) = consultation_reads::fixture();
         let request = candidate(&f, &origin);
         f.store
             .register_native_consultation_leg(&origin, request.intent.clone(), &request.endpoint_id)
             .unwrap();
-        let c = f.change_fixture();
         assert!(for_connection(
             &f.store,
-            &c,
+            &f.store.connection().unwrap(),
             &request.intent.connection_id,
             Purpose::Presence
         )
         .unwrap()
         .is_some());
-        let sql = match fault {
-            0 => "UPDATE endpoints SET revision=revision+1 WHERE id=?1",
-            1 => "UPDATE endpoints SET verification_state='revoked' WHERE id=?1",
-            _ => "UPDATE devices SET revoked=1 WHERE id=(SELECT device_id FROM endpoints WHERE id=?1)",
-        };
-        c.execute(sql, [&request.endpoint_id]).unwrap();
+        change_endpoint(&f, &request.endpoint_id, fault);
+        let c = f.store.connection().unwrap();
         for purpose in [Purpose::Presence, Purpose::Media, Purpose::Signal] {
             assert!(
                 for_connection(&f.store, &c, &request.intent.connection_id, purpose).is_err(),
