@@ -54,6 +54,7 @@ pub use runtime_successor::NativePrivateReplacement;
 mod session_offer;
 pub(crate) use registry::Registry as SessionOffers;
 pub(super) use runtime_successor::SignedSuccessor;
+pub(in crate::peer_authority) use session_offer::session_owned;
 use session_offer::{
     attach_private_keys, held_occupant, held_slot, installed_roster, receiver_revision,
     require_private_scope,
