@@ -30,6 +30,14 @@ the Conversation revision. A tenant administrator can manage membership with
 explicit administrator authority but does not thereby become a content reader.
 Role labels, including `admin`, never confer a credential permission.
 
+Anyone with the removal permission may leave or remove themselves. Removing
+someone else also needs the `manager` Conversation role. The Conversation's
+creator counts as a manager while they are a member. Only a credential with
+administrator permission can remove the creator. If the creator has left and no
+member is a manager, only an administrator can remove anyone. The rule applies
+to new removals and to retries. A removal that was already committed stays in
+force after a restart. The owner chose this rule on December 13, 2026.
+
 An invitation names one live identity in the same tenant and records its kind,
 role, inviter and expiration. The lifetime is positive and at most seven days.
 Only its target can join or decline; a currently authorized member or administrator

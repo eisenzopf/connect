@@ -261,14 +261,25 @@ fn invitation_target_cancellation_expiry_and_removing_inviter_are_authoritative(
         )
         .is_err());
     let fresh = f.invite(2, "third");
-    f.apply(
-        1,
+    // An ordinary member cannot eject the creator who sent the invitation.
+    let remove = f.request(
         "remove-inviter",
         MembershipAction::Remove {
             participant_id: f.member(0).participant_id,
             reason: None,
         },
     );
+    let before = f.revision();
+    assert_eq!(
+        f.store
+            .execute_membership(&f.keys[1], remove)
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(f.revision(), before);
+    assert!(f.member(0).active);
+    f.apply(0, "inviter-leaves", MembershipAction::Leave {});
     assert!(f
         .store
         .execute_membership(
@@ -433,8 +444,9 @@ fn queued_provider_dispatch_rechecks_original_epoch_after_removal_and_readmissio
             .unwrap();
         f.send(0, "queued", "DO-NOT-DISPATCH");
         let removed = f.member(who);
+        // The creator removes the member, or withdraws from the room.
         f.apply(
-            1 - who,
+            0,
             "remove",
             MembershipAction::Remove {
                 participant_id: removed.participant_id,
@@ -705,8 +717,9 @@ fn queued_voice_and_sip_effects_are_not_restored_by_readmission_and_history_shar
             f.source(ContentKind::Call, &call.id)
         };
         let inviter = 1 - who;
+        // The creator removes the member, or withdraws from the room.
         f.apply(
-            inviter,
+            0,
             "remove",
             MembershipAction::Remove {
                 participant_id: f.member(who).participant_id,

@@ -5,8 +5,11 @@ mod guarded_fixture_tests;
 pub(crate) mod journal;
 pub(crate) mod mutations;
 mod queries;
+#[cfg(test)]
+mod removal_tests;
 use crate::{audience, identity::actor_from_connection, now, Actor, Store};
 use connect_protocol::{membership::*, Error, Result};
+use connect_session_runtime::membership::Role;
 use rusqlite::{params, Connection, OptionalExtension};
 
 fn conflict() -> Error {
@@ -45,6 +48,30 @@ fn manage(c: &Connection, actor: &Actor, cid: &str) -> Result<()> {
         audience::member(c, &actor.identity_id, cid, true)?;
     }
     Ok(())
+}
+/// Anyone may leave. Removing someone else also needs the manager role, which
+/// the conversation's creator always holds. Only an administrator removes the
+/// creator. The role adds a condition to the credential's own permission and
+/// never replaces it. Checked at admission and on a retry, not at restart: a
+/// removal already committed under an earlier rule stands.
+fn may_remove(c: &Connection, actor: &Actor, cid: &str, participant: &str) -> Result<()> {
+    manage(c, actor, cid)?;
+    let (_, target) = journal::appearance(c, participant)?
+        .filter(|(room, _)| room == cid)
+        .ok_or_else(Error::forbidden)?;
+    if target == actor.identity_id || actor.permits("admin") {
+        return Ok(());
+    }
+    let creator = journal::room(c, cid)?.creator;
+    if creator.as_ref() == Some(&target) {
+        return Err(Error::forbidden());
+    }
+    if creator.as_ref() == Some(&actor.identity_id)
+        || audience::member(c, &actor.identity_id, cid, true)?.role == Role::MANAGER
+    {
+        return Ok(());
+    }
+    Err(Error::forbidden())
 }
 fn invitation(c: &Connection, id: &str, cid: &str) -> Result<InvitationView> {
     if let Some(index) = journal::index(c) {
@@ -90,6 +117,9 @@ pub(crate) fn authorize(c: &Connection, actor: &Actor, request: &MembershipReque
             }
         }
         _ if control::cleanup_receipt(c, actor, request)? => (),
+        MembershipAction::Remove { participant_id, .. } => {
+            may_remove(c, actor, &request.conversation_id, participant_id)?
+        }
         _ => manage(c, actor, &request.conversation_id)?,
     }
     Ok(())

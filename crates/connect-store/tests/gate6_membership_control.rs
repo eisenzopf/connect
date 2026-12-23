@@ -196,7 +196,7 @@ fn membership_original_manager_epoch_fences_old_add_receipt() {
         .unwrap();
     f.store
         .execute_membership(
-            &f.peer_key,
+            &f.owner_key,
             f.req(
                 "remove-owner",
                 MembershipAction::Remove {
