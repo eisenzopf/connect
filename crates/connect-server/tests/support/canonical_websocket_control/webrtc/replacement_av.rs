@@ -30,7 +30,11 @@ async fn target_av(f: &Fixture, may_end: bool) -> (CanonicalClientConfig, String
         .operations
         .extend(["connection.replace".into(), "stream.subscribe".into()]);
     if may_end {
-        for name in ["connection.end", "connection.update", "capability.advertise"] {
+        for name in [
+            "connection.end",
+            "connection.update",
+            "capability.advertise",
+        ] {
             if !scope.operations.iter().any(|known| known == name) {
                 scope.operations.push(name.into());
             }
@@ -94,6 +98,13 @@ fn connection_state(f: &Fixture, id: &str) -> (String, u64) {
     .unwrap()
 }
 fn runtime_id(f: &Fixture, id: &str) -> rvoip_core::ids::ConnectionId {
+    if let Ok(origin) = f
+        .server
+        .store
+        .held_origin_for_test("http3-media-session", id)
+    {
+        return rvoip_core::ids::ConnectionId::from_string(origin.runtime_connection_id());
+    }
     let raw: String = rusqlite::Connection::open_with_flags(
         &f.config.database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -319,7 +330,8 @@ async fn submit_original_ready(
     let request = target.send(ready, true).await;
     for _ in 0..128 {
         let event = target.read().await;
-        assert_eq!(event.original()["in_reply_to"], request);
+        let frame = event.original();
+        assert_eq!(frame["in_reply_to"], request, "{frame:?}");
         match event.kind() {
             "error" => {
                 let problem = public_problem(&event.original()["payload"]);
@@ -576,6 +588,7 @@ async fn full_replacement_case(
         host,
         cid,
         initiator,
+        recipient: _,
         mut first,
         mut second,
         peers,

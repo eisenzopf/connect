@@ -34,19 +34,7 @@ fn record(
     c: &CanonicalClientConfig,
     op: &str,
 ) -> connect_protocol::transitions::OperationRecord {
-    f.server
-        .store
-        .execute_operation_action(
-            &f.server
-                .store
-                .authenticate(&c.credential)
-                .unwrap()
-                .credential_id,
-            OperationAction::Get {
-                operation_id: op.into(),
-            },
-        )
-        .unwrap()
+    original_record(f, &c.credential, op)
 }
 async fn completed(
     f: &Fixture,

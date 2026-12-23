@@ -212,13 +212,17 @@ impl Peer {
         id
     }
     /// A Session starts by itself once every accepted participant's media
-    /// flows, so its notices can arrive between any two command replies.
+    /// flows, so its notices can arrive between any two command replies. So can
+    /// the notice that another peer's operation on this connection changed.
     async fn read_verified(&mut self) -> Envelope {
         loop {
             let frame = self.read_frame().await;
             let notice = matches!(
                 frame.kind(),
-                "session.started" | "session.participant.joined" | "session.participant.left"
+                "operation.updated"
+                    | "session.started"
+                    | "session.participant.joined"
+                    | "session.participant.left"
             );
             if !notice || frame.original().get("in_reply_to").is_some() {
                 return frame;

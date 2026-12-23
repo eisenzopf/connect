@@ -118,19 +118,32 @@ fn offer(cid: &str, sdp: &str) -> Value {
     e
 }
 fn status(f: &Fixture) -> connect_protocol::transitions::OperationRecord {
-    f.server
-        .store
-        .execute_operation_action(
-            &f.server
-                .store
-                .authenticate(&f.client.credential)
-                .unwrap()
-                .credential_id,
-            OperationAction::Get {
-                operation_id: "wss-webrtc-offer".into(),
-            },
-        )
-        .unwrap()
+    original_record(f, &f.client.credential, "wss-webrtc-offer")
+}
+/// The Store answers "busy" while the Session publishes its next member list.
+/// Reading again is what the answer asks for; every other refusal is final.
+fn original_record(
+    f: &Fixture,
+    credential: &str,
+    operation: &str,
+) -> connect_protocol::transitions::OperationRecord {
+    let owner = f.server.store.authenticate(credential).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let get = OperationAction::Get {
+            operation_id: operation.into(),
+        };
+        let read = f
+            .server
+            .store
+            .execute_operation_action(&owner.credential_id, get);
+        match read {
+            Err(busy) if busy.code == "authority-busy" && std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            read => return read.unwrap(),
+        }
+    }
 }
 async fn retired(f: &Fixture, host: &SignalingHost) {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -592,22 +605,12 @@ async fn signed_wss_quarantined_sdp_answer_progresses_under_real_domain_writer()
                 .service
                 .canonical_session_metadata_for_test("wss-webrtc-session")
                 .map_err(|e| format!("original Session missing: {e:?}"))?;
-            let credential = f
-                .server
-                .store
-                .authenticate(&f.client.credential)
-                .map_err(|e| format!("current credential: {e:?}"))?
-                .credential_id;
             let record = || {
-                f.server
-                    .store
-                    .execute_operation_action(
-                        &credential,
-                        OperationAction::Get {
-                            operation_id: "wss-webrtc-offer".into(),
-                        },
-                    )
-                    .map_err(|e| format!("original operation: {e:?}"))
+                Ok::<_, String>(original_record(
+                    &f,
+                    &f.client.credential,
+                    "wss-webrtc-offer",
+                ))
             };
             if record()?.state != OperationState::Preparing
                 || !session

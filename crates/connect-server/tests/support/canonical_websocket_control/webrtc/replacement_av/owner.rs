@@ -297,6 +297,7 @@ async fn scenario(bridge: bool, cancel: bool, release: Option<end::Release>) {
                 &mut target_peer,
                 &cid,
                 &candidate,
+                &initiator,
                 &recipient,
                 control.revision,
                 &mut b,

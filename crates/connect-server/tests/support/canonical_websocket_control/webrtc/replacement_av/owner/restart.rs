@@ -39,7 +39,7 @@ pub(super) async fn run(
             "connection.update",
             &format!("rtc-moved-restart-mute-{generation}"),
             revision,
-            json!({"action":"mute"}),
+            json!({"action":"mute","streams":["replacement-audio"]}),
         );
         mute["connid"] = json!(candidate);
         playing(b, c, refused(target, mute, "conflict", 409)).await;

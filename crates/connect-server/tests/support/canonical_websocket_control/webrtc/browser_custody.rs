@@ -76,7 +76,7 @@ async fn a_browser_changes_its_credential_during_a_call_without_losing_audio() {
     both_hear(&mut talk.hears).await;
     let mut config = talk.f.client.clone();
     config.credential = token;
-    let mute = json!({"action":"mute"});
+    let mute = json!({"action":"mute","streams":["rtc-audio-0"]});
     let mute = scoped(
         &talk.cid,
         0,
@@ -132,13 +132,20 @@ async fn a_browser_cannot_reuse_an_operation_for_another_intent() {
     let done = record(f, &f.client, "rtc-listen-0");
     let off = json!({"strm_ids":["rtc-audio-1"]});
     let off = scoped(cid, 0, "stream.unsubscribe", "rtc-listen-0", 2, off);
-    refused(&mut talk.sockets[0], off, "conflict", 409).await;
-    let mute = json!({"action":"mute"});
+    let mute = json!({"action":"mute","streams":["rtc-audio-0"]});
     let mute = scoped(cid, 0, "connection.update", "rtc-offer-0", 2, mute);
-    refused(&mut talk.sockets[0], mute, "conflict", 409).await;
     let (peer, mut again) = proposal(cid, 0, "sendrecv").await;
     again["connid"] = json!("rtc-other-name");
-    refused(&mut talk.sockets[0], again, "conflict", 409).await;
+    let mut answers = vec![];
+    for request in [off, mute, again] {
+        let id = talk.sockets[0].send(request, true).await;
+        let answer = talk.sockets[0].read().await;
+        assert_eq!(answer.original()["in_reply_to"], id);
+        assert_eq!(answer.kind(), "error", "{:?}", answer.original());
+        answers.push(answer.original()["payload"]["code"].clone());
+    }
+    // A name that belongs to another kind of command is not even readable.
+    assert_eq!(answers, [403, 403, 409]);
     peer.close().await.unwrap();
     assert_eq!(record(f, &f.client, "rtc-listen-0"), done);
     both_hear(&mut talk.hears).await;
@@ -178,7 +185,12 @@ async fn one_connection_name_offered_twice_at_once_has_one_owner() {
         let (browser, native) = tokio::join!(
             async {
                 ws.send(value, true).await;
-                ws.read().await
+                let answer = ws.read().await;
+                eprintln!(
+                    "{round}: browser {:?}",
+                    answer.original()["payload"]["reason"]
+                );
+                answer
             },
             async {
                 app.send_value("connection.offer", offer, scope)
@@ -187,6 +199,7 @@ async fn one_connection_name_offered_twice_at_once_has_one_owner() {
                 native::next(&mut app).await
             }
         );
+        eprintln!("{round}: {} {}", browser.kind(), native.kind());
         let kinds = [browser.kind(), native.kind()];
         let won = kinds.map(|kind| kind == "connection.answer");
         assert_eq!(

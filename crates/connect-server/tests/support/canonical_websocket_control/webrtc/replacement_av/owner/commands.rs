@@ -66,13 +66,18 @@ pub(super) async fn run(
     target: &mut Peer,
     cid: &str,
     candidate: &str,
+    owner: &str,
     retained: &str,
     mut revision: u64,
     b: &mut Received,
     c: &mut Received,
 ) -> u64 {
     let moved = Moved { cid, candidate };
-    let mute = moved.update("rtc-moved-mute", revision, json!({"action":"mute"}));
+    let mute = moved.update(
+        "rtc-moved-mute",
+        revision,
+        json!({"action":"mute","streams":["replacement-audio"]}),
+    );
     // The credential and the device are right, the physical peer is not.
     playing(b, c, async {
         let mut foreign = Peer::open_config(f, config).await;
@@ -93,16 +98,24 @@ pub(super) async fn run(
     again["id"] = json!(uuid::Uuid::new_v4().to_string());
     assert_eq!(playing(b, c, outcome(target, again)).await, muted);
     // The same name for another intent is a conflict and has no effect.
-    let changed = moved.update("rtc-moved-mute", revision - 1, json!({"action":"unmute"}));
+    let changed = moved.update(
+        "rtc-moved-mute",
+        revision - 1,
+        json!({"action":"unmute","streams":["replacement-audio"]}),
+    );
     let id = target.send(changed, true).await;
-    let refused = playing(b, c, target.read()).await;
-    assert_eq!(refused.original()["in_reply_to"], id);
-    assert_eq!(refused.kind(), "error", "{:?}", refused.original());
-    assert_eq!(refused.original()["payload"]["code"], 409);
+    let answer = playing(b, c, target.read()).await;
+    assert_eq!(answer.original()["in_reply_to"], id);
+    assert_eq!(answer.kind(), "error", "{:?}", answer.original());
+    assert_eq!(answer.original()["payload"]["code"], 409);
     heard(b, c, false).await;
 
     for (operation, payload, audible) in [
-        ("rtc-moved-unmute", json!({"action":"unmute"}), true),
+        (
+            "rtc-moved-unmute",
+            json!({"action":"unmute","streams":["replacement-audio"]}),
+            true,
+        ),
         (
             "rtc-moved-hold",
             json!({"action":"hold","details":{"direction":"recvonly"}}),
@@ -128,7 +141,7 @@ pub(super) async fn run(
         (
             "capability.advertise",
             "rtc-moved-catalogue",
-            json!({"capabilities":{"audio_codecs":["opus"]},"trigger":"endpoint-change"}),
+            json!({"by_participant":owner,"capabilities":{"audio_codecs":[{"name":"opus"}]},"trigger":"endpoint-change"}),
         ),
         (
             "connection.update",

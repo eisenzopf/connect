@@ -20,7 +20,7 @@ async fn a_browser_catalogue_and_a_trickled_candidate_are_refused_and_change_not
         "capability.advertise",
         "rtc-catalogue",
         2,
-        json!({"capabilities":{"audio_codecs":["pcmu"]},"trigger":"endpoint-change"}),
+        json!({"by_participant":call.initiator,"capabilities":{"audio_codecs":[{"name":"pcmu"}]},"trigger":"endpoint-change"}),
     );
     refused(
         &mut call.sockets[0],
@@ -55,7 +55,7 @@ async fn a_browser_catalogue_and_a_trickled_candidate_are_refused_and_change_not
         "connection.update",
         "rtc-after-refusals",
         2,
-        json!({"action":"mute"}),
+        json!({"action":"mute","streams":["rtc-audio-0"]}),
     );
     command(&mut call.sockets[0], mute).await;
     completed(&call.f, &call.f.client, "rtc-after-refusals").await;
