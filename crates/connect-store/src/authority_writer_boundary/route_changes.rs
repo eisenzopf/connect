@@ -187,6 +187,12 @@ impl State {
         self.stage_journal_change(established::Key::new("connection", id, None))
     }
 
+    /// The Session gains or loses a live connection on the older path. No row
+    /// trigger reports that, and no handoff owner depends on this key.
+    pub(crate) fn stage_native_enrollment(&self, session: &str) -> Result<()> {
+        self.stage_journal_change(established::Key::new("native-enrollment", session, None))
+    }
+
     /// A first verification can make previously unique native selection
     /// ambiguous even though the endpoint has no prior verified entry.
     pub(crate) fn stage_native_profile(

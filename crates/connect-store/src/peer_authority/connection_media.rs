@@ -77,6 +77,7 @@ pub use replacement_continuation::{
 mod video_restore;
 pub use video_restore::NativeVideoRestoreRead;
 mod roles;
+pub(crate) use roles::legacy_connection_counts;
 pub use roles::SessionRoleMediaRead;
 mod returns;
 pub use consultation::{NativeConsultationRead, NativeConsultationSelection};

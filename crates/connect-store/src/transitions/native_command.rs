@@ -1020,14 +1020,20 @@ pub(super) fn commit_with_history(
     let fact = signed
         .data
         .fact(serde_json::to_vec(&signed).map_err(err)?)?;
-    let (next, held) = {
+    let (next, held, observed) = {
         let state = index.entries.read().map_err(err)?;
-        (
-            state.advance(&signed)?,
-            state.records.get(record).map_or((0, 0), |v| v.held()),
-        )
+        let next = state.advance(&signed)?;
+        let media = state.media.get(&next.base.connection);
+        let observed = media.map(|m| m.state.clone());
+        let held = state.records.get(record).map_or((0, 0), |v| v.held());
+        (next, held, observed)
     };
     if let Some(observation) = &signed.data.media {
+        if observed.as_ref() != Some(&observation.state) {
+            store
+                .authority_writer_boundary
+                .stage_native_enrollment(&next.base.session)?;
+        }
         store
             .authority_writer_boundary
             .stage_observed_stream(&next.base.connection)?;
