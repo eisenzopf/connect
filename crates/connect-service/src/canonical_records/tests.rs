@@ -1049,6 +1049,73 @@ fn add_reader(f: &Fixture, operation: &str, identity: &str) -> String {
     };
     participant.participant_id
 }
+fn share_session(f: &Fixture, participant: &str) {
+    use connect_protocol::membership::*;
+    context_membership(
+        f,
+        "session-share",
+        MembershipAction::ShareHistory {
+            resources: vec![ContentRef {
+                kind: ContentKind::Session,
+                id: f.scope.session_id().to_string(),
+            }],
+            participants: vec![participant.into()],
+            provenance: "Explicit record context fixture consent".into(),
+        },
+    );
+}
+/// Passing a record on needs the right to read it, and nothing else checks it.
+fn passes_on(
+    f: &Fixture,
+    credential: &str,
+    target: &str,
+    uuid: &str,
+) -> std::result::Result<(), String> {
+    use connect_protocol::membership::*;
+    settled(|| {
+        f.store.execute_membership(
+            credential,
+            MembershipRequest {
+                operation_id: format!("pass-on-{uuid}"),
+                conversation_id: f.scope.conversation_id().to_string(),
+                expected_revision: f
+                    .store
+                    .membership_snapshot(&f.credential, f.scope.conversation_id().as_str())?
+                    .revision,
+                change: MembershipAction::ShareHistory {
+                    resources: vec![ContentRef {
+                        kind: ContentKind::Record,
+                        id: uuid.into(),
+                    }],
+                    participants: vec![target.into()],
+                    provenance: "Explicit record context fixture consent".into(),
+                },
+            },
+        )
+    })
+    .map(|_| ())
+    .map_err(|e| e.code)
+}
+/// Both ways a person can reach a record: named in context, or fetched directly.
+fn reaches_record(f: &Fixture, credential: &str, session: &str, uuid: &str) -> (bool, bool) {
+    let named = context_view(f, credential)
+        .items
+        .iter()
+        .any(|i| i.source_id == uuid);
+    let intent = connect_store::records::RecordFetchIntent {
+        conversation_id: f.scope.conversation_id().to_string(),
+        session_id: session.into(),
+        uuid: Some(uuid.into()),
+        url: None,
+    };
+    let fetched = settled(|| {
+        let wait = connect_store::AuthorityWait::new(Duration::from_secs(1));
+        let held = f.store.record_read_authority(credential, &intent, &wait)?;
+        f.store.record_read_policy(&held, credential, &intent)
+    });
+    (named, fetched.is_ok_and(|(_, policy)| policy.is_some()))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn record_context_names_a_changed_record_once_and_only_to_its_readers() {
     use connect_protocol::record_mutations::*;
@@ -1126,6 +1193,130 @@ async fn record_context_names_a_changed_record_once_and_only_to_its_readers() {
     assert!(reference.content_hash.is_none());
     // The explanation names the record, so it stays with the record's readers.
     assert!(named(&late).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_share_never_reaches_the_record_of_another_session() {
+    let f = Fixture::new().await;
+    let end = |request: &str, session: String| {
+        f.store
+            .execute(
+                &f.credential,
+                &Operation::SessionCancel {
+                    request_id: request.into(),
+                    conversation_id: f.scope.conversation_id().to_string(),
+                    session_id: session,
+                },
+            )
+            .unwrap();
+    };
+    let shared = f.scope.session_id().to_string();
+    let Outcome::Session(first) = f
+        .store
+        .execute(
+            &f.credential,
+            &Operation::SessionGet {
+                conversation_id: f.scope.conversation_id().to_string(),
+                session_id: shared.clone(),
+            },
+        )
+        .unwrap()
+    else {
+        panic!("session")
+    };
+    end("cancel-shared", shared.clone());
+    let covered = f.store.pending_record_intents(1).unwrap().pop().unwrap();
+    let Outcome::Session(second) = f
+        .store
+        .execute(
+            &f.credential,
+            &Operation::SessionInvite {
+                request_id: "second-session".into(),
+                conversation_id: f.scope.conversation_id().to_string(),
+                participant_id: first.participant_id,
+                media: vec!["audio".into()],
+            },
+        )
+        .unwrap()
+    else {
+        panic!("second session")
+    };
+    end("cancel-second", second.id.clone());
+    let other = f
+        .store
+        .pending_record_intents(8)
+        .unwrap()
+        .into_iter()
+        .find(|id| *id != covered)
+        .unwrap();
+    let (_, late, participant) = late_reader(&f);
+    share_session(&f, &participant);
+    let service = crate::Service::new(f.store.clone());
+    assert_eq!(service.finalize_record_outcomes(8).await.unwrap().stored, 2);
+    assert_eq!(reaches_record(&f, &late, &shared, &covered), (true, true));
+    assert_eq!(
+        reaches_record(&f, &late, &second.id, &other),
+        (false, false)
+    );
+    // Naming the shared Session does not carry the other Session's record.
+    assert_eq!(reaches_record(&f, &late, &shared, &other), (false, false));
+    assert_eq!(
+        reaches_record(&f, &f.credential, &second.id, &other),
+        (true, true)
+    );
+    assert_eq!(
+        passes_on(&f, &late, &participant, &other),
+        Err("forbidden".into())
+    );
+    assert_eq!(passes_on(&f, &late, &participant, &covered), Ok(()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_share_never_reaches_a_record_finished_after_its_reader_left() {
+    use connect_protocol::membership::*;
+    let f = Fixture::new().await;
+    let session = f.scope.session_id().to_string();
+    f.store
+        .execute(
+            &f.credential,
+            &Operation::SessionCancel {
+                request_id: "context-cancel".into(),
+                conversation_id: f.scope.conversation_id().to_string(),
+                session_id: session.clone(),
+            },
+        )
+        .unwrap();
+    let uuid = f.store.pending_record_intents(1).unwrap().pop().unwrap();
+    let (identity, late, participant) = late_reader(&f);
+    share_session(&f, &participant);
+    context_membership(
+        &f,
+        "late-remove",
+        MembershipAction::Remove {
+            participant_id: participant,
+            reason: None,
+        },
+    );
+    let service = crate::Service::new(f.store.clone());
+    assert_eq!(service.finalize_record_outcomes(1).await.unwrap().stored, 1);
+    let refused = settled(|| {
+        f.store.execute(
+            &late,
+            &Operation::ContextView {
+                conversation_id: f.scope.conversation_id().to_string(),
+                limit: 100,
+            },
+        )
+    });
+    assert_eq!(refused.unwrap_err().code, "forbidden");
+    // A new appearance of the same person does not inherit the old share.
+    let again = add_reader(&f, "late-again", &identity);
+    assert_eq!(reaches_record(&f, &late, &session, &uuid), (false, false));
+    assert_eq!(passes_on(&f, &late, &again, &uuid), Err("forbidden".into()));
+    assert_eq!(
+        reaches_record(&f, &f.credential, &session, &uuid),
+        (true, true)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

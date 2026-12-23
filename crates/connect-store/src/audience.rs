@@ -135,6 +135,25 @@ pub(crate) fn session_history(
     .map_err(|_| Error::storage())
 }
 
+/// A current history share of this source. A share of a Session also covers
+/// that Session's record, whenever it is finished, until the share is revoked
+/// or this appearance of the reader ends.
+fn history_shared(c: &Connection, m: &MemberView, kind: ContentKind, id: &str) -> Result<bool> {
+    use crate::membership::journal::shared;
+    if shared(c, m, kind, id)? {
+        return Ok(true);
+    }
+    if kind != ContentKind::Record {
+        return Ok(false);
+    }
+    match crate::records::objects::current(c, id)? {
+        Some(d) if d.epochs.is_some() && d.scope.conversation_id == m.conversation_id => {
+            shared(c, m, ContentKind::Session, &d.scope.session_id)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn indexed_source(
     c: &Connection,
     cid: &str,
@@ -246,7 +265,7 @@ fn identity_audience(
             Err(e) if e.code == "forbidden" => return Ok(false),
             Err(e) => return Err(e),
         };
-        if history && crate::membership::journal::shared(c, &current, kind, id)? {
+        if history && history_shared(c, &current, kind, id)? {
             return Ok(true);
         }
         if uses_index(kind) {
@@ -358,8 +377,9 @@ pub(crate) fn visible(
         let Some((owner, original)) = indexed_source(c, conversation, kind, id, Some(&m))? else {
             return Ok(false);
         };
-        return Ok(actor.permits_recipient(&owner)
-            && (original || crate::membership::journal::shared(c, &m, kind, id)?));
+        return Ok(
+            actor.permits_recipient(&owner) && (original || history_shared(c, &m, kind, id)?)
+        );
     }
     if kind == ContentKind::Session {
         let reader = Some((actor.identity_id.as_str(), true));
@@ -470,7 +490,7 @@ pub(crate) fn source_members(
             for (m, _) in current {
                 if indexed_source(c, conversation, kind, id, Some(&m))?
                     .is_some_and(|(_, original)| original)
-                    || crate::membership::journal::shared(c, &m, kind, id)?
+                    || history_shared(c, &m, kind, id)?
                 {
                     members.push(m.identity_id);
                 }
